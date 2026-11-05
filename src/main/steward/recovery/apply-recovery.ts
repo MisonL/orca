@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { permissionLevelForArgv } from '../ledger/permission-level'
 import type { LedgerStore } from '../ledger/store'
 import { withoutResumeArgv, type RecoveryAction } from './plan-recovery'
 
@@ -91,24 +92,23 @@ async function applyOne(
         detail: `recovering-not-marked: run ${runId} is not in flight or missing; attempt ${attemptId}`
       }
     }
-    // The run is ours, and the recipe was stripped of a bypass flag before anything starts. Recorded
-    // here rather than with the spawn result so a downgrade stays visible even if the spawn fails:
-    // "this came back with less permission than it was launched with" is a fact about the recovery,
-    // not about one attempt. Nothing was added — only a flag the recipe already carried was removed.
-    if (action.permissionDowngrade) {
-      store.appendEvent({
-        runId,
-        kind: 'recovery',
-        payload: JSON.stringify({
-          reason: 'permission-downgrade',
-          recordedLevel: action.permissionDowngrade.recorded,
-          effectiveLevel: action.permissionDowngrade.effective,
-          removedFlags: action.permissionDowngrade.removed,
-          attemptId
-        }),
-        at: Date.now()
-      })
-    }
+    // The run is ours. The level is recorded, not enforced: M1 replays the recorded argv exactly as
+    // it was recorded and says so here, so the ledger never implies a permission decision that was
+    // not taken (`enforced: false`). Deciding the level belongs to M2's permission UI, where the user
+    // states it; until then nothing in recovery may add or remove a permission flag.
+    // Written before the spawn so the replay stays visible even if the spawn fails: "this came back
+    // at the level it was recorded with" is a fact about the recovery, not about one attempt.
+    store.appendEvent({
+      runId,
+      kind: 'recovery',
+      payload: JSON.stringify({
+        reason: 'permission-replayed',
+        level: permissionLevelForArgv(action.argv),
+        enforced: false,
+        attemptId
+      }),
+      at: Date.now()
+    })
   } catch (error) {
     return {
       runId,

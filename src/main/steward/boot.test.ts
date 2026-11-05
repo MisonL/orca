@@ -343,11 +343,13 @@ describe('bootStewardLedger', () => {
     expect(readRuns(path).map((row) => row.state)).toEqual(['recovering'])
   })
 
-  it('replays a recorded full-access recipe at the stricter level its project is at now', async () => {
+  it('replays the recorded recipe as recorded, and records that the level was not enforced', async () => {
     const path = ledgerPath()
     const cwd = temporaryDirectory()
     const store = openAt(path)
     // The recipe was recorded with the bypass flag; the project has since been moved to restricted.
+    // M1 replays the recipe anyway: the project level is derived, and overruling an explicit
+    // `--dangerously-skip-permissions` would be recovery deciding on the user's behalf.
     store.upsertProject({
       id: 'project:r::/tmp/a',
       worktreeId: 'r::/tmp/a',
@@ -365,42 +367,18 @@ describe('bootStewardLedger', () => {
     const spawn = vi.fn(async (_argv: string[], _cwd: string) => 'pty-new')
     await bootStewardLedger({ ledgerPath: path, spawn, probeLive: completeProbe([]) })
 
-    // Boot replays nothing the project is no longer allowed to do, and nobody is watching to confirm.
-    expect(spawn.mock.calls[0][0]).toEqual(['claude', '--resume', 'sess-1'])
-    const downgrades = eventsOf(path, run.id)
-      .filter((event) => event.kind === 'recovery')
-      .map((event) => JSON.parse(event.payload))
-      .filter((payload) => payload.reason === 'permission-downgrade')
-    expect(downgrades).toHaveLength(1)
-    expect(downgrades[0]).toMatchObject({ effectiveLevel: 'restricted' })
-  })
-
-  it('keeps a recorded bypass flag while the project is still full access', async () => {
-    const path = ledgerPath()
-    const cwd = temporaryDirectory()
-    const store = openAt(path)
-    store.upsertProject({
-      id: 'project:r::/tmp/a',
-      worktreeId: 'r::/tmp/a',
-      kind: 'folder',
-      permissionLevel: 'full'
-    })
-    startRun(store, {
-      cwd,
-      ptyId: 'pty-dead',
-      agentCommand: 'claude --dangerously-skip-permissions',
-      agentArgs: '--dangerously-skip-permissions'
-    })
-    store.close()
-
-    const spawn = vi.fn(async (_argv: string[], _cwd: string) => 'pty-new')
-    await bootStewardLedger({ ledgerPath: path, spawn, probeLive: completeProbe([]) })
     expect(spawn.mock.calls[0][0]).toEqual([
       'claude',
       '--dangerously-skip-permissions',
       '--resume',
       'sess-1'
     ])
+    const replays = eventsOf(path, run.id)
+      .filter((event) => event.kind === 'recovery')
+      .map((event) => JSON.parse(event.payload))
+      .filter((payload) => payload.reason === 'permission-replayed')
+    expect(replays).toHaveLength(1)
+    expect(replays[0]).toMatchObject({ level: 'full', enforced: false })
   })
 
   it('sends only the run whose spawn failed to needs-human', async () => {

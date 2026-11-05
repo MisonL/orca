@@ -3,11 +3,6 @@ import {
   resolveStartupShell,
   tokenizeStartupCommand
 } from '../../../shared/agent-launch/startup/tui-agent-startup-shell'
-import {
-  argvCarriesBypass,
-  withoutBypassFlags,
-  type PermissionLevel
-} from '../ledger/permission-level'
 import { TERMINAL_RUN_STATES } from '../ledger/run-states'
 import type { StewardRun } from '../ledger/types'
 
@@ -21,23 +16,6 @@ const RESUME_FLAG_EQUALS = `${RESUME_FLAG}=`
 const FALLBACK_AGENT_COMMAND = 'claude'
 
 /**
- * A recorded full-access recipe that recovery will start at a stricter level than it was recorded
- * at. Spec §12: recovery takes the stricter of the recorded level and the project's level now, so an
- * old recipe cannot replay a bypass the project has since been moved out of.
- */
-export type PermissionDowngrade = {
-  /** The level the recipe was recorded at: only a full-access launch carries a bypass flag. */
-  recorded: 'full'
-  /** The project's level now, which the recovery obeys. */
-  effective: Exclude<PermissionLevel, 'full'>
-  /** The bypass flags removed from argv to get there. */
-  removed: string[]
-}
-
-/** The level in force for a run now, as the caller (boot) resolves it from the run's project. */
-export type CurrentPermissionLevel = (run: StewardRun) => PermissionLevel
-
-/**
  * What recovery should do for one run.
  * - `resume`: relaunch the same provider session from the recorded recipe.
  * - `restart`: relaunch without a session (there is none to resume) from the same recipe.
@@ -47,8 +25,14 @@ export type CurrentPermissionLevel = (run: StewardRun) => PermissionLevel
  * rather than in whatever the window happens to be showing. Empty means the ledger never recorded
  * one (a run from before the column existed) and the sink must fall back.
  *
- * `permissionDowngrade` is present only when the recipe carried a bypass flag the project is no
- * longer allowed to use; the argv in the action is already the stripped one.
+ * Nothing here judges the permission level. M1 replays the recorded argv exactly as it was recorded
+ * — it never adds a flag and never removes one — and records the derived level it replayed
+ * (`permission-replayed`, `enforced: false`) so the ledger does not claim a decision nobody made.
+ * Taking "the stricter of the recorded level and the project's level now" was built and then
+ * withdrawn: the project's level is a derived value, not something the user set, so enforcing it
+ * would silently downgrade a launch the user explicitly started with `--dangerously-skip-permissions`
+ * — deciding on their behalf. That decision lands with M2's permission UI, where the user states the
+ * level explicitly, and the user's own setting is what recovery will then obey.
  */
 export type RecoveryAction =
   | {
@@ -58,7 +42,6 @@ export type RecoveryAction =
       argv: string[]
       cwd: string
       env: Record<string, string>
-      permissionDowngrade?: PermissionDowngrade
     }
   | {
       runId: string
@@ -68,7 +51,6 @@ export type RecoveryAction =
       argv: string[]
       cwd: string
       env: Record<string, string>
-      permissionDowngrade?: PermissionDowngrade
     }
   | { runId: string; kind: 'needs-human'; reason: string }
 
@@ -81,16 +63,11 @@ export type RecoveryAction =
  * recorded command is tokenized and used on its own; appending `agentArgs` would launch with every
  * flag twice. Only a ledger row that recorded no command falls back to `claude` + `agentArgs`.
  *
- * `currentLevelFor` is the project's permission level right now. A recorded recipe that carried a
- * bypass flag is stripped back to the stricter of the two (spec §12) — replaying full access that
- * the project has since been moved out of is exactly what a recorded argv must not be allowed to do,
- * and nobody is watching during a boot to confirm it. Only a flag the recipe already had is ever
- * removed: recovery never adds a permission flag the launch did not carry.
+ * The recipe is replayed as recorded: recovery owns exactly one flag, the `--resume` it adds for a
+ * run that has a session, and it removes nothing. See `RecoveryAction` for why the permission level
+ * is recorded rather than enforced here.
  */
-export function planRecovery(
-  runs: readonly StewardRun[],
-  currentLevelFor: CurrentPermissionLevel = () => 'standard'
-): RecoveryAction[] {
+export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
   const actions: RecoveryAction[] = []
   for (const run of runs) {
     if (TERMINAL_RUN_STATES.has(run.state)) {
@@ -109,16 +86,14 @@ export function planRecovery(
       actions.push({ runId: run.id, kind: 'needs-human', reason: 'cwd-missing' })
       continue
     }
-    const allowed = atCurrentPermissionLevel(base.argv, currentLevelFor(run))
     if (run.providerSessionId !== null) {
       actions.push({
         runId: run.id,
         kind: 'resume',
         worktreeId: run.worktreeId,
-        argv: [...allowed.argv, RESUME_FLAG, run.providerSessionId],
+        argv: [...base.argv, RESUME_FLAG, run.providerSessionId],
         cwd: run.cwd,
-        env: { ...run.agentEnv },
-        ...(allowed.downgrade === undefined ? {} : { permissionDowngrade: allowed.downgrade })
+        env: { ...run.agentEnv }
       })
       continue
     }
@@ -129,34 +104,12 @@ export function planRecovery(
       worktreeId: run.worktreeId,
       // A recorded recipe may carry `--resume` of its own; without a session to resume it can only
       // fail, so the restart drops every copy.
-      argv: withoutResumeArgv(allowed.argv)?.argv ?? allowed.argv,
+      argv: withoutResumeArgv(base.argv)?.argv ?? base.argv,
       cwd: run.cwd,
-      env: { ...run.agentEnv },
-      ...(allowed.downgrade === undefined ? {} : { permissionDowngrade: allowed.downgrade })
+      env: { ...run.agentEnv }
     })
   }
   return actions
-}
-
-type AllowedArgv = { argv: string[]; downgrade?: PermissionDowngrade }
-
-/**
- * The recorded argv, brought down to the level the project is at now. A full-access project keeps
- * its bypass flag; every other level loses it, and the removal is reported so the recovery can say
- * what it changed. A recipe with no bypass flag is never touched.
- */
-function atCurrentPermissionLevel(argv: readonly string[], current: PermissionLevel): AllowedArgv {
-  if (current === 'full' || !argvCarriesBypass(argv)) {
-    return { argv: [...argv] }
-  }
-  const stripped = withoutBypassFlags(argv)
-  if (stripped === null) {
-    return { argv: [...argv] }
-  }
-  return {
-    argv: stripped.argv,
-    downgrade: { recorded: 'full', effective: current, removed: stripped.removed }
-  }
 }
 
 type BaseArgv = { ok: true; argv: string[] } | { ok: false; reason: string }

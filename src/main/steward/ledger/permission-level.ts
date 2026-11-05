@@ -10,9 +10,6 @@ export type PermissionLevel = StewardProject['permissionLevel']
  */
 export const BYPASS_PERMISSION_FLAGS: readonly string[] = ['--dangerously-skip-permissions']
 
-/** The levels from most to least permissive; recovery takes the stricter of two. */
-const LEVEL_RANK: Record<PermissionLevel, number> = { restricted: 0, standard: 1, full: 2 }
-
 /** Whether one argv entry is a bypass flag. Exact match: `--dangerously-skip-permissions=x` is not one. */
 export function isBypassPermissionFlag(token: string): boolean {
   return BYPASS_PERMISSION_FLAGS.includes(token)
@@ -44,30 +41,11 @@ export function permissionLevelForRecipe(agentArgs: string, agentCommand = ''): 
   return textCarriesBypass(agentArgs.trim() ? agentArgs : agentCommand) ? 'full' : 'standard'
 }
 
-/** The stricter of two levels: `restricted` beats `standard` beats `full`. */
-export function stricterPermissionLevel(
-  left: PermissionLevel,
-  right: PermissionLevel
-): PermissionLevel {
-  return LEVEL_RANK[left] <= LEVEL_RANK[right] ? left : right
-}
-
-export type BypassStrip = { argv: string[]; removed: string[] }
-
 /**
- * The command vector with every bypass flag removed from anywhere in it, and the flags it removed.
- * Recovery uses this to replay a full-access recipe at a level the project is no longer at; null when
- * there was nothing to strip, so a caller can tell "unchanged" from "stripped to nothing".
+ * The same derivation for a command vector, which is what recovery actually replays. M1 replays the
+ * recorded argv unchanged and only *records* this level (`permission-replayed`, `enforced: false`);
+ * the level decision itself belongs to M2's permission UI, where the user states it explicitly.
  */
-export function withoutBypassFlags(argv: readonly string[]): BypassStrip | null {
-  const kept: string[] = []
-  const removed: string[] = []
-  for (const token of argv) {
-    if (isBypassPermissionFlag(token)) {
-      removed.push(token)
-      continue
-    }
-    kept.push(token)
-  }
-  return removed.length === 0 ? null : { argv: kept, removed }
+export function permissionLevelForArgv(argv: readonly string[]): PermissionLevel {
+  return argvCarriesBypass(argv) ? 'full' : 'standard'
 }

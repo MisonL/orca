@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
-import type { PermissionLevel } from '../ledger/permission-level'
 import type { LedgerStore } from '../ledger/store'
 import { openLedger } from '../ledger/store'
 import type { StewardRun } from '../ledger/types'
@@ -154,12 +153,11 @@ afterEach(() => {
 })
 
 /**
- * Planning for a project at `level` now. The fixtures record a full-access recipe, and most of these
- * cases are about argv construction rather than permission, so they plan at `full` — the level the
- * recipe was recorded at — and keep the recorded flag. The downgrade cases pass their own level.
+ * Planning the runs. The fixtures record a full-access recipe and the project they hang from is
+ * `restricted`: recovery replays the recipe as recorded, and that seed is what proves it.
  */
-function plan(runs: readonly StewardRun[], level: PermissionLevel = 'full'): RecoveryAction[] {
-  return planRecovery(runs, () => level)
+function plan(runs: readonly StewardRun[]): RecoveryAction[] {
+  return planRecovery(runs)
 }
 
 describe('planRecovery', () => {
@@ -328,78 +326,40 @@ describe('planRecovery', () => {
   })
 })
 
-describe('recovery obeys the permission level in force now', () => {
-  it('strips the recorded bypass flag when the project is no longer full access', () => {
-    const actions = plan([run({})], 'restricted')
+describe('recovery replays the recorded recipe, and judges no permission level', () => {
+  // M1 cancelled the "stricter of recorded and project level" rule on purpose: the project's level is
+  // a derived value, not something the user set, and enforcing it would silently downgrade a launch
+  // the user started with an explicit bypass flag. The fixtures' project is `restricted`, so every
+  // case below is "the project says restricted, the recipe says full, the recipe wins".
+  it('keeps the recorded bypass flag even though the project is restricted now', () => {
+    const actions = plan([run({})])
 
     expect(actions[0]).toMatchObject({
       kind: 'resume',
-      // The flag the recipe carried is gone; nothing was added in its place.
-      argv: ['claude', '--resume', 'sess-1'],
-      permissionDowngrade: {
-        recorded: 'full',
-        effective: 'restricted',
-        removed: ['--dangerously-skip-permissions']
-      }
-    })
-  })
-
-  it('downgrades a full recipe to standard as well', () => {
-    const actions = plan([run({})], 'standard')
-    expect(actions[0]).toMatchObject({
-      kind: 'resume',
-      argv: ['claude', '--resume', 'sess-1'],
-      permissionDowngrade: { recorded: 'full', effective: 'standard' }
-    })
-  })
-
-  it('strips the flag from a restart too, keeping the rest of the recipe', () => {
-    const actions = plan(
-      [
-        run({
-          providerSessionId: null,
-          agentCommand: '',
-          agentArgs: '--model opus --dangerously-skip-permissions'
-        })
-      ],
-      'restricted'
-    )
-    expect(actions[0]).toMatchObject({
-      kind: 'restart',
-      argv: ['claude', '--model', 'opus'],
-      permissionDowngrade: { effective: 'restricted' }
-    })
-  })
-
-  it('replays the bypass flag untouched while the project is still full access', () => {
-    const actions = plan([run({})], 'full')
-    expect(actions[0]).toMatchObject({
       argv: ['claude', '--dangerously-skip-permissions', '--resume', 'sess-1']
     })
     expect(actions[0]).not.toHaveProperty('permissionDowngrade')
   })
 
-  it('never upgrades a restricted recipe because the project is full access now', () => {
-    const actions = plan(
-      [run({ agentCommand: 'claude --model opus', agentArgs: '--model opus' })],
-      'full'
-    )
-    expect(actions[0]).toMatchObject({ argv: ['claude', '--model', 'opus', '--resume', 'sess-1'] })
-    // Recovery may strip a recorded bypass; it may not invent one, so "full now" changes nothing
-    // about a recipe that never had the flag.
-    expect(actions[0]).not.toHaveProperty('permissionDowngrade')
+  it('keeps it on a restart too, with the rest of the recipe untouched', () => {
+    const actions = plan([
+      run({
+        providerSessionId: null,
+        agentCommand: '',
+        agentArgs: '--model opus --dangerously-skip-permissions'
+      })
+    ])
+    expect(actions[0]).toMatchObject({
+      kind: 'restart',
+      argv: ['claude', '--model', 'opus', '--dangerously-skip-permissions']
+    })
   })
 
-  it('leaves a recipe alone when the recorded and current levels agree', () => {
-    const restricted = plan([run({ agentCommand: 'claude', agentArgs: '' })], 'restricted')
-    expect(restricted[0]).toEqual({
-      runId: 'r1',
-      kind: 'resume',
-      worktreeId: '',
-      argv: ['claude', '--resume', 'sess-1'],
-      cwd: workdir,
-      env: {}
-    })
+  it('never adds a bypass flag a recipe did not carry', () => {
+    const actions = plan([run({ agentCommand: 'claude --model opus', agentArgs: '--model opus' })])
+    // Recovery may not invent permission: a recipe without the flag is replayed without it, whatever
+    // the project's level is.
+    expect(actions[0]).toMatchObject({ argv: ['claude', '--model', 'opus', '--resume', 'sess-1'] })
   })
 })
 
@@ -459,27 +419,33 @@ describe('withoutResumeArgv', () => {
 })
 
 describe('applyRecovery', () => {
-  it('spawns at the level in force now and records the downgrade as its own event', async () => {
+  it('replays the recorded full-access recipe and records that the level was not enforced', async () => {
     const { store, path } = freshLedger()
     // Seeded exactly as a real launch records it: a full-access recipe under a project the user has
     // since moved to `restricted`.
     const seeded = seedRun(store, { id: 'r1', cwd: temporaryDirectory() })
     const spawn = vi.fn(async (_argv: string[], _cwd: string) => 'pty-1')
 
-    const outcomes = await applyRecovery(store, plan([seeded], 'restricted'), spawn)
+    const outcomes = await applyRecovery(store, plan([seeded]), spawn)
 
     expect(outcomes[0].ok).toBe(true)
-    expect(spawn.mock.calls[0][0]).toEqual(['claude', '--resume', 'sess-1'])
-    const downgrades = eventsOf(path, 'r1')
+    // Replayed as recorded: the bypass flag is still there, nothing was added in its place.
+    expect(spawn.mock.calls[0][0]).toEqual([
+      'claude',
+      '--dangerously-skip-permissions',
+      '--resume',
+      'sess-1'
+    ])
+    const replays = eventsOf(path, 'r1')
       .filter((event) => event.kind === 'recovery')
       .map((event) => JSON.parse(event.payload))
-      .filter((payload) => payload.reason === 'permission-downgrade')
-    expect(downgrades).toHaveLength(1)
-    expect(downgrades[0]).toMatchObject({
-      recordedLevel: 'full',
-      effectiveLevel: 'restricted',
-      removedFlags: ['--dangerously-skip-permissions']
-    })
+      .filter((payload) => payload.reason === 'permission-replayed')
+    expect(replays).toHaveLength(1)
+    // The ledger says what it did: this level was recorded, not decided. `enforced: false` is the
+    // honest answer until M2's permission UI states the level.
+    expect(replays[0]).toMatchObject({ level: 'full', enforced: false })
+    expect(replays[0]).not.toHaveProperty('effectiveLevel')
+    expect(replays[0]).not.toHaveProperty('removedFlags')
   })
 
   it('resumes a run, claims it first and records the attempt', async () => {
