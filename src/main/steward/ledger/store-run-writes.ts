@@ -183,23 +183,21 @@ export abstract class SerializedRunWriter extends SerializedLedgerWriter {
     facts?: Record<string, unknown>
   ): void {
     this.runSerializedWrite(() => {
-      const current = requireRow(
-        this.db.prepare('SELECT pty_id FROM steward_runs WHERE id = ?').get(id),
-        `run ${id}`
-      )
-      // Nothing new to record means the session is the one already known: keep it.
-      const recordedPtyId = ptyId === '' ? String(current.pty_id ?? '') : ptyId
+      requireRow(this.db.prepare('SELECT id FROM steward_runs WHERE id = ?').get(id), `run ${id}`)
+      // An unnamed session is written as empty, not carried over from the previous one: the old id
+      // names a process that is gone, and keeping it would make the next boot believe it is alive.
+      // Empty reads as "no evidence", which is exactly what this recovery produced.
       this.db
         .prepare(
           "UPDATE steward_runs SET state = 'running', pty_id = ?, endedAt = NULL WHERE id = ?"
         )
-        .run(recordedPtyId, id)
+        .run(ptyId, id)
       this.insertEvent({
         runId: id,
         kind: 'recovery',
         payload: JSON.stringify({
           reason: 'recovered',
-          ptyId: recordedPtyId,
+          ptyId,
           ...(attemptId === undefined ? {} : { attemptId }),
           ...facts
         }),

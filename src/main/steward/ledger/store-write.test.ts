@@ -265,7 +265,7 @@ describe('ledger writes', () => {
     )
   })
 
-  it('reattachRun keeps the recorded session when the spawn could not name one', () => {
+  it('reattachRun writes an unnamed session as empty instead of keeping the dead one', () => {
     const { store } = freshLedger()
     const taskId = seedTask(store)
     const { run } = store.startRun({
@@ -275,13 +275,14 @@ describe('ledger writes', () => {
       launchCommand: 'claude --resume sess-1',
       cwd: '/tmp/a',
       environmentId: '/tmp/a',
-      ptyId: 'pty-known'
+      ptyId: 'pty-dead'
     })
 
     store.reattachRun(run.id, '')
 
-    // Empty is "still the session we knew about", never "erase the only liveness evidence".
-    expect(requireRun(store.listOpenRuns(), run.id).ptyId).toBe('pty-known')
+    // Keeping `pty-dead` would make the next boot read it as a live session and skip the run's
+    // real state; empty means "no evidence", which the next boot turns into a visible needs-human.
+    expect(requireRun(store.listOpenRuns(), run.id).ptyId).toBe('')
   })
 
   it('reattachRun refuses a run the ledger does not have', () => {

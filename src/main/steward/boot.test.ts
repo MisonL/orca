@@ -75,6 +75,24 @@ function readRunState(path: string, runId: string): string {
   }
 }
 
+function eventsOf(path: string, runId: string): { kind: string; payload: string }[] {
+  const db = new SyncDatabase(path)
+  try {
+    return db
+      .prepare('SELECT kind, payload FROM steward_events WHERE runId = ? ORDER BY id ASC')
+      .all(runId)
+      .map((row) => ({ kind: String(row.kind), payload: String(row.payload) }))
+  } finally {
+    db.close()
+  }
+}
+
+/** The payload of the run's last failure event, or null when it has none. */
+function failedEventOf(path: string, runId: string): unknown {
+  const failed = eventsOf(path, runId).filter((event) => event.kind === 'failed')
+  return failed.length === 0 ? null : JSON.parse(failed.at(-1)!.payload)
+}
+
 const completeProbe = (ids: string[]) => async () => ({
   ids: new Set(ids),
   complete: true
@@ -132,19 +150,39 @@ describe('bootStewardLedger', () => {
     expect(recover.mock.calls[0][1].map((run) => run.id)).not.toContain(live.id)
   })
 
-  it('recovers every run, including one with an unknown pty, when the inventory is complete', async () => {
+  it('recovers a run whose recorded session the daemon no longer has', async () => {
+    const path = ledgerPath()
+    const directory = temporaryDirectory()
+    const store = openAt(path)
+    const dead = startRun(store, { cwd: directory, ptyId: 'pty-dead' })
+    store.close()
+
+    const recover = vi.fn<RecoveryStep>(async () => [])
+    await bootStewardLedger({ ledgerPath: path, recover, probeLive: completeProbe([]) })
+    expect(recover.mock.calls[0][1].map((run) => run.id)).toEqual([dead.id])
+  })
+
+  it('hands a run with no recorded session to a person instead of guessing', async () => {
     const path = ledgerPath()
     const directory = temporaryDirectory()
     const store = openAt(path)
     const unknown = startRun(store, { cwd: directory })
     store.close()
 
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     const recover = vi.fn<RecoveryStep>(async () => [])
-    await bootStewardLedger({ ledgerPath: path, recover, probeLive: completeProbe([]) })
-    expect(recover.mock.calls[0][1].map((run) => run.id)).toEqual([unknown.id])
+    const spawn = vi.fn(async () => 'pty-1')
+    await bootStewardLedger({ ledgerPath: path, recover, spawn, probeLive: completeProbe([]) })
+
+    // Nothing was proven, so nothing was spawned — and the run is visible rather than pending.
+    expect(recover).not.toHaveBeenCalled()
+    expect(spawn).not.toHaveBeenCalled()
+    expect(readRunState(path, unknown.id)).toBe('needs-human')
+    expect(readRuns(path)).toEqual([])
+    expect(failedEventOf(path, unknown.id)).toMatchObject({ reason: 'liveness-unknown' })
   })
 
-  it('spawns nothing and records the plan when the daemon inventory is incomplete', async () => {
+  it('does not touch any run when the daemon inventory is incomplete', async () => {
     const path = ledgerPath()
     const directory = temporaryDirectory()
     const store = openAt(path)
@@ -163,11 +201,13 @@ describe('bootStewardLedger', () => {
 
     expect(recover).not.toHaveBeenCalled()
     expect(spawn).not.toHaveBeenCalled()
-    expect(warn.mock.calls.some((call) => String(call[0]).includes('incomplete'))).toBe(true)
-    // The plan is written down, so the next boot can tell the run was skipped, not lost.
-    const events = openAt(path)
-    const rows = events.listOpenRuns()
-    events.close()
+    // One line per boot, about the boot — not one event per run, which would grow the ledger every
+    // start while the daemon is unreachable.
+    const stewardWarnings = warn.mock.calls.filter((call) => String(call[0]).includes('[steward]'))
+    expect(stewardWarnings).toHaveLength(1)
+    expect(String(stewardWarnings[0][0])).toContain('incomplete')
+    expect(eventsOf(path, run.id)).toEqual([])
+    const rows = readRuns(path)
     expect(rows.map((row) => row.id)).toEqual([run.id])
     expect(rows[0].state).toBe('running')
   })
@@ -295,6 +335,30 @@ describe('bootStewardLedger', () => {
     expect(spawn).toHaveBeenCalledTimes(2)
   })
 
+  it('does not recover again when the spawn could not name its session', async () => {
+    const path = ledgerPath()
+    const cwd = temporaryDirectory()
+    const store = openAt(path)
+    const run = startRun(store, { cwd, ptyId: 'pty-dead' })
+    store.close()
+
+    // The host started a process but could not say which session holds it.
+    const spawn = vi.fn(async () => '')
+    await bootStewardLedger({ ledgerPath: path, spawn, probeLive: completeProbe([]) })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    // Empty is written back as empty; keeping `pty-dead` would make the next boot read a dead id.
+    expect(readRunState(path, run.id)).toBe('running')
+    expect(readRuns(path)[0].ptyId).toBe('')
+
+    // Second boot: no evidence, so no second process; the run is closed for a person instead.
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    resetStewardBootForTests()
+    await bootStewardLedger({ ledgerPath: path, spawn, probeLive: completeProbe([]) })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(readRunState(path, run.id)).toBe('needs-human')
+    expect(failedEventOf(path, run.id)).toMatchObject({ reason: 'liveness-unknown' })
+  })
+
   it('does not block startup when the ledger cannot be opened', async () => {
     const directory = temporaryDirectory()
     const path = join(directory, 'ledger.db')
@@ -310,7 +374,8 @@ describe('bootStewardLedger', () => {
     const path = ledgerPath()
     const directory = temporaryDirectory()
     const store = openAt(path)
-    startRun(store, { cwd: directory })
+    // A session the daemon no longer lists: the run is recoverable, so the failing step is reached.
+    startRun(store, { cwd: directory, ptyId: 'pty-dead' })
     store.close()
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
 

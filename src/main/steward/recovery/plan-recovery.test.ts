@@ -693,8 +693,8 @@ describe('applyRecovery', () => {
     expect(outcomes[0].detail).toContain('recovering-not-marked')
   })
 
-  it('keeps the outcome ok when the write-back fails, since the process is already live', async () => {
-    const { store } = freshLedger()
+  it('closes the run for a person when the write-back fails, instead of reporting success', async () => {
+    const { store, path } = freshLedger()
     const cwd = temporaryDirectory()
     seedRun(store, { id: 'r1', cwd })
     const broken = storeWith(store, {
@@ -720,9 +720,17 @@ describe('applyRecovery', () => {
     )
 
     expect(spawn).toHaveBeenCalledTimes(1)
-    expect(outcomes[0].ok).toBe(true)
-    expect(outcomes[0].detail).toContain('ledger-not-marked')
+    // A live process with a ledger that still says "recovering over a dead session" is exactly what
+    // the next boot would recover again. The run must be visibly closed instead.
+    expect(outcomes[0].ok).toBe(false)
+    expect(outcomes[0].detail).toContain('reattach-failed')
     expect(outcomes[0].detail).toContain('disk full')
+    expect(stateOf(path, 'r1')).toBe('needs-human')
+    const failed = eventsOf(path, 'r1').filter((event) => event.kind === 'failed')
+    expect(JSON.parse(failed.at(-1)?.payload ?? '{}')).toMatchObject({
+      reason: 'reattach-failed'
+    })
+    expect(store.listOpenRuns()).toEqual([])
   })
 
   it('reports ledger-not-marked when the needs-human write fails, without throwing', async () => {

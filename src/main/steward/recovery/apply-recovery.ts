@@ -171,12 +171,21 @@ function recordSuccess(
       workspace: action.worktreeId
     })
   } catch (error) {
-    // The process is already live; a ledger write failure must not turn that into a failure
-    // report. It is surfaced in the detail instead of being dropped.
+    // The process is live, but the ledger still says `recovering` with a dead session recorded —
+    // the exact shape the next boot would read as "mine to recover" and open a second one. Close
+    // it for a person instead of reporting success: a visible run is worth more than a silent
+    // duplicate.
+    const cause = `reattach-failed: ${errorMessage(error)}`
     return {
       runId: action.runId,
-      ok: true,
-      detail: `${detail}; ledger-not-marked:${errorMessage(error)}`
+      ok: false,
+      detail: `${detail}; ${cause}${markNeedsHuman(
+        store,
+        action.runId,
+        cause,
+        attemptId,
+        'reattach-failed'
+      )}`
     }
   }
   return { runId: action.runId, ok: true, detail }

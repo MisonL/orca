@@ -71,8 +71,15 @@ async function runBoot(options: StewardBootOptions): Promise<void> {
 }
 
 /**
- * The boot decision, in order: ask the daemon what is actually alive, put runs stranded in
- * `recovering` back where a claim can reach them, then recover everything that is not proven live.
+ * The boot decision, in order: ask the daemon what is actually alive, then judge every open run by
+ * one rule — act only on a proven death.
+ *
+ * | state                  | evidence        | action                                            |
+ * | ---------------------- | --------------- | ------------------------------------------------- |
+ * | any                    | proven live     | skip: a process holds this session right now       |
+ * | launching              | anything else   | recover: it never got as far as running            |
+ * | running / recovering   | proven dead     | reconcile a `recovering` run, then recover         |
+ * | running / recovering   | unknown         | no spawn; hand it to a person as `liveness-unknown` |
  */
 async function recoverOpenRuns(store: LedgerStore, options: StewardBootOptions): Promise<void> {
   const runs = store.listOpenRuns()
@@ -94,13 +101,34 @@ async function recoverOpenRuns(store: LedgerStore, options: StewardBootOptions):
   const inventory = await probeInventory(options)
   if (!inventory.complete) {
     // Conservative: an unproven inventory cannot tell a dead run from a live one, and spawning on a
-    // live session would put two processes on it. Restore nothing this boot; say so in the ledger.
-    deferRecovery(store, runs)
+    // live session would put two processes on it. One line per boot, not one per run: the runs
+    // themselves are deliberately left exactly as they were.
+    console.warn(
+      `[steward] daemon session inventory is incomplete; none of the ${runs.length} open run(s) is recovered this boot`
+    )
     return
   }
 
-  reconcileStuckRecovering(store, runs, inventory.ids)
-  const recoverable = runs.filter((run) => !isProvenLive(run, inventory.ids))
+  const recoverable: StewardRun[] = []
+  for (const run of runs) {
+    const evidence = livenessOf(run, inventory.ids)
+    if (evidence === 'proven-live') {
+      // Something holds this session. Spawning would put a second process on it; Orca's own pane
+      // restore is what brings a live pane back.
+      continue
+    }
+    if (run.state === 'launching' || evidence === 'proven-dead') {
+      if (run.state === 'recovering') {
+        // A claim only takes launching/running, so a run left mid-recovery by a crash is
+        // unreachable until it goes back to launching.
+        returnToLaunching(store, run)
+      }
+      recoverable.push(run)
+      continue
+    }
+    // No recorded session at all: nothing was proven, so nothing is spawned. A person decides.
+    declineUnknownLiveness(store, run)
+  }
   if (recoverable.length === 0) {
     return
   }
@@ -170,59 +198,53 @@ async function defaultSpawn(): Promise<RecoverySpawn> {
   return createDesktopRecoverySpawn()
 }
 
+/** What the daemon listing says about one run's process. Only `proven-dead` ever authorizes a spawn. */
+type Liveness = 'proven-live' | 'proven-dead' | 'liveness-unknown'
+
 /**
- * `ptyId` is only proof of life; an empty one means the ledger cannot say. An unknown pty is
- * recovered: it is the pre-v4 shape, and refusing every such run would strand real work.
+ * The ledger's own evidence about a run's process. A recorded session that the daemon still lists is
+ * live; one it no longer lists is dead; no recorded session at all is neither, and must never be
+ * read as "dead enough to replace".
  */
-function isProvenLive(run: StewardRun, liveIds: ReadonlySet<string>): boolean {
-  return run.ptyId !== '' && liveIds.has(run.ptyId)
+function livenessOf(run: StewardRun, liveIds: ReadonlySet<string>): Liveness {
+  if (run.ptyId === '') {
+    return 'liveness-unknown'
+  }
+  return liveIds.has(run.ptyId) ? 'proven-live' : 'proven-dead'
 }
 
 /**
  * A run left in `recovering` by a crash keeps a claim from ever landing on it again (a claim only
- * takes `launching`/`running`), so it would never be recovered. Put those back in the queue, but
- * only those whose process is proven gone: an alive one still belongs to whoever is running it.
+ * takes `launching`/`running`), so it could never be recovered. Only a proven death gets here: a
+ * live session still belongs to whoever is running it.
  */
-function reconcileStuckRecovering(
-  store: LedgerStore,
-  runs: readonly StewardRun[],
-  liveIds: ReadonlySet<string>
-): void {
-  for (const run of runs) {
-    if (run.state !== 'recovering' || isProvenLive(run, liveIds)) {
-      continue
-    }
-    try {
-      store.setRunState(run.id, 'launching')
-      console.info(`[steward] run ${run.id} was left recovering; returned to launching`)
-    } catch (error) {
-      report(`could not return run ${run.id} to launching`, error)
-    }
+function returnToLaunching(store: LedgerStore, run: StewardRun): void {
+  try {
+    store.setRunState(run.id, 'launching')
+    console.info(`[steward] run ${run.id} was left recovering; returned to launching`)
+  } catch (error) {
+    report(`could not return run ${run.id} to launching`, error)
   }
 }
 
-/** Write down what would have been recovered, so a skipped boot is visible in the ledger. */
-function deferRecovery(store: LedgerStore, runs: readonly StewardRun[]): void {
-  const actions = planRecovery(runs)
+/**
+ * A run with no recorded session cannot be judged: it may be dead, or it may be alive in a daemon
+ * that predates the column. Spawning would risk a second process on the same session, so the run is
+ * closed for a person instead of being guessed at. Needs-human is terminal and visible, which is the
+ * point: an open run that nothing will ever pick up is worse than one that says it needs a look.
+ */
+function declineUnknownLiveness(store: LedgerStore, run: StewardRun): void {
   console.warn(
-    `[steward] daemon session inventory is incomplete; no run was recovered this boot: ${actions
-      .map((action) => `${action.runId}(${action.kind})`)
-      .join(', ')}`
+    `[steward] run ${run.id} (${run.state}) has no recorded session; not recovered, waiting for a person`
   )
-  for (const action of actions) {
-    try {
-      store.appendEvent({
-        runId: action.runId,
-        kind: 'recovery',
-        payload: JSON.stringify({
-          reason: 'probe-inventory-incomplete',
-          planned: action.kind
-        }),
-        at: Date.now()
-      })
-    } catch (error) {
-      report(`could not record the skipped recovery of run ${action.runId}`, error)
-    }
+  try {
+    store.finishRun(run.id, 'needs-human', undefined, {
+      kind: 'failed',
+      payload: JSON.stringify({ reason: 'liveness-unknown', state: run.state }),
+      at: Date.now()
+    })
+  } catch (error) {
+    report(`could not hand run ${run.id} to a person`, error)
   }
 }
 

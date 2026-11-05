@@ -56,9 +56,10 @@ export type LedgerStore = {
   claimRun(id: string, attemptId: string): boolean
   /**
    * Record that a recovery brought the run back: a live session holds it again, so the run is
-   * `running` again and its end is unset. `ptyId` is the session the recovery started; an empty one
-   * keeps whatever was recorded rather than erasing the only liveness evidence there is. The state
-   * change and its `recovery` event share one transaction, and `attemptId` ties it to the attempt.
+   * `running` again and its end is unset. `ptyId` is the session the recovery started, written
+   * verbatim — an empty one means "could not name it", never "keep the previous one", because the
+   * previous id names a process that is gone. The state change and its `recovery` event share one
+   * transaction, and `attemptId` ties it to the attempt.
    */
   reattachRun(id: string, ptyId: string, attemptId?: string, facts?: Record<string, unknown>): void
   finishRun(
