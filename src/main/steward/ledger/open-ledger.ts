@@ -9,7 +9,8 @@ import {
   LEDGER_SCHEMA_VERSION,
   LEDGER_TABLES,
   MIGRATE_V1_TO_V2_SQL,
-  MIGRATE_V2_TO_V3_SQL
+  MIGRATE_V2_TO_V3_SQL,
+  MIGRATE_V3_TO_V4_SQL
 } from './schema'
 
 /**
@@ -66,12 +67,13 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
 type LedgerInspection = { kind: 'create' | 'ready' } | { kind: 'migrate'; from: LedgerVersion }
 
 /** Every ledger shape this build can upgrade from, oldest first. */
-type LedgerVersion = 1 | 2
+type LedgerVersion = 1 | 2 | 3
 
 /** The upgrade SQL for one step, applied in order. */
 const MIGRATION_STEPS: Record<LedgerVersion, readonly string[]> = {
-  1: [MIGRATE_V1_TO_V2_SQL, MIGRATE_V2_TO_V3_SQL],
-  2: [MIGRATE_V2_TO_V3_SQL]
+  1: [MIGRATE_V1_TO_V2_SQL, MIGRATE_V2_TO_V3_SQL, MIGRATE_V3_TO_V4_SQL],
+  2: [MIGRATE_V2_TO_V3_SQL, MIGRATE_V3_TO_V4_SQL],
+  3: [MIGRATE_V3_TO_V4_SQL]
 }
 
 /** Decide whether the file is new, an older ledger to upgrade in place, or this build's schema. */
@@ -96,7 +98,7 @@ function inspectLedger(db: SyncDatabase): LedgerInspection {
     return { kind: 'create' }
   }
   // Any other stamp (foreign database, newer build) is reported instead of written over.
-  if (version !== 1 && version !== 2 && version !== LEDGER_SCHEMA_VERSION) {
+  if (version !== 1 && version !== 2 && version !== 3 && version !== LEDGER_SCHEMA_VERSION) {
     throw new Error(STEWARD_LEDGER_UNREADABLE)
   }
 

@@ -56,6 +56,20 @@ describe('recordAgentLaunch', () => {
     s.close()
   })
 
+  it('records the daemon session that holds the run, so boot can judge whether it is alive', () => {
+    const s = temporaryStore()
+    const run = recordAgentLaunch(s, launch({ ptyId: 'pty-9' }))
+    expect(run.ptyId).toBe('pty-9')
+    expect(s.listOpenRuns()[0].ptyId).toBe('pty-9')
+    s.close()
+  })
+
+  it('leaves the pty id empty when the launch did not name one', () => {
+    const s = temporaryStore()
+    expect(recordAgentLaunch(s, launch()).ptyId).toBe('')
+    s.close()
+  })
+
   it('uses an explicit task id without creating a manual task', () => {
     const s = temporaryStore()
     const first = recordAgentLaunch(s, launch({ taskId: 'task-dispatched' }))
@@ -109,7 +123,8 @@ describe('recordSpawnedAgentLaunch', () => {
     agentCommand: 'claude',
     environmentId: '/tmp/a',
     agentArgs: '',
-    agentEnv: {}
+    agentEnv: {},
+    ptyId: 'pty-1'
   }
 
   it('does nothing while the ledger is not booted, and warns only once', () => {
@@ -155,6 +170,15 @@ describe('recordSpawnedAgentLaunch', () => {
     setLedger(s)
     recordSpawnedAgentLaunch(facts)
     expect(s.listOpenRuns()).toHaveLength(1)
+    setLedger(null)
+    s.close()
+  })
+
+  it('records the PTY the spawn commit started', () => {
+    const s = temporaryStore()
+    setLedger(s)
+    recordSpawnedAgentLaunch(facts)
+    expect(s.listOpenRuns()[0].ptyId).toBe('pty-1')
     setLedger(null)
     s.close()
   })

@@ -1,6 +1,6 @@
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 3
+export const LEDGER_SCHEMA_VERSION = 4
 
 /** Tables the store must find in any existing ledger it opens; a versioned file missing one is reported unreadable. */
 export const LEDGER_TABLES = [
@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS steward_runs (
   agent_env TEXT NOT NULL DEFAULT '{}',
   state TEXT NOT NULL,
   startedAt INTEGER NOT NULL,
-  endedAt INTEGER
+  endedAt INTEGER,
+  pty_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS steward_runs_taskId ON steward_runs (taskId);
@@ -72,4 +73,13 @@ CREATE INDEX IF NOT EXISTS steward_events_runId ON steward_events (runId);
  */
 export const MIGRATE_V2_TO_V3_SQL = `
 ALTER TABLE steward_runs ADD COLUMN agent_command TEXT NOT NULL DEFAULT '';
+`
+
+/**
+ * v3 -> v4. Boot must decide whether a run's process is still alive before recovering it, and the
+ * only authoritative answer comes from the daemon session that is holding it. Existing rows keep an
+ * empty value, which boot reads as "unknown" rather than guessing. Same rules: in place, never rebuilt.
+ */
+export const MIGRATE_V3_TO_V4_SQL = `
+ALTER TABLE steward_runs ADD COLUMN pty_id TEXT NOT NULL DEFAULT '';
 `

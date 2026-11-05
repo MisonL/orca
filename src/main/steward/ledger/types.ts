@@ -49,6 +49,8 @@ export type StewardRun = {
   cwd: string
   /** Worktree path or remote host identifier. */
   environmentId: string
+  /** The daemon PTY session that is running this run; empty means unknown (pre-v4, or not recorded). Used to judge whether the process is still alive before deciding to recover. */
+  ptyId: string
   state: RunState
   startedAt: number
   endedAt: number | null

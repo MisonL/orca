@@ -16,15 +16,17 @@ import type { RunState, StewardEvent, StewardProject, StewardRun, StewardTask } 
 
 export { STEWARD_LEDGER_CLOSED, STEWARD_LEDGER_UNREADABLE } from './errors'
 
-/** `startRun` input. `agentCommand`/`agentArgs`/`agentEnv` are optional so a caller that does not yet have a recipe still records a run; the schema defaults then apply. */
+/** `startRun` input. `agentCommand`/`agentArgs`/`agentEnv`/`ptyId` are optional so a caller that does not yet have a recipe or a PTY still records a run; the schema defaults then apply. */
 export type StartRunInput = Omit<
   StewardRun,
-  'id' | 'state' | 'startedAt' | 'endedAt' | 'agentCommand' | 'agentArgs' | 'agentEnv'
+  'id' | 'state' | 'startedAt' | 'endedAt' | 'agentCommand' | 'agentArgs' | 'agentEnv' | 'ptyId'
 > & {
   id?: string
   agentCommand?: string
   agentArgs?: string
   agentEnv?: Record<string, string>
+  /** The daemon session holding this run; omitted or empty means unknown. */
+  ptyId?: string
 }
 
 export type LedgerStore = {
@@ -187,13 +189,14 @@ class SqliteLedgerStore extends SerializedLedgerWriter implements LedgerStore {
         agentEnv: input.agentEnv ?? {},
         cwd: input.cwd,
         environmentId: input.environmentId,
+        ptyId: input.ptyId ?? '',
         state: 'running',
         startedAt: Date.now(),
         endedAt: null
       }
       this.db
         .prepare(
-          `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           run.id,
@@ -208,7 +211,8 @@ class SqliteLedgerStore extends SerializedLedgerWriter implements LedgerStore {
           JSON.stringify(run.agentEnv),
           run.state,
           run.startedAt,
-          run.endedAt
+          run.endedAt,
+          run.ptyId
         )
       return { run, created: true }
     })

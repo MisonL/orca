@@ -23,7 +23,8 @@ const RUN_COLUMN_NAMES = [
   'agent_env',
   'state',
   'startedAt',
-  'endedAt'
+  'endedAt',
+  'pty_id'
 ]
 const RUN_COLUMNS = RUN_COLUMN_NAMES.join(', ')
 
@@ -59,6 +60,7 @@ function run(overrides: Partial<StewardRun> & Pick<StewardRun, 'id' | 'startedAt
     environmentId: '/repo',
     state: 'running',
     endedAt: null,
+    ptyId: '',
     ...overrides
   }
 }
@@ -68,7 +70,7 @@ function seedRuns(path: string, runs: StewardRun[]): void {
   const db = new SyncDatabase(path)
   try {
     const insert = db.prepare(
-      `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     for (const row of runs) {
       insert.run(
@@ -84,7 +86,8 @@ function seedRuns(path: string, runs: StewardRun[]): void {
         JSON.stringify(row.agentEnv),
         row.state,
         row.startedAt,
-        row.endedAt
+        row.endedAt,
+        row.ptyId
       )
     }
   } finally {
@@ -137,7 +140,7 @@ afterEach(() => {
 describe('openLedger', () => {
   it('creates the schema on a fresh file and reports its version', () => {
     const store = open(temporaryLedgerPath())
-    expect(store.getSchemaVersion()).toBe(3)
+    expect(store.getSchemaVersion()).toBe(4)
     expect(store.listOpenRuns()).toEqual([])
   })
 
@@ -153,7 +156,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     writeFileSync(path, '')
     const store = open(path)
-    expect(store.getSchemaVersion()).toBe(3)
+    expect(store.getSchemaVersion()).toBe(4)
   })
 
   it('refuses to open a file that is not a ledger database and leaves it untouched', () => {
@@ -183,7 +186,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     open(path).close()
     const newer = new SyncDatabase(path)
-    newer.exec('PRAGMA user_version = 4')
+    newer.exec('PRAGMA user_version = 5')
     newer.close()
 
     expect(() => openLedger(path)).toThrow(/steward_ledger_unreadable/)
@@ -191,7 +194,7 @@ describe('openLedger', () => {
 
   it('supports an in-memory ledger', () => {
     const store = open(':memory:')
-    expect(store.getSchemaVersion()).toBe(3)
+    expect(store.getSchemaVersion()).toBe(4)
     expect(store.listOpenRuns()).toEqual([])
   })
 })
@@ -232,11 +235,20 @@ describe('listOpenRuns', () => {
       agentArgs: '--model opus --effort high',
       agentEnv: { HTTPS_PROXY: 'http://proxy:3128' },
       cwd: '/repo/work',
-      environmentId: 'worktree:/repo/work'
+      environmentId: 'worktree:/repo/work',
+      ptyId: 'pty-42'
     })
     seedRuns(path, [seeded])
 
     expect(open(path).listOpenRuns()).toEqual([seeded])
+  })
+
+  it('reads an unknown pty id back as the empty string', () => {
+    const path = temporaryLedgerPath()
+    open(path).close()
+    seedRuns(path, [run({ id: 'run-1', startedAt: 42 })])
+
+    expect(open(path).listOpenRuns()[0].ptyId).toBe('')
   })
 })
 

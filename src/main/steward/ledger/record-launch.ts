@@ -28,6 +28,8 @@ export type AgentLaunchRecordInput = {
   /** The steward task that dispatched this launch; null for a launch the user started by hand. */
   taskId: string | null
   agent: 'claude'
+  /** The daemon session the spawn commit started it in, so boot can judge whether it is still alive. */
+  ptyId?: string
 }
 
 /** What a spawn commit supplies for a launch it just started. */
@@ -39,6 +41,7 @@ export type AgentLaunchSpawnFacts = {
   agentArgs: string
   agentEnv: Record<string, string>
   environmentId: string
+  ptyId?: string
 }
 
 export type AgentLaunchGateInput = {
@@ -89,7 +92,8 @@ export function recordAgentLaunch(store: LedgerStore, input: AgentLaunchRecordIn
     agentArgs: input.agentArgs,
     agentEnv: input.agentEnv,
     cwd: input.cwd,
-    environmentId: input.environmentId
+    environmentId: input.environmentId,
+    ptyId: input.ptyId ?? ''
   })
   return run
 }

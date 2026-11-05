@@ -237,7 +237,9 @@ function recordCommittedLaunch(input: PtySpawnCommitInput): void {
     agentArgs: record.agentArgs,
     agentEnv: record.agentEnv,
     // Remote launches are identified by their host, local ones by the folder they ran in.
-    environmentId: input.state.args.connectionId ?? cwd
+    environmentId: input.state.args.connectionId ?? cwd,
+    // The daemon session that just started it; boot uses this to tell a live process apart from a dead one.
+    ptyId: input.state.result.id
   })
 }
 
