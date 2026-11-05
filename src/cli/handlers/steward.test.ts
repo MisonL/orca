@@ -35,6 +35,17 @@ function ledgerPath(): string {
   return join(userDataPath, LEDGER_FILE_NAME)
 }
 
+/**
+ * Distinctive strings for everything the ledger records verbatim: a launch that injects the prompt
+ * through argv puts the whole prompt into `launchCommand`, so the default output must not echo any
+ * of these values.
+ */
+const LAUNCH_MARKER = 'LAUNCHMARK'
+const COMMAND_MARKER = 'COMMANDMARK'
+const ARGS_MARKER = 'ARGSMARK'
+const ENV_MARKER = 'ENVMARK'
+const PAYLOAD_MARKER = 'PAYLOADMARK'
+
 /** One project, one task, and the runs the caller named, written through the normal write path. */
 function seedLedger(runs: { id: string; state?: 'running' | 'needs-human' }[]): void {
   const store = openLedger(ledgerPath())
@@ -52,8 +63,10 @@ function seedLedger(runs: { id: string; state?: 'running' | 'needs-human' }[]): 
         taskId: 'task-1',
         agent: 'claude',
         providerSessionId: null,
-        launchCommand: 'claude --model opus',
-        agentArgs: '--model opus',
+        launchCommand: `claude --model opus ${LAUNCH_MARKER}`,
+        agentCommand: `/opt/bin/claude-${COMMAND_MARKER}`,
+        agentArgs: `--model opus ${ARGS_MARKER}`,
+        agentEnv: { STEWARD_TEST_ENV: ENV_MARKER },
         cwd: '/repo',
         environmentId: '/repo',
         ptyId: `pty-${id}`,
@@ -63,9 +76,31 @@ function seedLedger(runs: { id: string; state?: 'running' | 'needs-human' }[]): 
         store.finishRun(id, state, Date.now() + 1000)
       }
     }
-    store.appendEvent({ runId: runs[0]?.id ?? 'none', kind: 'started', payload: '{"n":1}', at: 5 })
+    store.appendEvent({
+      runId: runs[0]?.id ?? 'none',
+      kind: 'started',
+      payload: seededPayload(),
+      at: 5
+    })
   } finally {
     store.close()
+  }
+}
+
+/** Every marker that must stay out of the default output. */
+const RECORDED_MARKERS = [LAUNCH_MARKER, COMMAND_MARKER, ARGS_MARKER, ENV_MARKER, PAYLOAD_MARKER]
+
+function seededPayload(): string {
+  return JSON.stringify({ prompt: PAYLOAD_MARKER })
+}
+
+function payloadBytes(): number {
+  return Buffer.byteLength(seededPayload(), 'utf8')
+}
+
+function expectNoRecordedMarkers(output: string): void {
+  for (const marker of RECORDED_MARKERS) {
+    expect(output).not.toContain(marker)
   }
 }
 
@@ -157,6 +192,29 @@ describe('orca steward ledger list', () => {
     expect((printedJson().runs as { id: string }[]).map((run) => run.id)).toEqual(['run-open'])
   })
 
+  it('keeps the recorded command line and environment out by default', async () => {
+    seedLedger([{ id: 'run-open' }])
+
+    await main(['steward', 'ledger', 'list', '--json'], '/tmp/repo')
+
+    const printed = printedJson()
+    expectNoRecordedMarkers(JSON.stringify(printed))
+    expect((printed.runs as Record<string, unknown>[])[0]).not.toHaveProperty('launchCommand')
+  })
+
+  it('prints the raw record with --include-payload', async () => {
+    seedLedger([{ id: 'run-open' }])
+
+    await main(['steward', 'ledger', 'list', '--include-payload', '--json'], '/tmp/repo')
+
+    const output = JSON.stringify(printedJson())
+    for (const marker of [LAUNCH_MARKER, COMMAND_MARKER, ARGS_MARKER, ENV_MARKER]) {
+      expect(output).toContain(marker)
+    }
+    // A listing carries no events, so no payload can appear here whatever the flags say.
+    expect(output).not.toContain(PAYLOAD_MARKER)
+  })
+
   it('summarises runs for a human, naming the ledger it read', async () => {
     seedLedger([{ id: 'run-open' }])
 
@@ -206,7 +264,44 @@ describe('orca steward ledger show', () => {
 
     expect(printedJson()).toMatchObject({
       run: { id: 'run-open', state: 'running', projectId: 'project-1', taskId: 'task-1' },
-      events: [{ kind: 'started', payload: '{"n":1}', at: 5 }]
+      events: [
+        {
+          kind: 'started',
+          at: 5,
+          payloadBytes: payloadBytes()
+        }
+      ]
+    })
+  })
+
+  it('keeps the recorded command line, arguments, environment and payload out by default', async () => {
+    seedLedger([{ id: 'run-open' }])
+
+    await main(['steward', 'ledger', 'show', 'run-open', '--json'], '/tmp/repo')
+
+    const printed = printedJson()
+    expectNoRecordedMarkers(JSON.stringify(printed))
+    const [event] = printed.events as Record<string, unknown>[]
+    expect(event).not.toHaveProperty('payload')
+    expect(printed.run).not.toHaveProperty('launchCommand')
+  })
+
+  it('prints the raw record only with --include-payload', async () => {
+    seedLedger([{ id: 'run-open' }])
+
+    await main(
+      ['steward', 'ledger', 'show', 'run-open', '--include-payload', '--json'],
+      '/tmp/repo'
+    )
+
+    const printed = printedJson()
+    const output = JSON.stringify(printed)
+    for (const marker of RECORDED_MARKERS) {
+      expect(output).toContain(marker)
+    }
+    expect(printed.run).toMatchObject({ launchCommand: expect.stringContaining(LAUNCH_MARKER) })
+    expect((printed.events as Record<string, unknown>[])[0]).toMatchObject({
+      payload: JSON.stringify({ prompt: PAYLOAD_MARKER })
     })
   })
 
@@ -239,14 +334,26 @@ describe('orca steward ledger show', () => {
     expect(process.exitCode).toBe(1)
   })
 
-  it('prints the run and its events for a human', async () => {
+  it('prints the run and its events for a human without echoing the recorded text', async () => {
     seedLedger([{ id: 'run-open' }])
 
     await main(['steward', 'ledger', 'show', 'run-open'], '/tmp/repo')
 
     const output = String(vi.mocked(console.log).mock.calls[0]?.[0])
     expect(output).toContain('run-open  running')
-    expect(output).toContain('launch claude --model opus')
-    expect(output).toContain('started  {"n":1}')
+    expect(output).toContain(`started  (${payloadBytes()} bytes)`)
+    expectNoRecordedMarkers(output)
+  })
+
+  it('prints the launch detail and payload for a human with --include-payload', async () => {
+    seedLedger([{ id: 'run-open' }])
+
+    await main(['steward', 'ledger', 'show', 'run-open', '--include-payload'], '/tmp/repo')
+
+    const output = String(vi.mocked(console.log).mock.calls[0]?.[0])
+    for (const marker of RECORDED_MARKERS) {
+      expect(output).toContain(marker)
+    }
+    expect(output).toContain(`launch claude --model opus ${LAUNCH_MARKER}`)
   })
 })

@@ -6,7 +6,7 @@ import { rejectRemoteSelectionFlags } from '../remote-selection-flag-rejection'
 import {
   LEDGER_FILE_NAME,
   STEWARD_LEDGER_UNREADABLE,
-  type LedgerStore
+  type LedgerReader
 } from '../../main/steward/ledger/store'
 import {
   ledgerFileExists,
@@ -27,7 +27,12 @@ export function stewardLedgerPath(env: NodeJS.ProcessEnv = process.env): string 
   return join(resolveLaunchUserDataPath(env), LEDGER_FILE_NAME)
 }
 
-/** The fields the CLI prints for a run. `agentEnv` and `agentArgs` stay out: they can carry tokens. */
+/**
+ * The run fields the CLI always prints. What the launch actually said stays out on purpose: a launch
+ * that injects the prompt through argv records "command + the whole first prompt" as `launchCommand`,
+ * and `--append-system-prompt` lands there verbatim too, so printing it by default would leak the
+ * very text a person typed. `--include-payload` is the explicit opt-in for that raw record.
+ */
 type StewardRunView = {
   id: string
   state: RunState
@@ -38,10 +43,22 @@ type StewardRunView = {
   worktreeId: string
   cwd: string
   environmentId: string
-  launchCommand: string
+  launchCommand?: string
+  agentCommand?: string
+  agentArgs?: string
+  agentEnv?: Record<string, string>
   providerSessionId: string | null
   startedAt: number
   endedAt: number | null
+}
+
+/** An event as printed by default: what happened and when, plus how much payload sits behind it. */
+type StewardEventView = {
+  id: number
+  kind: StewardEvent['kind']
+  at: number
+  payloadBytes: number
+  payload?: string
 }
 
 export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
@@ -49,24 +66,30 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
     rejectRemoteSelectionFlags(flags, '`orca steward ledger list`')
     const ledgerPath = stewardLedgerPath()
     const onlyOpen = flags.has('open')
+    const includePayload = flags.has('include-payload')
     // A missing ledger is not an error for a listing: nothing has been recorded yet.
     const runs = ledgerFileExists(ledgerPath)
       ? readLedger(ledgerPath, (store) => store.listRuns({ onlyOpen }))
       : []
 
     if (json) {
-      console.log(JSON.stringify({ runs: runs.map(toRunView) }, null, 2))
+      console.log(
+        JSON.stringify({ runs: runs.map((run) => toRunView(run, includePayload)) }, null, 2)
+      )
       return
     }
     console.log(
       runs.length === 0
         ? `${onlyOpen ? 'No open steward runs.' : 'No steward runs recorded.'}\nledger: ${ledgerPath}`
-        : [...runs.map(formatRunLine), `ledger: ${ledgerPath}`].join('\n')
+        : [...runs.map((run) => formatRunLine(run, includePayload)), `ledger: ${ledgerPath}`].join(
+            '\n'
+          )
     )
   },
   'steward ledger show': async ({ flags, json }) => {
     rejectRemoteSelectionFlags(flags, '`orca steward ledger show`')
     const runId = requireRunId(flags)
+    const includePayload = flags.has('include-payload')
     const ledgerPath = stewardLedgerPath()
     if (!ledgerFileExists(ledgerPath)) {
       throw new RuntimeClientError(
@@ -83,10 +106,19 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
     }
 
     if (json) {
-      console.log(JSON.stringify({ run: toRunView(found.run), events: found.events }, null, 2))
+      console.log(
+        JSON.stringify(
+          {
+            run: toRunView(found.run, includePayload),
+            events: found.events.map((event) => toEventView(event, includePayload))
+          },
+          null,
+          2
+        )
+      )
       return
     }
-    console.log(formatRun(found.run, found.events, ledgerPath))
+    console.log(formatRun(found.run, found.events, ledgerPath, includePayload))
   }
 }
 
@@ -102,12 +134,12 @@ function requireRunId(flags: HandlerContext['flags']): string {
 }
 
 /**
- * Open the ledger for reading and hand it to `read`, closing it afterwards. Opening failures are the
- * ledger-unreadable family; a row the store refuses to represent is too, so it is reported the same
- * way instead of surfacing as a runtime_error.
+ * Read the ledger and hand it to `read`, closing the snapshot afterwards. Every way the read can
+ * fail is reported as the ledger-unreadable family, so a caller can tell "this ledger cannot be
+ * read" apart from its own mistakes.
  */
-function readLedger<TResult>(dbPath: string, read: (store: LedgerStore) => TResult): TResult {
-  let store: LedgerStore
+function readLedger<TResult>(dbPath: string, read: (store: LedgerReader) => TResult): TResult {
+  let store: LedgerReader
   try {
     store = openLedgerReadOnly(dbPath)
   } catch (error) {
@@ -129,8 +161,8 @@ function asUnreadable(error: unknown): unknown {
     : error
 }
 
-function toRunView(run: StewardRunSummary): StewardRunView {
-  return {
+function toRunView(run: StewardRunSummary, includePayload: boolean): StewardRunView {
+  const view: StewardRunView = {
     id: run.id,
     state: run.state,
     projectId: run.projectId,
@@ -140,46 +172,84 @@ function toRunView(run: StewardRunSummary): StewardRunView {
     worktreeId: run.worktreeId,
     cwd: run.cwd,
     environmentId: run.environmentId,
-    launchCommand: run.launchCommand,
     providerSessionId: run.providerSessionId,
     startedAt: run.startedAt,
     endedAt: run.endedAt
   }
+  return includePayload
+    ? {
+        ...view,
+        agentCommand: run.agentCommand,
+        agentArgs: run.agentArgs,
+        agentEnv: run.agentEnv,
+        launchCommand: run.launchCommand
+      }
+    : view
 }
 
-function formatRunLine(run: StewardRunSummary): string {
-  return [
+function toEventView(event: StewardEvent, includePayload: boolean): StewardEventView {
+  const view: StewardEventView = {
+    id: event.id,
+    kind: event.kind,
+    at: event.at,
+    payloadBytes: Buffer.byteLength(event.payload, 'utf8')
+  }
+  return includePayload ? { ...view, payload: event.payload } : view
+}
+
+function formatRunLine(run: StewardRunSummary, includePayload: boolean): string {
+  const line = [
     run.id,
     run.state,
     `task ${run.taskId || '-'}`,
     `project ${run.projectId || '-'}`,
     `pty ${run.ptyId || '-'}`,
     `updated ${formatTimestamp(run.updatedAt)}`
-  ].join('  ')
+  ]
+  return (includePayload ? [...line, `launch ${run.launchCommand}`] : line).join('  ')
 }
 
 function formatRun(
   run: StewardRunSummary,
   events: readonly StewardEvent[],
-  ledgerPath: string
+  ledgerPath: string,
+  includePayload: boolean
 ): string {
   return [
-    formatRunLine(run),
+    formatRunLine(run, includePayload),
     `  worktree ${run.worktreeId || '-'}`,
     `  cwd ${run.cwd}`,
-    `  launch ${run.launchCommand}`,
-    ...formatEvents(events),
+    ...(includePayload ? formatLaunchDetail(run) : []),
+    ...formatEvents(events, includePayload),
     `ledger: ${ledgerPath}`
   ].join('\n')
 }
 
-function formatEvents(events: readonly StewardEvent[]): string[] {
+function formatLaunchDetail(run: StewardRunSummary): string[] {
+  return [
+    `  command ${run.agentCommand || '-'}`,
+    `  args ${run.agentArgs || '-'}`,
+    `  env ${formatEnv(run.agentEnv)}`
+  ]
+}
+
+function formatEnv(env: Record<string, string>): string {
+  const entries = Object.entries(env)
+  return entries.length === 0 ? '-' : entries.map(([key, value]) => `${key}=${value}`).join(', ')
+}
+
+function formatEvents(events: readonly StewardEvent[], includePayload: boolean): string[] {
   if (events.length === 0) {
     return ['  events: none recorded']
   }
   return [
     `  events: ${events.length} most recent, oldest first`,
-    ...events.map((event) => `  ${formatTimestamp(event.at)}  ${event.kind}  ${event.payload}`)
+    ...events.map((event) => {
+      const head = `  ${formatTimestamp(event.at)}  ${event.kind}`
+      return includePayload
+        ? `${head}  ${event.payload}`
+        : `${head}  (${Buffer.byteLength(event.payload, 'utf8')} bytes)`
+    })
   ]
 }
 

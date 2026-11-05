@@ -99,6 +99,15 @@ export type LedgerStore = {
   appendEvent(input: Omit<StewardEvent, 'id'>): void
 }
 
+/**
+ * The read half of the ledger API. A read-only consumer (the CLI) is handed exactly this, so it
+ * cannot write even by accident.
+ */
+export type LedgerReader = Pick<
+  LedgerStore,
+  'close' | 'getSchemaVersion' | 'listOpenRuns' | 'listRuns' | 'getRun' | 'listEvents'
+>
+
 export const LEDGER_FILE_NAME = 'steward-ledger.db'
 
 /** How `listRuns` narrows its answer. */
@@ -137,12 +146,12 @@ class SqliteLedgerStore extends SerializedRunWriter implements LedgerStore {
     this.assertOpen()
     // Only in-flight runs may be recovered: launching/recovering are pre-terminal, while
     // needs-human and archived are terminal and re-listing them would send the same session back
-    // into the recovery queue on every boot.
+    // into the recovery queue on every boot. Same literal `listRuns` uses, from one constant.
     const rows = this.db
       .prepare(
         `SELECT ${RUN_COLUMNS}
            FROM steward_runs
-          WHERE state IN ('launching', 'running', 'recovering')
+          WHERE state IN ${IN_FLIGHT_RUN_STATES_SQL}
           ORDER BY startedAt ASC, id ASC`
       )
       .all()

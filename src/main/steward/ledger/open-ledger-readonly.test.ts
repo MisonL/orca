@@ -1,14 +1,22 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
 import { ledgerFileExists, openLedgerReadOnly } from './open-ledger-readonly'
-import { openLedger, type LedgerStore } from './store'
+import { LEDGER_FILE_NAME, openLedger, type LedgerReader } from './store'
 import { LEDGER_SCHEMA_VERSION } from './schema'
 
 const temporaryDirectories: string[] = []
-const openStores: LedgerStore[] = []
 
 function temporaryDirectory(): string {
   const directory = mkdtempSync(join(tmpdir(), 'steward-ledger-readonly-'))
@@ -16,14 +24,25 @@ function temporaryDirectory(): string {
   return directory
 }
 
-function temporaryLedgerPath(): string {
-  return join(temporaryDirectory(), 'ledger.db')
+function ledgerPathIn(directory: string): string {
+  return join(directory, LEDGER_FILE_NAME)
 }
 
-/** A real ledger with one run, written through the normal write path. */
-function seedLedger(path: string): void {
-  const store = openLedger(path)
-  openStores.push(store)
+/** Everything the ledger directory holds, by name and by content: the state a read must not disturb. */
+function directoryState(directory: string): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(directory)
+      .sort()
+      .map((file) => [
+        file,
+        createHash('sha256')
+          .update(readFileSync(join(directory, file)))
+          .digest('hex')
+      ])
+  )
+}
+
+function seed(store: ReturnType<typeof openLedger>): void {
   store.upsertProject({
     id: 'project-1',
     worktreeId: 'repo::/repo',
@@ -42,17 +61,45 @@ function seedLedger(path: string): void {
     ptyId: 'pty-1'
   })
   store.appendEvent({ runId: 'run-1', kind: 'started', payload: '{}', at: Date.now() })
+}
+
+/** A ledger closed cleanly: no -wal, no -shm, every frame checkpointed. */
+function cleanLedger(): string {
+  const directory = temporaryDirectory()
+  const store = openLedger(ledgerPathIn(directory))
+  seed(store)
   store.close()
+  return directory
+}
+
+/**
+ * A crash image: the files of a ledger whose connection is still holding un-checkpointed frames,
+ * copied out as they are, so the copy replays its WAL exactly like a ledger the app died on.
+ */
+function crashedLedger(options: { keepShm?: boolean } = {}): string {
+  const live = temporaryDirectory()
+  const store = openLedger(ledgerPathIn(live))
+  seed(store)
+  const fixture = temporaryDirectory()
+  for (const file of readdirSync(live)) {
+    copyFileSync(join(live, file), join(fixture, file))
+  }
+  store.close()
+  if (options.keepShm === false) {
+    unlinkSync(join(fixture, `${LEDGER_FILE_NAME}-shm`))
+  }
+  return fixture
+}
+
+function readEverything(reader: LedgerReader): void {
+  expect(reader.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
+  expect(reader.listRuns().map((run) => run.id)).toEqual(['run-1'])
+  expect(reader.listOpenRuns().map((run) => run.id)).toEqual(['run-1'])
+  expect(reader.getRun('run-1')?.projectId).toBe('project-1')
+  expect(reader.listEvents('run-1').map((event) => event.kind)).toEqual(['started'])
 }
 
 afterEach(() => {
-  for (const store of openStores.splice(0)) {
-    try {
-      store.close()
-    } catch {
-      // already closed by the test
-    }
-  }
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -61,78 +108,105 @@ afterEach(() => {
 describe('ledgerFileExists', () => {
   it('reports a missing ledger without creating it', () => {
     const directory = temporaryDirectory()
-    const path = join(directory, 'ledger.db')
 
-    expect(ledgerFileExists(path)).toBe(false)
+    expect(ledgerFileExists(ledgerPathIn(directory))).toBe(false)
     expect(readdirSync(directory)).toEqual([])
   })
 })
 
 describe('openLedgerReadOnly', () => {
-  it('reads an existing ledger and leaves it byte-identical', () => {
-    const path = temporaryLedgerPath()
-    seedLedger(path)
-    const before = readFileSync(path)
+  it('leaves a cleanly closed ledger exactly as it was', () => {
+    const directory = cleanLedger()
+    const before = directoryState(directory)
 
-    const store = openLedgerReadOnly(path)
+    const reader = openLedgerReadOnly(ledgerPathIn(directory))
     try {
-      expect(store.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
-      expect(store.listRuns().map((run) => run.id)).toEqual(['run-1'])
-      expect(store.listEvents('run-1').map((event) => event.kind)).toEqual(['started'])
+      readEverything(reader)
     } finally {
-      store.close()
+      reader.close()
     }
 
-    expect(Buffer.compare(readFileSync(path), before)).toBe(0)
+    // Even the sidecar set is unchanged: a WAL-mode ledger would otherwise gain -wal/-shm.
+    expect(directoryState(directory)).toEqual(before)
   })
 
-  it('refuses to write through the read-only connection', () => {
-    const path = temporaryLedgerPath()
-    seedLedger(path)
+  it('reads a crash image, replaying its pending WAL, without touching the crash image', () => {
+    const directory = crashedLedger()
+    expect(readFileSync(join(directory, `${LEDGER_FILE_NAME}-wal`)).length).toBeGreaterThan(0)
+    const before = directoryState(directory)
 
-    const store = openLedgerReadOnly(path)
+    const reader = openLedgerReadOnly(ledgerPathIn(directory))
     try {
-      expect(() =>
-        store.appendEvent({ runId: 'run-1', kind: 'report', payload: '{}', at: Date.now() })
-      ).toThrow(/readonly|query_only|attempt to write/i)
+      // The rows only exist in the WAL, so this proves the copy replayed it.
+      readEverything(reader)
     } finally {
-      store.close()
+      reader.close()
     }
 
-    const after = openLedgerReadOnly(path)
+    expect(directoryState(directory)).toEqual(before)
+  })
+
+  it('reads a crash image that lost its -shm, without touching it', () => {
+    const directory = crashedLedger({ keepShm: false })
+    const before = directoryState(directory)
+
+    const reader = openLedgerReadOnly(ledgerPathIn(directory))
     try {
-      expect(after.listEvents('run-1').map((event) => event.kind)).toEqual(['started'])
+      readEverything(reader)
     } finally {
-      after.close()
+      reader.close()
+    }
+
+    expect(directoryState(directory)).toEqual(before)
+  })
+
+  it('removes its snapshot on close, and closing twice is harmless', () => {
+    const directory = cleanLedger()
+    const reader = openLedgerReadOnly(ledgerPathIn(directory))
+
+    reader.close()
+    expect(() => reader.close()).not.toThrow()
+    expect(readdirSync(directory)).toHaveLength(1)
+  })
+
+  it('hands out reads only, never the write half of the store', () => {
+    const reader = openLedgerReadOnly(ledgerPathIn(cleanLedger()))
+    try {
+      expect('appendEvent' in reader).toBe(false)
+      expect('startRun' in reader).toBe(false)
+      expect('finishRun' in reader).toBe(false)
+    } finally {
+      reader.close()
     }
   })
 
   it('does not create a ledger that is not there', () => {
     const directory = temporaryDirectory()
-    const path = join(directory, 'ledger.db')
 
-    expect(() => openLedgerReadOnly(path)).toThrow(/steward_ledger_unreadable/)
+    expect(() => openLedgerReadOnly(ledgerPathIn(directory))).toThrow(/steward_ledger_unreadable/)
     expect(readdirSync(directory)).toEqual([])
   })
 
   it('reports a file that is not a ledger instead of repairing it', () => {
     const directory = temporaryDirectory()
-    const path = join(directory, 'ledger.db')
+    const path = ledgerPathIn(directory)
     writeFileSync(path, 'not a database')
 
     expect(() => openLedgerReadOnly(path)).toThrow(/steward_ledger_unreadable/)
     expect(readFileSync(path).toString()).toBe('not a database')
-    expect(readdirSync(directory)).toEqual(['ledger.db'])
+    expect(readdirSync(directory)).toEqual([LEDGER_FILE_NAME])
   })
 
   it('reports a schema version it cannot read instead of migrating', () => {
-    const path = temporaryLedgerPath()
-    seedLedger(path)
+    const directory = cleanLedger()
+    const path = ledgerPathIn(directory)
     const newer = new SyncDatabase(path)
     newer.exec('PRAGMA user_version = 6')
     newer.close()
+    const before = directoryState(directory)
 
     expect(() => openLedgerReadOnly(path)).toThrow(/steward_ledger_unreadable/)
+    expect(directoryState(directory)).toEqual(before)
 
     const check = new SyncDatabase(path)
     try {
