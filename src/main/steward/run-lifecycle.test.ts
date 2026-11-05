@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../sqlite/sync-database'
+import { bootStewardLedger, resetStewardBootForTests, type RecoveryStep } from './boot'
 import { setLedger } from './ledger/ledger-singleton'
 import { openLedger, type LedgerStore } from './ledger/store'
 import type { StewardRun } from './ledger/types'
@@ -22,6 +23,7 @@ import {
   observeRunExits,
   observeRunExit,
   resetRunLifecycleObserverForTests,
+  runStateForExit,
   startRunLifecycleObserver,
   terminalStateForExitCode,
   type RunExitFacts
@@ -99,9 +101,11 @@ function eventsOf(path: string, runId: string): { kind: string; payload: string 
   }
 }
 
+/** A clean, host-vouched exit: the only shape that proves an agent finished its work by itself. */
 const exit = (over: Partial<RunExitFacts> = {}): RunExitFacts => ({
   id: 'pty-1',
   code: 0,
+  cause: { kind: 'exited', exitCode: 0 },
   ...over
 })
 
@@ -110,6 +114,7 @@ afterEach(() => {
   setLedger(null)
   delete provider.onExit
   resetRunLifecycleObserverForTests()
+  resetStewardBootForTests()
   for (const store of openStores.splice(0)) {
     try {
       store.close()
@@ -120,11 +125,84 @@ afterEach(() => {
 })
 
 describe('terminalStateForExitCode', () => {
-  it('finishes a run that exited cleanly and fails any other exit', () => {
+  it('maps a status the host vouched for', () => {
     expect(terminalStateForExitCode(0)).toBe('finished')
     expect(terminalStateForExitCode(1)).toBe('failed')
-    expect(terminalStateForExitCode(137)).toBe('failed')
-    expect(terminalStateForExitCode(-1)).toBe('failed')
+  })
+})
+
+describe('runStateForExit', () => {
+  it('finishes a run the user closed, whatever status the teardown reported', () => {
+    // Closing a terminal in Orca synthesizes a status; it says nothing about the agent's work.
+    expect(runStateForExit({ cause: { kind: 'operator_close' } })).toBe('finished')
+  })
+
+  it('reads the host-vouched status of a process that ended on its own', () => {
+    expect(runStateForExit({ cause: { kind: 'exited', exitCode: 0 } })).toBe('finished')
+    expect(runStateForExit({ cause: { kind: 'exited', exitCode: 3 } })).toBe('failed')
+  })
+
+  it('proves nothing about a signaled process, so the run stays in flight', () => {
+    // The agent did not choose to stop: this is what a daemon-wide kill during an update looks like.
+    expect(runStateForExit({ cause: { kind: 'signaled', signal: 9 } })).toBeNull()
+  })
+
+  it('proves nothing about any unknown cause, old daemons included', () => {
+    expect(runStateForExit({ cause: { kind: 'unknown', reason: 'stop_unverified' } })).toBeNull()
+    expect(
+      runStateForExit({ cause: { kind: 'unknown', reason: 'host_status_unavailable' } })
+    ).toBeNull()
+    // An old daemon reports zero here, and zero cannot be told apart from a signal.
+    expect(runStateForExit({ cause: { kind: 'unknown', reason: 'cause_unreported' } })).toBeNull()
+  })
+
+  it('proves nothing when the daemon reports no cause at all', () => {
+    expect(runStateForExit({ cause: undefined })).toBeNull()
+  })
+})
+
+describe('closeRunsForExitedPty: exits that prove nothing', () => {
+  it('leaves a signaled run open so the next boot can recover it', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+
+    expect(
+      closeRunsForExitedPty(store, exit({ code: 137, cause: { kind: 'signaled', signal: 9 } }))
+    ).toEqual([])
+    expect(stateOf(path, run.id)).toBe('running')
+    expect(endedOf(path, run.id)).toBeNull()
+    expect(eventsOf(path, run.id)).toEqual([])
+  })
+
+  it('leaves a run open when the cause is unknown or missing', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+
+    expect(
+      closeRunsForExitedPty(
+        store,
+        exit({ code: -1, cause: { kind: 'unknown', reason: 'stop_unverified' } })
+      )
+    ).toEqual([])
+    expect(
+      closeRunsForExitedPty(store, exit({ cause: { kind: 'unknown', reason: 'cause_unreported' } }))
+    ).toEqual([])
+    // An older daemon sends only a code, and a bare zero is ambiguous.
+    expect(closeRunsForExitedPty(store, exit({ cause: undefined }))).toEqual([])
+    expect(stateOf(path, run.id)).toBe('running')
+    expect(eventsOf(path, run.id)).toEqual([])
+  })
+
+  it('keeps a closed run closed after a later signal', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+
+    closeRunsForExitedPty(store, exit())
+    expect(
+      closeRunsForExitedPty(store, exit({ code: 137, cause: { kind: 'signaled', signal: 9 } }))
+    ).toEqual([])
+    expect(stateOf(path, run.id)).toBe('finished')
+    expect(eventsOf(path, run.id)).toHaveLength(1)
   })
 })
 
@@ -162,11 +240,28 @@ describe('closeRunsForExitedPty', () => {
     })
   })
 
+  it('finishes a run whose terminal the user closed, whatever status the teardown reported', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+
+    closeRunsForExitedPty(store, exit({ code: 143, cause: { kind: 'operator_close' } }))
+
+    expect(stateOf(path, run.id)).toBe('finished')
+    const events = eventsOf(path, run.id)
+    expect(events.map((event) => event.kind)).toEqual(['finished'])
+    // The whole cause is kept: "why did this end" is the one question a closed run cannot answer later.
+    expect(JSON.parse(events[0].payload)).toMatchObject({
+      source: 'pty-exit',
+      code: 143,
+      cause: { kind: 'operator_close' }
+    })
+  })
+
   it('fails a run whose terminal exited non-zero, with a failed event', () => {
     const { store, path } = temporaryStore()
     const run = launch(store, 'run-1', 'pty-1')
 
-    closeRunsForExitedPty(store, exit({ code: 1 }))
+    closeRunsForExitedPty(store, exit({ code: 1, cause: { kind: 'exited', exitCode: 1 } }))
 
     expect(stateOf(path, run.id)).toBe('failed')
     expect(eventsOf(path, run.id).map((event) => event.kind)).toEqual(['failed'])
@@ -355,5 +450,29 @@ describe('startRunLifecycleObserver', () => {
 
     await expect(startRunLifecycleObserver()).resolves.toBeUndefined()
     expect(error).toHaveBeenCalled()
+  })
+})
+
+describe('a signaled exit and the next boot', () => {
+  it('is recovered by boot instead of being closed for good', async () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+
+    // The daemon kills every PTY during an automatic update: the run must survive that as in flight.
+    observeRunExit(exit({ code: 137, cause: { kind: 'signaled', signal: 9 } }))
+    expect(stateOf(path, run.id)).toBe('running')
+    store.close()
+
+    // Boot opens the same ledger itself, exactly as the next launch of the app would.
+    const recover = vi.fn<RecoveryStep>(async () => [])
+    await bootStewardLedger({
+      ledgerPath: path,
+      recover,
+      probeLive: async () => ({ ids: new Set<string>(), complete: true })
+    })
+
+    expect(recover).toHaveBeenCalledTimes(1)
+    expect(recover.mock.calls[0][1].map((entry) => entry.id)).toEqual([run.id])
   })
 })

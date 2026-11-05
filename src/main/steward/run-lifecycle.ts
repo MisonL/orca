@@ -11,8 +11,10 @@ import type { RunState } from './ledger/types'
 export type RunExitFacts = {
   /** The daemon session that exited; runs are matched on the pty id they recorded. */
   id: string
+  /** The provider's exit status. Only meaningful once the cause says it is the agent's own; see `runStateForExit`. */
   code: number
   incarnationId?: string
+  /** Why the process ended — the evidence the ledger closes a run on. Absent from older daemons. */
   cause?: TerminalExitCause
 }
 
@@ -20,9 +22,52 @@ export type RunExitFacts = {
 export type RunExitListener = (exit: RunExitFacts) => void
 export type RunExitSource = { onExit(listener: RunExitListener): () => void }
 
-/** The state a run takes when its terminal exits: a clean exit finished the work, anything else failed it. */
+/** The state a clean exit takes: 0 finished the work, anything else failed it. */
 export function terminalStateForExitCode(code: number): Extract<RunState, 'finished' | 'failed'> {
   return code === 0 ? 'finished' : 'failed'
+}
+
+/**
+ * What one exit event proves about the run behind it, or null when it proves nothing and the run
+ * must stay in flight. `terminalStateForExitCode` is only reached from here, i.e. only when a cause
+ * established that the exit status means what it says.
+ *
+ * The classification, and why it is not made on the exit code:
+ * - `operator_close` — the user closed, stopped or deleted the terminal in Orca. The work ended
+ *   because the user ended it, so the run is `finished` whatever status the teardown synthesized.
+ * - `exited` — the process ended on its own and the host vouched for its status, so that status is
+ *   the agent's own answer: 0 finished, anything else failed.
+ * - `signaled` — the host saw a signal, which means the agent did not choose to stop. This is the
+ *   shape of `local_pty_kill_all` during an automatic update (measured every ~1.3 days), and writing
+ *   those runs terminal is precisely what made them unrecoverable — the opposite of what recovery is
+ *   for. Left in flight: the next boot judges liveness and brings the session back.
+ * - `unknown` — all three reasons prove nothing. `stop_unverified` may still be running,
+ *   `host_status_unavailable` hides the status, and `cause_unreported` (older daemons) reports a zero
+ *   that cannot be told apart from a signal. Left in flight, like `signaled`.
+ * - no cause at all — a daemon older than cause reporting: same evidence as `cause_unreported`.
+ *
+ * The cost is asymmetric and taken deliberately: a run wrongly left open costs one recovery attempt
+ * at the next boot, which the liveness probe then settles (it resumes a dead session or hands a
+ * missing cwd to a person). A run wrongly closed is a session the user asked to keep, silently lost
+ * for good.
+ */
+export function runStateForExit(
+  exit: Pick<RunExitFacts, 'cause'>
+): Extract<RunState, 'finished' | 'failed'> | null {
+  const cause = exit.cause
+  if (cause === undefined) {
+    return null
+  }
+  switch (cause.kind) {
+    case 'operator_close':
+      return 'finished'
+    case 'exited':
+      // The cause's own status, not the payload's: it is the one the host vouched for.
+      return terminalStateForExitCode(cause.exitCode)
+    case 'signaled':
+    case 'unknown':
+      return null
+  }
 }
 
 /**
@@ -31,9 +76,12 @@ export function terminalStateForExitCode(code: number): Extract<RunState, 'finis
  * The ledger otherwise has no way to end a run: `finishRun` is only ever reached from a recovery
  * that gave up, so a run whose agent exited stayed in flight for ever and every later boot reopened
  * it. This is the missing end of the lifecycle, driven by the one authority that knows the process
- * is gone.
+ * is gone — but only for exits that prove the agent itself stopped (`runStateForExit`).
  *
  * Boundaries, in order:
+ * - An exit that proves nothing (signaled, unknown, or no cause) closes nothing: every run of that
+ *   PTY stays in flight for the next boot to judge. See `runStateForExit` for why that is the safe
+ *   side of the trade rather than an omission.
  * - A PTY no run recorded is ignored: most sessions are shells, and they are not runs at all.
  * - A run in `recovering` is left alone: its old PTY's exit can arrive after the recovery already
  *   claimed it, and closing it there would kill the run the recovery is bringing back.
@@ -51,12 +99,15 @@ export function closeRunsForExitedPty(
   if (exit.id === '') {
     return []
   }
+  const state = runStateForExit(exit)
+  if (state === null) {
+    return []
+  }
   const closed: string[] = []
   for (const run of store.listOpenRuns()) {
     if (run.ptyId !== exit.id || run.state === 'recovering') {
       continue
     }
-    const state = terminalStateForExitCode(exit.code)
     try {
       store.finishRun(run.id, state, now, {
         kind: state,
@@ -89,10 +140,16 @@ export function observeRunExit(exit: RunExitFacts): void {
       // No ledger this run: nothing was recorded, so nothing needs an end.
       return
     }
+    const state = runStateForExit(exit)
+    if (state === null) {
+      // The exit proves nothing about the agent, so nothing is closed and nothing is logged as if it
+      // had been: the run stays open for the next boot's liveness probe.
+      return
+    }
     const closed = closeRunsForExitedPty(ledger, exit)
     if (closed.length > 0) {
       console.info(
-        `[steward] closed ${closed.length} run(s) as ${terminalStateForExitCode(exit.code)} after pty ${exit.id} exited with code ${exit.code}`
+        `[steward] closed ${closed.length} run(s) as ${state} after pty ${exit.id} exited with code ${exit.code} (${exit.cause?.kind ?? 'no cause'})`
       )
     }
   } catch (error) {
