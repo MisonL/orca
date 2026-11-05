@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron'
 import { agentHookServer } from '../agent-hooks/server'
+import { bindPaneProviderSession } from '../steward/ledger/bind-pane-provider-session'
 import { setMigrationUnsupportedPtyListener } from '../agent-hooks/migration-unsupported-pty-state'
 import { getDashboardPopoutWindow } from '../window/dashboard-popout-window'
 import { stopSyntheticTitleSpinnerTimer } from './synthetic-title-runtime'
@@ -28,6 +29,7 @@ export function installMainWindowAgentStatusListeners(options: MainWindowAgentSt
       launchToken,
       providerSession,
       providerSessionOnly,
+      toolAgentId,
       promptInteractionKey,
       restoredUnconfirmed,
       observation,
@@ -38,6 +40,19 @@ export function installMainWindowAgentStatusListeners(options: MainWindowAgentSt
       programStatusOnly,
       agentPresence
     }) => {
+      // A launch's provider session id first appears in a hook, so the steward ledger binds it here —
+      // before any of the routing below can return early, because the SessionStart row may be the
+      // `providerSessionOnly` one. Replays restate an older session; they must not bind it. The call
+      // is a no-op unless the event names a session for a pane with a recorded run, and it never
+      // throws (see bind-pane-provider-session), so it cannot disturb status delivery.
+      if (isReplay !== true) {
+        bindPaneProviderSession({
+          paneKey,
+          providerSession,
+          connectionId,
+          toolAgentId
+        })
+      }
       if (state.mainWindow?.isDestroyed()) {
         return
       }
