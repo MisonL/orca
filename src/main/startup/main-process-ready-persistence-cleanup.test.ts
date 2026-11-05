@@ -27,6 +27,8 @@ vi.mock('./main-process-ready-foundation', () => ({ initializeReadyFoundation: f
 vi.mock('./main-process-ready-runtime', () => ({ initializeReadyRuntimeServices: runtime }))
 vi.mock('./main-process-i18n-menu', () => ({ initializeMainProcessI18nAndMenu: i18n }))
 vi.mock('./main-process-runtime-launch', () => ({ initializeMainProcessRuntimeLaunch: launch }))
+// The ledger boot has its own suite; keep this one to the ready sequence's cleanup behaviour.
+vi.mock('../steward/boot', () => ({ bootStewardLedger: vi.fn(async () => {}) }))
 
 import { initializeMainProcessReady } from './main-process-ready'
 

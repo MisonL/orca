@@ -1,3 +1,4 @@
+import { bootStewardLedger } from '../steward/boot'
 import { initializeMainProcessI18nAndMenu } from './main-process-i18n-menu'
 import { mainProcessState as state } from './main-process-state'
 import { initializeReadyFoundation } from './main-process-ready-foundation'
@@ -34,6 +35,13 @@ export async function initializeMainProcessReady(
       if (result.status === 'rejected') {
         throw result.reason
       }
+    }
+    // The runtime can create terminals now, so the ledger can bring back the runs it left open.
+    // Last, and never fatal: the steward ledger is an addition to startup, not a prerequisite.
+    try {
+      await bootStewardLedger()
+    } catch (error) {
+      console.error('[steward] ledger boot failed; startup continues without it:', error)
     }
   } catch (error) {
     // Startup now exits after failure; reopening would use a closing profile writer.

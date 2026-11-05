@@ -32,6 +32,12 @@ vi.mock('./main-process-runtime-launch', () => ({
     phaseEvents.push('window-created')
   })
 }))
+// The ledger has its own suite; here it only has to happen at the right point of the sequence.
+vi.mock('../steward/boot', () => ({
+  bootStewardLedger: vi.fn(async () => {
+    phaseEvents.push('steward-boot')
+  })
+}))
 
 const { initializeMainProcessReady } = await import('./main-process-ready')
 const { mainProcessState } = await import('./main-process-state')
@@ -64,7 +70,8 @@ describe('ready-phase concurrency', () => {
 
     releaseI18n?.()
     await ready
-    expect(phaseEvents.at(-1)).toBe('i18n-done')
+    // The ledger boots last: only once the window exists can recovery ask for a terminal.
+    expect(phaseEvents.slice(-2)).toEqual(['i18n-done', 'steward-boot'])
   })
 
   it('still resolves only once i18n and the menu have settled', async () => {

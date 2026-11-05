@@ -232,6 +232,8 @@ vi.mock('./main-process-ready-runtime', () => ({
 vi.mock('./main-process-i18n-menu', () => ({
   initializeMainProcessI18nAndMenu: vi.fn(async () => {})
 }))
+// The ledger boot has its own suite; this one only exercises identity writes.
+vi.mock('../steward/boot', () => ({ bootStewardLedger: vi.fn(async () => {}) }))
 vi.mock('./main-process-runtime-launch', () => ({
   initializeMainProcessRuntimeLaunch: vi.fn(async (options: { openMainWindow: () => void }) => {
     if (mocks.state.isServeMode) {
