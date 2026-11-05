@@ -11,6 +11,7 @@ import {
   type ExecutionHostId
 } from '../../../../shared/execution-host'
 import { getPtyExecutionHost } from '../../../../shared/terminal/pty/lifecycle/terminal-execution-host'
+import { notifyLocalPtyProviderReplaced } from './local-provider-rebound'
 
 export let localProvider: IPtyProvider = new LocalPtyProvider()
 let colorQueryReplyColors: TerminalOscColorQueryReplyColors | null = null
@@ -152,8 +153,19 @@ export function getLocalPtyProvider(): IPtyProvider {
   return localProvider
 }
 
-/** Install before handler registration so PTY operations use the new provider. */
+/**
+ * Install before handler registration so PTY operations use the new provider.
+ *
+ * Any consumer that subscribed to the previous object's events is now listening to a disposed
+ * provider, so the swap is announced unconditionally (`onLocalPtyProviderReplaced`); the layout-owned
+ * rebind hook cannot carry that job because it is dark-build gated. Re-installing the same object is
+ * not a replacement and stays quiet.
+ */
 export function setLocalPtyProvider(provider: IPtyProvider): void {
+  const replaced = localProvider !== provider
   localProvider = provider
   pushColorQueryReplyColors(provider)
+  if (replaced) {
+    notifyLocalPtyProviderReplaced()
+  }
 }

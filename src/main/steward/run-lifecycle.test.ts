@@ -9,14 +9,28 @@ import { openLedger, type LedgerStore } from './ledger/store'
 import type { StewardRun } from './ledger/types'
 
 // The provider graph (daemon, Electron) has no business in a ledger unit test: a host without an
-// exit subscription is one of the contract's cases, so the provider is a hand-made stub.
+// exit subscription is one of the contract's cases, so the provider is a hand-made stub. The stub is
+// swappable, because a daemon restart replaces the provider object and the observer must follow it.
+type ProviderStub = {
+  onExit?: (listener: (payload: RunExitFacts) => void) => () => void
+}
+
 const harness = vi.hoisted(() => ({
-  provider: {} as {
-    onExit?: (listener: (payload: { id: string; code: number }) => void) => () => void
-  }
+  provider: null as unknown,
+  replaced: new Set<() => void>()
 }))
 
-vi.mock('../ipc/pty/provider/registry', () => ({ localProvider: harness.provider }))
+vi.mock('../ipc/pty/provider/registry', () => ({
+  getLocalPtyProvider: () => harness.provider
+}))
+vi.mock('../ipc/pty/provider/local-provider-rebound', () => ({
+  onLocalPtyProviderReplaced: (listener: () => void) => {
+    harness.replaced.add(listener)
+    return () => {
+      harness.replaced.delete(listener)
+    }
+  }
+}))
 
 import {
   closeRunsForExitedPty,
@@ -31,8 +45,27 @@ import {
 
 const openStores: LedgerStore[] = []
 
-/** The provider `startRunLifecycleObserver` sees; each test gives it the shape it needs. */
-const provider = harness.provider
+/** The provider `startRunLifecycleObserver` sees; each test installs the shape it needs. */
+function provider(over: ProviderStub = {}): ProviderStub {
+  return over
+}
+
+/** Install a provider as `setLocalPtyProvider` would, without a daemon to do it. */
+function installProvider(next: ProviderStub): void {
+  harness.provider = next
+}
+
+/** Raise the replacement event the registry raises when the provider object is swapped. */
+function notifyProviderReplaced(): void {
+  for (const listener of harness.replaced) {
+    listener()
+  }
+}
+
+function replaceProvider(next: ProviderStub): void {
+  installProvider(next)
+  notifyProviderReplaced()
+}
 
 function temporaryStore(): { store: LedgerStore; path: string } {
   const directory = mkdtempSync(join(tmpdir(), 'steward-lifecycle-'))
@@ -112,9 +145,10 @@ const exit = (over: Partial<RunExitFacts> = {}): RunExitFacts => ({
 afterEach(() => {
   vi.restoreAllMocks()
   setLedger(null)
-  delete provider.onExit
   resetRunLifecycleObserverForTests()
   resetStewardBootForTests()
+  harness.provider = null
+  harness.replaced.clear()
   for (const store of openStores.splice(0)) {
     try {
       store.close()
@@ -420,33 +454,92 @@ describe('startRunLifecycleObserver', () => {
     const run = launch(store, 'run-1', 'pty-1')
     setLedger(store)
     let listener: ((payload: RunExitFacts) => void) | null = null
-    provider.onExit = (next: (payload: RunExitFacts) => void) => {
-      listener = next
-      return () => {}
-    }
+    installProvider(
+      provider({
+        onExit: (next: (payload: RunExitFacts) => void) => {
+          listener = next
+          return () => {}
+        }
+      })
+    )
 
-    resetRunLifecycleObserverForTests()
     await startRunLifecycleObserver()
 
     listener!(exit())
     expect(stateOf(path, run.id)).toBe('finished')
   })
 
-  it('starts once, so a second call cannot double-close the same exit', async () => {
-    const subscribe = vi.fn(() => () => {})
-    provider.onExit = subscribe
-    resetRunLifecycleObserverForTests()
+  it('replaces its subscription instead of stacking a second one', async () => {
+    const firstUnsub = vi.fn()
+    const subscribe = vi.fn(() => firstUnsub)
+    installProvider(provider({ onExit: subscribe }))
 
     await startRunLifecycleObserver()
     await startRunLifecycleObserver()
-    expect(subscribe).toHaveBeenCalledTimes(1)
+
+    // The second start takes over: the first subscription is released, so one exit is handled once.
+    expect(subscribe).toHaveBeenCalledTimes(2)
+    expect(firstUnsub).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-subscribes to the provider that replaced the one it was listening to', async () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    const oldUnsub = vi.fn()
+    installProvider(provider({ onExit: () => oldUnsub }))
+    await startRunLifecycleObserver()
+
+    // A daemon restart disposes the old provider and installs a new one; only the new one will ever
+    // report an exit again.
+    let listener: ((payload: RunExitFacts) => void) | null = null
+    const newUnsub = vi.fn()
+    replaceProvider(
+      provider({
+        onExit: (next: (payload: RunExitFacts) => void) => {
+          listener = next
+          return newUnsub
+        }
+      })
+    )
+
+    expect(oldUnsub).toHaveBeenCalledTimes(1)
+    listener!(exit())
+    expect(stateOf(path, run.id)).toBe('finished')
+  })
+
+  it('keeps one subscription across repeated replacements, and closes a run once', async () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    installProvider(provider({ onExit: () => () => {} }))
+    await startRunLifecycleObserver()
+
+    const unsubscribes = [vi.fn(), vi.fn()]
+    const listeners: ((payload: RunExitFacts) => void)[] = []
+    const withListener = (index: number) =>
+      provider({
+        onExit: (next: (payload: RunExitFacts) => void) => {
+          listeners.push(next)
+          return unsubscribes[index]
+        }
+      })
+
+    replaceProvider(withListener(0))
+    replaceProvider(withListener(1))
+    // Only the latest subscription is live: every earlier one was released on replacement.
+    expect(unsubscribes[0]).toHaveBeenCalledTimes(1)
+    expect(listeners).toHaveLength(2)
+
+    listeners[1](exit())
+    expect(stateOf(path, run.id)).toBe('finished')
+    expect(eventsOf(path, run.id)).toHaveLength(1)
   })
 
   it('does not crash a host whose provider cannot report exits', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     // No `onExit` at all: the same shape a provider that failed to configure has.
-    delete (provider as { onExit?: unknown }).onExit
-    resetRunLifecycleObserverForTests()
+    installProvider(provider())
 
     await expect(startRunLifecycleObserver()).resolves.toBeUndefined()
     expect(error).toHaveBeenCalled()

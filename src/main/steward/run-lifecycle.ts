@@ -170,26 +170,35 @@ export function observeRunExits(source: RunExitSource | null | undefined): () =>
   }
 }
 
-let started = false
+/** The active subscription, so a re-subscribe replaces it instead of stacking a second one. */
+let stopListening: (() => void) | null = null
+/** Set once: watches for provider replacement, independent of how many times we are started. */
+let stopWatchingReplacement: (() => void) | null = null
 
 /**
- * Start the process-wide observer against the local PTY provider.
+ * Start the process-wide observer against the local PTY provider, and keep it attached across
+ * provider replacement.
  *
- * Imported lazily: the provider graph (daemon, Electron) has no business in a unit test of the
- * ledger, and boot must stay free of it. Failure is logged and swallowed — a host without a
- * provider still records launches; it just cannot close them at exit, which is no worse than the
- * behaviour before this observer existed.
+ * A daemon restart installs a new provider object and disposes the old one's subscriptions; without
+ * re-subscribing, every exit after that restart would go unobserved and those runs would stay open
+ * for ever — the P0 this observer exists to fix, reintroduced at the first `local_pty_kill_all`. So
+ * the observer follows `onLocalPtyProviderReplaced` and binds to whatever provider is installed at
+ * that moment. Binding always unsubscribes the previous subscription first, so a second start (or a
+ * chain of restarts) leaves exactly one live subscription and cannot write an event twice.
+ *
+ * Imports are lazy: the provider graph (daemon, Electron) has no business in a unit test of the
+ * ledger, and boot must stay free of it. Failure is logged and swallowed — a host without a provider
+ * still records launches; it just cannot close them at exit, which is no worse than the behaviour
+ * before this observer existed.
  */
 export async function startRunLifecycleObserver(): Promise<void> {
-  if (started) {
-    return
-  }
-  started = true
   try {
-    const { localProvider } = await import('../ipc/pty/provider/registry')
-    observeRunExits(localProvider)
+    const registry = await import('../ipc/pty/provider/registry')
+    const { onLocalPtyProviderReplaced } =
+      await import('../ipc/pty/provider/local-provider-rebound')
+    stopWatchingReplacement ??= onLocalPtyProviderReplaced(() => bindToInstalledProvider(registry))
+    bindToInstalledProvider(registry)
   } catch (error) {
-    started = false
     console.error(
       '[steward] terminal exit observer not started; runs will stay open after their agent exits:',
       error
@@ -197,7 +206,22 @@ export async function startRunLifecycleObserver(): Promise<void> {
   }
 }
 
+/** Point the ledger at the provider installed right now, replacing the previous subscription. */
+function bindToInstalledProvider(registry: { getLocalPtyProvider(): RunExitSource | null }): void {
+  stopListening?.()
+  stopListening = null
+  try {
+    stopListening = observeRunExits(registry.getLocalPtyProvider())
+  } catch (error) {
+    // A provider that cannot even be read is a provider with nothing to subscribe to.
+    console.error('[steward] could not read the local PTY provider:', error)
+  }
+}
+
 /** Test-only: forget that the observer started, so a test can start it again. */
 export function resetRunLifecycleObserverForTests(): void {
-  started = false
+  stopListening?.()
+  stopListening = null
+  stopWatchingReplacement?.()
+  stopWatchingReplacement = null
 }
