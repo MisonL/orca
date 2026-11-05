@@ -34,6 +34,11 @@ export type StewardRun = {
   taskId: string
   /** v1 only launches claude. */
   agent: 'claude'
+  /**
+   * The binary that actually started (`launchConfig.agentCommand`), kept verbatim so recovery does
+   * not have to assume `claude` is on PATH. Empty when the launch never named one.
+   */
+  agentCommand: string
   providerSessionId: string | null
   /** The exact command that took effect, including permission, model and effort flags. Display only: recovery rebuilds argv from the recipe. */
   launchCommand: string

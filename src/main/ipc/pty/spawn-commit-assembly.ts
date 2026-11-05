@@ -108,7 +108,12 @@ export type PtySpawnCommitInput = {
    * reattaches, shells and other agents. Each lane supplies it from the launch config that took
    * effect (runtime: `args.launchConfig`, IPC: `effectiveLaunchConfig`).
    */
-  launchRecord?: { worktreeId: string; agentArgs: string; agentEnv: Record<string, string> }
+  launchRecord?: {
+    worktreeId: string
+    agentCommand: string
+    agentArgs: string
+    agentEnv: Record<string, string>
+  }
   initiallyHidden: boolean
   /** TEMPORARY: renderer marks refresh here, host marks after commit; terminal-transport follow-up. */
   hiddenDelivery: 'renderer-scoped' | 'runtime-owned'
@@ -228,6 +233,7 @@ function recordCommittedLaunch(input: PtySpawnCommitInput): void {
     worktreeId: record.worktreeId,
     cwd,
     launchCommand: input.state.launchCommand ?? '',
+    agentCommand: record.agentCommand,
     agentArgs: record.agentArgs,
     agentEnv: record.agentEnv,
     // Remote launches are identified by their host, local ones by the folder they ran in.

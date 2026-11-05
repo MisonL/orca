@@ -14,6 +14,7 @@ const RUN_COLUMN_NAMES = [
   'id',
   'taskId',
   'agent',
+  'agent_command',
   'providerSessionId',
   'launchCommand',
   'cwd',
@@ -49,6 +50,7 @@ function run(overrides: Partial<StewardRun> & Pick<StewardRun, 'id' | 'startedAt
   return {
     taskId: 'task-1',
     agent: 'claude',
+    agentCommand: '/opt/claude/bin/claude',
     providerSessionId: null,
     launchCommand: 'claude --dangerously-skip-permissions',
     agentArgs: '--dangerously-skip-permissions',
@@ -66,13 +68,14 @@ function seedRuns(path: string, runs: StewardRun[]): void {
   const db = new SyncDatabase(path)
   try {
     const insert = db.prepare(
-      `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     for (const row of runs) {
       insert.run(
         row.id,
         row.taskId,
         row.agent,
+        row.agentCommand,
         row.providerSessionId,
         row.launchCommand,
         row.cwd,
@@ -134,7 +137,7 @@ afterEach(() => {
 describe('openLedger', () => {
   it('creates the schema on a fresh file and reports its version', () => {
     const store = open(temporaryLedgerPath())
-    expect(store.getSchemaVersion()).toBe(2)
+    expect(store.getSchemaVersion()).toBe(3)
     expect(store.listOpenRuns()).toEqual([])
   })
 
@@ -150,7 +153,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     writeFileSync(path, '')
     const store = open(path)
-    expect(store.getSchemaVersion()).toBe(2)
+    expect(store.getSchemaVersion()).toBe(3)
   })
 
   it('refuses to open a file that is not a ledger database and leaves it untouched', () => {
@@ -180,7 +183,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     open(path).close()
     const newer = new SyncDatabase(path)
-    newer.exec('PRAGMA user_version = 3')
+    newer.exec('PRAGMA user_version = 4')
     newer.close()
 
     expect(() => openLedger(path)).toThrow(/steward_ledger_unreadable/)
@@ -188,7 +191,7 @@ describe('openLedger', () => {
 
   it('supports an in-memory ledger', () => {
     const store = open(':memory:')
-    expect(store.getSchemaVersion()).toBe(2)
+    expect(store.getSchemaVersion()).toBe(3)
     expect(store.listOpenRuns()).toEqual([])
   })
 })

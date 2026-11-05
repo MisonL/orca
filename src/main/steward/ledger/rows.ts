@@ -4,7 +4,7 @@ import type { RunState, StewardProject, StewardRun, StewardTask } from './types'
 
 /** Every run column in the order the store binds and reads them. */
 export const RUN_COLUMNS =
-  'id, taskId, agent, providerSessionId, launchCommand, cwd, environmentId, agent_args, agent_env, state, startedAt, endedAt'
+  'id, taskId, agent, agent_command, providerSessionId, launchCommand, cwd, environmentId, agent_args, agent_env, state, startedAt, endedAt'
 
 export function toStewardProject(row: SqliteRow): StewardProject {
   return {
@@ -32,6 +32,7 @@ export function toStewardRun(row: SqliteRow): StewardRun {
     id: String(row.id),
     taskId: String(row.taskId),
     agent: toAgent(row.agent),
+    agentCommand: String(row.agent_command ?? ''),
     providerSessionId: toNullableString(row.providerSessionId),
     launchCommand: String(row.launchCommand),
     agentArgs: String(row.agent_args ?? ''),

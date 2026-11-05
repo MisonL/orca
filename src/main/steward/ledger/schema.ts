@@ -1,6 +1,6 @@
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 2
+export const LEDGER_SCHEMA_VERSION = 3
 
 /** Tables the store must find in any existing ledger it opens; a versioned file missing one is reported unreadable. */
 export const LEDGER_TABLES = [
@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS steward_runs (
   id TEXT PRIMARY KEY,
   taskId TEXT NOT NULL,
   agent TEXT NOT NULL,
+  agent_command TEXT NOT NULL DEFAULT '',
   providerSessionId TEXT,
   launchCommand TEXT NOT NULL,
   cwd TEXT NOT NULL,
@@ -62,4 +63,13 @@ export const MIGRATE_V1_TO_V2_SQL = `
 ALTER TABLE steward_runs ADD COLUMN agent_args TEXT NOT NULL DEFAULT '';
 ALTER TABLE steward_runs ADD COLUMN agent_env TEXT NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS steward_events_runId ON steward_events (runId);
+`
+
+/**
+ * v2 -> v3. The command a run actually started is part of its recipe; recovery rebuilds argv from
+ * it instead of assuming `claude`. Existing rows keep an empty value, which recovery reads as
+ * "not recorded" and falls back to the agent name. Same rules: in place, never rebuilt.
+ */
+export const MIGRATE_V2_TO_V3_SQL = `
+ALTER TABLE steward_runs ADD COLUMN agent_command TEXT NOT NULL DEFAULT '';
 `

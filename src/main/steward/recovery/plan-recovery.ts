@@ -3,24 +3,14 @@ import {
   resolveStartupShell,
   tokenizeStartupCommand
 } from '../../../shared/agent-launch/startup/tui-agent-startup-shell'
-import type { RunState, StewardRun } from '../ledger/types'
+import { TERMINAL_RUN_STATES } from '../ledger/run-states'
+import type { StewardRun } from '../ledger/types'
 
 /** The flag recovery owns: a fresh launch never records it, recovery appends exactly one. */
 export const RESUME_FLAG = '--resume'
 
-/** argv[0] per recorded agent. Kept explicit so a new agent must name its binary instead of inheriting one. */
-const AGENT_COMMANDS: Record<StewardRun['agent'], string> = { claude: 'claude' }
-
-/**
- * States that end a run. A terminal run is never planned back into the queue: `needs-human` waits
- * for a person, and the rest have already reported how they ended.
- */
-const TERMINAL_STATES: ReadonlySet<RunState> = new Set([
-  'finished',
-  'failed',
-  'needs-human',
-  'archived'
-])
+/** What Orca runs when the ledger holds no command for a run (recorded before v3, or left empty). */
+const FALLBACK_AGENT_COMMAND = 'claude'
 
 /**
  * What recovery should do for one run.
@@ -29,20 +19,36 @@ const TERMINAL_STATES: ReadonlySet<RunState> = new Set([
  * - `needs-human`: nothing safe to do; a person has to look.
  */
 export type RecoveryAction =
-  | { runId: string; kind: 'resume'; argv: string[]; cwd: string }
-  | { runId: string; kind: 'restart'; reason: string; argv: string[]; cwd: string }
+  | {
+      runId: string
+      kind: 'resume'
+      argv: string[]
+      cwd: string
+      env: Record<string, string>
+    }
+  | {
+      runId: string
+      kind: 'restart'
+      reason: string
+      argv: string[]
+      cwd: string
+      env: Record<string, string>
+    }
   | { runId: string; kind: 'needs-human'; reason: string }
 
 /**
  * Plan recovery for the runs the ledger still holds open, in the order given.
  *
- * argv is composed here, from `agent` + `agentArgs`, never replayed from `launchCommand`: a fresh
- * launch is recorded without `--resume`, and its display command is not an argv vector.
+ * argv is composed here from the recorded recipe (`agentCommand` + `agentArgs` + `--resume`), never
+ * replayed from `launchCommand`: a fresh launch is recorded without `--resume`, and its display
+ * command is not an argv vector.
  */
 export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
   const actions: RecoveryAction[] = []
   for (const run of runs) {
-    if (TERMINAL_STATES.has(run.state)) {
+    if (TERMINAL_RUN_STATES.has(run.state)) {
+      // A terminal run is never planned again: `needs-human` waits for a person, and the others
+      // have already recorded how they ended.
       continue
     }
     const args = splitAgentArgs(run.agentArgs)
@@ -56,7 +62,7 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
       })
       continue
     }
-    const base = [AGENT_COMMANDS[run.agent], ...args.tokens]
+    const base = [run.agentCommand || FALLBACK_AGENT_COMMAND, ...args.tokens]
     if (!isUsableDirectory(run.cwd)) {
       actions.push({ runId: run.id, kind: 'needs-human', reason: 'cwd-missing' })
       continue
@@ -66,7 +72,8 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
         runId: run.id,
         kind: 'resume',
         argv: [...base, RESUME_FLAG, run.providerSessionId],
-        cwd: run.cwd
+        cwd: run.cwd,
+        env: { ...run.agentEnv }
       })
       continue
     }
@@ -74,8 +81,11 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
       runId: run.id,
       kind: 'restart',
       reason: 'no-provider-session',
-      argv: base,
-      cwd: run.cwd
+      // A recorded recipe may carry `--resume` of its own; without a session to resume it can only
+      // fail, so the restart drops every copy.
+      argv: withoutResumeArgv(base)?.argv ?? base,
+      cwd: run.cwd,
+      env: { ...run.agentEnv }
     })
   }
   return actions
@@ -101,15 +111,28 @@ export function splitAgentArgs(agentArgs: string): SplitAgentArgs {
   return { ok: true, tokens: tokenized.tokens }
 }
 
+export type ResumeStrip = { argv: string[]; removed: number }
+
 /**
- * The same argv with recovery's trailing `--resume <id>` removed, or null when there is none to
- * remove. Used for the restart fallback: a session that will not resume can still start fresh.
+ * Every `--resume` and the value after it, removed from anywhere in argv. Recovery strips resume
+ * args both for its own restart fallback and for a recorded recipe that already had some, so it
+ * scans the whole vector instead of only the tail. Null when nothing was stripped.
  */
-export function withoutResumeArgv(argv: readonly string[]): string[] | null {
-  if (argv.at(-2) !== RESUME_FLAG) {
-    return null
+export function withoutResumeArgv(argv: readonly string[]): ResumeStrip | null {
+  const stripped: string[] = []
+  let removed = 0
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] !== RESUME_FLAG) {
+      stripped.push(argv[index])
+      continue
+    }
+    removed += 1
+    // The flag always takes one value; skip it when present, so `--resume` alone is still removed.
+    if (index + 1 < argv.length) {
+      index += 1
+    }
   }
-  return argv.slice(0, -2)
+  return removed === 0 ? null : { argv: stripped, removed }
 }
 
 /** A cwd that cannot be entered cannot be spawned in; an unreadable path is as good as absent. */

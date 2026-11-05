@@ -6,6 +6,9 @@ import { getLedger } from './ledger-singleton'
 import type { LedgerStore } from './store'
 import type { StewardRun } from './types'
 
+/** What Orca runs when a launch recipe names no command of its own. */
+export const DEFAULT_AGENT_COMMAND = 'claude'
+
 /** Goal of the standing task the ledger keeps for launches the steward did not dispatch itself. */
 export const MANUAL_TASK_GOAL = '手动会话'
 
@@ -18,6 +21,8 @@ export type AgentLaunchRecordInput = {
   cwd: string
   /** Full command line the user saw; display only, never replayed verbatim. */
   launchCommand: string
+  /** The binary that actually started; omitted or empty means the agent's default command. */
+  agentCommand?: string
   /** The launch arguments that took effect, without `--resume`. */
   agentArgs: string
   agentEnv: Record<string, string>
@@ -33,6 +38,7 @@ export type AgentLaunchSpawnFacts = {
   worktreeId: string
   cwd: string
   launchCommand: string
+  agentCommand: string
   agentArgs: string
   agentEnv: Record<string, string>
   environmentId: string
@@ -80,6 +86,7 @@ export function recordAgentLaunch(store: LedgerStore, input: AgentLaunchRecordIn
     agent: input.agent,
     providerSessionId: null,
     launchCommand: input.launchCommand,
+    agentCommand: input.agentCommand || DEFAULT_AGENT_COMMAND,
     agentArgs: input.agentArgs,
     agentEnv: input.agentEnv,
     cwd: input.cwd,
@@ -141,9 +148,12 @@ export type AgentLaunchRecordFacts = {
  * Both lanes call this: what they need is only "a fresh claude launch with a worktree and a
  * recipe", and keeping the decision in one place keeps the two lanes from drifting apart.
  */
-export function launchRecordFor(
-  facts: AgentLaunchRecordFacts
-): { worktreeId: string; agentArgs: string; agentEnv: Record<string, string> } | null {
+export function launchRecordFor(facts: AgentLaunchRecordFacts): {
+  worktreeId: string
+  agentCommand: string
+  agentArgs: string
+  agentEnv: Record<string, string>
+} | null {
   const { worktreeId, launchConfig } = facts
   if (!worktreeId || !launchConfig || facts.launchCommand === undefined) {
     return null
@@ -161,6 +171,8 @@ export function launchRecordFor(
   }
   return {
     worktreeId,
+    // A recipe may leave the command out; `claude` is what Orca then runs, so recovery must too.
+    agentCommand: launchConfig.agentCommand || DEFAULT_AGENT_COMMAND,
     agentArgs: launchConfig.agentArgs,
     agentEnv: launchConfig.agentEnv
   }

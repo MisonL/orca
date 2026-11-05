@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { getAppEnvironment } from '../../../shared/app-environment'
-import type SyncDatabase from '../../sqlite/sync-database'
-import { STEWARD_LEDGER_CLOSED } from './errors'
 import { openLedgerDatabase } from './open-ledger'
+import { SerializedLedgerWriter } from './serialized-writer'
 import { IN_FLIGHT_RUN_STATES, IN_FLIGHT_RUN_STATES_SQL, TERMINAL_RUN_STATES } from './run-states'
 import {
   RUN_COLUMNS,
@@ -17,12 +16,13 @@ import type { RunState, StewardEvent, StewardProject, StewardRun, StewardTask } 
 
 export { STEWARD_LEDGER_CLOSED, STEWARD_LEDGER_UNREADABLE } from './errors'
 
-/** `startRun` input. `agentArgs`/`agentEnv` are optional so a caller that does not yet have a recipe still records a run; the schema defaults then apply. */
+/** `startRun` input. `agentCommand`/`agentArgs`/`agentEnv` are optional so a caller that does not yet have a recipe still records a run; the schema defaults then apply. */
 export type StartRunInput = Omit<
   StewardRun,
-  'id' | 'state' | 'startedAt' | 'endedAt' | 'agentArgs' | 'agentEnv'
+  'id' | 'state' | 'startedAt' | 'endedAt' | 'agentCommand' | 'agentArgs' | 'agentEnv'
 > & {
   id?: string
+  agentCommand?: string
   agentArgs?: string
   agentEnv?: Record<string, string>
 }
@@ -38,11 +38,19 @@ export type LedgerStore = {
   startRun(input: StartRunInput): { run: StewardRun; created: boolean }
   bindProviderSession(runId: string, providerSessionId: string): void
   /**
-   * Move an open run into one of the two still-in-flight states. Recovery uses it to claim a run
-   * before spawning. Terminal states are refused: `needs-human` must never be resurrected, and a
-   * finished run that runs again is a new run.
+   * Move an open run into one of the two still-in-flight states. Terminal states are refused:
+   * `needs-human` must never be resurrected, and a finished run that runs again is a new run.
+   * `attemptId`, when given, is recorded in the state-change event so a recovery attempt can be
+   * traced back to it.
    */
-  setRunState(id: string, state: 'launching' | 'recovering'): void
+  setRunState(id: string, state: 'launching' | 'recovering', attemptId?: string): void
+  /**
+   * Take ownership of a run for one recovery attempt: a single conditional update that only lands
+   * while the run is `launching` or `running`. `true` means this attempt owns it; `false` means it is
+   * already being recovered, terminal, or gone. The claim is written as one `recovery` event
+   * carrying `attemptId`, which is the ownership record — no extra column.
+   */
+  claimRun(id: string, attemptId: string): boolean
   finishRun(
     id: string,
     state: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
@@ -63,20 +71,7 @@ export function openLedger(dbPath: string): LedgerStore {
   return new SqliteLedgerStore(openLedgerDatabase(dbPath))
 }
 
-class SqliteLedgerStore implements LedgerStore {
-  private closed = false
-  private writeInProgress = false
-
-  constructor(private readonly db: SyncDatabase) {}
-
-  close(): void {
-    if (this.closed) {
-      return
-    }
-    this.closed = true
-    this.db.close()
-  }
-
+class SqliteLedgerStore extends SerializedLedgerWriter implements LedgerStore {
   getSchemaVersion(): number {
     this.assertOpen()
     const row = this.db.prepare('PRAGMA user_version').get()
@@ -187,6 +182,7 @@ class SqliteLedgerStore implements LedgerStore {
         agent: input.agent,
         providerSessionId: input.providerSessionId,
         launchCommand: input.launchCommand,
+        agentCommand: input.agentCommand ?? '',
         agentArgs: input.agentArgs ?? '',
         agentEnv: input.agentEnv ?? {},
         cwd: input.cwd,
@@ -197,12 +193,13 @@ class SqliteLedgerStore implements LedgerStore {
       }
       this.db
         .prepare(
-          `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           run.id,
           run.taskId,
           run.agent,
+          run.agentCommand,
           run.providerSessionId,
           run.launchCommand,
           run.cwd,
@@ -264,7 +261,7 @@ class SqliteLedgerStore implements LedgerStore {
     })
   }
 
-  setRunState(id: string, state: 'launching' | 'recovering'): void {
+  setRunState(id: string, state: 'launching' | 'recovering', attemptId?: string): void {
     this.runSerializedWrite(() => {
       const current = requireRow(
         this.db.prepare('SELECT state FROM steward_runs WHERE id = ?').get(id),
@@ -281,9 +278,38 @@ class SqliteLedgerStore implements LedgerStore {
       this.insertEvent({
         runId: id,
         kind: 'recovery',
-        payload: JSON.stringify({ reason: 'state-change', state, from }),
+        payload: JSON.stringify({
+          reason: 'state-change',
+          state,
+          from,
+          ...(attemptId === undefined ? {} : { attemptId })
+        }),
         at: Date.now()
       })
+    })
+  }
+
+  claimRun(id: string, attemptId: string): boolean {
+    return this.runSerializedWrite(() => {
+      // One statement decides ownership: the WHERE clause makes a second, concurrent attempt either
+      // miss the row entirely (update already committed) or find it terminal. No read-then-write gap.
+      // A run already in `recovering` belongs to whichever claim put it there, so a fresh claim only
+      // takes `launching`/`running`; otherwise two live processes could share one run.
+      const { changes } = this.db
+        .prepare(
+          "UPDATE steward_runs SET state = 'recovering' WHERE id = ? AND state IN ('launching', 'running')"
+        )
+        .run(id)
+      if (Number(changes) === 0) {
+        return false
+      }
+      this.insertEvent({
+        runId: id,
+        kind: 'recovery',
+        payload: JSON.stringify({ reason: 'recovery-claimed', attemptId }),
+        at: Date.now()
+      })
+      return true
     })
   }
 
@@ -317,45 +343,5 @@ class SqliteLedgerStore implements LedgerStore {
     this.db
       .prepare('INSERT INTO steward_events (runId, kind, payload, at) VALUES (?, ?, ?, ?)')
       .run(input.runId, input.kind, input.payload, input.at)
-  }
-
-  /**
-   * The single funnel every write goes through. `node:sqlite` is synchronous, so statements from
-   * this process cannot interleave; the re-entry guard turns the one case that could (a write
-   * issued from inside another write) into an error instead of a torn transaction. `BEGIN
-   * IMMEDIATE` takes the database write lock up front, which is what actually serializes writers
-   * across connections.
-   */
-  private runSerializedWrite<T>(operation: () => T): T {
-    this.assertOpen()
-    if (this.writeInProgress) {
-      throw new Error('steward ledger write overlapped another write')
-    }
-    this.writeInProgress = true
-    try {
-      // BEGIN belongs inside the try: it can fail on its own (lock contention, closed file), and
-      // the guard must be reset on that path too or every later write would report "overlapped".
-      this.db.exec('BEGIN IMMEDIATE')
-      const result = operation()
-      this.db.exec('COMMIT')
-      return result
-    } catch (error) {
-      if (this.db.isTransaction) {
-        try {
-          this.db.exec('ROLLBACK')
-        } catch {
-          // SQLite already rolled the transaction back (e.g. after a fatal I/O error).
-        }
-      }
-      throw error
-    } finally {
-      this.writeInProgress = false
-    }
-  }
-
-  private assertOpen(): void {
-    if (this.closed) {
-      throw new Error(STEWARD_LEDGER_CLOSED)
-    }
   }
 }

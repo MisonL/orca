@@ -106,6 +106,7 @@ describe('recordSpawnedAgentLaunch', () => {
     worktreeId: 'r::/tmp/a',
     cwd: '/tmp/a',
     launchCommand: 'claude',
+    agentCommand: 'claude',
     environmentId: '/tmp/a',
     agentArgs: '',
     agentEnv: {}
@@ -135,7 +136,8 @@ describe('recordSpawnedAgentLaunch', () => {
         throw new Error('disk full')
       },
       bindProviderSession: (runId, sessionId) => s.bindProviderSession(runId, sessionId),
-      setRunState: (id, state) => s.setRunState(id, state),
+      setRunState: (id, state, attemptId) => s.setRunState(id, state, attemptId),
+      claimRun: (id, attemptId) => s.claimRun(id, attemptId),
       finishRun: (id, state, endedAt, event) => s.finishRun(id, state, endedAt, event),
       appendEvent: (input) => s.appendEvent(input)
     }
@@ -174,9 +176,23 @@ describe('launchRecordFor', () => {
   it('returns the recipe that took effect for a fresh claude launch', () => {
     expect(launchRecordFor(fresh)).toEqual({
       worktreeId: 'r::/tmp/a',
+      agentCommand: 'claude',
       agentArgs: '--model opus',
       agentEnv: { ANTHROPIC_MODEL: 'opus' }
     })
+  })
+
+  it('keeps the recorded command and defaults an empty one to claude', () => {
+    const launchConfig = { agentArgs: '--model opus', agentEnv: {} }
+    expect(
+      launchRecordFor({
+        ...fresh,
+        launchConfig: { ...launchConfig, agentCommand: '/opt/claude/bin/claude' }
+      })
+    ).toMatchObject({ agentCommand: '/opt/claude/bin/claude' })
+    expect(
+      launchRecordFor({ ...fresh, launchConfig: { ...launchConfig, agentCommand: '' } })
+    ).toMatchObject({ agentCommand: 'claude' })
   })
 
   it.each([

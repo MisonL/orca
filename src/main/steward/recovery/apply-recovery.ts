@@ -7,33 +7,40 @@ export type { RecoveryAction }
 /** What one action achieved. `detail` is for the log and the console, not for matching on. */
 export type RecoveryOutcome = { runId: string; ok: boolean; detail: string }
 
-/** Starts the agent. `true` means a live process is running in `cwd`; `false` or a throw means it is not. */
-export type RecoverySpawn = (argv: string[], cwd: string) => Promise<boolean>
+/**
+ * Starts the agent with the run's recorded env overrides on top of whatever authentication the
+ * spawn path injects. `true` means a live process is running in `cwd`; `false` or a throw means it
+ * is not.
+ */
+export type RecoverySpawn = (
+  argv: string[],
+  cwd: string,
+  env: Record<string, string>
+) => Promise<boolean>
 
 /**
- * The ledger records only the env overrides a launch took effect with; authentication is injected
- * by the spawn path. Recovery therefore cannot prove the resumed session belongs to the same
- * account, and says so rather than pretending otherwise.
+ * Stamped on a recovery that had no env overrides to replay: with nothing recorded, there is no
+ * evidence the resumed session belongs to the same account. A run with overrides is not stamped —
+ * its env was replayed — but the ledger still cannot prove account parity on its own.
  */
 export const ACCOUNT_CONTEXT_UNVERIFIED = 'account-context-unverified'
 
 /**
  * Carry out the planned recoveries, one at a time, in the order given.
  *
- * Each run is claimed by an attempt id before anything is spawned, so the ledger shows who owned
- * the run; a second action for the same run in one call is refused instead of racing the first.
- * A failure never aborts the loop: the caller gets one outcome per action, in input order.
+ * Each run is claimed in the ledger by a conditional update before anything is spawned, so a
+ * second attempt — in this call or another process — cannot take it too. A failure never aborts
+ * the loop: the caller gets one outcome per action, in input order.
  */
 export async function applyRecovery(
   store: LedgerStore,
   actions: readonly RecoveryAction[],
   spawn: RecoverySpawn
 ): Promise<RecoveryOutcome[]> {
-  const openRunIds = openRunIdsOrError(store)
   const claims = new Map<string, string>()
   const outcomes: RecoveryOutcome[] = []
   for (const action of actions) {
-    outcomes.push(await applyOne(store, action, spawn, openRunIds, claims))
+    outcomes.push(await applyOne(store, action, spawn, claims))
   }
   return outcomes
 }
@@ -42,7 +49,6 @@ async function applyOne(
   store: LedgerStore,
   action: RecoveryAction,
   spawn: RecoverySpawn,
-  openRunIds: { ok: true; ids: Set<string> } | { ok: false; error: string },
   claims: Map<string, string>
 ): Promise<RecoveryOutcome> {
   const { runId } = action
@@ -69,34 +75,28 @@ async function applyOne(
     }
   }
 
-  if (!openRunIds.ok) {
-    return { runId, ok: false, detail: `${openRunIds.error}; attempt ${attemptId}` }
-  }
-  if (!openRunIds.ids.has(runId)) {
-    // Not open means terminal, finished between planning and here, or never existed. Spawning
-    // would resurrect a run the ledger already closed — exactly what needs-human forbids.
-    return {
-      runId,
-      ok: false,
-      detail: `not-open: run ${runId} is not recoverable; attempt ${attemptId}`
-    }
-  }
-
   try {
-    store.setRunState(runId, 'recovering')
+    if (!store.claimRun(runId, attemptId)) {
+      // Gone, finished, archived or needs-human: all of them mean "do not spawn". Spawning here
+      // would resurrect a run the ledger already closed.
+      return {
+        runId,
+        ok: false,
+        detail: `recovering-not-marked: run ${runId} is not in flight or missing; attempt ${attemptId}`
+      }
+    }
   } catch (error) {
     return {
       runId,
       ok: false,
-      detail: `recovering-not-marked: ${errorMessage(error)}; attempt ${attemptId}`
+      detail: `ledger-unreadable: ${errorMessage(error)}; attempt ${attemptId}`
     }
   }
 
-  const first = await trySpawn(spawn, action.argv, action.cwd)
+  const first = await trySpawn(spawn, action.argv, action.cwd, action.env)
   if (first.ok) {
     return recordSuccess(store, action, attemptId, {
       argv: action.argv,
-      cwd: action.cwd,
       kind: action.kind,
       fallback: false,
       note: ''
@@ -106,13 +106,12 @@ async function applyOne(
   // A session that refuses to resume can still start fresh in the same cwd. Try that once before
   // handing the run to a person.
   if (action.kind === 'resume') {
-    const restartArgv = withoutResumeArgv(action.argv)
-    if (restartArgv !== null) {
-      const restart = await trySpawn(spawn, restartArgv, action.cwd)
-      if (restart.ok) {
+    const restart = withoutResumeArgv(action.argv)
+    if (restart !== null) {
+      const second = await trySpawn(spawn, restart.argv, action.cwd, action.env)
+      if (second.ok) {
         return recordSuccess(store, action, attemptId, {
-          argv: restartArgv,
-          cwd: action.cwd,
+          argv: restart.argv,
           kind: 'restart',
           fallback: true,
           note: `resume failed (${first.error}); `
@@ -121,7 +120,7 @@ async function applyOne(
       return failToHuman(store, action, attemptId, {
         reason: 'resume-failed',
         error: first.error,
-        restartError: restart.error
+        restartError: second.error
       })
     }
   }
@@ -136,15 +135,13 @@ function recordSuccess(
   store: LedgerStore,
   action: Extract<RecoveryAction, { argv: string[] }>,
   attemptId: string,
-  spawned: {
-    argv: string[]
-    cwd: string
-    kind: 'resume' | 'restart'
-    fallback: boolean
-    note: string
-  }
+  spawned: { argv: string[]; kind: 'resume' | 'restart'; fallback: boolean; note: string }
 ): RecoveryOutcome {
-  const detail = `${spawned.note}${spawned.kind}: spawned ${spawned.argv.join(' ')} in ${spawned.cwd}; ${ACCOUNT_CONTEXT_UNVERIFIED}; attempt ${attemptId}`
+  const { env } = action
+  const unverified = Object.keys(env).length === 0
+  const detail = `${spawned.note}${spawned.kind}: spawned ${spawned.argv.join(' ')} in ${action.cwd}; ${
+    unverified ? `${ACCOUNT_CONTEXT_UNVERIFIED}; ` : ''
+  }attempt ${attemptId}`
   try {
     store.appendEvent({
       runId: action.runId,
@@ -153,9 +150,10 @@ function recordSuccess(
         attemptId,
         kind: spawned.kind,
         argv: spawned.argv,
-        cwd: spawned.cwd,
+        cwd: action.cwd,
+        env,
         fallback: spawned.fallback,
-        accountContext: 'unverified'
+        accountContext: unverified ? 'unverified' : 'env-replayed'
       }),
       at: Date.now()
     })
@@ -208,10 +206,13 @@ function failToHuman(
 async function trySpawn(
   spawn: RecoverySpawn,
   argv: string[],
-  cwd: string
+  cwd: string,
+  env: Record<string, string>
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    return (await spawn(argv, cwd)) ? { ok: true } : { ok: false, error: 'spawn returned false' }
+    return (await spawn(argv, cwd, env))
+      ? { ok: true }
+      : { ok: false, error: 'spawn returned false' }
   } catch (error) {
     return { ok: false, error: errorMessage(error) }
   }
@@ -234,17 +235,6 @@ function markNeedsHuman(
     return ''
   } catch (error) {
     return `; ledger-not-marked:${errorMessage(error)}`
-  }
-}
-
-/** The open runs, read once per call: an action may only dispatch a run that is still open. */
-function openRunIdsOrError(
-  store: LedgerStore
-): { ok: true; ids: Set<string> } | { ok: false; error: string } {
-  try {
-    return { ok: true, ids: new Set(store.listOpenRuns().map((run) => run.id)) }
-  } catch (error) {
-    return { ok: false, error: `ledger-unreadable: ${errorMessage(error)}` }
   }
 }
 

@@ -8,7 +8,8 @@ import {
   CREATE_LEDGER_SQL,
   LEDGER_SCHEMA_VERSION,
   LEDGER_TABLES,
-  MIGRATE_V1_TO_V2_SQL
+  MIGRATE_V1_TO_V2_SQL,
+  MIGRATE_V2_TO_V3_SQL
 } from './schema'
 
 /**
@@ -39,15 +40,15 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
   try {
     configurePragmas(db)
     const inspection = inspectLedger(db)
-    if (inspection === 'migrate') {
+    if (inspection.kind === 'migrate') {
       // Migrate before switching to WAL so a failed migration leaves the file shape untouched.
-      migrateLedgerSchema(db)
+      migrateLedgerSchema(db, inspection.from)
     }
     if (!inMemory) {
       // journal_mode rewrites the file header: only after the probe proved this is our ledger.
       db.pragma('journal_mode = WAL')
     }
-    if (inspection === 'create') {
+    if (inspection.kind === 'create') {
       createLedgerSchema(db)
     }
     if (!inMemory) {
@@ -61,10 +62,19 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
   }
 }
 
-/** What the probe found; `migrate` means a v1 ledger that must be upgraded in place. */
-type LedgerInspection = 'create' | 'migrate' | 'ready'
+/** What the probe found; `migrate` carries the version the ledger was stamped with. */
+type LedgerInspection = { kind: 'create' | 'ready' } | { kind: 'migrate'; from: LedgerVersion }
 
-/** Decide whether the file is new, a v1 ledger to upgrade, or this build's current schema. */
+/** Every ledger shape this build can upgrade from, oldest first. */
+type LedgerVersion = 1 | 2
+
+/** The upgrade SQL for one step, applied in order. */
+const MIGRATION_STEPS: Record<LedgerVersion, readonly string[]> = {
+  1: [MIGRATE_V1_TO_V2_SQL, MIGRATE_V2_TO_V3_SQL],
+  2: [MIGRATE_V2_TO_V3_SQL]
+}
+
+/** Decide whether the file is new, an older ledger to upgrade in place, or this build's schema. */
 function inspectLedger(db: SyncDatabase): LedgerInspection {
   let version: number
   let tableCount: number
@@ -83,10 +93,10 @@ function inspectLedger(db: SyncDatabase): LedgerInspection {
 
   // A zero-byte or freshly created file: user_version 0 and no tables.
   if (version === 0 && tableCount === 0) {
-    return 'create'
+    return { kind: 'create' }
   }
   // Any other stamp (foreign database, newer build) is reported instead of written over.
-  if (version !== 1 && version !== LEDGER_SCHEMA_VERSION) {
+  if (version !== 1 && version !== 2 && version !== LEDGER_SCHEMA_VERSION) {
     throw new Error(STEWARD_LEDGER_UNREADABLE)
   }
 
@@ -99,7 +109,7 @@ function inspectLedger(db: SyncDatabase): LedgerInspection {
   if (LEDGER_TABLES.some((table) => !present.has(table))) {
     throw new Error(STEWARD_LEDGER_UNREADABLE)
   }
-  return version === 1 ? 'migrate' : 'ready'
+  return version === LEDGER_SCHEMA_VERSION ? { kind: 'ready' } : { kind: 'migrate', from: version }
 }
 
 function asUnreadable(error: unknown): Error {
@@ -149,10 +159,12 @@ function createLedgerSchema(db: SyncDatabase): void {
   })
 }
 
-/** Upgrade v1 in place. A failure rolls back and propagates unchanged: the ledger is never rebuilt. */
-function migrateLedgerSchema(db: SyncDatabase): void {
+/** Upgrade an older ledger in place, one step at a time. A failure rolls back and propagates unchanged: the ledger is never rebuilt. */
+function migrateLedgerSchema(db: SyncDatabase, from: LedgerVersion): void {
   runTransaction(db, () => {
-    db.exec(MIGRATE_V1_TO_V2_SQL)
+    for (const step of MIGRATION_STEPS[from]) {
+      db.exec(step)
+    }
     db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION}`)
   })
 }

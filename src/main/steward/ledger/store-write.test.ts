@@ -9,10 +9,11 @@ import { openLedger, type LedgerStore } from './store'
 // reads the expectations from the implementation cannot catch a constant renamed together
 // with its DDL.
 const LEDGER_TABLE_NAMES = ['steward_events', 'steward_projects', 'steward_runs', 'steward_tasks']
-const V2_RUN_COLUMN_NAMES = [
+const V3_RUN_COLUMN_NAMES = [
   'id',
   'taskId',
   'agent',
+  'agent_command',
   'providerSessionId',
   'launchCommand',
   'cwd',
@@ -23,8 +24,8 @@ const V2_RUN_COLUMN_NAMES = [
   'startedAt',
   'endedAt'
 ]
-const V2_RUN_COLUMNS_SQL =
-  'id, taskId, agent, providerSessionId, launchCommand, cwd, environmentId, agent_args, agent_env, state, startedAt, endedAt'
+const V3_RUN_COLUMNS_SQL =
+  'id, taskId, agent, agent_command, providerSessionId, launchCommand, cwd, environmentId, agent_args, agent_env, state, startedAt, endedAt'
 
 // Schema version 1 as Task 2 shipped it. Written out literally so the migration is tested
 // against the real old shape, not against a shape derived from today's constants.
@@ -619,12 +620,12 @@ describe('ledger writes', () => {
   })
 })
 
-describe('schema v2', () => {
-  it('creates v2 directly with the recovery columns and the events runId index', () => {
+describe('schema v3', () => {
+  it('creates v3 directly with the recovery columns and the events runId index', () => {
     const path = temporaryLedgerPath()
     openAt(path).close()
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(2)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(3)
       const tables = db
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -636,7 +637,7 @@ describe('schema v2', () => {
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
         .map((row) => String(row.name))
-      expect(columns).toEqual(V2_RUN_COLUMN_NAMES)
+      expect(columns).toEqual(V3_RUN_COLUMN_NAMES)
       const indexes = db
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('steward_runs', 'steward_events')"
@@ -649,17 +650,18 @@ describe('schema v2', () => {
     })
   })
 
-  it('upgrades a v1 ledger to v2 without losing a row', () => {
+  it('upgrades a v1 ledger to v3 without losing a row', () => {
     const path = temporaryLedgerPath()
     createV1Ledger(path)
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(2)
+    expect(store.getSchemaVersion()).toBe(3)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
       id: 'run-1',
       taskId: 't1',
       agent: 'claude',
+      agentCommand: '',
       providerSessionId: 'sess-1',
       launchCommand: 'claude --resume sess-1',
       agentArgs: '',
@@ -669,21 +671,46 @@ describe('schema v2', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(2)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(3)
       const columns = db
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
         .map((row) => String(row.name))
-      expect(columns).toEqual(expect.arrayContaining(['agent_args', 'agent_env']))
+      expect(columns).toEqual(expect.arrayContaining(['agent_args', 'agent_env', 'agent_command']))
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_projects').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_tasks').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
       const row = db
-        .prepare(`SELECT ${V2_RUN_COLUMNS_SQL} FROM steward_runs WHERE id = ?`)
+        .prepare(`SELECT ${V3_RUN_COLUMNS_SQL} FROM steward_runs WHERE id = ?`)
         .get('run-1')
       expect(row?.agent_args).toBe('')
       expect(row?.agent_env).toBe('{}')
+      expect(row?.agent_command).toBe('')
       expect(row?.providerSessionId).toBe('sess-1')
+    })
+  })
+
+  it('upgrades a v2 ledger to v3 by adding the agent command only', () => {
+    const path = temporaryLedgerPath()
+    // A v2 ledger is v1 plus the two recipe columns; build it by running the v1 steps literally.
+    createV1Ledger(path)
+    raw(path, (db) => {
+      db.exec("ALTER TABLE steward_runs ADD COLUMN agent_args TEXT NOT NULL DEFAULT ''")
+      db.exec("ALTER TABLE steward_runs ADD COLUMN agent_env TEXT NOT NULL DEFAULT '{}'")
+      db.prepare("UPDATE steward_runs SET agent_args = '--model opus' WHERE id = 'run-1'").run()
+      db.exec('PRAGMA user_version = 2')
+    })
+
+    const store = openAt(path)
+    expect(store.getSchemaVersion()).toBe(3)
+    const open = store.listOpenRuns()
+    expect(open).toHaveLength(1)
+    expect(open[0]).toMatchObject({
+      id: 'run-1',
+      agentArgs: '--model opus',
+      agentCommand: '',
+      providerSessionId: 'sess-1',
+      state: 'running'
     })
   })
 
@@ -755,7 +782,7 @@ describe('opening and hardening', () => {
     const store = openAt(':memory:')
     const calls = spy.mock.calls.map(([sql]) => String(sql))
     expect(calls).not.toContain('journal_mode = WAL')
-    expect(store.getSchemaVersion()).toBe(2)
+    expect(store.getSchemaVersion()).toBe(3)
 
     const project = store.upsertProject({
       id: 'p1',

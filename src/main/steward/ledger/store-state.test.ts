@@ -151,6 +151,83 @@ describe('run state transitions', () => {
     expect(eventCount).toBe(0)
   })
 
+  it('claimRun takes a run once and refuses every later claim', () => {
+    const { store, path } = freshLedger()
+    const taskId = seedTask(store)
+    const { run } = store.startRun({
+      taskId,
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/tmp/a',
+      environmentId: '/tmp/a'
+    })
+
+    expect(store.claimRun(run.id, 'attempt-1')).toBe(true)
+    expect(store.claimRun(run.id, 'attempt-2')).toBe(false)
+    // A second store on the same file sees the same claim: ownership is in the ledger, not in memory.
+    const other = openLedger(path)
+    openStores.push(other)
+    expect(other.claimRun(run.id, 'attempt-3')).toBe(false)
+
+    const events = raw(path, (db) =>
+      db
+        .prepare("SELECT payload FROM steward_events WHERE runId = ? AND kind = 'recovery'")
+        .all(run.id)
+        .map((row) => JSON.parse(String(row.payload)))
+    )
+    expect(events).toEqual([{ reason: 'recovery-claimed', attemptId: 'attempt-1' }])
+    expect(
+      raw(path, (db) => db.prepare('SELECT state FROM steward_runs WHERE id = ?').get(run.id))
+        ?.state
+    ).toBe('recovering')
+  })
+
+  it('claimRun refuses a terminal run and leaves its state alone', () => {
+    const { store, path } = freshLedger()
+    const taskId = seedTask(store)
+    const { run } = store.startRun({
+      taskId,
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/tmp/a',
+      environmentId: '/tmp/a'
+    })
+    store.finishRun(run.id, 'needs-human', 7)
+
+    expect(store.claimRun(run.id, 'attempt-1')).toBe(false)
+    expect(store.claimRun('missing-run', 'attempt-2')).toBe(false)
+    const row = raw(path, (db) =>
+      db.prepare('SELECT state, endedAt FROM steward_runs WHERE id = ?').get(run.id)
+    )
+    expect(row?.state).toBe('needs-human')
+    expect(Number(row?.endedAt)).toBe(7)
+  })
+
+  it('setRunState records the attempt id in the state-change event', () => {
+    const { store, path } = freshLedger()
+    const taskId = seedTask(store)
+    const { run } = store.startRun({
+      taskId,
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/tmp/a',
+      environmentId: '/tmp/a'
+    })
+    store.setRunState(run.id, 'recovering', 'attempt-9')
+    const payloads = raw(path, (db) =>
+      db
+        .prepare('SELECT payload FROM steward_events WHERE runId = ?')
+        .all(run.id)
+        .map((row) => JSON.parse(String(row.payload)))
+    )
+    expect(payloads).toEqual([
+      { reason: 'state-change', state: 'recovering', from: 'running', attemptId: 'attempt-9' }
+    ])
+  })
+
   it('setRunState can move a launching run into recovering', () => {
     const { store } = freshLedger()
     const taskId = seedTask(store)
