@@ -52,7 +52,7 @@ function toAgent(value: SqliteRow[string]): StewardRun['agent'] {
   throw new Error(STEWARD_LEDGER_UNREADABLE)
 }
 
-function toRunState(value: SqliteRow[string]): RunState {
+export function toRunState(value: SqliteRow[string]): RunState {
   if (
     value === 'launching' ||
     value === 'running' ||

@@ -606,6 +606,7 @@ describe('ledger writes', () => {
     ).toThrow(closed)
     expect(() => store.bindProviderSession(run.id, 'sess-2')).toThrow(closed)
     expect(() => store.finishRun(run.id, 'finished')).toThrow(closed)
+    expect(() => store.setRunState(run.id, 'recovering')).toThrow(closed)
     expect(() =>
       store.appendEvent({ runId: run.id, kind: 'started', payload: '{}', at: 1 })
     ).toThrow(closed)

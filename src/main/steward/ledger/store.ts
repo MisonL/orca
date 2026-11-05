@@ -4,7 +4,15 @@ import { getAppEnvironment } from '../../../shared/app-environment'
 import type SyncDatabase from '../../sqlite/sync-database'
 import { STEWARD_LEDGER_CLOSED } from './errors'
 import { openLedgerDatabase } from './open-ledger'
-import { RUN_COLUMNS, requireRow, toStewardProject, toStewardRun, toStewardTask } from './rows'
+import { IN_FLIGHT_RUN_STATES, IN_FLIGHT_RUN_STATES_SQL, TERMINAL_RUN_STATES } from './run-states'
+import {
+  RUN_COLUMNS,
+  requireRow,
+  toStewardProject,
+  toStewardRun,
+  toStewardTask,
+  toRunState
+} from './rows'
 import type { RunState, StewardEvent, StewardProject, StewardRun, StewardTask } from './types'
 
 export { STEWARD_LEDGER_CLOSED, STEWARD_LEDGER_UNREADABLE } from './errors'
@@ -29,6 +37,12 @@ export type LedgerStore = {
   findTaskByGoal(projectId: string, goal: string): StewardTask | null
   startRun(input: StartRunInput): { run: StewardRun; created: boolean }
   bindProviderSession(runId: string, providerSessionId: string): void
+  /**
+   * Move an open run into one of the two still-in-flight states. Recovery uses it to claim a run
+   * before spawning. Terminal states are refused: `needs-human` must never be resurrected, and a
+   * finished run that runs again is a new run.
+   */
+  setRunState(id: string, state: 'launching' | 'recovering'): void
   finishRun(
     id: string,
     state: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
@@ -149,12 +163,15 @@ class SqliteLedgerStore implements LedgerStore {
       // know its session yet, so two launches are genuinely two runs and must both be recorded.
       // On a dedupe hit the stored run wins and a caller-supplied `input.id` is intentionally
       // ignored: callers must use the returned `run.id` rather than assume theirs was persisted.
+      // A run that is mid-recovery still owns its session: restoring it as a second live run would
+      // put two processes on one session.
       if (input.providerSessionId !== null) {
         const existing = this.db
           .prepare(
             `SELECT ${RUN_COLUMNS}
                FROM steward_runs
-              WHERE taskId = ? AND providerSessionId IS ? AND environmentId = ? AND state = 'running'
+              WHERE taskId = ? AND providerSessionId IS ? AND environmentId = ?
+                AND state IN ${IN_FLIGHT_RUN_STATES_SQL}
               ORDER BY startedAt ASC, id ASC
               LIMIT 1`
           )
@@ -208,19 +225,21 @@ class SqliteLedgerStore implements LedgerStore {
           .get(runId),
         `run ${runId}`
       )
+      // The session id is always recorded; only the dedupe below is limited to in-flight runs.
       this.db
         .prepare('UPDATE steward_runs SET providerSessionId = ? WHERE id = ?')
         .run(providerSessionId, runId)
-      if (current.state !== 'running') {
+      if (!IN_FLIGHT_RUN_STATES.has(toRunState(current.state))) {
         return
       }
       // Two launches (both started sessionless) can resolve to the same provider session. The run
       // that already owns it wins; this one is archived, never deleted, so the history stays whole.
+      // A recovering run counts as an owner: it is being brought back onto that very session.
       const owner = this.db
         .prepare(
           `SELECT id FROM steward_runs
             WHERE taskId = ? AND providerSessionId IS ? AND environmentId = ?
-              AND state = 'running' AND id <> ?
+              AND state IN ${IN_FLIGHT_RUN_STATES_SQL} AND id <> ?
             ORDER BY startedAt ASC, id ASC
             LIMIT 1`
         )
@@ -241,6 +260,29 @@ class SqliteLedgerStore implements LedgerStore {
           keptRunId: String(owner.id)
         }),
         at: endedAt
+      })
+    })
+  }
+
+  setRunState(id: string, state: 'launching' | 'recovering'): void {
+    this.runSerializedWrite(() => {
+      const current = requireRow(
+        this.db.prepare('SELECT state FROM steward_runs WHERE id = ?').get(id),
+        `run ${id}`
+      )
+      const from = toRunState(current.state)
+      if (TERMINAL_RUN_STATES.has(from)) {
+        // Reviving a needs-human run would put a human-blocked session back on the auto-recovery
+        // queue; reviving a finished one would overwrite the record of how it ended.
+        throw new Error(`steward ledger run ${id} is ${from} and cannot become ${state}`)
+      }
+      // endedAt stays untouched: every state reachable here is still in flight.
+      this.db.prepare('UPDATE steward_runs SET state = ? WHERE id = ?').run(state, id)
+      this.insertEvent({
+        runId: id,
+        kind: 'recovery',
+        payload: JSON.stringify({ reason: 'state-change', state, from }),
+        at: Date.now()
       })
     })
   }

@@ -135,6 +135,7 @@ describe('recordSpawnedAgentLaunch', () => {
         throw new Error('disk full')
       },
       bindProviderSession: (runId, sessionId) => s.bindProviderSession(runId, sessionId),
+      setRunState: (id, state) => s.setRunState(id, state),
       finishRun: (id, state, endedAt, event) => s.finishRun(id, state, endedAt, event),
       appendEvent: (input) => s.appendEvent(input)
     }
