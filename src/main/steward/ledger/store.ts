@@ -1,18 +1,34 @@
-import { mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { getAppEnvironment } from '../../../shared/app-environment'
-import SyncDatabase from '../../sqlite/sync-database'
-import type { SqliteRow } from '../../sqlite/sqlite-statement'
-import { CREATE_LEDGER_SQL, LEDGER_SCHEMA_VERSION, LEDGER_TABLES } from './schema'
-import type { RunState, StewardRun } from './types'
+import type SyncDatabase from '../../sqlite/sync-database'
+import { STEWARD_LEDGER_CLOSED } from './errors'
+import { openLedgerDatabase } from './open-ledger'
+import { RUN_COLUMNS, requireRow, toStewardProject, toStewardRun } from './rows'
+import type { RunState, StewardEvent, StewardProject, StewardRun, StewardTask } from './types'
 
-/** Thrown when the file at the ledger path cannot be read as a steward ledger. The file is never repaired, truncated or replaced: the ledger is the only record of what happened. */
-export const STEWARD_LEDGER_UNREADABLE = 'steward_ledger_unreadable'
+export { STEWARD_LEDGER_CLOSED, STEWARD_LEDGER_UNREADABLE } from './errors'
+
+/** `startRun` input. `agentArgs`/`agentEnv` are optional so a caller that does not yet have a recipe still records a run; the schema defaults then apply. */
+export type StartRunInput = Omit<
+  StewardRun,
+  'id' | 'state' | 'startedAt' | 'endedAt' | 'agentArgs' | 'agentEnv'
+> & {
+  id?: string
+  agentArgs?: string
+  agentEnv?: Record<string, string>
+}
 
 export type LedgerStore = {
   close(): void
   getSchemaVersion(): number
   listOpenRuns(): StewardRun[]
+  upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject
+  createTask(input: Omit<StewardTask, 'createdAt' | 'state'>): StewardTask
+  startRun(input: StartRunInput): { run: StewardRun; created: boolean }
+  bindProviderSession(runId: string, providerSessionId: string): void
+  finishRun(id: string, state: Exclude<RunState, 'running'>, endedAt?: number): void
+  appendEvent(input: Omit<StewardEvent, 'id'>): void
 }
 
 export const LEDGER_FILE_NAME = 'steward-ledger.db'
@@ -23,30 +39,12 @@ export function defaultLedgerPath(baseDir?: string): string {
 }
 
 export function openLedger(dbPath: string): LedgerStore {
-  const inMemory = dbPath === ':memory:'
-  if (!inMemory) {
-    // SQLite will not create the parent directory itself.
-    mkdirSync(dirname(dbPath), { recursive: true })
-  }
-
-  const db = new SyncDatabase(dbPath)
-  try {
-    // node:sqlite accepts a non-database file without complaint; the corruption only surfaces at the first query.
-    // Probe before any write-shaped pragma so an unreadable file is left byte-for-byte untouched.
-    const fresh = inspectLedger(db)
-    applyPragmas(db, inMemory)
-    if (fresh) {
-      createLedgerSchema(db)
-    }
-    return new SqliteLedgerStore(db)
-  } catch (error) {
-    db.close()
-    throw error
-  }
+  return new SqliteLedgerStore(openLedgerDatabase(dbPath))
 }
 
 class SqliteLedgerStore implements LedgerStore {
   private closed = false
+  private writeInProgress = false
 
   constructor(private readonly db: SyncDatabase) {}
 
@@ -59,133 +57,221 @@ class SqliteLedgerStore implements LedgerStore {
   }
 
   getSchemaVersion(): number {
+    this.assertOpen()
     const row = this.db.prepare('PRAGMA user_version').get()
     return Number(row?.user_version ?? 0)
   }
 
   listOpenRuns(): StewardRun[] {
+    this.assertOpen()
+    // Only `running` may be recovered: needs-human and archived are terminal, and re-listing them
+    // would send the same session back into the recovery queue on every boot.
     const rows = this.db
       .prepare(
-        `SELECT id, taskId, agent, providerSessionId, launchCommand, cwd, environmentId, state, startedAt, endedAt
+        `SELECT ${RUN_COLUMNS}
            FROM steward_runs
-          WHERE state NOT IN ('finished', 'failed')
+          WHERE state = 'running'
           ORDER BY startedAt ASC, id ASC`
       )
       .all()
     return rows.map(toStewardRun)
   }
-}
 
-function toStewardRun(row: SqliteRow): StewardRun {
-  return {
-    id: String(row.id),
-    taskId: String(row.taskId),
-    agent: toAgent(row.agent),
-    providerSessionId: toNullableString(row.providerSessionId),
-    launchCommand: String(row.launchCommand),
-    cwd: String(row.cwd),
-    environmentId: String(row.environmentId),
-    state: toRunState(row.state),
-    startedAt: Number(row.startedAt),
-    endedAt: row.endedAt === null || row.endedAt === undefined ? null : Number(row.endedAt)
-  }
-}
-
-// Columns are untyped at the SQLite boundary; refuse values this build cannot represent instead of coercing a corrupt row.
-function toAgent(value: SqliteRow[string]): StewardRun['agent'] {
-  if (value === 'claude') {
-    return value
-  }
-  throw new Error(STEWARD_LEDGER_UNREADABLE)
-}
-
-function toRunState(value: SqliteRow[string]): RunState {
-  if (
-    value === 'running' ||
-    value === 'finished' ||
-    value === 'failed' ||
-    value === 'needs-human'
-  ) {
-    return value
-  }
-  throw new Error(STEWARD_LEDGER_UNREADABLE)
-}
-
-function toNullableString(value: SqliteRow[string]): string | null {
-  return value === null || value === undefined ? null : String(value)
-}
-
-/** True when the file holds no ledger yet and the schema should be created. */
-function inspectLedger(db: SyncDatabase): boolean {
-  let version: number
-  let tableCount: number
-  try {
-    version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0)
-    tableCount = Number(
-      db
+  upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject {
+    return this.runSerializedWrite(() => {
+      this.db
         .prepare(
-          "SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+          `INSERT INTO steward_projects (id, worktreeId, kind, permissionLevel, createdAt)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET
+             worktreeId = excluded.worktreeId,
+             kind = excluded.kind,
+             permissionLevel = excluded.permissionLevel`
         )
-        .get()?.count ?? 0
-    )
-  } catch (error) {
-    throw asUnreadable(error)
+        .run(input.id, input.worktreeId, input.kind, input.permissionLevel, Date.now())
+      const row = this.db
+        .prepare(
+          'SELECT id, worktreeId, kind, permissionLevel, createdAt FROM steward_projects WHERE id = ?'
+        )
+        .get(input.id)
+      return toStewardProject(requireRow(row, `project ${input.id}`))
+    })
   }
 
-  // A zero-byte or freshly created file: user_version 0 and no tables. Anything else that is not stamped with this build's version is foreign or damaged, so report it instead of writing over it.
-  if (version === 0 && tableCount === 0) {
-    return true
-  }
-  if (version !== LEDGER_SCHEMA_VERSION) {
-    throw new Error(STEWARD_LEDGER_UNREADABLE)
+  createTask(input: Omit<StewardTask, 'createdAt' | 'state'>): StewardTask {
+    return this.runSerializedWrite(() => {
+      const task: StewardTask = {
+        id: input.id,
+        projectId: input.projectId,
+        goal: input.goal,
+        acceptance: input.acceptance,
+        state: 'running',
+        createdAt: Date.now()
+      }
+      this.db
+        .prepare(
+          'INSERT INTO steward_tasks (id, projectId, goal, acceptance, state, createdAt) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .run(task.id, task.projectId, task.goal, task.acceptance, task.state, task.createdAt)
+      return task
+    })
   }
 
-  const present = new Set(
-    db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-      .all()
-      .map((row) => String(row.name))
-  )
-  if (LEDGER_TABLES.some((table) => !present.has(table))) {
-    throw new Error(STEWARD_LEDGER_UNREADABLE)
+  startRun(input: StartRunInput): { run: StewardRun; created: boolean } {
+    return this.runSerializedWrite(() => {
+      // Only a run with a provider session has an identity to dedupe on. A fresh launch does not
+      // know its session yet, so two launches are genuinely two runs and must both be recorded.
+      if (input.providerSessionId !== null) {
+        const existing = this.db
+          .prepare(
+            `SELECT ${RUN_COLUMNS}
+               FROM steward_runs
+              WHERE taskId = ? AND providerSessionId IS ? AND environmentId = ? AND state = 'running'
+              ORDER BY startedAt ASC, id ASC
+              LIMIT 1`
+          )
+          .get(input.taskId, input.providerSessionId, input.environmentId)
+        if (existing) {
+          return { run: toStewardRun(existing), created: false }
+        }
+      }
+
+      const run: StewardRun = {
+        id: input.id ?? randomUUID(),
+        taskId: input.taskId,
+        agent: input.agent,
+        providerSessionId: input.providerSessionId,
+        launchCommand: input.launchCommand,
+        agentArgs: input.agentArgs ?? '',
+        agentEnv: input.agentEnv ?? {},
+        cwd: input.cwd,
+        environmentId: input.environmentId,
+        state: 'running',
+        startedAt: Date.now(),
+        endedAt: null
+      }
+      this.db
+        .prepare(
+          `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          run.id,
+          run.taskId,
+          run.agent,
+          run.providerSessionId,
+          run.launchCommand,
+          run.cwd,
+          run.environmentId,
+          run.agentArgs,
+          JSON.stringify(run.agentEnv),
+          run.state,
+          run.startedAt,
+          run.endedAt
+        )
+      return { run, created: true }
+    })
   }
-  return false
-}
 
-// Mirrors the cache layer's corruption signature; node:sqlite reports these as ERR_SQLITE_ERROR and only in the message.
-const UNREADABLE_DATABASE =
-  /SQLITE_NOTADB|SQLITE_CORRUPT|file is not a database|database disk image is malformed/i
-
-function asUnreadable(error: unknown): Error {
-  if (error instanceof Error && UNREADABLE_DATABASE.test(error.message)) {
-    return new Error(STEWARD_LEDGER_UNREADABLE, { cause: error })
+  bindProviderSession(runId: string, providerSessionId: string): void {
+    this.runSerializedWrite(() => {
+      const current = requireRow(
+        this.db
+          .prepare('SELECT taskId, environmentId, state FROM steward_runs WHERE id = ?')
+          .get(runId),
+        `run ${runId}`
+      )
+      this.db
+        .prepare('UPDATE steward_runs SET providerSessionId = ? WHERE id = ?')
+        .run(providerSessionId, runId)
+      if (current.state !== 'running') {
+        return
+      }
+      // Two launches (both started sessionless) can resolve to the same provider session. The run
+      // that already owns it wins; this one is archived, never deleted, so the history stays whole.
+      const owner = this.db
+        .prepare(
+          `SELECT id FROM steward_runs
+            WHERE taskId = ? AND providerSessionId IS ? AND environmentId = ?
+              AND state = 'running' AND id <> ?
+            ORDER BY startedAt ASC, id ASC
+            LIMIT 1`
+        )
+        .get(String(current.taskId), providerSessionId, String(current.environmentId), runId)
+      if (!owner) {
+        return
+      }
+      const endedAt = Date.now()
+      this.db
+        .prepare("UPDATE steward_runs SET state = 'archived', endedAt = ? WHERE id = ?")
+        .run(endedAt, runId)
+      this.insertEvent({
+        runId,
+        kind: 'archived',
+        payload: JSON.stringify({
+          reason: 'provider-session-owned-by-another-run',
+          providerSessionId,
+          keptRunId: String(owner.id)
+        }),
+        at: endedAt
+      })
+    })
   }
-  // Directory exists but is inaccessible, file is locked by an incompatible reader, etc.: surface the real cause.
-  return error instanceof Error ? error : new Error(String(error))
-}
 
-function applyPragmas(db: SyncDatabase, inMemory: boolean): void {
-  // Another process may briefly hold the write lock; wait rather than fail the whole open.
-  db.pragma('busy_timeout = 5000')
-  if (!inMemory) {
-    // Readers (recovery, UI) see committed state while a writer publishes atomically.
-    db.pragma('journal_mode = WAL')
+  finishRun(id: string, state: Exclude<RunState, 'running'>, endedAt?: number): void {
+    this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare('UPDATE steward_runs SET state = ?, endedAt = ? WHERE id = ?')
+        .run(state, endedAt ?? Date.now(), id)
+      if (Number(changes) === 0) {
+        // Finishing an unknown run would otherwise look like success while nothing was recorded.
+        throw new Error(`steward ledger has no run ${id}`)
+      }
+    })
   }
-  db.pragma('synchronous = NORMAL')
-}
 
-function createLedgerSchema(db: SyncDatabase): void {
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    db.exec(CREATE_LEDGER_SQL)
-    db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION}`)
-    db.exec('COMMIT')
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      // SQLite already rolled the transaction back (e.g. after a fatal I/O error).
+  appendEvent(input: Omit<StewardEvent, 'id'>): void {
+    this.runSerializedWrite(() => this.insertEvent(input))
+  }
+
+  private insertEvent(input: Omit<StewardEvent, 'id'>): void {
+    this.db
+      .prepare('INSERT INTO steward_events (runId, kind, payload, at) VALUES (?, ?, ?, ?)')
+      .run(input.runId, input.kind, input.payload, input.at)
+  }
+
+  /**
+   * The single funnel every write goes through. `node:sqlite` is synchronous, so statements from
+   * this process cannot interleave; the re-entry guard turns the one case that could (a write
+   * issued from inside another write) into an error instead of a torn transaction. `BEGIN
+   * IMMEDIATE` takes the database write lock up front, which is what actually serializes writers
+   * across connections.
+   */
+  private runSerializedWrite<T>(operation: () => T): T {
+    this.assertOpen()
+    if (this.writeInProgress) {
+      throw new Error('steward ledger write overlapped another write')
     }
-    throw error
+    this.writeInProgress = true
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = operation()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        // SQLite already rolled the transaction back (e.g. after a fatal I/O error).
+      }
+      throw error
+    } finally {
+      this.writeInProgress = false
+    }
+  }
+
+  private assertOpen(): void {
+    if (this.closed) {
+      throw new Error(STEWARD_LEDGER_CLOSED)
+    }
   }
 }

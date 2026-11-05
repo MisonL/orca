@@ -1,0 +1,158 @@
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { hardenSqliteDatabaseFiles } from '../../sqlite/harden-database-files'
+import { isSqliteCorruption } from '../../sqlite/sqlite-read-failure'
+import SyncDatabase from '../../sqlite/sync-database'
+import { STEWARD_LEDGER_UNREADABLE } from './errors'
+import {
+  CREATE_LEDGER_SQL,
+  LEDGER_SCHEMA_VERSION,
+  LEDGER_TABLES,
+  MIGRATE_V1_TO_V2_SQL
+} from './schema'
+
+/**
+ * Open (and if needed create or migrate) the ledger file. Returns the open connection; the caller
+ * owns it. Any failure leaves the file exactly as it was: the ledger is never rebuilt or truncated.
+ */
+export function openLedgerDatabase(dbPath: string): SyncDatabase {
+  const inMemory = dbPath === ':memory:'
+  if (!inMemory) {
+    // SQLite will not create the parent directory itself. 0700: the ledger records every command.
+    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
+  }
+
+  let db: SyncDatabase
+  try {
+    db = new SyncDatabase(dbPath)
+  } catch (error) {
+    // Corruption keeps the ledger contract. A directory, CANTOPEN or a permission failure is not
+    // corruption: keep the driver error as the cause and name the path so it stays diagnosable.
+    if (isSqliteCorruption(error)) {
+      throw new Error(STEWARD_LEDGER_UNREADABLE, { cause: error })
+    }
+    throw new Error(`steward ledger cannot be opened at ${dbPath}: ${describeError(error)}`, {
+      cause: error
+    })
+  }
+
+  try {
+    configurePragmas(db)
+    const inspection = inspectLedger(db)
+    if (inspection === 'migrate') {
+      // Migrate before switching to WAL so a failed migration leaves the file shape untouched.
+      migrateLedgerSchema(db)
+    }
+    if (!inMemory) {
+      // journal_mode rewrites the file header: only after the probe proved this is our ledger.
+      db.pragma('journal_mode = WAL')
+    }
+    if (inspection === 'create') {
+      createLedgerSchema(db)
+    }
+    if (!inMemory) {
+      // Covers the database file and any -wal/-shm sidecars already present.
+      hardenSqliteDatabaseFiles(dbPath)
+    }
+    return db
+  } catch (error) {
+    db.close()
+    throw asUnreadable(error)
+  }
+}
+
+/** What the probe found; `migrate` means a v1 ledger that must be upgraded in place. */
+type LedgerInspection = 'create' | 'migrate' | 'ready'
+
+/** Decide whether the file is new, a v1 ledger to upgrade, or this build's current schema. */
+function inspectLedger(db: SyncDatabase): LedgerInspection {
+  let version: number
+  let tableCount: number
+  try {
+    version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0)
+    tableCount = Number(
+      db
+        .prepare(
+          "SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        )
+        .get()?.count ?? 0
+    )
+  } catch (error) {
+    throw asUnreadable(error)
+  }
+
+  // A zero-byte or freshly created file: user_version 0 and no tables.
+  if (version === 0 && tableCount === 0) {
+    return 'create'
+  }
+  // Any other stamp (foreign database, newer build) is reported instead of written over.
+  if (version !== 1 && version !== LEDGER_SCHEMA_VERSION) {
+    throw new Error(STEWARD_LEDGER_UNREADABLE)
+  }
+
+  const present = new Set(
+    db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all()
+      .map((row) => String(row.name))
+  )
+  if (LEDGER_TABLES.some((table) => !present.has(table))) {
+    throw new Error(STEWARD_LEDGER_UNREADABLE)
+  }
+  return version === 1 ? 'migrate' : 'ready'
+}
+
+function asUnreadable(error: unknown): Error {
+  // Reuse the repository's corruption classifier (SQLITE_CORRUPT / SQLITE_NOTADB errcodes); node:sqlite
+  // carries `errcode` on the error itself, so matching message text was both redundant and wrong.
+  if (isSqliteCorruption(error)) {
+    return new Error(STEWARD_LEDGER_UNREADABLE, { cause: error })
+  }
+  // Directory exists but is inaccessible, file is locked by an incompatible reader, etc.: surface the real cause.
+  return error instanceof Error ? error : new Error(String(error))
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function configurePragmas(db: SyncDatabase): void {
+  // Connection-level settings: none of these rewrite the file, so a file that is not a ledger stays
+  // byte-for-byte untouched. busy_timeout goes first so a locked file waits rather than reporting
+  // SQLITE_BUSY before the probe has a chance to run.
+  db.pragma('busy_timeout = 5000')
+  db.pragma('foreign_keys = ON')
+  // `synchronous` reads the header and is where a non-database file is rejected (errcode 26).
+  db.pragma('synchronous = FULL')
+  db.pragma('checkpoint_fullfsync = ON')
+}
+
+function runTransaction(db: SyncDatabase, operation: () => void): void {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    operation()
+    db.exec('COMMIT')
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      // SQLite already rolled the transaction back (e.g. after a fatal I/O error).
+    }
+    throw error
+  }
+}
+
+function createLedgerSchema(db: SyncDatabase): void {
+  runTransaction(db, () => {
+    db.exec(CREATE_LEDGER_SQL)
+    db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION}`)
+  })
+}
+
+/** Upgrade v1 in place. A failure rolls back and propagates unchanged: the ledger is never rebuilt. */
+function migrateLedgerSchema(db: SyncDatabase): void {
+  runTransaction(db, () => {
+    db.exec(MIGRATE_V1_TO_V2_SQL)
+    db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION}`)
+  })
+}

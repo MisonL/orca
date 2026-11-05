@@ -1,6 +1,6 @@
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 1
+export const LEDGER_SCHEMA_VERSION = 2
 
 /** Tables the store must find in any existing ledger it opens; a versioned file missing one is reported unreadable. */
 export const LEDGER_TABLES = [
@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS steward_runs (
   launchCommand TEXT NOT NULL,
   cwd TEXT NOT NULL,
   environmentId TEXT NOT NULL,
+  agent_args TEXT NOT NULL DEFAULT '',
+  agent_env TEXT NOT NULL DEFAULT '{}',
   state TEXT NOT NULL,
   startedAt INTEGER NOT NULL,
   endedAt INTEGER
@@ -51,4 +53,13 @@ CREATE TABLE IF NOT EXISTS steward_events (
   payload TEXT NOT NULL,
   at INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS steward_events_runId ON steward_events (runId);
+`
+
+/** v1 -> v2. In-place ALTERs only: an existing ledger is never rebuilt, dropped or truncated. */
+export const MIGRATE_V1_TO_V2_SQL = `
+ALTER TABLE steward_runs ADD COLUMN agent_args TEXT NOT NULL DEFAULT '';
+ALTER TABLE steward_runs ADD COLUMN agent_env TEXT NOT NULL DEFAULT '{}';
+CREATE INDEX IF NOT EXISTS steward_events_runId ON steward_events (runId);
 `

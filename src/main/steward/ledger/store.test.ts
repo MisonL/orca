@@ -4,12 +4,27 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { getAppEnvironment } from '../../../shared/app-environment'
 import SyncDatabase from '../../sqlite/sync-database'
-import { LEDGER_SCHEMA_VERSION, LEDGER_TABLES } from './schema'
 import { defaultLedgerPath, openLedger } from './store'
 import type { StewardRun } from './types'
 
-const RUN_COLUMNS =
-  'id, taskId, agent, providerSessionId, launchCommand, cwd, environmentId, state, startedAt, endedAt'
+// Spelled out literally rather than imported from the implementation: a constant renamed together
+// with its DDL would otherwise keep these tests green.
+const LEDGER_TABLE_NAMES = ['steward_events', 'steward_projects', 'steward_runs', 'steward_tasks']
+const RUN_COLUMN_NAMES = [
+  'id',
+  'taskId',
+  'agent',
+  'providerSessionId',
+  'launchCommand',
+  'cwd',
+  'environmentId',
+  'agent_args',
+  'agent_env',
+  'state',
+  'startedAt',
+  'endedAt'
+]
+const RUN_COLUMNS = RUN_COLUMN_NAMES.join(', ')
 
 const temporaryDirectories: string[] = []
 const openStores: { close(): void }[] = []
@@ -36,6 +51,8 @@ function run(overrides: Partial<StewardRun> & Pick<StewardRun, 'id' | 'startedAt
     agent: 'claude',
     providerSessionId: null,
     launchCommand: 'claude --dangerously-skip-permissions',
+    agentArgs: '--dangerously-skip-permissions',
+    agentEnv: {},
     cwd: '/repo',
     environmentId: '/repo',
     state: 'running',
@@ -49,7 +66,7 @@ function seedRuns(path: string, runs: StewardRun[]): void {
   const db = new SyncDatabase(path)
   try {
     const insert = db.prepare(
-      `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     for (const row of runs) {
       insert.run(
@@ -60,6 +77,8 @@ function seedRuns(path: string, runs: StewardRun[]): void {
         row.launchCommand,
         row.cwd,
         row.environmentId,
+        row.agentArgs,
+        JSON.stringify(row.agentEnv),
         row.state,
         row.startedAt,
         row.endedAt
@@ -87,6 +106,18 @@ function ledgerTableNames(path: string): string[] {
   }
 }
 
+function ledgerColumnNames(path: string, table: string): string[] {
+  const db = new SyncDatabase(path)
+  try {
+    return db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all()
+      .map((row) => String(row.name))
+  } finally {
+    db.close()
+  }
+}
+
 afterEach(() => {
   for (const store of openStores.splice(0)) {
     try {
@@ -103,22 +134,23 @@ afterEach(() => {
 describe('openLedger', () => {
   it('creates the schema on a fresh file and reports its version', () => {
     const store = open(temporaryLedgerPath())
-    expect(store.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
+    expect(store.getSchemaVersion()).toBe(2)
     expect(store.listOpenRuns()).toEqual([])
   })
 
-  it('creates all four ledger tables', () => {
+  it('creates all four ledger tables and the run columns recovery depends on', () => {
     const path = temporaryLedgerPath()
     const store = open(path)
     store.close()
-    expect(ledgerTableNames(path)).toEqual([...LEDGER_TABLES].sort())
+    expect(ledgerTableNames(path)).toEqual(LEDGER_TABLE_NAMES)
+    expect(ledgerColumnNames(path, 'steward_runs')).toEqual(RUN_COLUMN_NAMES)
   })
 
   it('treats a zero-byte file as a fresh ledger', () => {
     const path = temporaryLedgerPath()
     writeFileSync(path, '')
     const store = open(path)
-    expect(store.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
+    expect(store.getSchemaVersion()).toBe(2)
   })
 
   it('refuses to open a file that is not a ledger database and leaves it untouched', () => {
@@ -148,7 +180,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     open(path).close()
     const newer = new SyncDatabase(path)
-    newer.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION + 1}`)
+    newer.exec('PRAGMA user_version = 3')
     newer.close()
 
     expect(() => openLedger(path)).toThrow(/steward_ledger_unreadable/)
@@ -156,13 +188,13 @@ describe('openLedger', () => {
 
   it('supports an in-memory ledger', () => {
     const store = open(':memory:')
-    expect(store.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
+    expect(store.getSchemaVersion()).toBe(2)
     expect(store.listOpenRuns()).toEqual([])
   })
 })
 
 describe('listOpenRuns', () => {
-  it('returns only non-terminal runs, oldest started first', () => {
+  it('returns only running runs, oldest started first', () => {
     const path = temporaryLedgerPath()
     open(path).close()
     seedRuns(path, [
@@ -170,13 +202,13 @@ describe('listOpenRuns', () => {
       run({ id: 'running-late', startedAt: 300 }),
       run({ id: 'failed-early', startedAt: 100, state: 'failed', endedAt: 150 }),
       run({ id: 'human-middle', startedAt: 200, state: 'needs-human' }),
+      run({ id: 'archived-early', startedAt: 25, state: 'archived', endedAt: 30 }),
       run({ id: 'running-early', startedAt: 50 })
     ])
 
     const store = open(path)
     expect(store.listOpenRuns().map((openRun) => openRun.id)).toEqual([
       'running-early',
-      'human-middle',
       'running-late'
     ])
   })
@@ -190,6 +222,8 @@ describe('listOpenRuns', () => {
       taskId: 'task-7',
       providerSessionId: 'session-9',
       launchCommand: 'claude --model opus --effort high',
+      agentArgs: '--model opus --effort high',
+      agentEnv: { HTTPS_PROXY: 'http://proxy:3128' },
       cwd: '/repo/work',
       environmentId: 'worktree:/repo/work'
     })

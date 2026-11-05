@@ -1,6 +1,7 @@
 /** Steward ledger entities: the durable, process-independent record of what the 7x24 steward was asked to do and what its agents are doing. */
 
-export type RunState = 'running' | 'finished' | 'failed' | 'needs-human'
+/** `needs-human` and `archived` are terminal: neither may re-enter the automatic recovery queue. */
+export type RunState = 'running' | 'finished' | 'failed' | 'needs-human' | 'archived'
 
 export type StewardProject = {
   id: string
@@ -27,8 +28,12 @@ export type StewardRun = {
   /** v1 only launches claude. */
   agent: 'claude'
   providerSessionId: string | null
-  /** The exact command that took effect, including permission, model and effort flags. */
+  /** The exact command that took effect, including permission, model and effort flags. Display only: recovery rebuilds argv from the recipe. */
   launchCommand: string
+  /** Launch arguments that took effect, without `--resume`; recovery appends the resume flag itself. */
+  agentArgs: string
+  /** Environment overrides that took effect at launch; recovery reapplies them. */
+  agentEnv: Record<string, string>
   cwd: string
   /** Worktree path or remote host identifier. */
   environmentId: string
@@ -49,6 +54,8 @@ export type StewardEvent = {
     | 'finished'
     | 'failed'
     | 'recovery'
+    /** A live run was superseded by a run that already owned the same provider session. */
+    | 'archived'
   /** JSON string. */
   payload: string
   at: number
