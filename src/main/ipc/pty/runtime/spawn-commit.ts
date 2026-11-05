@@ -8,6 +8,7 @@ import { commitPtySpawn } from '../spawn-commit-assembly'
 import type { PtySpawnPaneBinding } from '../spawn-commit-binding'
 import { spawnCommitBindingOrigin } from '../../../persistence/loading-store/pty-binding-span'
 import { commitPtyWithOpenCodePromptIntent } from '../../../opencode/opencode-startup-prompt-owner'
+import { isRecordableAgentLaunch } from '../../../steward/ledger/record-launch'
 
 export async function commitRuntimePtySpawn(ctx: RuntimePtySpawnState) {
   return commitPtyWithOpenCodePromptIntent(ctx, () => {
@@ -39,6 +40,25 @@ export async function commitRuntimePtySpawn(ctx: RuntimePtySpawnState) {
       paneKey: normalizeValidPaneKey(ctx.env?.ORCA_PANE_KEY),
       resumeArgvDropped: ctx.codexResumeArgvDropped,
       codexLaunchEnv: ctx.env,
+      // The recipe that actually took effect is `args.launchConfig`, and only a fresh claude launch is a new run.
+      ...(args.worktreeId &&
+      args.launchConfig &&
+      ctx.launchCommand !== undefined &&
+      isRecordableAgentLaunch({
+        agent: args.launchAgent,
+        isReattach: ctx.result.isReattach,
+        spawnIntent: args.spawnIntent,
+        resumeOrigin: args.resumeOrigin,
+        resumeProviderSession: args.resumeProviderSession
+      })
+        ? {
+            launchRecord: {
+              worktreeId: args.worktreeId,
+              agentArgs: args.launchConfig.agentArgs,
+              agentEnv: args.launchConfig.agentEnv
+            }
+          }
+        : {}),
       initiallyHidden: args.initiallyHidden === true,
       hiddenDelivery: 'runtime-owned',
       response: {

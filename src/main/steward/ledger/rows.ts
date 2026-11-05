@@ -1,6 +1,6 @@
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
 import { STEWARD_LEDGER_UNREADABLE } from './errors'
-import type { RunState, StewardProject, StewardRun } from './types'
+import type { RunState, StewardProject, StewardRun, StewardTask } from './types'
 
 /** Every run column in the order the store binds and reads them. */
 export const RUN_COLUMNS =
@@ -12,6 +12,17 @@ export function toStewardProject(row: SqliteRow): StewardProject {
     worktreeId: String(row.worktreeId),
     kind: toProjectKind(row.kind),
     permissionLevel: toPermissionLevel(row.permissionLevel),
+    createdAt: Number(row.createdAt)
+  }
+}
+
+export function toStewardTask(row: SqliteRow): StewardTask {
+  return {
+    id: String(row.id),
+    projectId: String(row.projectId),
+    goal: String(row.goal),
+    acceptance: String(row.acceptance),
+    state: toRunState(row.state),
     createdAt: Number(row.createdAt)
   }
 }

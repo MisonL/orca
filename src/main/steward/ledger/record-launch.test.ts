@@ -1,0 +1,157 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  isRecordableAgentLaunch,
+  recordAgentLaunch,
+  recordSpawnedAgentLaunch
+} from './record-launch'
+import { getLedger, setLedger } from './ledger-singleton'
+import { openLedger, type LedgerStore } from './store'
+
+function temporaryStore(): LedgerStore {
+  const dir = mkdtempSync(join(tmpdir(), 'steward-ledger-launch-'))
+  return openLedger(join(dir, 'ledger.db'))
+}
+
+const launch = (overrides: Partial<Parameters<typeof recordAgentLaunch>[1]> = {}) => ({
+  worktreeId: 'r::/tmp/a',
+  cwd: '/tmp/a',
+  launchCommand: 'claude --dangerously-skip-permissions',
+  agentArgs: '--dangerously-skip-permissions',
+  agentEnv: { ANTHROPIC_MODEL: 'opus' },
+  environmentId: '/tmp/a',
+  taskId: null,
+  agent: 'claude' as const,
+  ...overrides
+})
+
+describe('recordAgentLaunch', () => {
+  it('creates a manual task when no task id is given, and reuses it on the second launch', () => {
+    const s = temporaryStore()
+    const first = recordAgentLaunch(s, launch())
+    const second = recordAgentLaunch(s, launch())
+    expect(second.taskId).toBe(first.taskId)
+    expect(s.listOpenRuns()).toHaveLength(2)
+    s.close()
+  })
+
+  it('records a run with no provider session yet and the recovery recipe that took effect', () => {
+    const s = temporaryStore()
+    const run = recordAgentLaunch(s, launch())
+    expect(run).toMatchObject({
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude --dangerously-skip-permissions',
+      agentArgs: '--dangerously-skip-permissions',
+      agentEnv: { ANTHROPIC_MODEL: 'opus' },
+      cwd: '/tmp/a',
+      environmentId: '/tmp/a',
+      state: 'running'
+    })
+    // A fresh launch has no identity to dedupe on, so it must be listed for recovery.
+    expect(s.listOpenRuns().map((open) => open.id)).toEqual([run.id])
+    s.close()
+  })
+
+  it('uses an explicit task id without creating a manual task', () => {
+    const s = temporaryStore()
+    const first = recordAgentLaunch(s, launch({ taskId: 'task-dispatched' }))
+    const second = recordAgentLaunch(s, launch({ taskId: 'task-dispatched' }))
+    expect(first.taskId).toBe('task-dispatched')
+    expect(second.id).not.toBe(first.id)
+    s.close()
+  })
+
+  it('gives each worktree its own manual task', () => {
+    const s = temporaryStore()
+    const a = recordAgentLaunch(s, launch())
+    const b = recordAgentLaunch(
+      s,
+      launch({ worktreeId: 'r::/tmp/b', cwd: '/tmp/b', environmentId: '/tmp/b' })
+    )
+    expect(b.taskId).not.toBe(a.taskId)
+    s.close()
+  })
+})
+
+describe('isRecordableAgentLaunch', () => {
+  const fresh = {
+    agent: 'claude',
+    isReattach: false,
+    spawnIntent: 'interactive',
+    resumeOrigin: undefined,
+    resumeProviderSession: undefined
+  }
+
+  it('records a fresh claude launch', () => {
+    expect(isRecordableAgentLaunch(fresh)).toBe(true)
+  })
+
+  it('leaves restores, resumes, reattaches, shells and other agents out', () => {
+    expect(isRecordableAgentLaunch({ ...fresh, isReattach: true })).toBe(false)
+    expect(isRecordableAgentLaunch({ ...fresh, spawnIntent: 'automatic-restore' })).toBe(false)
+    expect(isRecordableAgentLaunch({ ...fresh, spawnIntent: 'user-resume' })).toBe(false)
+    expect(isRecordableAgentLaunch({ ...fresh, resumeOrigin: 'saved' })).toBe(false)
+    expect(isRecordableAgentLaunch({ ...fresh, resumeProviderSession: { id: 's' } })).toBe(false)
+    expect(isRecordableAgentLaunch({ ...fresh, agent: undefined })).toBe(false)
+    expect(isRecordableAgentLaunch({ ...fresh, agent: 'codex' })).toBe(false)
+  })
+})
+
+describe('recordSpawnedAgentLaunch', () => {
+  const facts = {
+    worktreeId: 'r::/tmp/a',
+    cwd: '/tmp/a',
+    launchCommand: 'claude',
+    environmentId: '/tmp/a',
+    agentArgs: '',
+    agentEnv: {}
+  }
+
+  it('does nothing while the ledger is not booted, and warns only once', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setLedger(null)
+    expect(getLedger()).toBeNull()
+    recordSpawnedAgentLaunch(facts)
+    recordSpawnedAgentLaunch(facts)
+    const stewardWarnings = warn.mock.calls.filter((call) => String(call[0]).includes('steward'))
+    expect(stewardWarnings).toHaveLength(1)
+    warn.mockRestore()
+  })
+
+  it('never throws when the ledger write fails, so the PTY launch still succeeds', () => {
+    const s = temporaryStore()
+    const failing: LedgerStore = {
+      close: () => s.close(),
+      getSchemaVersion: () => s.getSchemaVersion(),
+      listOpenRuns: () => s.listOpenRuns(),
+      upsertProject: (input) => s.upsertProject(input),
+      createTask: (input) => s.createTask(input),
+      findTaskByGoal: (projectId, goal) => s.findTaskByGoal(projectId, goal),
+      startRun: () => {
+        throw new Error('disk full')
+      },
+      bindProviderSession: (runId, sessionId) => s.bindProviderSession(runId, sessionId),
+      finishRun: (id, state, endedAt, event) => s.finishRun(id, state, endedAt, event),
+      appendEvent: (input) => s.appendEvent(input)
+    }
+    setLedger(failing)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(() => recordSpawnedAgentLaunch(facts)).not.toThrow()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+    setLedger(null)
+    s.close()
+  })
+
+  it('records the launch in the injected ledger', () => {
+    const s = temporaryStore()
+    setLedger(s)
+    recordSpawnedAgentLaunch(facts)
+    expect(s.listOpenRuns()).toHaveLength(1)
+    setLedger(null)
+    s.close()
+  })
+})

@@ -4,7 +4,7 @@ import { getAppEnvironment } from '../../../shared/app-environment'
 import type SyncDatabase from '../../sqlite/sync-database'
 import { STEWARD_LEDGER_CLOSED } from './errors'
 import { openLedgerDatabase } from './open-ledger'
-import { RUN_COLUMNS, requireRow, toStewardProject, toStewardRun } from './rows'
+import { RUN_COLUMNS, requireRow, toStewardProject, toStewardRun, toStewardTask } from './rows'
 import type { RunState, StewardEvent, StewardProject, StewardRun, StewardTask } from './types'
 
 export { STEWARD_LEDGER_CLOSED, STEWARD_LEDGER_UNREADABLE } from './errors'
@@ -25,6 +25,8 @@ export type LedgerStore = {
   listOpenRuns(): StewardRun[]
   upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject
   createTask(input: Omit<StewardTask, 'createdAt' | 'state'>): StewardTask
+  /** The project's task with this exact goal, so a caller can find the one it created instead of creating another. */
+  findTaskByGoal(projectId: string, goal: string): StewardTask | null
   startRun(input: StartRunInput): { run: StewardRun; created: boolean }
   bindProviderSession(runId: string, providerSessionId: string): void
   finishRun(
@@ -123,6 +125,23 @@ class SqliteLedgerStore implements LedgerStore {
         .run(task.id, task.projectId, task.goal, task.acceptance, task.state, task.createdAt)
       return task
     })
+  }
+
+  findTaskByGoal(projectId: string, goal: string): StewardTask | null {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        `SELECT id, projectId, goal, acceptance, state, createdAt
+           FROM steward_tasks
+          WHERE projectId = ? AND goal = ?
+          ORDER BY createdAt ASC, id ASC
+          LIMIT 1`
+      )
+      .get(projectId, goal)
+    if (!row) {
+      return null
+    }
+    return toStewardTask(row)
   }
 
   startRun(input: StartRunInput): { run: StewardRun; created: boolean } {

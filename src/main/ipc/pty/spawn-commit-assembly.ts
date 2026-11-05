@@ -1,4 +1,5 @@
 import { readTerminalStartFailure } from '../../../shared/terminal/pty/lifecycle/terminal-start-failure'
+import { recordSpawnedAgentLaunch } from '../../steward/ledger/record-launch'
 import type { PtySpawnSizeSeed } from './spawn-options-assembly'
 import { isValidTerminalTabId } from '../../../shared/workspace-layout/terminal-tab-id'
 import type { AgentSessionClaimedSpawnResult } from '../../../shared/agent-session/agent-session-host-authority'
@@ -102,6 +103,12 @@ export type PtySpawnCommitInput = {
   resumeArgvDropped: boolean
   /** TEMPORARY (rows 14–18): window reports base env, host assembled env; launch-env follow-up. */
   codexLaunchEnv: Record<string, string> | undefined
+  /**
+   * Ledger recipe for a brand-new claude launch this commit started; absent for restores, resumes,
+   * reattaches, shells and other agents. Each lane supplies it from the launch config that took
+   * effect (runtime: `args.launchConfig`, IPC: `effectiveLaunchConfig`).
+   */
+  launchRecord?: { worktreeId: string; agentArgs: string; agentEnv: Record<string, string> }
   initiallyHidden: boolean
   /** TEMPORARY: renderer marks refresh here, host marks after commit; terminal-transport follow-up. */
   hiddenDelivery: 'renderer-scoped' | 'runtime-owned'
@@ -195,7 +202,37 @@ export async function commitPtySpawn(input: PtySpawnCommitInput): Promise<PtySpa
     )
     state.pendingRegistrationPtyId = null
   }
-  return publishCommittedPtySpawn(input)
+  const outcome = publishCommittedPtySpawn(input)
+  // The process is live and published; only now is this a launch the ledger should know about.
+  recordCommittedLaunch(input)
+  return outcome
+}
+
+/**
+ * The ledger sees every committed agent launch and nothing else: adoption and registration
+ * failures return above, and restores, resumes and shells never arrive with a `launchRecord`.
+ * Recording cannot fail the launch it describes.
+ */
+function recordCommittedLaunch(input: PtySpawnCommitInput): void {
+  const record = input.launchRecord
+  if (!record) {
+    return
+  }
+  // Preflight resolves the working directory the process actually started in; both lanes set it.
+  const cwd = input.state.cwd
+  if (cwd === undefined) {
+    console.warn('[steward] agent launch has no working directory; not recorded')
+    return
+  }
+  recordSpawnedAgentLaunch({
+    worktreeId: record.worktreeId,
+    cwd,
+    launchCommand: input.state.launchCommand ?? '',
+    agentArgs: record.agentArgs,
+    agentEnv: record.agentEnv,
+    // Remote launches are identified by their host, local ones by the folder they ran in.
+    environmentId: input.state.args.connectionId ?? cwd
+  })
 }
 
 /** An adopted claim attaches to a live owner: it publishes the owner's surface, not a new pane. */

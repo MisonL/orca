@@ -11,6 +11,7 @@ import { spawnCommitBindingOrigin } from '../../../persistence/loading-store/pty
 import { parseTerminalPanePlacement } from '../../../../shared/workspace-layout/terminal-pane-placement'
 import { commitPtyWithOpenCodePromptIntent } from '../../../opencode/opencode-startup-prompt-owner'
 import { resumeSpawnRefusal, savedResumeResult } from '../host-env/saved-resume-admission'
+import { isRecordableAgentLaunch } from '../../../steward/ledger/record-launch'
 
 export async function commitPtyIpcSpawn(ctx: PtyIpcSpawnState): Promise<PtySpawnOutcome> {
   return commitPtyWithOpenCodePromptIntent(ctx, () => {
@@ -54,6 +55,25 @@ export async function commitPtyIpcSpawn(ctx: PtyIpcSpawnState): Promise<PtySpawn
       },
       resumeArgvDropped: ctx.codexResumeLaunch.droppedResumeArgv,
       codexLaunchEnv: ctx.baseEnv,
+      // The recipe that actually took effect is `effectiveLaunchConfig`, and only a fresh claude launch is a new run.
+      ...(worktreeId &&
+      ctx.effectiveLaunchConfig &&
+      ctx.launchCommand !== undefined &&
+      isRecordableAgentLaunch({
+        agent: args.launchAgent,
+        isReattach: ctx.result.isReattach,
+        spawnIntent: args.spawnIntent,
+        resumeOrigin: args.resumeOrigin,
+        resumeProviderSession: args.resumeProviderSession
+      })
+        ? {
+            launchRecord: {
+              worktreeId,
+              agentArgs: ctx.effectiveLaunchConfig.agentArgs,
+              agentEnv: ctx.effectiveLaunchConfig.agentEnv
+            }
+          }
+        : {}),
       initiallyHidden: ctx.initiallyHidden,
       hiddenDelivery: 'renderer-scoped',
       response
