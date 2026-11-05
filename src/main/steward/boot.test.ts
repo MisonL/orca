@@ -288,22 +288,21 @@ describe('bootStewardLedger', () => {
     const path = ledgerPath()
     const directory = temporaryDirectory()
     const store = openAt(path)
-    startRun(store, { cwd: directory })
+    const run = startRun(store, { cwd: directory })
     store.close()
 
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const recover = vi.fn(async () => [])
-    const spawn = vi.fn(async () => 'pty-1')
     await bootStewardLedger({
       ledgerPath: path,
       recover,
-      spawn,
       probeLive: async () => {
         throw new Error('daemon unreachable')
       }
     })
     expect(recover).not.toHaveBeenCalled()
-    expect(spawn).not.toHaveBeenCalled()
+    // An inventory that could not be read means nothing was touched, not that every run is dead.
+    expect(readRunState(path, run.id)).toBe('running')
   })
 
   it('returns a run stuck in recovering to launching, where a claim can find it again', async () => {

@@ -23,7 +23,7 @@ export type AgentLaunchRecordInput = {
   /** The launch arguments that took effect, without `--resume`. */
   agentArgs: string
   agentEnv: Record<string, string>
-  /** Worktree path, or the remote host identifier for an SSH launch. */
+  /** The local working directory the launch ran in; the ledger only records this host's launches. */
   environmentId: string
   /** The steward task that dispatched this launch; null for a launch the user started by hand. */
   taskId: string | null
