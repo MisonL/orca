@@ -38,35 +38,40 @@ export function canCreateRecoveryTerminal(): boolean {
  * for a session they are not looking at is worse than leaving it in the tab strip.
  */
 export function createDesktopRecoverySpawn(): RecoverySpawn {
-  return async (argv, cwd, env) => {
+  return async (argv, cwd, env, worktreeId) => {
     const runtime = mainProcessState.runtime
     if (!runtime) {
-      // Nothing to create a terminal in. Returning false hands the run to a person instead of
+      // Nothing to create a terminal in. Returning null hands the run to a person instead of
       // inventing a process outside Orca's bookkeeping.
       console.warn(`[steward] no runtime available; not recovering ${cwd}`)
-      return false
+      return null
     }
     try {
+      // The run's argv is the whole command line; quote it for this host's shell so the recorded
+      // flags (including quoted prompts) arrive as the same arguments they were.
+      const command = buildShellCommandFromArgv(argv, resolveStartupShell(process.platform))
+      const options = { command, cwd, ...(Object.keys(env).length === 0 ? {} : { env }) }
+      if (worktreeId) {
+        // A run with a recorded workspace comes back inside it: the host spawns the terminal in
+        // that worktree, no renderer round trip needed, and names the session it started.
+        const created = await runtime.createTerminal(`id:${worktreeId}`, {
+          ...options,
+          // Recovery continues work the user already started: it must not steal the view.
+          presentation: 'background'
+        })
+        return created.ptyId ?? ''
+      }
       if (!(await waitForRenderer(runtime))) {
         console.warn(`[steward] no loaded window to recover ${cwd} in; leaving the run for a human`)
-        return false
+        return null
       }
-      await createDesktopTerminal(
-        runtime,
-        {
-          // The run's argv is the whole command line; quote it for this host's shell so the
-          // recorded flags (including quoted prompts) arrive as the same arguments they were.
-          command: buildShellCommandFromArgv(argv, resolveStartupShell(process.platform)),
-          cwd,
-          ...(Object.keys(env).length === 0 ? {} : { env })
-        },
-        'background'
-      )
-      return true
+      const created = await createDesktopTerminal(runtime, options, 'background')
+      // The window-owned path answers with a handle; the session behind it is the liveness evidence.
+      return runtime.handles.get(created.handle)?.ptyId ?? ''
     } catch (error) {
       // A create that was refused or timed out proves no process is running there.
       console.warn(`[steward] recovery spawn failed in ${cwd}:`, error)
-      return false
+      return null
     }
   }
 }

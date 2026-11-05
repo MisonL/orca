@@ -49,6 +49,8 @@ export type StewardRun = {
   cwd: string
   /** Worktree path or remote host identifier. */
   environmentId: string
+  /** Orca worktree this run was launched in, so recovery can put it back in the same workspace; empty means unknown (pre-v5). */
+  worktreeId: string
   /** The daemon PTY session that is running this run; empty means unknown (pre-v4, or not recorded). Used to judge whether the process is still alive before deciding to recover. */
   ptyId: string
   state: RunState

@@ -27,7 +27,8 @@ const V3_RUN_COLUMN_NAMES = [
   'endedAt'
 ]
 const V4_RUN_COLUMN_NAMES = [...V3_RUN_COLUMN_NAMES, 'pty_id']
-const V4_RUN_COLUMNS_SQL = `${V3_RUN_COLUMN_NAMES.join(', ')}, pty_id`
+const V5_RUN_COLUMN_NAMES = [...V4_RUN_COLUMN_NAMES, 'worktree_id']
+const V5_RUN_COLUMNS_SQL = `${V3_RUN_COLUMN_NAMES.join(', ')}, pty_id, worktree_id`
 
 // Schema version 1 as Task 2 shipped it. Written out literally so the migration is tested
 // against the real old shape, not against a shape derived from today's constants.
@@ -181,6 +182,16 @@ function createV3Ledger(path: string): void {
   })
 }
 
+/** A v4 ledger: v3 plus the pty column, with a session recorded so the migration has data to keep. */
+function createV4Ledger(path: string): void {
+  createV3Ledger(path)
+  raw(path, (db) => {
+    db.exec("ALTER TABLE steward_runs ADD COLUMN pty_id TEXT NOT NULL DEFAULT ''")
+    db.prepare("UPDATE steward_runs SET pty_id = 'pty-4' WHERE id = 'run-1'").run()
+    db.exec('PRAGMA user_version = 4')
+  })
+}
+
 afterEach(() => {
   for (const store of openStores.splice(0)) {
     try {
@@ -194,12 +205,12 @@ afterEach(() => {
   }
 })
 
-describe('schema v4', () => {
-  it('creates v4 directly with the recovery columns and the events runId index', () => {
+describe('schema v5', () => {
+  it('creates v5 directly with the recovery columns and the events runId index', () => {
     const path = temporaryLedgerPath()
     openAt(path).close()
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(4)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
       const tables = db
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -211,7 +222,7 @@ describe('schema v4', () => {
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
         .map((row) => String(row.name))
-      expect(columns).toEqual(V4_RUN_COLUMN_NAMES)
+      expect(columns).toEqual(V5_RUN_COLUMN_NAMES)
       const indexes = db
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('steward_runs', 'steward_events')"
@@ -224,11 +235,11 @@ describe('schema v4', () => {
     })
   })
 
-  it('upgrades a v1 ledger to v4 without losing a row', () => {
+  it('upgrades a v1 ledger to v5 without losing a row', () => {
     const path = temporaryLedgerPath()
     createV1Ledger(path)
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(4)
+    expect(store.getSchemaVersion()).toBe(5)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -246,7 +257,7 @@ describe('schema v4', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(4)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
       const columns = db
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
@@ -256,7 +267,7 @@ describe('schema v4', () => {
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_tasks').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
       const row = db
-        .prepare(`SELECT ${V4_RUN_COLUMNS_SQL} FROM steward_runs WHERE id = ?`)
+        .prepare(`SELECT ${V5_RUN_COLUMNS_SQL} FROM steward_runs WHERE id = ?`)
         .get('run-1')
       expect(row?.agent_args).toBe('')
       expect(row?.agent_env).toBe('{}')
@@ -266,7 +277,7 @@ describe('schema v4', () => {
     })
   })
 
-  it('upgrades a v2 ledger to v4 by adding the agent command only', () => {
+  it('upgrades a v2 ledger to v5 by adding the agent command only', () => {
     const path = temporaryLedgerPath()
     // A v2 ledger is v1 plus the two recipe columns; build it by running the v1 steps literally.
     createV1Ledger(path)
@@ -278,7 +289,7 @@ describe('schema v4', () => {
     })
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(4)
+    expect(store.getSchemaVersion()).toBe(5)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -291,12 +302,12 @@ describe('schema v4', () => {
     })
   })
 
-  it('upgrades a v3 ledger to v4 by adding the pty id only, keeping every row', () => {
+  it('upgrades a v3 ledger to v5, keeping every row', () => {
     const path = temporaryLedgerPath()
     createV3Ledger(path)
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(4)
+    expect(store.getSchemaVersion()).toBe(5)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -316,15 +327,50 @@ describe('schema v4', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(4)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
       const row = db
-        .prepare(`SELECT ${V4_RUN_COLUMNS_SQL} FROM steward_runs WHERE id = ?`)
+        .prepare(`SELECT ${V5_RUN_COLUMNS_SQL} FROM steward_runs WHERE id = ?`)
         .get('run-1')
       expect(row?.agent_args).toBe('--model opus')
       expect(row?.pty_id).toBe('')
       expect(row?.providerSessionId).toBe('sess-1')
+    })
+  })
+
+  it('upgrades a v4 ledger to v5 by adding the worktree only, keeping the recorded pty', () => {
+    const path = temporaryLedgerPath()
+    createV4Ledger(path)
+
+    const store = openAt(path)
+    expect(store.getSchemaVersion()).toBe(5)
+    const open = store.listOpenRuns()
+    expect(open).toHaveLength(1)
+    expect(open[0]).toMatchObject({
+      id: 'run-1',
+      agentCommand: 'claude',
+      providerSessionId: 'sess-1',
+      launchCommand: 'claude --resume sess-1',
+      cwd: '/tmp/a',
+      // The v4 session survives: the migration may not lose the liveness evidence.
+      ptyId: 'pty-4',
+      // Nothing recorded a workspace before v5, so migrated rows read as "unknown", not "".
+      worktreeId: '',
+      state: 'running',
+      startedAt: 13
+    })
+    store.close()
+
+    raw(path, (db) => {
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
+      expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
+      expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
+      const row = db
+        .prepare(`SELECT ${V5_RUN_COLUMNS_SQL} FROM steward_runs WHERE id = ?`)
+        .get('run-1')
+      expect(row?.pty_id).toBe('pty-4')
+      expect(row?.worktree_id).toBe('')
     })
   })
 

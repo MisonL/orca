@@ -17,11 +17,16 @@ const FALLBACK_AGENT_COMMAND = 'claude'
  * - `resume`: relaunch the same provider session from the recorded recipe.
  * - `restart`: relaunch without a session (there is none to resume) from the same recipe.
  * - `needs-human`: nothing safe to do; a person has to look.
+ *
+ * `worktreeId` is the workspace the run belongs to, so the terminal comes back in the right pane
+ * rather than in whatever the window happens to be showing. Empty means the ledger never recorded
+ * one (a run from before the column existed) and the sink must fall back.
  */
 export type RecoveryAction =
   | {
       runId: string
       kind: 'resume'
+      worktreeId: string
       argv: string[]
       cwd: string
       env: Record<string, string>
@@ -30,6 +35,7 @@ export type RecoveryAction =
       runId: string
       kind: 'restart'
       reason: string
+      worktreeId: string
       argv: string[]
       cwd: string
       env: Record<string, string>
@@ -68,6 +74,7 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
       actions.push({
         runId: run.id,
         kind: 'resume',
+        worktreeId: run.worktreeId,
         argv: [...base.argv, RESUME_FLAG, run.providerSessionId],
         cwd: run.cwd,
         env: { ...run.agentEnv }
@@ -78,6 +85,7 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
       runId: run.id,
       kind: 'restart',
       reason: 'no-provider-session',
+      worktreeId: run.worktreeId,
       // A recorded recipe may carry `--resume` of its own; without a session to resume it can only
       // fail, so the restart drops every copy.
       argv: withoutResumeArgv(base.argv)?.argv ?? base.argv,

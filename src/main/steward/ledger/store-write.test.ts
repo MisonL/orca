@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
 import { openLedger, type LedgerStore } from './store'
+import type { StewardRun } from './types'
 
 const temporaryDirectories: string[] = []
 const openStores: LedgerStore[] = []
@@ -49,6 +50,23 @@ function thrownBy(action: () => void): Error {
     throw new Error(`expected an Error, received ${String(error)}`)
   }
   throw new Error('expected the call to throw')
+}
+
+function requireRun(runs: StewardRun[], id: string): StewardRun {
+  const found = runs.find((run) => run.id === id)
+  if (!found) {
+    throw new Error(`expected run ${id} to be open`)
+  }
+  return found
+}
+
+function eventsOf(path: string, runId: string): { kind: string; payload: string }[] {
+  return raw(path, (db) =>
+    db
+      .prepare('SELECT kind, payload FROM steward_events WHERE runId = ? ORDER BY id ASC')
+      .all(runId)
+      .map((row) => ({ kind: String(row.kind), payload: String(row.payload) }))
+  )
 }
 
 function seedTask(store: LedgerStore): string {
@@ -192,6 +210,83 @@ describe('ledger writes', () => {
         )
       )
     ).toBe('pty-7')
+  })
+
+  it('startRun records the workspace the run belongs to', () => {
+    const { store, path } = freshLedger()
+    const taskId = seedTask(store)
+    const base = {
+      taskId,
+      agent: 'claude' as const,
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/tmp/a',
+      environmentId: '/tmp/a'
+    }
+    const bound = store.startRun({ ...base, worktreeId: 'repo::/tmp/a' })
+    const unbound = store.startRun(base)
+    expect(bound.run.worktreeId).toBe('repo::/tmp/a')
+    expect(unbound.run.worktreeId).toBe('')
+    store.close()
+    expect(
+      raw(path, (db) =>
+        String(
+          db.prepare('SELECT worktree_id FROM steward_runs WHERE id = ?').get(bound.run.id)
+            ?.worktree_id
+        )
+      )
+    ).toBe('repo::/tmp/a')
+  })
+
+  it('reattachRun puts the run back in flight under the session recovery started', () => {
+    const { store, path } = freshLedger()
+    const taskId = seedTask(store)
+    const { run } = store.startRun({
+      taskId,
+      agent: 'claude',
+      providerSessionId: 'sess-1',
+      launchCommand: 'claude --resume sess-1',
+      cwd: '/tmp/a',
+      environmentId: '/tmp/a',
+      ptyId: 'pty-dead'
+    })
+    expect(store.claimRun(run.id, 'attempt-1')).toBe(true)
+
+    store.reattachRun(run.id, 'pty-new', 'attempt-1', { kind: 'resume' })
+
+    const reattached = requireRun(store.listOpenRuns(), run.id)
+    expect(reattached.state).toBe('running')
+    expect(reattached.ptyId).toBe('pty-new')
+    expect(reattached.endedAt).toBeNull()
+    // The next boot must be able to tell this recovery apart from a fresh one.
+    const recovery = eventsOf(path, run.id).filter((event) => event.kind === 'recovery')
+    expect(recovery.map((event) => JSON.parse(event.payload))).toContainEqual(
+      expect.objectContaining({ reason: 'recovered', ptyId: 'pty-new', attemptId: 'attempt-1' })
+    )
+  })
+
+  it('reattachRun keeps the recorded session when the spawn could not name one', () => {
+    const { store } = freshLedger()
+    const taskId = seedTask(store)
+    const { run } = store.startRun({
+      taskId,
+      agent: 'claude',
+      providerSessionId: 'sess-1',
+      launchCommand: 'claude --resume sess-1',
+      cwd: '/tmp/a',
+      environmentId: '/tmp/a',
+      ptyId: 'pty-known'
+    })
+
+    store.reattachRun(run.id, '')
+
+    // Empty is "still the session we knew about", never "erase the only liveness evidence".
+    expect(requireRun(store.listOpenRuns(), run.id).ptyId).toBe('pty-known')
+  })
+
+  it('reattachRun refuses a run the ledger does not have', () => {
+    const { store } = freshLedger()
+    expect(() => store.reattachRun('missing-run', 'pty-1')).toThrow(/missing-run/)
   })
 
   it('finishRun removes the run from the open list and keeps the event log', () => {
@@ -567,7 +662,7 @@ describe('opening and hardening', () => {
     const store = openAt(':memory:')
     const calls = spy.mock.calls.map(([sql]) => String(sql))
     expect(calls).not.toContain('journal_mode = WAL')
-    expect(store.getSchemaVersion()).toBe(4)
+    expect(store.getSchemaVersion()).toBe(5)
 
     const project = store.upsertProject({
       id: 'p1',

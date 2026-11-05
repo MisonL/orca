@@ -56,6 +56,14 @@ describe('recordAgentLaunch', () => {
     s.close()
   })
 
+  it('records the workspace the launch happened in, for recovery to put it back', () => {
+    const s = temporaryStore()
+    const run = recordAgentLaunch(s, launch({ worktreeId: 'repo::/tmp/a' }))
+    expect(run.worktreeId).toBe('repo::/tmp/a')
+    expect(s.listOpenRuns()[0].worktreeId).toBe('repo::/tmp/a')
+    s.close()
+  })
+
   it('records the daemon session that holds the run, so boot can judge whether it is alive', () => {
     const s = temporaryStore()
     const run = recordAgentLaunch(s, launch({ ptyId: 'pty-9' }))
@@ -153,6 +161,7 @@ describe('recordSpawnedAgentLaunch', () => {
       bindProviderSession: (runId, sessionId) => s.bindProviderSession(runId, sessionId),
       setRunState: (id, state, attemptId) => s.setRunState(id, state, attemptId),
       claimRun: (id, attemptId) => s.claimRun(id, attemptId),
+      reattachRun: (id, ptyId, attemptId, facts) => s.reattachRun(id, ptyId, attemptId, facts),
       finishRun: (id, state, endedAt, event) => s.finishRun(id, state, endedAt, event),
       appendEvent: (input) => s.appendEvent(input)
     }

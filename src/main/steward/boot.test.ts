@@ -153,7 +153,7 @@ describe('bootStewardLedger', () => {
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const recover = vi.fn(async () => [])
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
     await bootStewardLedger({
       ledgerPath: path,
       recover,
@@ -201,7 +201,7 @@ describe('bootStewardLedger', () => {
 
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const recover = vi.fn(async () => [])
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
     await bootStewardLedger({
       ledgerPath: path,
       recover,
@@ -255,7 +255,9 @@ describe('bootStewardLedger', () => {
     const bad = startRun(store, { cwd: badCwd, ptyId: 'pty-bad' })
     store.close()
 
-    const spawn = vi.fn(async (_argv: string[], cwd: string) => cwd === goodCwd)
+    const spawn = vi.fn(async (_argv: string[], cwd: string) =>
+      cwd === goodCwd ? 'pty-good-2' : null
+    )
     await bootStewardLedger({
       ledgerPath: path,
       spawn,
@@ -264,7 +266,33 @@ describe('bootStewardLedger', () => {
 
     const states = readRuns(path)
     expect(states.map((row) => row.id)).toEqual([good.id])
+    // The run that came back is in flight again, under the session this recovery started.
+    expect(states[0].state).toBe('running')
+    expect(states[0].ptyId).toBe('pty-good-2')
     expect(readRunState(path, bad.id)).toBe('needs-human')
+  })
+
+  it('does not recover the same run again on the next boot', async () => {
+    const path = ledgerPath()
+    const cwd = temporaryDirectory()
+    const store = openAt(path)
+    startRun(store, { cwd, ptyId: 'pty-dead' })
+    store.close()
+
+    const spawn = vi.fn(async () => 'pty-new')
+    await bootStewardLedger({ ledgerPath: path, spawn, probeLive: completeProbe([]) })
+    expect(spawn).toHaveBeenCalledTimes(1)
+
+    // A second start over the same ledger: the run now holds the session the first boot started,
+    // so a daemon that still has it must leave the run alone instead of opening a second process.
+    resetStewardBootForTests()
+    await bootStewardLedger({ ledgerPath: path, spawn, probeLive: completeProbe(['pty-new']) })
+    expect(spawn).toHaveBeenCalledTimes(1)
+
+    // And when that session really is gone, the run is recoverable again, not stranded.
+    resetStewardBootForTests()
+    await bootStewardLedger({ ledgerPath: path, spawn, probeLive: completeProbe([]) })
+    expect(spawn).toHaveBeenCalledTimes(2)
   })
 
   it('does not block startup when the ledger cannot be opened', async () => {

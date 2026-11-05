@@ -1,6 +1,6 @@
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 4
+export const LEDGER_SCHEMA_VERSION = 5
 
 /** Tables the store must find in any existing ledger it opens; a versioned file missing one is reported unreadable. */
 export const LEDGER_TABLES = [
@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS steward_runs (
   state TEXT NOT NULL,
   startedAt INTEGER NOT NULL,
   endedAt INTEGER,
-  pty_id TEXT NOT NULL DEFAULT ''
+  pty_id TEXT NOT NULL DEFAULT '',
+  worktree_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS steward_runs_taskId ON steward_runs (taskId);
@@ -82,4 +83,13 @@ ALTER TABLE steward_runs ADD COLUMN agent_command TEXT NOT NULL DEFAULT '';
  */
 export const MIGRATE_V3_TO_V4_SQL = `
 ALTER TABLE steward_runs ADD COLUMN pty_id TEXT NOT NULL DEFAULT '';
+`
+
+/**
+ * v4 -> v5. Recovery has to put a run back in the workspace it belongs to, not just in the right
+ * folder, so the run carries its Orca worktree id. Existing rows keep an empty value, which recovery
+ * reads as "no workspace recorded" and falls back to a window-level create. In place, never rebuilt.
+ */
+export const MIGRATE_V4_TO_V5_SQL = `
+ALTER TABLE steward_runs ADD COLUMN worktree_id TEXT NOT NULL DEFAULT '';
 `

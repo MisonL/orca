@@ -9,19 +9,25 @@ export type RecoveryOutcome = { runId: string; ok: boolean; detail: string }
 
 /**
  * Starts the agent with the run's recorded env overrides on top of whatever authentication the
- * spawn path injects. `true` means a live process is running in `cwd`; `false` or a throw means it
- * is not.
+ * spawn path injects. Resolves to the PTY that now holds the session — the run records it so the
+ * next boot can tell this process apart from a dead one — or to the empty string when the spawn
+ * succeeded but the host could not name its session. `null` or a throw means nothing is running.
+ *
+ * `worktreeId` is the workspace the run belongs to; empty means the ledger never recorded one and
+ * the sink has to fall back to a window-level create.
  */
 export type RecoverySpawn = (
   argv: string[],
   cwd: string,
-  env: Record<string, string>
-) => Promise<boolean>
+  env: Record<string, string>,
+  worktreeId?: string
+) => Promise<string | null>
 
 /**
- * Stamped on a recovery that had no env overrides to replay: with nothing recorded, there is no
- * evidence the resumed session belongs to the same account. A run with overrides is not stamped —
- * its env was replayed — but the ledger still cannot prove account parity on its own.
+ * The ledger value stamped on a recovery that had no env overrides to replay: with nothing recorded,
+ * there is no evidence the resumed session belongs to the same account. A run with overrides is
+ * stamped `env-replayed` instead — its env was replayed — but the ledger still cannot prove account
+ * parity on its own. Recorded in the recovery event, not in the outcome text.
  */
 export const ACCOUNT_CONTEXT_UNVERIFIED = 'account-context-unverified'
 
@@ -93,12 +99,13 @@ async function applyOne(
     }
   }
 
-  const first = await trySpawn(spawn, action.argv, action.cwd, action.env)
+  const first = await trySpawn(spawn, action.argv, action.cwd, action.env, action.worktreeId)
   if (first.ok) {
     return recordSuccess(store, action, attemptId, {
       argv: action.argv,
       kind: action.kind,
       fallback: false,
+      ptyId: first.ptyId,
       note: ''
     })
   }
@@ -108,12 +115,13 @@ async function applyOne(
   if (action.kind === 'resume') {
     const restart = withoutResumeArgv(action.argv)
     if (restart !== null) {
-      const second = await trySpawn(spawn, restart.argv, action.cwd, action.env)
+      const second = await trySpawn(spawn, restart.argv, action.cwd, action.env, action.worktreeId)
       if (second.ok) {
         return recordSuccess(store, action, attemptId, {
           argv: restart.argv,
           kind: 'restart',
           fallback: true,
+          ptyId: second.ptyId,
           note: `resume failed (${first.error}); `
         })
       }
@@ -135,27 +143,32 @@ function recordSuccess(
   store: LedgerStore,
   action: Extract<RecoveryAction, { argv: string[] }>,
   attemptId: string,
-  spawned: { argv: string[]; kind: 'resume' | 'restart'; fallback: boolean; note: string }
+  spawned: {
+    argv: string[]
+    kind: 'resume' | 'restart'
+    fallback: boolean
+    ptyId: string
+    note: string
+  }
 ): RecoveryOutcome {
   const { env } = action
   const unverified = Object.keys(env).length === 0
-  const detail = `${spawned.note}${spawned.kind}: spawned ${spawned.argv.join(' ')} in ${action.cwd}; ${
-    unverified ? `${ACCOUNT_CONTEXT_UNVERIFIED}; ` : ''
-  }attempt ${attemptId}`
+  // The run is live again under a session we may not have named; say so rather than imply parity.
+  const detail = `${spawned.note}${spawned.kind}: spawned ${spawned.argv.join(' ')} in ${
+    action.cwd
+  }; ${spawned.ptyId === '' ? 'pty-unnamed; ' : ''}attempt ${attemptId}${
+    action.worktreeId === '' ? '; workspace-unbound' : ''
+  }`
   try {
-    store.appendEvent({
-      runId: action.runId,
-      kind: 'recovery',
-      payload: JSON.stringify({
-        attemptId,
-        kind: spawned.kind,
-        argv: spawned.argv,
-        cwd: action.cwd,
-        env,
-        fallback: spawned.fallback,
-        accountContext: unverified ? 'unverified' : 'env-replayed'
-      }),
-      at: Date.now()
+    // One write: the run is running again under this session, and the event keeps what was spawned.
+    store.reattachRun(action.runId, spawned.ptyId, attemptId, {
+      kind: spawned.kind,
+      argv: spawned.argv,
+      cwd: action.cwd,
+      env,
+      fallback: spawned.fallback,
+      accountContext: unverified ? 'unverified' : 'env-replayed',
+      workspace: action.worktreeId
     })
   } catch (error) {
     // The process is already live; a ledger write failure must not turn that into a failure
@@ -163,7 +176,7 @@ function recordSuccess(
     return {
       runId: action.runId,
       ok: true,
-      detail: `${detail}; event-write-failed:${errorMessage(error)}`
+      detail: `${detail}; ledger-not-marked:${errorMessage(error)}`
     }
   }
   return { runId: action.runId, ok: true, detail }
@@ -207,12 +220,16 @@ async function trySpawn(
   spawn: RecoverySpawn,
   argv: string[],
   cwd: string,
-  env: Record<string, string>
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  env: Record<string, string>,
+  worktreeId: string
+): Promise<{ ok: true; ptyId: string } | { ok: false; error: string }> {
   try {
-    return (await spawn(argv, cwd, env))
-      ? { ok: true }
-      : { ok: false, error: 'spawn returned false' }
+    const created = await spawn(argv, cwd, env, worktreeId)
+    if (typeof created !== 'string') {
+      // Null means nothing was started; an unnamed session is still a started one (empty string).
+      return { ok: false, error: 'spawn returned null' }
+    }
+    return { ok: true, ptyId: created }
   } catch (error) {
     return { ok: false, error: errorMessage(error) }
   }

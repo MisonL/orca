@@ -93,6 +93,8 @@ export function recordAgentLaunch(store: LedgerStore, input: AgentLaunchRecordIn
     agentEnv: input.agentEnv,
     cwd: input.cwd,
     environmentId: input.environmentId,
+    // The workspace the launch happened in; recovery puts the terminal back there.
+    worktreeId: input.worktreeId,
     ptyId: input.ptyId ?? ''
   })
   return run

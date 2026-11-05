@@ -4,7 +4,7 @@ import type { RunState, StewardProject, StewardRun, StewardTask } from './types'
 
 /** Every run column in the order the store binds and reads them. */
 export const RUN_COLUMNS =
-  'id, taskId, agent, agent_command, providerSessionId, launchCommand, cwd, environmentId, agent_args, agent_env, state, startedAt, endedAt, pty_id'
+  'id, taskId, agent, agent_command, providerSessionId, launchCommand, cwd, environmentId, agent_args, agent_env, state, startedAt, endedAt, pty_id, worktree_id'
 
 export function toStewardProject(row: SqliteRow): StewardProject {
   return {
@@ -39,6 +39,8 @@ export function toStewardRun(row: SqliteRow): StewardRun {
     agentEnv: toAgentEnv(row.agent_env),
     cwd: String(row.cwd),
     environmentId: String(row.environmentId),
+    // Pre-v5 rows carry the schema default: "no workspace recorded", not a workspace named "".
+    worktreeId: String(row.worktree_id ?? ''),
     // Pre-v4 rows carry the schema default; boot reads that as "unknown", never as a live session.
     ptyId: String(row.pty_id ?? ''),
     state: toRunState(row.state),

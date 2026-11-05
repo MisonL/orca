@@ -29,6 +29,8 @@ function run(over: Partial<StewardRun>): StewardRun {
     environmentId: workdir,
     // Pre-v4 shape: the ledger cannot say which pty held the run.
     ptyId: '',
+    // Pre-v5 shape: no workspace was recorded either.
+    worktreeId: '',
     state: 'running',
     startedAt: 1,
     endedAt: null,
@@ -99,6 +101,7 @@ function seedRun(
     sessionId?: string | null
     agentCommand?: string
     agentEnv?: Record<string, string>
+    worktreeId?: string
   }
 ) {
   const project = store.upsertProject({
@@ -121,7 +124,8 @@ function seedRun(
     agentArgs: '--dangerously-skip-permissions',
     agentEnv: over.agentEnv ?? {},
     cwd: over.cwd,
-    environmentId: over.cwd
+    environmentId: over.cwd,
+    ...(over.worktreeId === undefined ? {} : { worktreeId: over.worktreeId })
   })
   return created
 }
@@ -155,6 +159,7 @@ describe('planRecovery', () => {
       {
         runId: 'r1',
         kind: 'resume',
+        worktreeId: '',
         argv: ['claude', '--dangerously-skip-permissions', '--resume', 'sess-1'],
         cwd: workdir,
         env: {}
@@ -173,6 +178,7 @@ describe('planRecovery', () => {
     expect(actions[0]).toEqual({
       runId: 'r1',
       kind: 'resume',
+      worktreeId: '',
       argv: ['claude', '--dangerously-skip-permissions', '--resume', 'sess-1'],
       cwd: workdir,
       env: {}
@@ -219,6 +225,15 @@ describe('planRecovery', () => {
     }
     // A copy, so a later mutation of one action cannot reach the run it came from.
     expect(actions[0].env).not.toBe(env)
+  })
+
+  it('carries the recorded workspace on both actions, empty when the run has none', () => {
+    const actions = planRecovery([
+      run({ worktreeId: 'repo::/tmp/a' }),
+      run({ id: 'r2', worktreeId: '', providerSessionId: null })
+    ])
+    expect(actions[0]).toMatchObject({ kind: 'resume', worktreeId: 'repo::/tmp/a' })
+    expect(actions[1]).toMatchObject({ kind: 'restart', worktreeId: '' })
   })
 
   it('keeps a quoted argument with spaces intact as one argv entry', () => {
@@ -340,36 +355,46 @@ describe('applyRecovery', () => {
   it('resumes a run, claims it first and records the attempt', async () => {
     const { store, path } = freshLedger()
     const seeded = seedRun(store, { id: 'r1', cwd: temporaryDirectory() })
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
 
     const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
 
     expect(outcomes).toHaveLength(1)
     expect(outcomes[0].runId).toBe('r1')
     expect(outcomes[0].ok).toBe(true)
-    // No env was recorded for this run, so the outcome says account parity is unproven.
-    expect(outcomes[0].detail).toContain(ACCOUNT_CONTEXT_UNVERIFIED)
+    // The account caveat lives in the ledger record now; the outcome text no longer repeats it.
+    expect(outcomes[0].detail).not.toContain(ACCOUNT_CONTEXT_UNVERIFIED)
     expect(spawn).toHaveBeenCalledTimes(1)
-    const recovery = eventsOf(path, 'r1').filter((event) => event.kind === 'recovery')
-    // One from the claim and one from the successful spawn.
-    expect(recovery.length).toBeGreaterThanOrEqual(2)
-    expect(recovery.map((event) => JSON.parse(event.payload))).toContainEqual(
-      expect.objectContaining({ accountContext: 'unverified' })
+    const recovery = eventsOf(path, 'r1')
+      .filter((event) => event.kind === 'recovery')
+      .map((event) => JSON.parse(event.payload))
+    expect(recovery).toContainEqual(expect.objectContaining({ accountContext: 'unverified' }))
+    // The run is running again, under the session this attempt started.
+    expect(stateOf(path, 'r1')).toBe('running')
+    expect(recovery).toContainEqual(
+      expect.objectContaining({ reason: 'recovered', ptyId: 'pty-1' })
     )
-    expect(stateOf(path, 'r1')).toBe('recovering')
+    expect(store.listOpenRuns()[0].ptyId).toBe('pty-1')
   })
 
-  it('hands the recorded env to spawn and stops calling the account unverified', async () => {
+  it('hands the recorded env and workspace to spawn', async () => {
     const { store, path } = freshLedger()
     const env = { ANTHROPIC_MODEL: 'opus' }
-    const seeded = seedRun(store, { id: 'r1', cwd: temporaryDirectory(), agentEnv: env })
-    const spawn = vi.fn(async () => true)
+    const seeded = seedRun(store, {
+      id: 'r1',
+      cwd: temporaryDirectory(),
+      agentEnv: env,
+      worktreeId: 'repo::/tmp/a'
+    })
+    const spawn = vi.fn(async () => 'pty-1')
 
     const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
 
-    expect(spawn).toHaveBeenCalledWith(expect.any(Array), expect.any(String), env)
+    expect(spawn).toHaveBeenCalledWith(expect.any(Array), expect.any(String), env, 'repo::/tmp/a')
     expect(outcomes[0].ok).toBe(true)
     expect(outcomes[0].detail).not.toContain(ACCOUNT_CONTEXT_UNVERIFIED)
+    // The workspace came from the run, so the outcome must not excuse itself for lacking one.
+    expect(outcomes[0].detail).not.toContain('workspace-unbound')
     expect(
       eventsOf(path, 'r1')
         .map((event) => JSON.parse(event.payload))
@@ -377,10 +402,24 @@ describe('applyRecovery', () => {
     ).toBe(true)
   })
 
+  it('says the workspace is unbound when the run never recorded one', async () => {
+    const { store } = freshLedger()
+    const seeded = seedRun(store, { id: 'r1', cwd: temporaryDirectory() })
+    const spawn = vi.fn(async () => '')
+
+    const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
+
+    expect(spawn).toHaveBeenCalledWith(expect.any(Array), expect.any(String), {}, '')
+    expect(outcomes[0].ok).toBe(true)
+    // An unnamed session is still a started one, and the text says both.
+    expect(outcomes[0].detail).toContain('pty-unnamed')
+    expect(outcomes[0].detail).toContain('workspace-unbound')
+  })
+
   it('marks the run needs-human and writes a failure event when spawn fails', async () => {
     const { store, path } = freshLedger()
     const seeded = seedRun(store, { id: 'r1', cwd: temporaryDirectory() })
-    const spawn = vi.fn(async () => false)
+    const spawn = vi.fn(async () => null)
 
     const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
 
@@ -403,7 +442,7 @@ describe('applyRecovery', () => {
     const calls: string[][] = []
     const spawn = vi.fn(async (argv: string[]) => {
       calls.push(argv)
-      return !argv.includes('--resume')
+      return argv.includes('--resume') ? null : 'pty-1'
     })
 
     const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
@@ -424,7 +463,7 @@ describe('applyRecovery', () => {
 
   it('does not spawn a run that is already needs-human', async () => {
     const { store } = freshLedger()
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
     const actions: RecoveryAction[] = [{ runId: 'r1', kind: 'needs-human', reason: 'cwd-missing' }]
 
     const outcomes = await applyRecovery(store, actions, spawn)
@@ -440,13 +479,27 @@ describe('applyRecovery', () => {
     const cwd = temporaryDirectory()
     const first = seedRun(store, { id: 'r1', cwd })
     const second = seedRun(store, { id: 'r2', cwd, sessionId: 'sess-2' })
-    const spawn = vi.fn(async (argv: string[]) => argv.includes('sess-1'))
+    const spawn = vi.fn(async (argv: string[]) => (argv.includes('sess-1') ? 'pty-1' : null))
 
     const outcomes = await applyRecovery(
       store,
       [
-        { runId: 'r1', kind: 'resume', argv: ['claude', '--resume', 'sess-1'], cwd, env: {} },
-        { runId: 'r2', kind: 'resume', argv: ['claude', '--resume', 'sess-2'], cwd, env: {} }
+        {
+          runId: 'r1',
+          kind: 'resume',
+          worktreeId: '',
+          argv: ['claude', '--resume', 'sess-1'],
+          cwd,
+          env: {}
+        },
+        {
+          runId: 'r2',
+          kind: 'resume',
+          worktreeId: '',
+          argv: ['claude', '--resume', 'sess-2'],
+          cwd,
+          env: {}
+        }
       ],
       spawn
     )
@@ -472,7 +525,7 @@ describe('applyRecovery', () => {
     seedRun(store, { id: 'r2', cwd, sessionId: 'sess-2' })
     const spawn = vi.fn(async (argv: string[]) => {
       if (argv.includes('sess-2')) {
-        return true
+        return 'pty-2'
       }
       // Both the resume and its restart fallback blow up for r1.
       throw new Error('pty factory exploded')
@@ -481,8 +534,22 @@ describe('applyRecovery', () => {
     const outcomes = await applyRecovery(
       store,
       [
-        { runId: 'r1', kind: 'resume', argv: ['claude', '--resume', 'sess-1'], cwd, env: {} },
-        { runId: 'r2', kind: 'resume', argv: ['claude', '--resume', 'sess-2'], cwd, env: {} }
+        {
+          runId: 'r1',
+          kind: 'resume',
+          worktreeId: '',
+          argv: ['claude', '--resume', 'sess-1'],
+          cwd,
+          env: {}
+        },
+        {
+          runId: 'r2',
+          kind: 'resume',
+          worktreeId: '',
+          argv: ['claude', '--resume', 'sess-2'],
+          cwd,
+          env: {}
+        }
       ],
       spawn
     )
@@ -495,13 +562,14 @@ describe('applyRecovery', () => {
 
   it('executes an action for an unknown run without spawning', async () => {
     const { store } = freshLedger()
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
     const outcomes = await applyRecovery(
       store,
       [
         {
           runId: 'missing',
           kind: 'resume',
+          worktreeId: '',
           argv: ['claude', '--resume', 'x'],
           cwd: workdir,
           env: {}
@@ -520,10 +588,11 @@ describe('applyRecovery', () => {
     const { store } = freshLedger()
     const cwd = temporaryDirectory()
     seedRun(store, { id: 'r1', cwd })
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
     const action: RecoveryAction = {
       runId: 'r1',
       kind: 'resume',
+      worktreeId: '',
       argv: ['claude', '--resume', 'sess-1'],
       cwd,
       env: {}
@@ -539,11 +608,20 @@ describe('applyRecovery', () => {
     const cwd = temporaryDirectory()
     seedRun(store, { id: 'r1', cwd })
     store.finishRun('r1', 'needs-human')
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
 
     const outcomes = await applyRecovery(
       store,
-      [{ runId: 'r1', kind: 'resume', argv: ['claude', '--resume', 'sess-1'], cwd, env: {} }],
+      [
+        {
+          runId: 'r1',
+          kind: 'resume',
+          worktreeId: '',
+          argv: ['claude', '--resume', 'sess-1'],
+          cwd,
+          env: {}
+        }
+      ],
       spawn
     )
 
@@ -562,12 +640,21 @@ describe('applyRecovery', () => {
       if (argv.includes('--resume')) {
         throw new Error('resume rejected')
       }
-      return true
+      return 'pty-1'
     })
 
     const outcomes = await applyRecovery(
       store,
-      [{ runId: 'r1', kind: 'resume', argv: ['claude', '--resume', 'sess-1'], cwd, env: {} }],
+      [
+        {
+          runId: 'r1',
+          kind: 'resume',
+          worktreeId: '',
+          argv: ['claude', '--resume', 'sess-1'],
+          cwd,
+          env: {}
+        }
+      ],
       spawn
     )
 
@@ -580,7 +667,7 @@ describe('applyRecovery', () => {
     const { store, path } = freshLedger()
     const missing = '/tmp/definitely-missing-steward'
     const seeded = seedRun(store, { id: 'r1', cwd: missing })
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
 
     const outcomes = await applyRecovery(store, planRecovery([{ ...seeded, cwd: missing }]), spawn)
 
@@ -597,7 +684,7 @@ describe('applyRecovery', () => {
     const actions = planRecovery([run({ cwd, environmentId: cwd })])
     expect(actions[0]).toMatchObject({ runId: 'r1', kind: 'resume' })
     store.finishRun('r1', 'finished')
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
 
     const outcomes = await applyRecovery(store, actions, spawn)
 
@@ -606,26 +693,35 @@ describe('applyRecovery', () => {
     expect(outcomes[0].detail).toContain('recovering-not-marked')
   })
 
-  it('reports event-write-failed but keeps the outcome ok when the process is already live', async () => {
+  it('keeps the outcome ok when the write-back fails, since the process is already live', async () => {
     const { store } = freshLedger()
     const cwd = temporaryDirectory()
     seedRun(store, { id: 'r1', cwd })
     const broken = storeWith(store, {
-      appendEvent: () => {
+      reattachRun: () => {
         throw new Error('disk full')
       }
     })
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
 
     const outcomes = await applyRecovery(
       broken,
-      [{ runId: 'r1', kind: 'resume', argv: ['claude', '--resume', 'sess-1'], cwd, env: {} }],
+      [
+        {
+          runId: 'r1',
+          kind: 'resume',
+          worktreeId: '',
+          argv: ['claude', '--resume', 'sess-1'],
+          cwd,
+          env: {}
+        }
+      ],
       spawn
     )
 
     expect(spawn).toHaveBeenCalledTimes(1)
     expect(outcomes[0].ok).toBe(true)
-    expect(outcomes[0].detail).toContain('event-write-failed')
+    expect(outcomes[0].detail).toContain('ledger-not-marked')
     expect(outcomes[0].detail).toContain('disk full')
   })
 
@@ -638,11 +734,20 @@ describe('applyRecovery', () => {
         throw new Error('ledger is locked')
       }
     })
-    const spawn = vi.fn(async () => false)
+    const spawn = vi.fn(async () => null)
 
     const outcomes = await applyRecovery(
       broken,
-      [{ runId: 'r1', kind: 'resume', argv: ['claude', '--resume', 'sess-1'], cwd, env: {} }],
+      [
+        {
+          runId: 'r1',
+          kind: 'resume',
+          worktreeId: '',
+          argv: ['claude', '--resume', 'sess-1'],
+          cwd,
+          env: {}
+        }
+      ],
       spawn
     )
 
@@ -660,11 +765,20 @@ describe('applyRecovery', () => {
         throw new Error('steward_ledger_closed')
       }
     })
-    const spawn = vi.fn(async () => true)
+    const spawn = vi.fn(async () => 'pty-1')
 
     const outcomes = await applyRecovery(
       broken,
-      [{ runId: 'r1', kind: 'resume', argv: ['claude', '--resume', 'sess-1'], cwd, env: {} }],
+      [
+        {
+          runId: 'r1',
+          kind: 'resume',
+          worktreeId: '',
+          argv: ['claude', '--resume', 'sess-1'],
+          cwd,
+          env: {}
+        }
+      ],
       spawn
     )
 
