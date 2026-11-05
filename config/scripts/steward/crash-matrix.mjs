@@ -59,6 +59,7 @@ import {
   sleep
 } from './crash-matrix-runtime.mjs'
 import {
+  clearActiveInstance,
   countRecoveredProcesses,
   getActiveInstance,
   isSettled,
@@ -327,8 +328,7 @@ async function runRound({ round, workRoot, cliEntry, seedBundle }) {
     profileDir,
     record: instance.record
   })
-  activeInstance = null
-  activeProfileDir = null
+  clearActiveInstance()
   result.assertions.teardown = shutdown
 
   result.status = result.recoveryRekill === 'observed-and-killed' ? 'green' : 'skipped'

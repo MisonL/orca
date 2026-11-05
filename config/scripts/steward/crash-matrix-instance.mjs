@@ -30,6 +30,12 @@ export function getActiveInstance() {
   return { instance: activeInstance, profileDir: activeProfileDir }
 }
 
+/** Forget the instance once a round has shut it down, so an abort does not try again. */
+export function clearActiveInstance() {
+  activeInstance = null
+  activeProfileDir = null
+}
+
 // ---------------------------------------------------------------------------------------------
 // the dev instance
 // ---------------------------------------------------------------------------------------------

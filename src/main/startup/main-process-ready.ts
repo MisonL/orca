@@ -1,4 +1,4 @@
-import { bootStewardLedger } from '../steward/boot'
+import { bootStewardLedgerAfterProviderReady } from './steward-boot-ordering'
 import { initializeMainProcessI18nAndMenu } from './main-process-i18n-menu'
 import { mainProcessState as state } from './main-process-state'
 import { initializeReadyFoundation } from './main-process-ready-foundation'
@@ -38,8 +38,14 @@ export async function initializeMainProcessReady(
     }
     // The runtime can create terminals now, so the ledger can bring back the runs it left open.
     // Last, and never fatal: the steward ledger is an addition to startup, not a prerequisite.
+    // Waiting for the daemon PTY provider first is load-bearing, not politeness: recovery decides
+    // every run from the daemon's session inventory, and boot declines all of them while that
+    // inventory is unproven. Probing before the provider exists therefore recovers nothing and marks
+    // nothing needs-human — exactly what a cold daemon start used to do — so the order here is what
+    // makes recovery happen at all. The gate fails open: a provider that never arrives still boots
+    // the ledger, which then keeps its conservative behaviour.
     try {
-      await bootStewardLedger()
+      await bootStewardLedgerAfterProviderReady(state.localPtyProviderStartupReady)
     } catch (error) {
       console.error('[steward] ledger boot failed; startup continues without it:', error)
     }
