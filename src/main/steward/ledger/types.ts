@@ -58,6 +58,16 @@ export type StewardRun = {
   endedAt: number | null
 }
 
+/**
+ * A run read back for inspection: the stored row plus the two facts a listing needs. `projectId` comes
+ * from the run's task, and `updatedAt` is the last moment the ledger recorded anything about the run
+ * (its start, its end, or a state-change event), which is what "most recently touched" means here.
+ */
+export type StewardRunSummary = StewardRun & {
+  projectId: string
+  updatedAt: number
+}
+
 export type StewardEvent = {
   id: number
   runId: string

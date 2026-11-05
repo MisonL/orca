@@ -9,6 +9,8 @@ export function ignoresRemoteSelection(commandPath: readonly string[]): boolean 
     commandPath[0] === 'serve' ||
     (commandPath[0] === 'agent' && commandPath[1] !== 'launch') ||
     commandPath[0] === 'vm' ||
+    // The steward ledger is a local SQLite file; no runtime answers for it.
+    commandPath[0] === 'steward' ||
     commandPath[0] === 'agent-context' ||
     commandPath[0] === 'profile' ||
     // Authoring works on local files; the handler refuses explicit remote flags.

@@ -1,9 +1,28 @@
 import { join } from 'node:path'
 import { getAppEnvironment } from '../../../shared/app-environment'
+import type SyncDatabase from '../../sqlite/sync-database'
 import { openLedgerDatabase } from './open-ledger'
+import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
 import { SerializedRunWriter } from './store-run-writes'
-import { RUN_COLUMNS, requireRow, toStewardProject, toStewardRun, toStewardTask } from './rows'
-import type { RunState, StewardEvent, StewardProject, StewardRun, StewardTask } from './types'
+import {
+  EVENT_COLUMNS,
+  RUN_COLUMNS,
+  RUN_SUMMARY_SELECT_SQL,
+  requireRow,
+  toStewardEvent,
+  toStewardProject,
+  toStewardRun,
+  toStewardRunSummary,
+  toStewardTask
+} from './rows'
+import type {
+  RunState,
+  StewardEvent,
+  StewardProject,
+  StewardRun,
+  StewardRunSummary,
+  StewardTask
+} from './types'
 
 export { STEWARD_LEDGER_CLOSED, STEWARD_LEDGER_UNREADABLE } from './errors'
 
@@ -34,6 +53,15 @@ export type LedgerStore = {
   close(): void
   getSchemaVersion(): number
   listOpenRuns(): StewardRun[]
+  /**
+   * Every run the ledger holds, most recently touched first, terminal states included. `onlyOpen`
+   * narrows the list to the states recovery can still act on, which is what `listOpenRuns` returns.
+   */
+  listRuns(options?: ListRunsOptions): StewardRunSummary[]
+  /** One run with the project its task belongs to; null when the ledger has no such run. */
+  getRun(id: string): StewardRunSummary | null
+  /** A run's events, oldest first. `limit` keeps only the most recent ones (still oldest first). */
+  listEvents(runId: string, limit?: number): StewardEvent[]
   upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject
   createTask(input: Omit<StewardTask, 'createdAt' | 'state'>): StewardTask
   /** The project's task with this exact goal, so a caller can find the one it created instead of creating another. */
@@ -73,6 +101,14 @@ export type LedgerStore = {
 
 export const LEDGER_FILE_NAME = 'steward-ledger.db'
 
+/** How `listRuns` narrows its answer. */
+export type ListRunsOptions = {
+  /** Keep only runs recovery can still act on (`launching`/`running`/`recovering`). */
+  onlyOpen?: boolean
+  /** Cap the number of rows; the most recently touched runs are kept. */
+  limit?: number
+}
+
 /** Ledger location inside the Orca user data directory; `baseDir` exists so tests (and headless hosts) can point at a temporary directory. */
 export function defaultLedgerPath(baseDir?: string): string {
   return join(baseDir ?? getAppEnvironment().getPath('userData'), LEDGER_FILE_NAME)
@@ -80,6 +116,14 @@ export function defaultLedgerPath(baseDir?: string): string {
 
 export function openLedger(dbPath: string): LedgerStore {
   return new SqliteLedgerStore(openLedgerDatabase(dbPath))
+}
+
+/**
+ * Wrap a connection the caller already opened. Read-only consumers (the CLI) use this so opening a
+ * ledger for inspection never creates it, migrates it, or re-permissions it.
+ */
+export function ledgerStoreOn(db: SyncDatabase): LedgerStore {
+  return new SqliteLedgerStore(db)
 }
 
 class SqliteLedgerStore extends SerializedRunWriter implements LedgerStore {
@@ -103,6 +147,37 @@ class SqliteLedgerStore extends SerializedRunWriter implements LedgerStore {
       )
       .all()
     return rows.map(toStewardRun)
+  }
+
+  listRuns(options: ListRunsOptions = {}): StewardRunSummary[] {
+    this.assertOpen()
+    // Ordered by what the ledger last recorded, not by when the run started: a run that is being
+    // recovered right now must not sort below one that merely started later.
+    const where = options.onlyOpen ? ` WHERE r.state IN ${IN_FLIGHT_RUN_STATES_SQL}` : ''
+    const limit = options.limit === undefined ? '' : ' LIMIT ?'
+    const statement = this.db.prepare(
+      `${RUN_SUMMARY_SELECT_SQL}${where} ORDER BY updatedAt DESC, r.id ASC${limit}`
+    )
+    const rows = options.limit === undefined ? statement.all() : statement.all(options.limit)
+    return rows.map(toStewardRunSummary)
+  }
+
+  getRun(id: string): StewardRunSummary | null {
+    this.assertOpen()
+    const row = this.db.prepare(`${RUN_SUMMARY_SELECT_SQL} WHERE r.id = ?`).get(id)
+    // A missing run is a fact, not a failure: only a caller that expected one treats it as an error.
+    return row ? toStewardRunSummary(row) : null
+  }
+
+  listEvents(runId: string, limit?: number): StewardEvent[] {
+    this.assertOpen()
+    const limitClause = limit === undefined ? '' : ' LIMIT ?'
+    const statement = this.db.prepare(
+      `SELECT ${EVENT_COLUMNS} FROM steward_events WHERE runId = ? ORDER BY at DESC, id DESC${limitClause}`
+    )
+    // Read newest-first to make LIMIT mean "the most recent ones", then hand back ledger order.
+    const rows = limit === undefined ? statement.all(runId) : statement.all(runId, limit)
+    return rows.map(toStewardEvent).toReversed()
   }
 
   upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject {

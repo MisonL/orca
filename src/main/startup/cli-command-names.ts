@@ -70,6 +70,7 @@ export const CLI_COMMAND_NAMES = [
   'snapshot',
   'speech',
   'status',
+  'steward',
   'storage',
   'tab',
   'terminal',

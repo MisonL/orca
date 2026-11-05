@@ -1,10 +1,41 @@
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
 import { STEWARD_LEDGER_UNREADABLE } from './errors'
-import type { RunState, StewardProject, StewardRun, StewardTask } from './types'
+import type {
+  RunState,
+  StewardEvent,
+  StewardProject,
+  StewardRun,
+  StewardRunSummary,
+  StewardTask
+} from './types'
 
 /** Every run column in the order the store binds and reads them. */
 export const RUN_COLUMNS =
   'id, taskId, agent, agent_command, providerSessionId, launchCommand, cwd, environmentId, agent_args, agent_env, state, startedAt, endedAt, pty_id, worktree_id'
+
+/** `RUN_COLUMNS` addressed through the run table's `r` alias, for queries that join another ledger table. */
+export const RUN_COLUMNS_JOINED = RUN_COLUMNS.split(', ')
+  .map((column) => `r.${column}`)
+  .join(', ')
+
+/** Every event column in the order the store reads them. */
+export const EVENT_COLUMNS = 'id, runId, kind, payload, at'
+
+/**
+ * When the ledger last recorded anything about a run: its end, its start, or the newest event. Runs
+ * that only ever started fall back to `startedAt`, so the value is always a real timestamp.
+ */
+const RUN_UPDATED_AT_SQL = `max(
+  COALESCE(r.endedAt, r.startedAt),
+  COALESCE((SELECT max(at) FROM steward_events WHERE runId = r.id), 0)
+)`
+
+/** Run rows joined to the project their task belongs to, with the columns `StewardRunSummary` adds. */
+export const RUN_SUMMARY_SELECT_SQL = `SELECT ${RUN_COLUMNS_JOINED},
+       COALESCE(t.projectId, '') AS projectId,
+       ${RUN_UPDATED_AT_SQL} AS updatedAt
+  FROM steward_runs r
+  LEFT JOIN steward_tasks t ON t.id = r.taskId`
 
 export function toStewardProject(row: SqliteRow): StewardProject {
   return {
@@ -49,6 +80,25 @@ export function toStewardRun(row: SqliteRow): StewardRun {
   }
 }
 
+export function toStewardRunSummary(row: SqliteRow): StewardRunSummary {
+  return {
+    ...toStewardRun(row),
+    // A run whose task row is gone keeps an empty project rather than inventing one.
+    projectId: String(row.projectId ?? ''),
+    updatedAt: Number(row.updatedAt ?? 0)
+  }
+}
+
+export function toStewardEvent(row: SqliteRow): StewardEvent {
+  return {
+    id: Number(row.id),
+    runId: String(row.runId),
+    kind: toEventKind(row.kind),
+    payload: String(row.payload),
+    at: Number(row.at)
+  }
+}
+
 // Columns are untyped at the SQLite boundary; refuse values this build cannot represent instead of coercing a corrupt row.
 function toAgent(value: SqliteRow[string]): StewardRun['agent'] {
   if (value === 'claude') {
@@ -65,6 +115,23 @@ export function toRunState(value: SqliteRow[string]): RunState {
     value === 'finished' ||
     value === 'failed' ||
     value === 'needs-human' ||
+    value === 'archived'
+  ) {
+    return value
+  }
+  throw new Error(STEWARD_LEDGER_UNREADABLE)
+}
+
+export function toEventKind(value: SqliteRow[string]): StewardEvent['kind'] {
+  if (
+    value === 'started' ||
+    value === 'prompt' ||
+    value === 'tool' ||
+    value === 'report' ||
+    value === 'human-input' ||
+    value === 'finished' ||
+    value === 'failed' ||
+    value === 'recovery' ||
     value === 'archived'
   ) {
     return value
