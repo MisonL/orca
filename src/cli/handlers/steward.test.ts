@@ -356,4 +356,17 @@ describe('orca steward ledger show', () => {
     }
     expect(output).toContain(`launch claude --model opus ${LAUNCH_MARKER}`)
   })
+
+  it('prints the same launch detail for a human listing with --include-payload', async () => {
+    seedLedger([{ id: 'run-open' }])
+
+    await main(['steward', 'ledger', 'list', '--include-payload'], '/tmp/repo')
+
+    const output = String(vi.mocked(console.log).mock.calls[0]?.[0])
+    // The spec promises the recorded command line, arguments and environment; the listing must not
+    // print less than the spec says just because it is the human-readable shape.
+    for (const marker of [LAUNCH_MARKER, COMMAND_MARKER, ARGS_MARKER, ENV_MARKER]) {
+      expect(output).toContain(marker)
+    }
+  })
 })

@@ -81,9 +81,15 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
     console.log(
       runs.length === 0
         ? `${onlyOpen ? 'No open steward runs.' : 'No steward runs recorded.'}\nledger: ${ledgerPath}`
-        : [...runs.map((run) => formatRunLine(run, includePayload)), `ledger: ${ledgerPath}`].join(
-            '\n'
-          )
+        : [
+            // The human-readable list carries the same detail the JSON view does, so the spec's
+            // promise about --include-payload holds in both shapes.
+            ...runs.flatMap((run) => [
+              formatRunLine(run, includePayload),
+              ...(includePayload ? formatLaunchDetail(run) : [])
+            ]),
+            `ledger: ${ledgerPath}`
+          ].join('\n')
     )
   },
   'steward ledger show': async ({ flags, json }) => {

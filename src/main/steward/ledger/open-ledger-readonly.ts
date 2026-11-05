@@ -19,6 +19,10 @@ export function ledgerFileExists(dbPath: string): boolean {
  * crashed with frames still to replay. A crash matrix has to observe exactly that state, so the
  * original directory is left byte-for-byte as it was, including its file list.
  *
+ * The copy is a file-level snapshot taken without a lock on the writer, not the SQLite backup API:
+ * under an app that is writing right now the snapshot can be a moment old. That is enough to read a
+ * ledger after a crash, which is what this is for, but it is not a consistent backup.
+ *
  * Only the database and its `-wal` are copied. The `-shm` is a lock and wal-index file: SQLite
  * rebuilds it for the copy from the copied WAL, and a copied one could name frames that never made
  * it into the copy.
@@ -42,11 +46,15 @@ export function openLedgerReadOnly(dbPath: string): LedgerReader {
 
 /** Snapshot the durable part of the ledger: the database file and the frames it has not checkpointed. */
 function copyLedgerForReading(dbPath: string, directory: string): void {
-  copyFileSync(dbPath, join(directory, LEDGER_FILE_NAME))
+  // The WAL goes first on purpose. A checkpoint landing between the two copies can only be ahead of
+  // the database file, never behind it: the frames the copy still holds are ones the database copy
+  // already contains, and replaying those is idempotent. Copying the database first would instead
+  // drop their committed frames from both files.
   const walPath = `${dbPath}-wal`
   if (existsSync(walPath)) {
     copyFileSync(walPath, join(directory, `${LEDGER_FILE_NAME}-wal`))
   }
+  copyFileSync(dbPath, join(directory, LEDGER_FILE_NAME))
 }
 
 /** Open the snapshot and check it is a ledger this build understands; unknown versions are reported, never migrated. */
