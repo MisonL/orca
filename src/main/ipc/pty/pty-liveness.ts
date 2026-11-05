@@ -1,6 +1,9 @@
 import { getAllDaemonAdapters } from '../../daemon/daemon-provider-routing'
 import { getDaemonProvider } from '../../daemon/daemon-provider-state'
 import { isHoldingForNewerProtocolDaemon } from '../../daemon/daemon-newer-protocol-hold'
+import { getDaemonRuntimeDir } from '../../daemon/daemon-launch-paths'
+import { legacyDaemonProcessMayBeAlive } from '../../daemon/daemon-legacy-process-liveness'
+import { PREVIOUS_DAEMON_PROTOCOL_VERSIONS } from '../../daemon/daemon-protocol-version'
 
 /**
  * The daemon sessions that exist right now, and whether that answer is trustworthy.
@@ -41,6 +44,28 @@ export async function listLivePtyIds(): Promise<LivePtyIds> {
   const complete =
     adapters.length > 0 &&
     results.every((result) => result.status === 'fulfilled') &&
-    !isHoldingForNewerProtocolDaemon()
+    !isHoldingForNewerProtocolDaemon() &&
+    !legacyGenerationMayBeAlive(new Set(adapters.map((adapter) => adapter.protocolVersion)))
   return { ids, complete }
+}
+
+/**
+ * Whether an older daemon generation Orca holds no adapter for may still be running sessions.
+ *
+ * A generation whose socket failed to come up never becomes an adapter, so its sessions cannot be
+ * listed — and a run in one of them would look absent from the inventory. This mirrors the check the
+ * daemon-side helper makes (`mayAnyDaemonRunSession`): a pid file naming a live process means that
+ * generation may still own sessions, and silence is never absence. A runtime directory that cannot
+ * even be named is the same answer.
+ */
+function legacyGenerationMayBeAlive(asked: ReadonlySet<number>): boolean {
+  let runtimeDir: string
+  try {
+    runtimeDir = getDaemonRuntimeDir()
+  } catch {
+    return true
+  }
+  return PREVIOUS_DAEMON_PROTOCOL_VERSIONS.some(
+    (version) => !asked.has(version) && legacyDaemonProcessMayBeAlive(runtimeDir, version)
+  )
 }

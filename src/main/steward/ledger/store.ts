@@ -63,6 +63,8 @@ export type LedgerStore = {
   /** A run's events, oldest first. `limit` keeps only the most recent ones (still oldest first). */
   listEvents(runId: string, limit?: number): StewardEvent[]
   upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject
+  /** One project by id, or null when there is none: a read, so recovery can ask without writing. */
+  getProject(id: string): StewardProject | null
   createTask(input: Omit<StewardTask, 'createdAt' | 'state'>): StewardTask
   /** The project's task with this exact goal, so a caller can find the one it created instead of creating another. */
   findTaskByGoal(projectId: string, goal: string): StewardTask | null
@@ -207,6 +209,17 @@ class SqliteLedgerStore extends SerializedRunWriter implements LedgerStore {
         .get(input.id)
       return toStewardProject(requireRow(row, `project ${input.id}`))
     })
+  }
+
+  getProject(id: string): StewardProject | null {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        'SELECT id, worktreeId, kind, permissionLevel, createdAt FROM steward_projects WHERE id = ?'
+      )
+      .get(id)
+    // A missing project is a fact, not a failure: recovery reads it as "no level recorded".
+    return row ? toStewardProject(row) : null
   }
 
   createTask(input: Omit<StewardTask, 'createdAt' | 'state'>): StewardTask {

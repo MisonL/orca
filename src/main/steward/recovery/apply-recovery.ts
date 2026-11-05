@@ -91,6 +91,24 @@ async function applyOne(
         detail: `recovering-not-marked: run ${runId} is not in flight or missing; attempt ${attemptId}`
       }
     }
+    // The run is ours, and the recipe was stripped of a bypass flag before anything starts. Recorded
+    // here rather than with the spawn result so a downgrade stays visible even if the spawn fails:
+    // "this came back with less permission than it was launched with" is a fact about the recovery,
+    // not about one attempt. Nothing was added — only a flag the recipe already carried was removed.
+    if (action.permissionDowngrade) {
+      store.appendEvent({
+        runId,
+        kind: 'recovery',
+        payload: JSON.stringify({
+          reason: 'permission-downgrade',
+          recordedLevel: action.permissionDowngrade.recorded,
+          effectiveLevel: action.permissionDowngrade.effective,
+          removedFlags: action.permissionDowngrade.removed,
+          attemptId
+        }),
+        at: Date.now()
+      })
+    }
   } catch (error) {
     return {
       runId,

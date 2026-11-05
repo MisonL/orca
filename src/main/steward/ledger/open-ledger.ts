@@ -7,6 +7,7 @@ import { STEWARD_LEDGER_UNREADABLE } from './errors'
 import {
   CREATE_LEDGER_SQL,
   LEDGER_SCHEMA_VERSION,
+  LEDGER_TABLE_COLUMNS,
   LEDGER_TABLES,
   MIGRATE_V1_TO_V2_SQL,
   MIGRATE_V2_TO_V3_SQL,
@@ -44,7 +45,16 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
     const inspection = inspectLedger(db)
     if (inspection.kind === 'migrate') {
       // Migrate before switching to WAL so a failed migration leaves the file shape untouched.
-      migrateLedgerSchema(db, inspection.from)
+      try {
+        migrateLedgerSchema(db, inspection.from)
+      } catch (error) {
+        // Two processes can open the same old ledger at once; the loser's ALTERs then hit columns the
+        // winner had already added. That is not a broken ledger — re-probe, and continue only when the
+        // file really is at this build's version now. Anything else is reported exactly as it failed.
+        if (!isAtCurrentSchema(db)) {
+          throw error
+        }
+      }
     }
     if (!inMemory) {
       // journal_mode rewrites the file header: only after the probe proved this is our ledger.
@@ -119,7 +129,52 @@ function inspectLedger(db: SyncDatabase): LedgerInspection {
   if (LEDGER_TABLES.some((table) => !present.has(table))) {
     throw new Error(STEWARD_LEDGER_UNREADABLE)
   }
-  return version === LEDGER_SCHEMA_VERSION ? { kind: 'ready' } : { kind: 'migrate', from: version }
+  if (version !== LEDGER_SCHEMA_VERSION) {
+    return { kind: 'migrate', from: version }
+  }
+  // The stamp alone does not make a ledger ours: a file that says v5 but lacks a column would read
+  // as ready and then fail on the first query naming it, one statement at a time, at run time. A
+  // missing column is a schema mismatch, so it is reported here and never silently accepted.
+  const missing = missingColumns(db)
+  if (missing.length > 0) {
+    throw new Error(STEWARD_LEDGER_UNREADABLE, {
+      cause: new Error(`ledger is stamped v${version} but lacks ${missing.join(', ')}`)
+    })
+  }
+  return { kind: 'ready' }
+}
+
+/** Every expected column the ledger file does not actually have, as `table.column`, in schema order. */
+function missingColumns(db: SyncDatabase): string[] {
+  const missing: string[] = []
+  for (const table of LEDGER_TABLES) {
+    const present = new Set(
+      db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((row) => String(row.name))
+    )
+    for (const column of LEDGER_TABLE_COLUMNS[table]) {
+      if (!present.has(column)) {
+        missing.push(`${table}.${column}`)
+      }
+    }
+  }
+  return missing
+}
+
+/**
+ * Whether the file now reads as this build's schema. Used only after a migration failed: a ledger
+ * another process just finished migrating is indistinguishable from a migration that broke, except
+ * by asking what the file looks like now. Exported so that decision can be tested on its own — the
+ * interleaving it exists for cannot be scheduled from a single thread.
+ */
+export function isAtCurrentSchema(db: SyncDatabase): boolean {
+  try {
+    return inspectLedger(db).kind === 'ready'
+  } catch {
+    return false
+  }
 }
 
 function asUnreadable(error: unknown): Error {

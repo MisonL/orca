@@ -36,15 +36,21 @@ let nextTaskId = 1
 
 function startRun(
   store: LedgerStore,
-  input: { cwd: string; providerSessionId?: string | null; ptyId?: string }
+  input: {
+    cwd: string
+    providerSessionId?: string | null
+    ptyId?: string
+    agentCommand?: string
+    agentArgs?: string
+  }
 ): StewardRun {
   return store.startRun({
     taskId: seedTask(store),
     agent: 'claude',
-    agentCommand: 'claude',
+    agentCommand: input.agentCommand ?? 'claude',
     providerSessionId: input.providerSessionId ?? 'sess-1',
     launchCommand: 'claude --resume sess-1',
-    agentArgs: '',
+    agentArgs: input.agentArgs ?? '',
     agentEnv: {},
     cwd: input.cwd,
     environmentId: input.cwd,
@@ -335,6 +341,66 @@ describe('bootStewardLedger', () => {
       probeLive: completeProbe(['pty-live'])
     })
     expect(readRuns(path).map((row) => row.state)).toEqual(['recovering'])
+  })
+
+  it('replays a recorded full-access recipe at the stricter level its project is at now', async () => {
+    const path = ledgerPath()
+    const cwd = temporaryDirectory()
+    const store = openAt(path)
+    // The recipe was recorded with the bypass flag; the project has since been moved to restricted.
+    store.upsertProject({
+      id: 'project:r::/tmp/a',
+      worktreeId: 'r::/tmp/a',
+      kind: 'folder',
+      permissionLevel: 'restricted'
+    })
+    const run = startRun(store, {
+      cwd,
+      ptyId: 'pty-dead',
+      agentCommand: 'claude --dangerously-skip-permissions',
+      agentArgs: '--dangerously-skip-permissions'
+    })
+    store.close()
+
+    const spawn = vi.fn(async (_argv: string[], _cwd: string) => 'pty-new')
+    await bootStewardLedger({ ledgerPath: path, spawn, probeLive: completeProbe([]) })
+
+    // Boot replays nothing the project is no longer allowed to do, and nobody is watching to confirm.
+    expect(spawn.mock.calls[0][0]).toEqual(['claude', '--resume', 'sess-1'])
+    const downgrades = eventsOf(path, run.id)
+      .filter((event) => event.kind === 'recovery')
+      .map((event) => JSON.parse(event.payload))
+      .filter((payload) => payload.reason === 'permission-downgrade')
+    expect(downgrades).toHaveLength(1)
+    expect(downgrades[0]).toMatchObject({ effectiveLevel: 'restricted' })
+  })
+
+  it('keeps a recorded bypass flag while the project is still full access', async () => {
+    const path = ledgerPath()
+    const cwd = temporaryDirectory()
+    const store = openAt(path)
+    store.upsertProject({
+      id: 'project:r::/tmp/a',
+      worktreeId: 'r::/tmp/a',
+      kind: 'folder',
+      permissionLevel: 'full'
+    })
+    startRun(store, {
+      cwd,
+      ptyId: 'pty-dead',
+      agentCommand: 'claude --dangerously-skip-permissions',
+      agentArgs: '--dangerously-skip-permissions'
+    })
+    store.close()
+
+    const spawn = vi.fn(async (_argv: string[], _cwd: string) => 'pty-new')
+    await bootStewardLedger({ ledgerPath: path, spawn, probeLive: completeProbe([]) })
+    expect(spawn.mock.calls[0][0]).toEqual([
+      'claude',
+      '--dangerously-skip-permissions',
+      '--resume',
+      'sess-1'
+    ])
   })
 
   it('sends only the run whose spawn failed to needs-human', async () => {

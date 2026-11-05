@@ -3,14 +3,39 @@ import {
   resolveStartupShell,
   tokenizeStartupCommand
 } from '../../../shared/agent-launch/startup/tui-agent-startup-shell'
+import {
+  argvCarriesBypass,
+  withoutBypassFlags,
+  type PermissionLevel
+} from '../ledger/permission-level'
 import { TERMINAL_RUN_STATES } from '../ledger/run-states'
 import type { StewardRun } from '../ledger/types'
 
 /** The flag recovery owns: a fresh launch never records it, recovery appends exactly one. */
 export const RESUME_FLAG = '--resume'
 
+/** The joined spelling of the same flag: `--resume=<id>` is one token that carries its value. */
+const RESUME_FLAG_EQUALS = `${RESUME_FLAG}=`
+
 /** What Orca runs when the ledger holds no command for a run (recorded before v3, or left empty). */
 const FALLBACK_AGENT_COMMAND = 'claude'
+
+/**
+ * A recorded full-access recipe that recovery will start at a stricter level than it was recorded
+ * at. Spec §12: recovery takes the stricter of the recorded level and the project's level now, so an
+ * old recipe cannot replay a bypass the project has since been moved out of.
+ */
+export type PermissionDowngrade = {
+  /** The level the recipe was recorded at: only a full-access launch carries a bypass flag. */
+  recorded: 'full'
+  /** The project's level now, which the recovery obeys. */
+  effective: Exclude<PermissionLevel, 'full'>
+  /** The bypass flags removed from argv to get there. */
+  removed: string[]
+}
+
+/** The level in force for a run now, as the caller (boot) resolves it from the run's project. */
+export type CurrentPermissionLevel = (run: StewardRun) => PermissionLevel
 
 /**
  * What recovery should do for one run.
@@ -21,6 +46,9 @@ const FALLBACK_AGENT_COMMAND = 'claude'
  * `worktreeId` is the workspace the run belongs to, so the terminal comes back in the right pane
  * rather than in whatever the window happens to be showing. Empty means the ledger never recorded
  * one (a run from before the column existed) and the sink must fall back.
+ *
+ * `permissionDowngrade` is present only when the recipe carried a bypass flag the project is no
+ * longer allowed to use; the argv in the action is already the stripped one.
  */
 export type RecoveryAction =
   | {
@@ -30,6 +58,7 @@ export type RecoveryAction =
       argv: string[]
       cwd: string
       env: Record<string, string>
+      permissionDowngrade?: PermissionDowngrade
     }
   | {
       runId: string
@@ -39,6 +68,7 @@ export type RecoveryAction =
       argv: string[]
       cwd: string
       env: Record<string, string>
+      permissionDowngrade?: PermissionDowngrade
     }
   | { runId: string; kind: 'needs-human'; reason: string }
 
@@ -50,8 +80,17 @@ export type RecoveryAction =
  * `claude '--dangerously-skip-permissions'` — while `agentArgs` repeats that same flag set, so a
  * recorded command is tokenized and used on its own; appending `agentArgs` would launch with every
  * flag twice. Only a ledger row that recorded no command falls back to `claude` + `agentArgs`.
+ *
+ * `currentLevelFor` is the project's permission level right now. A recorded recipe that carried a
+ * bypass flag is stripped back to the stricter of the two (spec §12) — replaying full access that
+ * the project has since been moved out of is exactly what a recorded argv must not be allowed to do,
+ * and nobody is watching during a boot to confirm it. Only a flag the recipe already had is ever
+ * removed: recovery never adds a permission flag the launch did not carry.
  */
-export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
+export function planRecovery(
+  runs: readonly StewardRun[],
+  currentLevelFor: CurrentPermissionLevel = () => 'standard'
+): RecoveryAction[] {
   const actions: RecoveryAction[] = []
   for (const run of runs) {
     if (TERMINAL_RUN_STATES.has(run.state)) {
@@ -70,14 +109,16 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
       actions.push({ runId: run.id, kind: 'needs-human', reason: 'cwd-missing' })
       continue
     }
+    const allowed = atCurrentPermissionLevel(base.argv, currentLevelFor(run))
     if (run.providerSessionId !== null) {
       actions.push({
         runId: run.id,
         kind: 'resume',
         worktreeId: run.worktreeId,
-        argv: [...base.argv, RESUME_FLAG, run.providerSessionId],
+        argv: [...allowed.argv, RESUME_FLAG, run.providerSessionId],
         cwd: run.cwd,
-        env: { ...run.agentEnv }
+        env: { ...run.agentEnv },
+        ...(allowed.downgrade === undefined ? {} : { permissionDowngrade: allowed.downgrade })
       })
       continue
     }
@@ -88,12 +129,34 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
       worktreeId: run.worktreeId,
       // A recorded recipe may carry `--resume` of its own; without a session to resume it can only
       // fail, so the restart drops every copy.
-      argv: withoutResumeArgv(base.argv)?.argv ?? base.argv,
+      argv: withoutResumeArgv(allowed.argv)?.argv ?? allowed.argv,
       cwd: run.cwd,
-      env: { ...run.agentEnv }
+      env: { ...run.agentEnv },
+      ...(allowed.downgrade === undefined ? {} : { permissionDowngrade: allowed.downgrade })
     })
   }
   return actions
+}
+
+type AllowedArgv = { argv: string[]; downgrade?: PermissionDowngrade }
+
+/**
+ * The recorded argv, brought down to the level the project is at now. A full-access project keeps
+ * its bypass flag; every other level loses it, and the removal is reported so the recovery can say
+ * what it changed. A recipe with no bypass flag is never touched.
+ */
+function atCurrentPermissionLevel(argv: readonly string[], current: PermissionLevel): AllowedArgv {
+  if (current === 'full' || !argvCarriesBypass(argv)) {
+    return { argv: [...argv] }
+  }
+  const stripped = withoutBypassFlags(argv)
+  if (stripped === null) {
+    return { argv: [...argv] }
+  }
+  return {
+    argv: stripped.argv,
+    downgrade: { recorded: 'full', effective: current, removed: stripped.removed }
+  }
 }
 
 type BaseArgv = { ok: true; argv: string[] } | { ok: false; reason: string }
@@ -141,16 +204,29 @@ export function splitAgentArgs(agentArgs: string): SplitAgentArgs {
 export type ResumeStrip = { argv: string[]; removed: number }
 
 /**
- * Every `--resume` and the value after it, removed from anywhere in argv. Recovery strips resume
- * args both for its own restart fallback and for a recorded recipe that already had some, so it
- * scans the whole vector instead of only the tail. Null when nothing was stripped.
+ * Every `--resume` and the value after it, removed from anywhere in argv, in both spellings the CLI
+ * accepts: the separate form (`--resume sess-1`, where the flag takes one value) and the joined one
+ * (`--resume=sess-1`, one token that carries its own value). Only these two are stripped: the short
+ * aliases `-r`/`-c` are deliberately left alone, because a recorded recipe may use them for
+ * something other than a session id and guessing wrong would break the restart.
+ *
+ * Recovery strips resume args both for its own restart fallback and for a recorded recipe that
+ * already had some, so it scans the whole vector instead of only the tail. Null when nothing was
+ * stripped.
  */
 export function withoutResumeArgv(argv: readonly string[]): ResumeStrip | null {
   const stripped: string[] = []
   let removed = 0
   for (let index = 0; index < argv.length; index += 1) {
-    if (argv[index] !== RESUME_FLAG) {
-      stripped.push(argv[index])
+    const token = argv[index]
+    if (token.startsWith(RESUME_FLAG_EQUALS)) {
+      // `--resume=sess-1` carries its own value; stripping only the flag would leave the id behind
+      // as a stray argument.
+      removed += 1
+      continue
+    }
+    if (token !== RESUME_FLAG) {
+      stripped.push(token)
       continue
     }
     removed += 1

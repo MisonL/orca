@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
+import { isAtCurrentSchema } from './open-ledger'
 import { openLedger, type LedgerStore } from './store'
 
 /*
@@ -406,5 +407,55 @@ describe('schema v5', () => {
     expect(error.message).toBe('steward_ledger_unreadable')
     expect(sqliteErrcode(error.cause)).toBe(26)
     expect(readFileSync(path).toString()).toBe('not a database')
+  })
+
+  it('rejects a ledger stamped with this build version that is missing a column', () => {
+    const path = temporaryLedgerPath()
+    // Exactly the shape a v5 stamp over a v4 schema has: the tables are all there, one column is not.
+    createV4Ledger(path)
+    raw(path, (db) => db.exec('PRAGMA user_version = 5'))
+
+    const error = thrownBy(() => openLedger(path))
+    // Report, never repair: the ledger is the record and this build must not guess at its shape.
+    expect(error.message).toBe('steward_ledger_unreadable')
+    const cause = error.cause instanceof Error ? error.cause.message : ''
+    expect(cause).toContain('steward_runs.worktree_id')
+    raw(path, (db) => {
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
+      const columns = db
+        .prepare('PRAGMA table_info(steward_runs)')
+        .all()
+        .map((row) => String(row.name))
+      expect(columns).not.toContain('worktree_id')
+    })
+  })
+
+  describe('a migration another process already finished', () => {
+    it('reads a file at this build version as current', () => {
+      const path = temporaryLedgerPath()
+      openAt(path).close()
+      raw(path, (db) => {
+        expect(isAtCurrentSchema(db)).toBe(true)
+      })
+    })
+
+    it('does not read an unmigrated file as current', () => {
+      const path = temporaryLedgerPath()
+      createV1Ledger(path)
+      raw(path, (db) => {
+        // The retry after a failed migration must not continue on this: it is a real old ledger, not
+        // a ledger some other process just finished.
+        expect(isAtCurrentSchema(db)).toBe(false)
+      })
+    })
+
+    it('does not read a column-less ledger as current, even at the right version', () => {
+      const path = temporaryLedgerPath()
+      createV4Ledger(path)
+      raw(path, (db) => {
+        db.exec('PRAGMA user_version = 5')
+        expect(isAtCurrentSchema(db)).toBe(false)
+      })
+    })
   })
 })

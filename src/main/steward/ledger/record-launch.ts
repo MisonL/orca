@@ -3,6 +3,7 @@ import { isRestoreSpawnIntent } from '../../../shared/host-spawn-admission'
 import { workspaceKindForWorktreeId } from '../../../shared/workspace-launch-kind'
 import type { SleepingAgentLaunchConfig } from '../../../shared/agent-session/lifecycle/agent-session-resume'
 import { getLedger } from './ledger-singleton'
+import { permissionLevelForRecipe } from './permission-level'
 import type { LedgerStore } from './store'
 import type { StewardRun } from './types'
 
@@ -76,9 +77,11 @@ export function recordAgentLaunch(store: LedgerStore, input: AgentLaunchRecordIn
     id: projectIdForWorktree(input.worktreeId),
     worktreeId: input.worktreeId,
     kind: workspaceKindForWorktreeId(input.worktreeId) === 'folder' ? 'folder' : 'git',
-    // A launch carries no permission decision: `upsertProject` keeps an existing project's level.
-    // Permission is owned by its own setter (M2), so this value only seeds a brand-new project.
-    permissionLevel: 'standard'
+    // The level the launch actually ran at, derived from the arguments that took effect: a bypass
+    // flag means full access. Seeding a fixed level here would make the ledger state a permission
+    // decision the launch never made. `upsertProject` leaves an existing project's level alone, so a
+    // level the user chose is never overwritten by a later launch.
+    permissionLevel: permissionLevelForRecipe(input.agentArgs, input.agentCommand ?? '')
   })
   const taskId = input.taskId ?? manualTaskId(store, project.id)
   const { run } = store.startRun({
@@ -113,12 +116,18 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
   try {
     created = recordAgentLaunch(ledger, { ...facts, taskId: null, agent: 'claude' })
   } catch (error) {
-    console.warn('[steward] failed to record agent launch:', error)
+    // Not a warning: the agent is already running, and it is now running untracked. Nothing will
+    // ever list, recover or end it, so the user is told which launch went missing and why.
+    console.error(
+      `[steward] agent launched but could not be recorded in the ledger (${facts.cwd}): ` +
+        'the session is running and will not appear in the ledger or be recovered',
+      error
+    )
     // Best effort: when a run row was already created, the failure belongs to that run. A failure
-    // before the row exists has nothing to attach to, and writing must not fail the launch either.
-    // Today `startRun` is the last step that can fail, so every reachable failure lands here with
-    // no run id and writes nothing; this branch is kept for steps added after `startRun`. Never
-    // invent a run id here — a fabricated run would become a recovery target.
+    // before the row exists is the worst case — the PTY is live and no run records it — and it is
+    // the case the error above is worded for. `startRun` is the last step that can fail, so every
+    // reachable failure lands here with no run id and writes nothing. Never invent a run id here: a
+    // fabricated run would become a recovery target.
     const runId = created?.id
     if (runId) {
       try {
@@ -129,7 +138,10 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
           at: Date.now()
         })
       } catch (eventError) {
-        console.warn('[steward] failed to record the launch failure event:', eventError)
+        console.error(
+          `[steward] run ${runId} was recorded but its launch failure could not be written:`,
+          eventError
+        )
       }
     }
   }

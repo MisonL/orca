@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
+import type { PermissionLevel } from '../ledger/permission-level'
 import type { LedgerStore } from '../ledger/store'
 import { openLedger } from '../ledger/store'
 import type { StewardRun } from '../ledger/types'
@@ -152,9 +153,18 @@ afterEach(() => {
   }
 })
 
+/**
+ * Planning for a project at `level` now. The fixtures record a full-access recipe, and most of these
+ * cases are about argv construction rather than permission, so they plan at `full` — the level the
+ * recipe was recorded at — and keep the recorded flag. The downgrade cases pass their own level.
+ */
+function plan(runs: readonly StewardRun[], level: PermissionLevel = 'full'): RecoveryAction[] {
+  return planRecovery(runs, () => level)
+}
+
 describe('planRecovery', () => {
   it('builds resume argv from the recorded recipe instead of replaying launchCommand', () => {
-    const actions = planRecovery([run({})])
+    const actions = plan([run({})])
     expect(actions).toEqual([
       {
         runId: 'r1',
@@ -168,7 +178,7 @@ describe('planRecovery', () => {
   })
 
   it('tokenizes the recorded command into argv and does not append agentArgs twice', () => {
-    const actions = planRecovery([
+    const actions = plan([
       run({
         // The ledger records the whole command line; agentArgs holds the same flags again.
         agentCommand: "claude '--dangerously-skip-permissions'",
@@ -186,7 +196,7 @@ describe('planRecovery', () => {
   })
 
   it('keeps a recorded command with its own flags, not only its binary', () => {
-    const actions = planRecovery([
+    const actions = plan([
       run({ agentCommand: '/opt/claude/bin/claude --model opus', agentArgs: '--model opus' })
     ])
     expect(actions[0]).toMatchObject({
@@ -196,7 +206,7 @@ describe('planRecovery', () => {
   })
 
   it('asks for a human when the recorded command cannot be tokenized', () => {
-    const actions = planRecovery([run({ agentCommand: "claude 'unclosed" })])
+    const actions = plan([run({ agentCommand: "claude 'unclosed" })])
     expect(actions[0]).toMatchObject({ runId: 'r1', kind: 'needs-human' })
     if (actions[0].kind !== 'needs-human') {
       throw new Error(`expected a needs-human action, received ${actions[0].kind}`)
@@ -206,7 +216,7 @@ describe('planRecovery', () => {
   })
 
   it('falls back to claude plus agentArgs when the run recorded no command', () => {
-    const actions = planRecovery([run({ agentCommand: '', agentArgs: '--model opus' })])
+    const actions = plan([run({ agentCommand: '', agentArgs: '--model opus' })])
     expect(actions[0]).toMatchObject({
       argv: ['claude', '--model', 'opus', '--resume', 'sess-1']
     })
@@ -214,7 +224,7 @@ describe('planRecovery', () => {
 
   it('carries the recorded env overrides on the action', () => {
     const env = { ANTHROPIC_MODEL: 'opus', HTTPS_PROXY: 'http://proxy:3128' }
-    const actions = planRecovery([
+    const actions = plan([
       run({ agentEnv: env }),
       run({ id: 'r2', agentEnv: env, providerSessionId: null })
     ])
@@ -228,7 +238,7 @@ describe('planRecovery', () => {
   })
 
   it('carries the recorded workspace on both actions, empty when the run has none', () => {
-    const actions = planRecovery([
+    const actions = plan([
       run({ worktreeId: 'repo::/tmp/a' }),
       run({ id: 'r2', worktreeId: '', providerSessionId: null })
     ])
@@ -237,7 +247,7 @@ describe('planRecovery', () => {
   })
 
   it('keeps a quoted argument with spaces intact as one argv entry', () => {
-    const actions = planRecovery([run({ agentArgs: '--append-system-prompt "a b" --verbose' })])
+    const actions = plan([run({ agentArgs: '--append-system-prompt "a b" --verbose' })])
     expect(actions[0]).toMatchObject({
       kind: 'resume',
       argv: ['claude', '--append-system-prompt', 'a b', '--verbose', '--resume', 'sess-1']
@@ -245,19 +255,19 @@ describe('planRecovery', () => {
   })
 
   it('keeps single-quoted and backslash-escaped arguments intact', () => {
-    const actions = planRecovery([run({ agentArgs: "--add-dir '/Users/a b/docs' --model\\ opus" })])
+    const actions = plan([run({ agentArgs: "--add-dir '/Users/a b/docs' --model\\ opus" })])
     expect(actions[0]).toMatchObject({
       argv: ['claude', '--add-dir', '/Users/a b/docs', '--model opus', '--resume', 'sess-1']
     })
   })
 
   it('treats an empty agentArgs as no arguments at all', () => {
-    const actions = planRecovery([run({ agentArgs: '' })])
+    const actions = plan([run({ agentArgs: '' })])
     expect(actions[0]).toMatchObject({ argv: ['claude', '--resume', 'sess-1'] })
   })
 
   it('asks for a human instead of silently dropping arguments it cannot tokenize', () => {
-    const actions = planRecovery([run({ agentArgs: '--append-system-prompt "unclosed' })])
+    const actions = plan([run({ agentArgs: '--append-system-prompt "unclosed' })])
     expect(actions[0]).toMatchObject({ runId: 'r1', kind: 'needs-human' })
     if (actions[0].kind !== 'needs-human') {
       throw new Error(`expected a needs-human action, received ${actions[0].kind}`)
@@ -267,7 +277,7 @@ describe('planRecovery', () => {
   })
 
   it('strips resume args for a restart when there is no provider session', () => {
-    const actions = planRecovery([run({ providerSessionId: null })])
+    const actions = plan([run({ providerSessionId: null })])
     expect(actions[0]).toMatchObject({
       runId: 'r1',
       kind: 'restart',
@@ -280,7 +290,7 @@ describe('planRecovery', () => {
   })
 
   it('drops a --resume the recorded recipe carried into a restart', () => {
-    const actions = planRecovery([
+    const actions = plan([
       run({ providerSessionId: null, agentArgs: '--model opus --resume old-session --verbose' })
     ])
     expect(actions[0]).toMatchObject({
@@ -290,12 +300,12 @@ describe('planRecovery', () => {
   })
 
   it('asks for a human when cwd no longer exists', () => {
-    const actions = planRecovery([run({ cwd: '/tmp/definitely-missing-steward' })])
+    const actions = plan([run({ cwd: '/tmp/definitely-missing-steward' })])
     expect(actions[0]).toEqual({ runId: 'r1', kind: 'needs-human', reason: 'cwd-missing' })
   })
 
   it('never plans an action for a terminal run', () => {
-    const actions = planRecovery([
+    const actions = plan([
       run({ id: 'nh', state: 'needs-human' }),
       run({ id: 'arch', state: 'archived' }),
       run({ id: 'fin', state: 'finished' }),
@@ -305,7 +315,7 @@ describe('planRecovery', () => {
   })
 
   it('plans one action per run, in input order', () => {
-    const actions = planRecovery([
+    const actions = plan([
       run({ id: 'a' }),
       run({ id: 'b', providerSessionId: null }),
       run({ id: 'c', cwd: '/tmp/definitely-missing-steward' })
@@ -315,6 +325,81 @@ describe('planRecovery', () => {
       ['b', 'restart'],
       ['c', 'needs-human']
     ])
+  })
+})
+
+describe('recovery obeys the permission level in force now', () => {
+  it('strips the recorded bypass flag when the project is no longer full access', () => {
+    const actions = plan([run({})], 'restricted')
+
+    expect(actions[0]).toMatchObject({
+      kind: 'resume',
+      // The flag the recipe carried is gone; nothing was added in its place.
+      argv: ['claude', '--resume', 'sess-1'],
+      permissionDowngrade: {
+        recorded: 'full',
+        effective: 'restricted',
+        removed: ['--dangerously-skip-permissions']
+      }
+    })
+  })
+
+  it('downgrades a full recipe to standard as well', () => {
+    const actions = plan([run({})], 'standard')
+    expect(actions[0]).toMatchObject({
+      kind: 'resume',
+      argv: ['claude', '--resume', 'sess-1'],
+      permissionDowngrade: { recorded: 'full', effective: 'standard' }
+    })
+  })
+
+  it('strips the flag from a restart too, keeping the rest of the recipe', () => {
+    const actions = plan(
+      [
+        run({
+          providerSessionId: null,
+          agentCommand: '',
+          agentArgs: '--model opus --dangerously-skip-permissions'
+        })
+      ],
+      'restricted'
+    )
+    expect(actions[0]).toMatchObject({
+      kind: 'restart',
+      argv: ['claude', '--model', 'opus'],
+      permissionDowngrade: { effective: 'restricted' }
+    })
+  })
+
+  it('replays the bypass flag untouched while the project is still full access', () => {
+    const actions = plan([run({})], 'full')
+    expect(actions[0]).toMatchObject({
+      argv: ['claude', '--dangerously-skip-permissions', '--resume', 'sess-1']
+    })
+    expect(actions[0]).not.toHaveProperty('permissionDowngrade')
+  })
+
+  it('never upgrades a restricted recipe because the project is full access now', () => {
+    const actions = plan(
+      [run({ agentCommand: 'claude --model opus', agentArgs: '--model opus' })],
+      'full'
+    )
+    expect(actions[0]).toMatchObject({ argv: ['claude', '--model', 'opus', '--resume', 'sess-1'] })
+    // Recovery may strip a recorded bypass; it may not invent one, so "full now" changes nothing
+    // about a recipe that never had the flag.
+    expect(actions[0]).not.toHaveProperty('permissionDowngrade')
+  })
+
+  it('leaves a recipe alone when the recorded and current levels agree', () => {
+    const restricted = plan([run({ agentCommand: 'claude', agentArgs: '' })], 'restricted')
+    expect(restricted[0]).toEqual({
+      runId: 'r1',
+      kind: 'resume',
+      worktreeId: '',
+      argv: ['claude', '--resume', 'sess-1'],
+      cwd: workdir,
+      env: {}
+    })
   })
 })
 
@@ -346,18 +431,63 @@ describe('withoutResumeArgv', () => {
     })
   })
 
+  it('removes the joined --resume=<id> form, which carries its own value', () => {
+    expect(withoutResumeArgv(['claude', '--resume=sess-1', '--verbose'])).toEqual({
+      argv: ['claude', '--verbose'],
+      removed: 1
+    })
+    expect(withoutResumeArgv(['claude', '--model', 'opus', '--resume=sess-1'])).toEqual({
+      argv: ['claude', '--model', 'opus'],
+      removed: 1
+    })
+  })
+
+  it('removes both spellings in one vector', () => {
+    expect(withoutResumeArgv(['claude', '--resume=a', '--model', 'opus', '--resume', 'b'])).toEqual(
+      { argv: ['claude', '--model', 'opus'], removed: 2 }
+    )
+  })
+
+  it('leaves the short aliases alone', () => {
+    // `-r` and `-c` are deliberately out of scope: recovery must not guess that they mean a resume.
+    expect(withoutResumeArgv(['claude', '-r', 'sess-1', '-c'])).toBeNull()
+  })
+
   it('returns null when there is nothing to remove', () => {
     expect(withoutResumeArgv(['claude', '--model', 'opus'])).toBeNull()
   })
 })
 
 describe('applyRecovery', () => {
+  it('spawns at the level in force now and records the downgrade as its own event', async () => {
+    const { store, path } = freshLedger()
+    // Seeded exactly as a real launch records it: a full-access recipe under a project the user has
+    // since moved to `restricted`.
+    const seeded = seedRun(store, { id: 'r1', cwd: temporaryDirectory() })
+    const spawn = vi.fn(async (_argv: string[], _cwd: string) => 'pty-1')
+
+    const outcomes = await applyRecovery(store, plan([seeded], 'restricted'), spawn)
+
+    expect(outcomes[0].ok).toBe(true)
+    expect(spawn.mock.calls[0][0]).toEqual(['claude', '--resume', 'sess-1'])
+    const downgrades = eventsOf(path, 'r1')
+      .filter((event) => event.kind === 'recovery')
+      .map((event) => JSON.parse(event.payload))
+      .filter((payload) => payload.reason === 'permission-downgrade')
+    expect(downgrades).toHaveLength(1)
+    expect(downgrades[0]).toMatchObject({
+      recordedLevel: 'full',
+      effectiveLevel: 'restricted',
+      removedFlags: ['--dangerously-skip-permissions']
+    })
+  })
+
   it('resumes a run, claims it first and records the attempt', async () => {
     const { store, path } = freshLedger()
     const seeded = seedRun(store, { id: 'r1', cwd: temporaryDirectory() })
     const spawn = vi.fn(async () => 'pty-1')
 
-    const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
+    const outcomes = await applyRecovery(store, plan([seeded]), spawn)
 
     expect(outcomes).toHaveLength(1)
     expect(outcomes[0].runId).toBe('r1')
@@ -388,7 +518,7 @@ describe('applyRecovery', () => {
     })
     const spawn = vi.fn(async () => 'pty-1')
 
-    const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
+    const outcomes = await applyRecovery(store, plan([seeded]), spawn)
 
     expect(spawn).toHaveBeenCalledWith(expect.any(Array), expect.any(String), env, 'repo::/tmp/a')
     expect(outcomes[0].ok).toBe(true)
@@ -407,7 +537,7 @@ describe('applyRecovery', () => {
     const seeded = seedRun(store, { id: 'r1', cwd: temporaryDirectory() })
     const spawn = vi.fn(async () => '')
 
-    const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
+    const outcomes = await applyRecovery(store, plan([seeded]), spawn)
 
     expect(spawn).toHaveBeenCalledWith(expect.any(Array), expect.any(String), {}, '')
     expect(outcomes[0].ok).toBe(true)
@@ -421,7 +551,7 @@ describe('applyRecovery', () => {
     const seeded = seedRun(store, { id: 'r1', cwd: temporaryDirectory() })
     const spawn = vi.fn(async () => null)
 
-    const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
+    const outcomes = await applyRecovery(store, plan([seeded]), spawn)
 
     expect(outcomes).toHaveLength(1)
     expect(outcomes[0].runId).toBe('r1')
@@ -445,7 +575,7 @@ describe('applyRecovery', () => {
       return argv.includes('--resume') ? null : 'pty-1'
     })
 
-    const outcomes = await applyRecovery(store, planRecovery([seeded]), spawn)
+    const outcomes = await applyRecovery(store, plan([seeded]), spawn)
 
     expect(calls).toHaveLength(2)
     expect(calls[0]).toContain('--resume')
@@ -669,19 +799,19 @@ describe('applyRecovery', () => {
     const seeded = seedRun(store, { id: 'r1', cwd: missing })
     const spawn = vi.fn(async () => 'pty-1')
 
-    const outcomes = await applyRecovery(store, planRecovery([{ ...seeded, cwd: missing }]), spawn)
+    const outcomes = await applyRecovery(store, plan([{ ...seeded, cwd: missing }]), spawn)
 
     expect(outcomes[0].ok).toBe(false)
     expect(stateOf(path, 'r1')).toBe('needs-human')
     expect(store.listOpenRuns()).toEqual([])
-    expect(planRecovery(store.listOpenRuns())).toEqual([])
+    expect(plan(store.listOpenRuns())).toEqual([])
   })
 
   it('reports a terminal ledger state set between planning and applying without spawning', async () => {
     const { store } = freshLedger()
     const cwd = temporaryDirectory()
     seedRun(store, { id: 'r1', cwd })
-    const actions = planRecovery([run({ cwd, environmentId: cwd })])
+    const actions = plan([run({ cwd, environmentId: cwd })])
     expect(actions[0]).toMatchObject({ runId: 'r1', kind: 'resume' })
     store.finishRun('r1', 'finished')
     const spawn = vi.fn(async () => 'pty-1')

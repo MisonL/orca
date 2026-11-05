@@ -156,6 +156,7 @@ describe('recordSpawnedAgentLaunch', () => {
       getRun: (id) => s.getRun(id),
       listEvents: (runId, limit) => s.listEvents(runId, limit),
       upsertProject: (input) => s.upsertProject(input),
+      getProject: (id) => s.getProject(id),
       createTask: (input) => s.createTask(input),
       findTaskByGoal: (projectId, goal) => s.findTaskByGoal(projectId, goal),
       startRun: () => {
@@ -169,10 +170,21 @@ describe('recordSpawnedAgentLaunch', () => {
       appendEvent: (input) => s.appendEvent(input)
     }
     setLedger(failing)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     expect(() => recordSpawnedAgentLaunch(facts)).not.toThrow()
-    expect(warn).toHaveBeenCalled()
-    warn.mockRestore()
+
+    // The worst case, said out loud rather than degraded to a warning: the PTY is live, nothing in
+    // the ledger names it, so it will never be listed, recovered or ended. Silence here is what
+    // makes a run disappear without a trace.
+    expect(error).toHaveBeenCalledTimes(1)
+    const [message] = error.mock.calls[0]
+    expect(String(message)).toContain('launched but could not be recorded')
+    expect(String(message)).toContain('/tmp/a')
+    expect(String(message)).toContain('will not appear in the ledger or be recovered')
+    // And it really is missing: nothing was recorded to make up for it.
+    expect(s.listRuns()).toHaveLength(0)
+
+    error.mockRestore()
     setLedger(null)
     s.close()
   })
@@ -250,6 +262,43 @@ describe('launchRecordFor', () => {
 })
 
 describe('recordAgentLaunch and project permission', () => {
+  const projectOf = (s: LedgerStore) => s.getProject('project:r::/tmp/a')
+
+  it('seeds the level the launch actually ran at: a bypass flag is full access', () => {
+    const s = temporaryStore()
+    recordAgentLaunch(s, launch())
+    expect(projectOf(s)?.permissionLevel).toBe('full')
+    s.close()
+  })
+
+  it('seeds standard for a launch that carried no bypass flag', () => {
+    const s = temporaryStore()
+    recordAgentLaunch(s, launch({ agentArgs: '--model opus', agentCommand: 'claude --model opus' }))
+    expect(projectOf(s)?.permissionLevel).toBe('standard')
+    s.close()
+  })
+
+  it('reads the flag from the recorded command when no separate arguments were recorded', () => {
+    const s = temporaryStore()
+    // Pre-v3 rows: the whole command line, with its flags, and no `agentArgs`.
+    recordAgentLaunch(
+      s,
+      launch({ agentArgs: '', agentCommand: "claude '--dangerously-skip-permissions'" })
+    )
+    expect(projectOf(s)?.permissionLevel).toBe('full')
+    s.close()
+  })
+
+  it('does not read a flag out of a prompt that only mentions it', () => {
+    const s = temporaryStore()
+    recordAgentLaunch(
+      s,
+      launch({ agentArgs: '', agentCommand: 'claude --append-system-prompt "never use x"' })
+    )
+    expect(projectOf(s)?.permissionLevel).toBe('standard')
+    s.close()
+  })
+
   it('leaves a project level the user chose alone when a launch upserts the project', () => {
     const s = temporaryStore()
     s.upsertProject({
@@ -258,16 +307,9 @@ describe('recordAgentLaunch and project permission', () => {
       kind: 'git',
       permissionLevel: 'restricted'
     })
-    // The launch carries no permission decision and upserts with its seed level; it must not reset
-    // what the user chose. Re-upserting with that same seed level reads the stored value back.
+    // The launch carries its own derived level (full here); it must not reset what the user chose.
     recordAgentLaunch(s, launch())
-    const after = s.upsertProject({
-      id: 'project:r::/tmp/a',
-      worktreeId: 'r::/tmp/a',
-      kind: 'git',
-      permissionLevel: 'standard'
-    })
-    expect(after.permissionLevel).toBe('restricted')
+    expect(projectOf(s)?.permissionLevel).toBe('restricted')
     s.close()
   })
 })

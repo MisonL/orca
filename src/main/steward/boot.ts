@@ -2,7 +2,7 @@ import { setLedger } from './ledger/ledger-singleton'
 import { defaultLedgerPath, openLedger, type LedgerStore } from './ledger/store'
 import type { StewardRun } from './ledger/types'
 import { applyRecovery, type RecoveryOutcome, type RecoverySpawn } from './recovery/apply-recovery'
-import { planRecovery } from './recovery/plan-recovery'
+import { planRecovery, type CurrentPermissionLevel } from './recovery/plan-recovery'
 
 /**
  * Which daemon sessions exist right now. `complete: false` means the answer is not trustworthy —
@@ -191,7 +191,31 @@ async function recoverStep(
     return []
   }
   const spawn = options.spawn ?? (await defaultSpawn())
-  return applyRecovery(store, planRecovery(runs), spawn)
+  return applyRecovery(store, planRecovery(runs, currentPermissionLevelIn(store)), spawn)
+}
+
+/**
+ * The project's permission level as it stands now, for recovery to take the stricter of it and the
+ * recorded one. A run whose project (or project row) cannot be read is treated as `standard`: the
+ * stricter reading is the safe one, and a full-access recipe must never be replayed on the strength
+ * of a lookup that failed.
+ */
+function currentPermissionLevelIn(store: LedgerStore): CurrentPermissionLevel {
+  return (run) => {
+    try {
+      const projectId = store.getRun(run.id)?.projectId
+      if (projectId === undefined) {
+        return 'standard'
+      }
+      return store.getProject(projectId)?.permissionLevel ?? 'standard'
+    } catch (error) {
+      report(
+        `could not read the permission level of run ${run.id}; recovering it as standard`,
+        error
+      )
+      return 'standard'
+    }
+  }
 }
 
 async function defaultSpawn(): Promise<RecoverySpawn> {

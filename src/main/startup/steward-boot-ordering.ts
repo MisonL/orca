@@ -1,4 +1,5 @@
 import { bootStewardLedger } from '../steward/boot'
+import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 
 /**
  * Boot the steward ledger only once the daemon PTY provider can answer.
@@ -14,11 +15,23 @@ import { bootStewardLedger } from '../steward/boot'
  * Fail-open on purpose: a provider that never becomes ready must not hold startup up. A rejection is
  * swallowed and the ledger boots anyway, where it reads the same incomplete inventory as before this
  * gate and keeps its conservative behaviour.
+ *
+ * The ledger's other half is subscribed right after: without an observer for terminal exits a run
+ * has no end, and every later boot reopens a session that already finished. Starting it here, not
+ * earlier, is what makes the subscription land on a provider that can already report exits.
  */
 export async function bootStewardLedgerAfterProviderReady(
   providerReady: Promise<unknown>,
-  boot: () => Promise<void> = bootStewardLedger
+  boot: () => Promise<void> = bootStewardLedger,
+  observe: () => Promise<void> = startRunLifecycleObserver
 ): Promise<void> {
   await providerReady.catch(() => {})
   await boot()
+  // Never fatal: a ledger without an exit observer records launches but cannot close them, which is
+  // exactly the behaviour before the observer existed, and no reason to fail startup.
+  try {
+    await observe()
+  } catch (error) {
+    console.error('[steward] terminal exit observer failed to start:', error)
+  }
 }

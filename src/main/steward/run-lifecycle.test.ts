@@ -1,0 +1,359 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import SyncDatabase from '../sqlite/sync-database'
+import { setLedger } from './ledger/ledger-singleton'
+import { openLedger, type LedgerStore } from './ledger/store'
+import type { StewardRun } from './ledger/types'
+
+// The provider graph (daemon, Electron) has no business in a ledger unit test: a host without an
+// exit subscription is one of the contract's cases, so the provider is a hand-made stub.
+const harness = vi.hoisted(() => ({
+  provider: {} as {
+    onExit?: (listener: (payload: { id: string; code: number }) => void) => () => void
+  }
+}))
+
+vi.mock('../ipc/pty/provider/registry', () => ({ localProvider: harness.provider }))
+
+import {
+  closeRunsForExitedPty,
+  observeRunExits,
+  observeRunExit,
+  resetRunLifecycleObserverForTests,
+  startRunLifecycleObserver,
+  terminalStateForExitCode,
+  type RunExitFacts
+} from './run-lifecycle'
+
+const openStores: LedgerStore[] = []
+
+/** The provider `startRunLifecycleObserver` sees; each test gives it the shape it needs. */
+const provider = harness.provider
+
+function temporaryStore(): { store: LedgerStore; path: string } {
+  const directory = mkdtempSync(join(tmpdir(), 'steward-lifecycle-'))
+  const path = join(directory, 'ledger.db')
+  const store = openLedger(path)
+  openStores.push(store)
+  return { store, path }
+}
+
+/** A run row as the ledger holds it after one launch, with the project and task it hangs from. */
+function launch(store: LedgerStore, id: string, ptyId: string): StewardRun {
+  store.upsertProject({
+    id: 'p1',
+    worktreeId: 'r::/tmp/a',
+    kind: 'folder',
+    permissionLevel: 'standard'
+  })
+  if (!store.findTaskByGoal('p1', '手动会话')) {
+    store.createTask({ id: 't1', projectId: 'p1', goal: '手动会话', acceptance: '' })
+  }
+  return store.startRun({
+    id,
+    taskId: 't1',
+    agent: 'claude',
+    providerSessionId: null,
+    launchCommand: 'claude',
+    agentCommand: 'claude',
+    agentArgs: '',
+    agentEnv: {},
+    cwd: '/tmp/a',
+    environmentId: '/tmp/a',
+    ptyId
+  }).run
+}
+
+function stateOf(path: string, runId: string): string {
+  const db = new SyncDatabase(path)
+  try {
+    return String(
+      db.prepare('SELECT state FROM steward_runs WHERE id = ?').get(runId)?.state ?? 'missing'
+    )
+  } finally {
+    db.close()
+  }
+}
+
+function endedOf(path: string, runId: string): number | null {
+  const db = new SyncDatabase(path)
+  try {
+    const row = db.prepare('SELECT endedAt FROM steward_runs WHERE id = ?').get(runId)
+    return row?.endedAt === null || row?.endedAt === undefined ? null : Number(row.endedAt)
+  } finally {
+    db.close()
+  }
+}
+
+function eventsOf(path: string, runId: string): { kind: string; payload: string }[] {
+  const db = new SyncDatabase(path)
+  try {
+    return db
+      .prepare('SELECT kind, payload FROM steward_events WHERE runId = ? ORDER BY id ASC')
+      .all(runId)
+      .map((row) => ({ kind: String(row.kind), payload: String(row.payload) }))
+  } finally {
+    db.close()
+  }
+}
+
+const exit = (over: Partial<RunExitFacts> = {}): RunExitFacts => ({
+  id: 'pty-1',
+  code: 0,
+  ...over
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  setLedger(null)
+  delete provider.onExit
+  resetRunLifecycleObserverForTests()
+  for (const store of openStores.splice(0)) {
+    try {
+      store.close()
+    } catch {
+      // already closed by the test
+    }
+  }
+})
+
+describe('terminalStateForExitCode', () => {
+  it('finishes a run that exited cleanly and fails any other exit', () => {
+    expect(terminalStateForExitCode(0)).toBe('finished')
+    expect(terminalStateForExitCode(1)).toBe('failed')
+    expect(terminalStateForExitCode(137)).toBe('failed')
+    expect(terminalStateForExitCode(-1)).toBe('failed')
+  })
+})
+
+describe('closeRunsForExitedPty', () => {
+  it('closes the run that recorded the exiting pty, and only that one', () => {
+    const { store, path } = temporaryStore()
+    const exiting = launch(store, 'run-exit', 'pty-1')
+    const other = launch(store, 'run-other', 'pty-2')
+
+    expect(closeRunsForExitedPty(store, exit()).map((id) => id)).toEqual([exiting.id])
+    expect(stateOf(path, exiting.id)).toBe('finished')
+    expect(stateOf(path, other.id)).toBe('running')
+    // The end is recorded, not only the state: a finished run without a time would read as running.
+    expect(endedOf(path, exiting.id)).not.toBeNull()
+    expect(endedOf(path, other.id)).toBeNull()
+  })
+
+  it('writes one event carrying the exit code, incarnation and cause', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+
+    closeRunsForExitedPty(
+      store,
+      exit({ code: 0, incarnationId: 'inc-7', cause: { kind: 'exited', exitCode: 0 } })
+    )
+
+    const events = eventsOf(path, run.id)
+    expect(events.map((event) => event.kind)).toEqual(['finished'])
+    expect(JSON.parse(events[0].payload)).toMatchObject({
+      source: 'pty-exit',
+      ptyId: 'pty-1',
+      code: 0,
+      incarnationId: 'inc-7',
+      cause: { kind: 'exited', exitCode: 0 }
+    })
+  })
+
+  it('fails a run whose terminal exited non-zero, with a failed event', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+
+    closeRunsForExitedPty(store, exit({ code: 1 }))
+
+    expect(stateOf(path, run.id)).toBe('failed')
+    expect(eventsOf(path, run.id).map((event) => event.kind)).toEqual(['failed'])
+  })
+
+  it('ignores a pty no run recorded', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+
+    expect(closeRunsForExitedPty(store, exit({ id: 'pty-shell' }))).toEqual([])
+    expect(stateOf(path, run.id)).toBe('running')
+    expect(eventsOf(path, run.id)).toEqual([])
+  })
+
+  it('ignores a run that recorded no pty at all', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', '')
+
+    // An empty pty id matches nothing, including another run's empty one.
+    expect(closeRunsForExitedPty(store, exit({ id: '' }))).toEqual([])
+    expect(closeRunsForExitedPty(store, exit({ id: 'pty-1' }))).toEqual([])
+    expect(stateOf(path, run.id)).toBe('running')
+  })
+
+  it('is idempotent: a repeated exit for the same pty closes nothing the second time', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+
+    expect(closeRunsForExitedPty(store, exit())).toEqual([run.id])
+    expect(closeRunsForExitedPty(store, exit())).toEqual([])
+    // One state and one event: the second exit must not overwrite how the run ended.
+    expect(stateOf(path, run.id)).toBe('finished')
+    expect(eventsOf(path, run.id)).toHaveLength(1)
+  })
+
+  it('leaves a recovering run alone: a late exit must not close the run recovery is bringing back', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    store.claimRun(run.id, 'attempt-1')
+
+    expect(closeRunsForExitedPty(store, exit())).toEqual([])
+    expect(stateOf(path, run.id)).toBe('recovering')
+    expect(eventsOf(path, run.id).map((event) => event.kind)).toEqual(['recovery'])
+  })
+
+  it('never rewrites a run that already ended', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    store.finishRun(run.id, 'needs-human')
+
+    expect(closeRunsForExitedPty(store, exit({ code: 0 }))).toEqual([])
+    expect(stateOf(path, run.id)).toBe('needs-human')
+  })
+
+  it('keeps closing the other runs when one row cannot be written', () => {
+    const { store } = temporaryStore()
+    const first = launch(store, 'run-1', 'pty-1')
+    const second = launch(store, 'run-2', 'pty-1')
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failing = new Proxy(store, {
+      get: (target, key) =>
+        key === 'finishRun'
+          ? (id: string, ...rest: unknown[]) => {
+              if (id === first.id) {
+                throw new Error('disk full')
+              }
+              return (target.finishRun as (...args: unknown[]) => void)(id, ...rest)
+            }
+          : Reflect.get(target, key, target)
+    })
+
+    expect(closeRunsForExitedPty(failing, exit())).toEqual([second.id])
+    expect(error).toHaveBeenCalled()
+  })
+})
+
+describe('observeRunExit', () => {
+  it('does nothing while the ledger is not booted', () => {
+    setLedger(null)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(() => observeRunExit(exit())).not.toThrow()
+    // No ledger means nothing was recorded, so there is nothing to close and nothing to report.
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('closes the run of the exiting pty through the installed ledger', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+
+    observeRunExit(exit({ code: 0 }))
+    expect(stateOf(path, run.id)).toBe('finished')
+  })
+
+  it('never throws when the ledger read fails, so the provider exit fan-out survives', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    setLedger(
+      new Proxy(store, {
+        get: (target, key) =>
+          key === 'listOpenRuns'
+            ? () => {
+                throw new Error('ledger is closed')
+              }
+            : Reflect.get(target, key, target)
+      })
+    )
+
+    expect(() => observeRunExit(exit())).not.toThrow()
+    expect(error).toHaveBeenCalled()
+    expect(stateOf(path, run.id)).toBe('running')
+  })
+})
+
+describe('observeRunExits', () => {
+  it('subscribes the ledger to the source and returns its unsubscribe', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    let listener: ((payload: RunExitFacts) => void) | null = null
+    const unsubscribe = vi.fn()
+    const source = {
+      onExit: (next: (payload: RunExitFacts) => void) => {
+        listener = next
+        return unsubscribe
+      }
+    }
+
+    const stop = observeRunExits(source)
+    listener!(exit())
+    expect(stateOf(path, run.id)).toBe('finished')
+    expect(stop).toBe(unsubscribe)
+  })
+
+  it('returns a no-op unsubscribe when there is no source to subscribe to', () => {
+    expect(() => observeRunExits(null)()).not.toThrow()
+    expect(() => observeRunExits(undefined)()).not.toThrow()
+  })
+
+  it('survives a provider that refuses the subscription', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const source = {
+      onExit: () => {
+        throw new Error('provider not configured')
+      }
+    }
+    expect(() => observeRunExits(source)()).not.toThrow()
+    expect(error).toHaveBeenCalled()
+  })
+})
+
+describe('startRunLifecycleObserver', () => {
+  it('subscribes the ledger to the local provider', async () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    let listener: ((payload: RunExitFacts) => void) | null = null
+    provider.onExit = (next: (payload: RunExitFacts) => void) => {
+      listener = next
+      return () => {}
+    }
+
+    resetRunLifecycleObserverForTests()
+    await startRunLifecycleObserver()
+
+    listener!(exit())
+    expect(stateOf(path, run.id)).toBe('finished')
+  })
+
+  it('starts once, so a second call cannot double-close the same exit', async () => {
+    const subscribe = vi.fn(() => () => {})
+    provider.onExit = subscribe
+    resetRunLifecycleObserverForTests()
+
+    await startRunLifecycleObserver()
+    await startRunLifecycleObserver()
+    expect(subscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not crash a host whose provider cannot report exits', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // No `onExit` at all: the same shape a provider that failed to configure has.
+    delete (provider as { onExit?: unknown }).onExit
+    resetRunLifecycleObserverForTests()
+
+    await expect(startRunLifecycleObserver()).resolves.toBeUndefined()
+    expect(error).toHaveBeenCalled()
+  })
+})

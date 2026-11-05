@@ -1,4 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The lifecycle observer owns its own suite and pulls the daemon provider graph in; here it only has
+// to happen after the boot, so it is a recording stub.
+vi.mock('../steward/run-lifecycle', () => ({ startRunLifecycleObserver: vi.fn(async () => {}) }))
+
+import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 import { bootStewardLedgerAfterProviderReady } from './steward-boot-ordering'
 
 /** A promise the test settles by hand, so ordering is observable instead of timed. */
@@ -22,6 +28,48 @@ function flushMicrotasks(): Promise<void> {
 }
 
 describe('bootStewardLedgerAfterProviderReady', () => {
+  beforeEach(() => {
+    vi.mocked(startRunLifecycleObserver).mockClear()
+  })
+
+  it('starts the terminal exit observer only after the ledger booted', async () => {
+    const order: string[] = []
+    vi.mocked(startRunLifecycleObserver).mockImplementationOnce(async () => {
+      order.push('observe-exits')
+    })
+    const boot = vi.fn(async () => {
+      order.push('boot')
+    })
+
+    await bootStewardLedgerAfterProviderReady(Promise.resolve(), boot)
+    expect(order).toEqual(['boot', 'observe-exits'])
+    expect(startRunLifecycleObserver).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start the observer when boot failed', async () => {
+    const boot = vi.fn(async () => {
+      throw new Error('ledger unavailable')
+    })
+
+    await expect(bootStewardLedgerAfterProviderReady(Promise.resolve(), boot)).rejects.toThrow(
+      'ledger unavailable'
+    )
+    // Recovery owns the runs it left open; subscribing to exits over a ledger that never opened
+    // would only close nothing.
+    expect(startRunLifecycleObserver).not.toHaveBeenCalled()
+  })
+
+  it('still resolves when the observer cannot start', async () => {
+    vi.mocked(startRunLifecycleObserver).mockRejectedValueOnce(new Error('no provider'))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(
+      bootStewardLedgerAfterProviderReady(Promise.resolve(), async () => {})
+    ).resolves.toBeUndefined()
+    expect(error).toHaveBeenCalled()
+    error.mockRestore()
+  })
+
   it('does not boot the ledger while the daemon provider is still starting', async () => {
     const provider = deferred()
     const boot = vi.fn(async () => {})

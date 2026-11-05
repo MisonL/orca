@@ -10,6 +10,36 @@ export const LEDGER_TABLES = [
   'steward_events'
 ] as const
 
+/**
+ * The columns this build's tables must have. A file stamped with `LEDGER_SCHEMA_VERSION` but missing
+ * one of these is not this build's schema — it would open as "ready" and then fail on the first query
+ * that names the column — so the version stamp alone is not enough to accept a ledger.
+ */
+export const LEDGER_TABLE_COLUMNS: Readonly<
+  Record<(typeof LEDGER_TABLES)[number], readonly string[]>
+> = {
+  steward_projects: ['id', 'worktreeId', 'kind', 'permissionLevel', 'createdAt'],
+  steward_tasks: ['id', 'projectId', 'goal', 'acceptance', 'state', 'createdAt'],
+  steward_runs: [
+    'id',
+    'taskId',
+    'agent',
+    'agent_command',
+    'providerSessionId',
+    'launchCommand',
+    'cwd',
+    'environmentId',
+    'agent_args',
+    'agent_env',
+    'state',
+    'startedAt',
+    'endedAt',
+    'pty_id',
+    'worktree_id'
+  ],
+  steward_events: ['id', 'runId', 'kind', 'payload', 'at']
+}
+
 // Idempotent: a ledger opened twice must never lose rows, so re-running this is a no-op.
 export const CREATE_LEDGER_SQL = `
 CREATE TABLE IF NOT EXISTS steward_projects (
