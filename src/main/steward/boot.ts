@@ -21,6 +21,11 @@ export type StewardBootOptions = {
   recover?: RecoveryStep
   spawn?: RecoverySpawn
   probeLive?: LivePtyProbe
+  /**
+   * Whether this host can create a terminal at all. Defaults to the desktop sink's own answer (a
+   * window has to own the recovered tab), which a headless serve host answers with `false`.
+   */
+  canSpawn?: () => Promise<boolean>
 }
 
 /** Set once per process; a second call must not re-run recovery over the same ledger. */
@@ -77,6 +82,15 @@ async function recoverOpenRuns(store: LedgerStore, options: StewardBootOptions):
     return
   }
 
+  if (!(await canRecover(options))) {
+    // A host that cannot create a terminal (headless serve) leaves the runs exactly as they are:
+    // running the plan there could only fail, and every failure would close a run for good.
+    console.warn(
+      `[steward] this host has no terminal to recover into; leaving ${runs.length} run(s) untouched`
+    )
+    return
+  }
+
   const inventory = await probeInventory(options)
   if (!inventory.complete) {
     // Conservative: an unproven inventory cannot tell a dead run from a live one, and spawning on a
@@ -98,10 +112,31 @@ async function recoverOpenRuns(store: LedgerStore, options: StewardBootOptions):
   }
 }
 
-async function probeInventory(options: StewardBootOptions): Promise<{
-  ids: ReadonlySet<string>
-  complete: boolean
-}> {
+/**
+ * Whether recovering here can end in a running process. An injected spawn defines its own sink;
+ * the default one needs a window to own the recovered tab.
+ */
+async function canRecover(options: StewardBootOptions): Promise<boolean> {
+  if (options.canSpawn) {
+    return options.canSpawn()
+  }
+  // An injected recovery step or spawn brings its own sink, so only the default desktop sink needs
+  // this host to have a window.
+  if (options.recover || options.spawn) {
+    return true
+  }
+  try {
+    const { canCreateRecoveryTerminal } = await import('./recovery/desktop-recovery-spawn')
+    return canCreateRecoveryTerminal()
+  } catch (error) {
+    report('could not tell whether this host can create a terminal', error)
+    return false
+  }
+}
+
+async function probeInventory(
+  options: StewardBootOptions
+): Promise<{ ids: ReadonlySet<string>; complete: boolean }> {
   try {
     if (options.probeLive) {
       return await options.probeLive()

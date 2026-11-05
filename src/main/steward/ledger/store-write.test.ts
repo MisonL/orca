@@ -177,7 +177,13 @@ describe('ledger writes', () => {
     const withPty = store.startRun({ ...base, ptyId: 'pty-7' })
     store.startRun(base)
     expect(withPty.run.ptyId).toBe('pty-7')
-    expect(store.listOpenRuns().map((open) => open.ptyId)).toEqual(['pty-7', ''])
+    // Both runs share a second, so the listing order is the id order: compare as a set of values.
+    expect(
+      store
+        .listOpenRuns()
+        .map((open) => open.ptyId)
+        .toSorted()
+    ).toEqual(['', 'pty-7'])
     store.close()
     expect(
       raw(path, (db) =>

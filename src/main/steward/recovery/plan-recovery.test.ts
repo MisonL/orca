@@ -27,6 +27,8 @@ function run(over: Partial<StewardRun>): StewardRun {
     agentEnv: {},
     cwd: workdir,
     environmentId: workdir,
+    // Pre-v4 shape: the ledger cannot say which pty held the run.
+    ptyId: '',
     state: 'running',
     startedAt: 1,
     endedAt: null,

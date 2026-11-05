@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../sqlite/sync-database'
-import { bootStewardLedger, resetStewardBootForTests } from './boot'
+import { bootStewardLedger, resetStewardBootForTests, type RecoveryStep } from './boot'
 import { getLedger, setLedger } from './ledger/ledger-singleton'
 import { openLedger, type LedgerStore } from './ledger/store'
 import type { StewardRun } from './ledger/types'
@@ -139,7 +139,7 @@ describe('bootStewardLedger', () => {
     const unknown = startRun(store, { cwd: directory })
     store.close()
 
-    const recover = vi.fn(async () => [])
+    const recover = vi.fn<RecoveryStep>(async () => [])
     await bootStewardLedger({ ledgerPath: path, recover, probeLive: completeProbe([]) })
     expect(recover.mock.calls[0][1].map((run) => run.id)).toEqual([unknown.id])
   })
@@ -170,6 +170,26 @@ describe('bootStewardLedger', () => {
     events.close()
     expect(rows.map((row) => row.id)).toEqual([run.id])
     expect(rows[0].state).toBe('running')
+  })
+
+  it('leaves every run untouched on a host that cannot create a terminal', async () => {
+    const path = ledgerPath()
+    const directory = temporaryDirectory()
+    const store = openAt(path)
+    const run = startRun(store, { cwd: directory })
+    store.close()
+
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const recover = vi.fn(async () => [])
+    await bootStewardLedger({
+      ledgerPath: path,
+      recover,
+      probeLive: completeProbe([]),
+      canSpawn: async () => false
+    })
+    expect(recover).not.toHaveBeenCalled()
+    expect(readRuns(path).map((row) => row.state)).toEqual(['running'])
+    expect(readRuns(path).map((row) => row.id)).toEqual([run.id])
   })
 
   it('treats a probe that throws as an incomplete inventory', async () => {

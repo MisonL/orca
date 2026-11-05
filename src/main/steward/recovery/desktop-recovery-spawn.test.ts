@@ -16,7 +16,12 @@ vi.mock('../../runtime/orca-runtime-create-terminal-desktop', () => ({
 }))
 
 import { mainProcessState } from '../../startup/main-process-state'
-import { createDesktopRecoverySpawn } from './desktop-recovery-spawn'
+import { canCreateRecoveryTerminal, createDesktopRecoverySpawn } from './desktop-recovery-spawn'
+
+/** Install a stand-in runtime; the real type is the whole app runtime, which this test never builds. */
+function installRuntime(runtime: unknown): void {
+  mainProcessState.runtime = runtime as never
+}
 
 /** A window whose renderer has already loaded, or one that finishes loading when told to. */
 function windowThatIs(loading: boolean) {
@@ -35,7 +40,7 @@ beforeEach(() => {
   harness.createDesktopTerminal.mockReset()
   harness.createDesktopTerminal.mockResolvedValue({ handle: 'h', tabId: 'tab-1' })
   harness.runtime = { getAuthoritativeWindow: () => windowThatIs(false) }
-  mainProcessState.runtime = harness.runtime
+  installRuntime(harness.runtime)
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 
@@ -66,7 +71,7 @@ describe('createDesktopRecoverySpawn', () => {
   it('waits for the window to finish loading before asking it to open the tab', async () => {
     const window = windowThatIs(true)
     harness.runtime = { getAuthoritativeWindow: () => window }
-    mainProcessState.runtime = harness.runtime
+    installRuntime(harness.runtime)
 
     const spawned = createDesktopRecoverySpawn()(['claude'], '/repo/wt', {})
     // The request would be dropped on a renderer that is still loading, so nothing is sent yet.
@@ -84,7 +89,7 @@ describe('createDesktopRecoverySpawn', () => {
   })
 
   it('refuses to spawn at all when there is no runtime', async () => {
-    mainProcessState.runtime = null
+    installRuntime(null)
     await expect(createDesktopRecoverySpawn()(['claude'], '/repo/wt', {})).resolves.toBe(false)
     expect(harness.createDesktopTerminal).not.toHaveBeenCalled()
   })
@@ -95,8 +100,26 @@ describe('createDesktopRecoverySpawn', () => {
         throw new Error('No window')
       }
     }
-    mainProcessState.runtime = harness.runtime
+    installRuntime(harness.runtime)
     await expect(createDesktopRecoverySpawn()(['claude'], '/repo/wt', {})).resolves.toBe(false)
     expect(harness.createDesktopTerminal).not.toHaveBeenCalled()
+  })
+})
+
+describe('canCreateRecoveryTerminal', () => {
+  it('is true while a window can own the recovered tab', () => {
+    expect(canCreateRecoveryTerminal()).toBe(true)
+  })
+
+  it('is false on a host with no window and on a host with no runtime', () => {
+    harness.runtime = {
+      getAuthoritativeWindow: () => {
+        throw new Error('No window')
+      }
+    }
+    installRuntime(harness.runtime)
+    expect(canCreateRecoveryTerminal()).toBe(false)
+    installRuntime(null)
+    expect(canCreateRecoveryTerminal()).toBe(false)
   })
 })

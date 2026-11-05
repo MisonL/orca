@@ -12,6 +12,24 @@ export const RENDERER_LOAD_TIMEOUT_MS = 15_000
 const NO_WINDOW_MESSAGE = 'No window is available to recover a terminal in'
 
 /**
+ * Whether this host can turn a recovery plan into a terminal at all. A headless serve host has no
+ * window to own the tab, so it must not run the plan: a spawn that can never succeed would close
+ * every open run as needs-human instead of leaving it for a boot that can.
+ */
+export function canCreateRecoveryTerminal(): boolean {
+  const runtime = mainProcessState.runtime
+  if (!runtime) {
+    return false
+  }
+  try {
+    runtime.getAuthoritativeWindow(NO_WINDOW_MESSAGE)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * The real recovery spawn: one new Orca terminal in the run's recorded cwd, running the recorded
  * argv. It goes through the desktop create path the app itself uses, so the recovered process gets
  * the host's shell, environment stamping and pane bookkeeping — never a bare child of this process.
