@@ -74,12 +74,11 @@ async function runBoot(options: StewardBootOptions): Promise<void> {
  * The boot decision, in order: ask the daemon what is actually alive, then judge every open run by
  * one rule — act only on a proven death.
  *
- * | state                  | evidence        | action                                            |
- * | ---------------------- | --------------- | ------------------------------------------------- |
- * | any                    | proven live     | skip: a process holds this session right now       |
- * | launching              | anything else   | recover: it never got as far as running            |
- * | running / recovering   | proven dead     | reconcile a `recovering` run, then recover         |
- * | running / recovering   | unknown         | no spawn; hand it to a person as `liveness-unknown` |
+ * | state                  | evidence        | action                                             |
+ * | ---------------------- | --------------- | -------------------------------------------------- |
+ * | any                    | proven live     | skip: a process holds this session right now        |
+ * | any                    | proven dead     | reconcile a `recovering` run, then recover          |
+ * | any                    | unknown         | no spawn; hand it to a person as `liveness-unknown`  |
  */
 async function recoverOpenRuns(store: LedgerStore, options: StewardBootOptions): Promise<void> {
   const runs = store.listOpenRuns()
@@ -117,7 +116,7 @@ async function recoverOpenRuns(store: LedgerStore, options: StewardBootOptions):
       // restore is what brings a live pane back.
       continue
     }
-    if (run.state === 'launching' || evidence === 'proven-dead') {
+    if (evidence === 'proven-dead') {
       if (run.state === 'recovering') {
         // A claim only takes launching/running, so a run left mid-recovery by a crash is
         // unreachable until it goes back to launching.
@@ -126,7 +125,9 @@ async function recoverOpenRuns(store: LedgerStore, options: StewardBootOptions):
       recoverable.push(run)
       continue
     }
-    // No recorded session at all: nothing was proven, so nothing is spawned. A person decides.
+    // No recorded session at all: nothing was proven, so nothing is spawned, in any state. A person
+    // decides. (Even a `launching` run: an empty pty id is as likely to be a launch nobody recorded
+    // as it is a launch that died, and only one of those two answers is safe to guess.)
     declineUnknownLiveness(store, run)
   }
   if (recoverable.length === 0) {

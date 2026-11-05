@@ -213,14 +213,33 @@ export async function commitPtySpawn(input: PtySpawnCommitInput): Promise<PtySpa
   return outcome
 }
 
+/** One line the first time a remote launch is skipped, so a missing run row stays diagnosable. */
+let warnedAboutRemoteLaunch = false
+
+/** Test-only: forget the once-per-process warning, so it can be asserted. */
+export function resetRemoteLaunchWarningForTests(): void {
+  warnedAboutRemoteLaunch = false
+}
+
 /**
  * The ledger sees every committed agent launch and nothing else: adoption and registration
  * failures return above, and restores, resumes and shells never arrive with a `launchRecord`.
  * Recording cannot fail the launch it describes.
  */
-function recordCommittedLaunch(input: PtySpawnCommitInput): void {
+export function recordCommittedLaunch(input: PtySpawnCommitInput): void {
   const record = input.launchRecord
   if (!record) {
+    return
+  }
+  // The ledger only covers launches this host runs itself. Liveness is judged against the local
+  // daemon's session list, so a remote run's ptyId could never appear in it: every boot would read
+  // the run as dead and reopen a duplicate process locally, in a path that only exists remotely.
+  // Remote work stays with its own host.
+  if (input.state.args.connectionId) {
+    if (!warnedAboutRemoteLaunch) {
+      warnedAboutRemoteLaunch = true
+      console.warn('[steward] remote agent launches are not recorded in the local ledger')
+    }
     return
   }
   // Preflight resolves the working directory the process actually started in; both lanes set it.
@@ -236,8 +255,8 @@ function recordCommittedLaunch(input: PtySpawnCommitInput): void {
     agentCommand: record.agentCommand,
     agentArgs: record.agentArgs,
     agentEnv: record.agentEnv,
-    // Remote launches are identified by their host, local ones by the folder they ran in.
-    environmentId: input.state.args.connectionId ?? cwd,
+    // Local launches are identified by the folder they ran in.
+    environmentId: cwd,
     // The daemon session that just started it; boot uses this to tell a live process apart from a dead one.
     ptyId: input.state.result.id
   })
