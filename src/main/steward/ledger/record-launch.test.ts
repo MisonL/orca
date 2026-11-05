@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   isRecordableAgentLaunch,
+  launchRecordFor,
   recordAgentLaunch,
   recordSpawnedAgentLaunch
 } from './record-launch'
@@ -152,6 +153,66 @@ describe('recordSpawnedAgentLaunch', () => {
     recordSpawnedAgentLaunch(facts)
     expect(s.listOpenRuns()).toHaveLength(1)
     setLedger(null)
+    s.close()
+  })
+})
+
+describe('launchRecordFor', () => {
+  const config = { agentArgs: '--model opus', agentEnv: { ANTHROPIC_MODEL: 'opus' } }
+  const fresh = {
+    worktreeId: 'r::/tmp/a',
+    launchConfig: config,
+    agent: 'claude',
+    isReattach: false,
+    spawnIntent: 'interactive',
+    resumeOrigin: undefined,
+    resumeProviderSession: undefined,
+    launchCommand: 'claude --model opus'
+  }
+
+  it('returns the recipe that took effect for a fresh claude launch', () => {
+    expect(launchRecordFor(fresh)).toEqual({
+      worktreeId: 'r::/tmp/a',
+      agentArgs: '--model opus',
+      agentEnv: { ANTHROPIC_MODEL: 'opus' }
+    })
+  })
+
+  it.each([
+    ['a restore', { spawnIntent: 'automatic-restore' }],
+    ['a resume built from saved facts', { spawnIntent: 'user-resume' }],
+    ['a resume with an origin', { resumeOrigin: 'saved' }],
+    ['a resume with a provider session', { resumeProviderSession: { id: 's-1' } }],
+    ['a reattach', { isReattach: true }],
+    ['another agent', { agent: 'codex' }],
+    ['a shell with no launch agent', { agent: undefined }],
+    ['a spawn with no worktree', { worktreeId: undefined }],
+    ['a spawn with no recipe', { launchConfig: undefined }],
+    ['a spawn with no launch command', { launchCommand: undefined }]
+  ])('returns null for %s', (_label, overrides) => {
+    expect(launchRecordFor({ ...fresh, ...overrides })).toBeNull()
+  })
+})
+
+describe('recordAgentLaunch and project permission', () => {
+  it('leaves a project level the user chose alone when a launch upserts the project', () => {
+    const s = temporaryStore()
+    s.upsertProject({
+      id: 'project:r::/tmp/a',
+      worktreeId: 'r::/tmp/a',
+      kind: 'git',
+      permissionLevel: 'restricted'
+    })
+    // The launch carries no permission decision and upserts with its seed level; it must not reset
+    // what the user chose. Re-upserting with that same seed level reads the stored value back.
+    recordAgentLaunch(s, launch())
+    const after = s.upsertProject({
+      id: 'project:r::/tmp/a',
+      worktreeId: 'r::/tmp/a',
+      kind: 'git',
+      permissionLevel: 'standard'
+    })
+    expect(after.permissionLevel).toBe('restricted')
     s.close()
   })
 })

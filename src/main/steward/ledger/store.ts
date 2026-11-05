@@ -93,8 +93,7 @@ class SqliteLedgerStore implements LedgerStore {
            VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (id) DO UPDATE SET
              worktreeId = excluded.worktreeId,
-             kind = excluded.kind,
-             permissionLevel = excluded.permissionLevel`
+             kind = excluded.kind`
         )
         .run(input.id, input.worktreeId, input.kind, input.permissionLevel, Date.now())
       const row = this.db

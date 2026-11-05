@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isRestoreSpawnIntent } from '../../../shared/host-spawn-admission'
 import { workspaceKindForWorktreeId } from '../../../shared/workspace-launch-kind'
+import type { SleepingAgentLaunchConfig } from '../../../shared/agent-session/lifecycle/agent-session-resume'
 import { getLedger } from './ledger-singleton'
 import type { LedgerStore } from './store'
 import type { StewardRun } from './types'
@@ -69,7 +70,8 @@ export function recordAgentLaunch(store: LedgerStore, input: AgentLaunchRecordIn
     id: projectIdForWorktree(input.worktreeId),
     worktreeId: input.worktreeId,
     kind: workspaceKindForWorktreeId(input.worktreeId) === 'folder' ? 'folder' : 'git',
-    // No launch carries a permission decision; the ledger starts every project at the neutral level.
+    // A launch carries no permission decision: `upsertProject` keeps an existing project's level.
+    // Permission is owned by its own setter (M2), so this value only seeds a brand-new project.
     permissionLevel: 'standard'
   })
   const taskId = input.taskId ?? manualTaskId(store, project.id)
@@ -102,6 +104,9 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
     console.warn('[steward] failed to record agent launch:', error)
     // Best effort: when a run row was already created, the failure belongs to that run. A failure
     // before the row exists has nothing to attach to, and writing must not fail the launch either.
+    // Today `startRun` is the last step that can fail, so every reachable failure lands here with
+    // no run id and writes nothing; this branch is kept for steps added after `startRun`. Never
+    // invent a run id here — a fabricated run would become a recovery target.
     const runId = created?.id
     if (runId) {
       try {
@@ -115,6 +120,49 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
         console.warn('[steward] failed to record the launch failure event:', eventError)
       }
     }
+  }
+}
+
+/** What a lane passes in for a spawn it is about to commit; every field is whatever reached the commit. */
+export type AgentLaunchRecordFacts = {
+  worktreeId?: string
+  launchConfig?: SleepingAgentLaunchConfig
+  /** The agent the lane resolved for this spawn; only `'claude'` is a run the ledger tracks. */
+  agent?: string
+  isReattach?: boolean
+  spawnIntent?: unknown
+  resumeOrigin?: unknown
+  resumeProviderSession?: unknown
+  launchCommand?: string
+}
+
+/**
+ * The ledger recipe for the launch a spawn commit just started, or null when nothing new started.
+ * Both lanes call this: what they need is only "a fresh claude launch with a worktree and a
+ * recipe", and keeping the decision in one place keeps the two lanes from drifting apart.
+ */
+export function launchRecordFor(
+  facts: AgentLaunchRecordFacts
+): { worktreeId: string; agentArgs: string; agentEnv: Record<string, string> } | null {
+  const { worktreeId, launchConfig } = facts
+  if (!worktreeId || !launchConfig || facts.launchCommand === undefined) {
+    return null
+  }
+  if (
+    !isRecordableAgentLaunch({
+      agent: facts.agent,
+      isReattach: facts.isReattach,
+      spawnIntent: facts.spawnIntent,
+      resumeOrigin: facts.resumeOrigin,
+      resumeProviderSession: facts.resumeProviderSession
+    })
+  ) {
+    return null
+  }
+  return {
+    worktreeId,
+    agentArgs: launchConfig.agentArgs,
+    agentEnv: launchConfig.agentEnv
   }
 }
 

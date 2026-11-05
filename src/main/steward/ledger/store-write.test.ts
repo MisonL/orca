@@ -431,7 +431,7 @@ describe('ledger writes', () => {
     expect(Number(rows[1].id)).toBe(Number(rows[0].id) + 1)
   })
 
-  it('upsertProject creates once and updates in place, keeping the original createdAt', () => {
+  it('upsertProject creates once and updates the workspace facts in place, keeping createdAt', () => {
     const { store } = freshLedger()
     const created = store.upsertProject({
       id: 'p1',
@@ -449,7 +449,8 @@ describe('ledger writes', () => {
       id: 'p1',
       worktreeId: 'r::/tmp/a',
       kind: 'git',
-      permissionLevel: 'full',
+      // Permission is owned by its own setter: an upsert only seeds it when the row is inserted.
+      permissionLevel: 'restricted',
       createdAt: created.createdAt
     })
   })
