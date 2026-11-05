@@ -176,13 +176,13 @@ describe('launchRecordFor', () => {
   it('returns the recipe that took effect for a fresh claude launch', () => {
     expect(launchRecordFor(fresh)).toEqual({
       worktreeId: 'r::/tmp/a',
-      agentCommand: 'claude',
+      agentCommand: '',
       agentArgs: '--model opus',
       agentEnv: { ANTHROPIC_MODEL: 'opus' }
     })
   })
 
-  it('keeps the recorded command and defaults an empty one to claude', () => {
+  it('records the commanded verbatim, leaving an absent one empty for recovery to fall back on', () => {
     const launchConfig = { agentArgs: '--model opus', agentEnv: {} }
     expect(
       launchRecordFor({
@@ -190,9 +190,11 @@ describe('launchRecordFor', () => {
         launchConfig: { ...launchConfig, agentCommand: '/opt/claude/bin/claude' }
       })
     ).toMatchObject({ agentCommand: '/opt/claude/bin/claude' })
+    // Not substituted with a default here: the ledger must not claim a command the launch never had.
     expect(
       launchRecordFor({ ...fresh, launchConfig: { ...launchConfig, agentCommand: '' } })
-    ).toMatchObject({ agentCommand: 'claude' })
+    ).toMatchObject({ agentCommand: '' })
+    expect(launchRecordFor({ ...fresh, launchConfig })).toMatchObject({ agentCommand: '' })
   })
 
   it.each([

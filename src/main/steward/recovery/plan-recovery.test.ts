@@ -18,7 +18,8 @@ function run(over: Partial<StewardRun>): StewardRun {
     id: 'r1',
     taskId: 't1',
     agent: 'claude',
-    agentCommand: 'claude',
+    // Empty means "the ledger never recorded a command"; agentArgs then drives argv.
+    agentCommand: '',
     providerSessionId: 'sess-1',
     // A fresh launch records no --resume; recovery composes it from the recipe.
     launchCommand: 'claude --dangerously-skip-permissions',
@@ -111,7 +112,8 @@ function seedRun(
     id: over.id,
     taskId,
     agent: 'claude',
-    agentCommand: over.agentCommand ?? 'claude',
+    // The realistic recipe: the command line carries the flags, agentArgs repeats them.
+    agentCommand: over.agentCommand ?? "claude '--dangerously-skip-permissions'",
     providerSessionId: over.sessionId === undefined ? 'sess-1' : over.sessionId,
     launchCommand: 'claude --dangerously-skip-permissions',
     agentArgs: '--dangerously-skip-permissions',
@@ -158,18 +160,47 @@ describe('planRecovery', () => {
     ])
   })
 
-  it('launches the recorded binary, not a hardcoded claude', () => {
-    const actions = planRecovery([run({ agentCommand: '/opt/claude/bin/claude' })])
-    expect(actions[0]).toMatchObject({
+  it('tokenizes the recorded command into argv and does not append agentArgs twice', () => {
+    const actions = planRecovery([
+      run({
+        // The ledger records the whole command line; agentArgs holds the same flags again.
+        agentCommand: "claude '--dangerously-skip-permissions'",
+        agentArgs: "'--dangerously-skip-permissions'"
+      })
+    ])
+    expect(actions[0]).toEqual({
+      runId: 'r1',
       kind: 'resume',
-      argv: ['/opt/claude/bin/claude', '--dangerously-skip-permissions', '--resume', 'sess-1']
+      argv: ['claude', '--dangerously-skip-permissions', '--resume', 'sess-1'],
+      cwd: workdir,
+      env: {}
     })
   })
 
-  it('falls back to claude when the run recorded no command at all', () => {
-    const actions = planRecovery([run({ agentCommand: '' })])
+  it('keeps a recorded command with its own flags, not only its binary', () => {
+    const actions = planRecovery([
+      run({ agentCommand: '/opt/claude/bin/claude --model opus', agentArgs: '--model opus' })
+    ])
     expect(actions[0]).toMatchObject({
-      argv: ['claude', '--dangerously-skip-permissions', '--resume', 'sess-1']
+      kind: 'resume',
+      argv: ['/opt/claude/bin/claude', '--model', 'opus', '--resume', 'sess-1']
+    })
+  })
+
+  it('asks for a human when the recorded command cannot be tokenized', () => {
+    const actions = planRecovery([run({ agentCommand: "claude 'unclosed" })])
+    expect(actions[0]).toMatchObject({ runId: 'r1', kind: 'needs-human' })
+    if (actions[0].kind !== 'needs-human') {
+      throw new Error(`expected a needs-human action, received ${actions[0].kind}`)
+    }
+    expect(actions[0].reason).toMatch(/^agent-command-unparseable/)
+    expect(actions[0]).not.toHaveProperty('argv')
+  })
+
+  it('falls back to claude plus agentArgs when the run recorded no command', () => {
+    const actions = planRecovery([run({ agentCommand: '', agentArgs: '--model opus' })])
+    expect(actions[0]).toMatchObject({
+      argv: ['claude', '--model', 'opus', '--resume', 'sess-1']
     })
   })
 

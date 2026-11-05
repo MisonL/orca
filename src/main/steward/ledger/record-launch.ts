@@ -6,9 +6,6 @@ import { getLedger } from './ledger-singleton'
 import type { LedgerStore } from './store'
 import type { StewardRun } from './types'
 
-/** What Orca runs when a launch recipe names no command of its own. */
-export const DEFAULT_AGENT_COMMAND = 'claude'
-
 /** Goal of the standing task the ledger keeps for launches the steward did not dispatch itself. */
 export const MANUAL_TASK_GOAL = '手动会话'
 
@@ -86,7 +83,9 @@ export function recordAgentLaunch(store: LedgerStore, input: AgentLaunchRecordIn
     agent: input.agent,
     providerSessionId: null,
     launchCommand: input.launchCommand,
-    agentCommand: input.agentCommand || DEFAULT_AGENT_COMMAND,
+    // Recorded verbatim: recovery reads an absent command as "fall back to claude + agentArgs",
+    // while substituting a default here would make the ledger claim a command the launch never had.
+    agentCommand: input.agentCommand ?? '',
     agentArgs: input.agentArgs,
     agentEnv: input.agentEnv,
     cwd: input.cwd,
@@ -171,8 +170,8 @@ export function launchRecordFor(facts: AgentLaunchRecordFacts): {
   }
   return {
     worktreeId,
-    // A recipe may leave the command out; `claude` is what Orca then runs, so recovery must too.
-    agentCommand: launchConfig.agentCommand || DEFAULT_AGENT_COMMAND,
+    // Recorded verbatim, including empty: recovery owns the `claude` fallback (see plan-recovery).
+    agentCommand: launchConfig.agentCommand ?? '',
     agentArgs: launchConfig.agentArgs,
     agentEnv: launchConfig.agentEnv
   }

@@ -39,9 +39,11 @@ export type RecoveryAction =
 /**
  * Plan recovery for the runs the ledger still holds open, in the order given.
  *
- * argv is composed here from the recorded recipe (`agentCommand` + `agentArgs` + `--resume`), never
- * replayed from `launchCommand`: a fresh launch is recorded without `--resume`, and its display
- * command is not an argv vector.
+ * Base argv comes from the recorded recipe, never from `launchCommand` (a display string that is
+ * also recorded without `--resume`). The ledger records `agentCommand` as the whole command line —
+ * `claude '--dangerously-skip-permissions'` — while `agentArgs` repeats that same flag set, so a
+ * recorded command is tokenized and used on its own; appending `agentArgs` would launch with every
+ * flag twice. Only a ledger row that recorded no command falls back to `claude` + `agentArgs`.
  */
 export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
   const actions: RecoveryAction[] = []
@@ -51,18 +53,13 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
       // have already recorded how they ended.
       continue
     }
-    const args = splitAgentArgs(run.agentArgs)
-    if (!args.ok) {
-      // Never launch with a partial argument vector: a missing `--append-system-prompt a b` would
-      // silently change what the agent was asked to do.
-      actions.push({
-        runId: run.id,
-        kind: 'needs-human',
-        reason: `agent-args-unparseable: ${args.error}`
-      })
+    const base = baseArgv(run)
+    if (!base.ok) {
+      // Never launch with a partial argv: dropping `--append-system-prompt a b` would silently
+      // change what the agent was asked to do, and an unparseable command has no binary at all.
+      actions.push({ runId: run.id, kind: 'needs-human', reason: base.reason })
       continue
     }
-    const base = [run.agentCommand || FALLBACK_AGENT_COMMAND, ...args.tokens]
     if (!isUsableDirectory(run.cwd)) {
       actions.push({ runId: run.id, kind: 'needs-human', reason: 'cwd-missing' })
       continue
@@ -71,7 +68,7 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
       actions.push({
         runId: run.id,
         kind: 'resume',
-        argv: [...base, RESUME_FLAG, run.providerSessionId],
+        argv: [...base.argv, RESUME_FLAG, run.providerSessionId],
         cwd: run.cwd,
         env: { ...run.agentEnv }
       })
@@ -83,7 +80,7 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
       reason: 'no-provider-session',
       // A recorded recipe may carry `--resume` of its own; without a session to resume it can only
       // fail, so the restart drops every copy.
-      argv: withoutResumeArgv(base)?.argv ?? base,
+      argv: withoutResumeArgv(base.argv)?.argv ?? base.argv,
       cwd: run.cwd,
       env: { ...run.agentEnv }
     })
@@ -91,11 +88,33 @@ export function planRecovery(runs: readonly StewardRun[]): RecoveryAction[] {
   return actions
 }
 
+type BaseArgv = { ok: true; argv: string[] } | { ok: false; reason: string }
+
+/**
+ * The argv every recovery action starts from: the recorded command line, tokenized as a command
+ * (its first token is the binary), or `claude` plus the recorded args when no command was recorded.
+ */
+function baseArgv(run: StewardRun): BaseArgv {
+  if (run.agentCommand.trim()) {
+    const command = splitAgentArgs(run.agentCommand)
+    if (!command.ok) {
+      return { ok: false, reason: `agent-command-unparseable: ${command.error}` }
+    }
+    return { ok: true, argv: command.tokens }
+  }
+  const args = splitAgentArgs(run.agentArgs)
+  if (!args.ok) {
+    return { ok: false, reason: `agent-args-unparseable: ${args.error}` }
+  }
+  return { ok: true, argv: [FALLBACK_AGENT_COMMAND, ...args.tokens] }
+}
+
 export type SplitAgentArgs = { ok: true; tokens: string[] } | { ok: false; error: string }
 
 /**
- * Split the recorded `agentArgs` into argv entries with the same tokenizer the launcher uses to
- * parse a recipe, so quoting round-trips: `--append-system-prompt "a b"` stays one entry, `''`
+ * Split a recorded recipe fragment (`agentArgs`, or the whole `agentCommand`), both of which are
+ * written by the launcher as shell text, into argv entries with the same tokenizer the launcher
+ * uses to parse a recipe, so quoting round-trips: `--append-system-prompt "a b"` stays one entry, `''`
  * stays one empty entry, and an unclosed quote is reported instead of being guessed at.
  * Shells differ per platform, so the dialect follows the host.
  */
