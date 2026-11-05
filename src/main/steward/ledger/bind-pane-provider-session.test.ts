@@ -147,6 +147,23 @@ describe('bindPaneProviderSession', () => {
     expect(sessionOf(store, run.id)).toBeNull()
   })
 
+  it('binds a run that appears after an earlier hook found none', () => {
+    const { store, cwd } = temporaryStore()
+    rememberPaneKeyForPty('pty-1', PANE)
+
+    // The session arrives before the ledger knows about the run: nothing to bind yet.
+    bindPaneProviderSession(facts())
+    expect(store.listOpenRuns()).toEqual([])
+
+    // The run is recorded (a launch that committed after its first hook), and the next hook of the
+    // same pane and session binds it. A memo of the earlier miss would have dropped this session for
+    // the rest of the process.
+    const run = launch(store, cwd, 'pty-1')
+    bindPaneProviderSession(facts())
+
+    expect(sessionOf(store, run.id)).toBe('sess-1')
+  })
+
   it('looks a pane and session up once, not once per hook event', () => {
     const { store, cwd } = temporaryStore()
     launch(store, cwd, 'pty-1')

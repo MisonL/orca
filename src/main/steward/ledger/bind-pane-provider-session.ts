@@ -16,12 +16,12 @@ export type PaneProviderSessionFacts = {
 }
 
 /**
- * Pane/session pairs already looked up. An agent reports its session on every hook, so without this
- * memo an idle pane would run a ledger query per status event; binding is decided by the first hook
- * that names a session for a pane, which is the SessionStart one.
+ * Pane/session pairs that are already bound. An agent reports its session on every hook, so without
+ * this memo an idle pane would run a ledger query per status event. Only a successful bind is
+ * remembered (see `bindPaneProviderSession`): a miss has to stay retryable.
  */
 const attempted = new Set<string>()
-/** Bound the memo: one entry per launch is the steady state, not per event. */
+/** Bound the memo: one entry per bound session is the steady state, not per event. */
 const ATTEMPTED_LIMIT = 512
 
 /**
@@ -64,15 +64,24 @@ export function bindPaneProviderSession(facts: PaneProviderSessionFacts): void {
     if (!ledger) {
       return
     }
+    let bound = false
     for (const run of ledger.listOpenRuns()) {
       if (run.ptyId === ptyId && run.providerSessionId === null) {
         ledger.bindProviderSession(run.id, sessionId)
+        bound = true
       }
     }
-    if (attempted.size >= ATTEMPTED_LIMIT) {
-      attempted.clear()
+    // Remember only a binding that happened. A miss is not an answer: the run may be recorded a
+    // moment later (or the pane may belong to a session the ledger will only start tracking next),
+    // and memoizing the miss would drop that session for the rest of the process — the P0-2 gap,
+    // quietly reintroduced. Every later hook of the same pane and session retries instead, which is
+    // one query against a run list that is empty or short.
+    if (bound) {
+      if (attempted.size >= ATTEMPTED_LIMIT) {
+        attempted.clear()
+      }
+      attempted.add(key)
     }
-    attempted.add(key)
   } catch (error) {
     // Losing the bind costs this session its resume and costs the user nothing else: the next boot
     // still finds the run and restarts it in the same cwd, which is what happened before this existed.
@@ -83,7 +92,7 @@ export function bindPaneProviderSession(facts: PaneProviderSessionFacts): void {
   }
 }
 
-/** Test-only: forget which pane/session pairs were looked up, so a test starts from an empty memo. */
+/** Test-only: forget which pane/session pairs are bound, so a test starts from an empty memo. */
 export function resetPaneProviderSessionBindingsForTests(): void {
   attempted.clear()
 }

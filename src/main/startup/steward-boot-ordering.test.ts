@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The lifecycle observer owns its own suite and pulls the daemon provider graph in; here it only has
-// to happen after the boot, so it is a recording stub.
+// to run before the boot, so it is a recording stub.
 vi.mock('../steward/run-lifecycle', () => ({ startRunLifecycleObserver: vi.fn(async () => {}) }))
 
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
@@ -32,7 +32,7 @@ describe('bootStewardLedgerAfterProviderReady', () => {
     vi.mocked(startRunLifecycleObserver).mockClear()
   })
 
-  it('starts the terminal exit observer only after the ledger booted', async () => {
+  it('subscribes to exits before booting, so an exit during boot is still observed', async () => {
     const order: string[] = []
     vi.mocked(startRunLifecycleObserver).mockImplementationOnce(async () => {
       order.push('observe-exits')
@@ -42,11 +42,13 @@ describe('bootStewardLedgerAfterProviderReady', () => {
     })
 
     await bootStewardLedgerAfterProviderReady(Promise.resolve(), boot)
-    expect(order).toEqual(['boot', 'observe-exits'])
+    // Recovery spawns agents; one of them can exit before boot returns. Subscribed after boot, that
+    // exit lands in the gap and its run stays open for ever.
+    expect(order).toEqual(['observe-exits', 'boot'])
     expect(startRunLifecycleObserver).toHaveBeenCalledTimes(1)
   })
 
-  it('does not start the observer when boot failed', async () => {
+  it('keeps the observer subscribed when boot failed', async () => {
     const boot = vi.fn(async () => {
       throw new Error('ledger unavailable')
     })
@@ -54,9 +56,8 @@ describe('bootStewardLedgerAfterProviderReady', () => {
     await expect(bootStewardLedgerAfterProviderReady(Promise.resolve(), boot)).rejects.toThrow(
       'ledger unavailable'
     )
-    // Recovery owns the runs it left open; subscribing to exits over a ledger that never opened
-    // would only close nothing.
-    expect(startRunLifecycleObserver).not.toHaveBeenCalled()
+    // The failure is the caller's to handle; the observer is already attached and costs nothing.
+    expect(startRunLifecycleObserver).toHaveBeenCalledTimes(1)
   })
 
   it('still resolves when the observer cannot start', async () => {

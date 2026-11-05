@@ -16,9 +16,10 @@ import { startRunLifecycleObserver } from '../steward/run-lifecycle'
  * swallowed and the ledger boots anyway, where it reads the same incomplete inventory as before this
  * gate and keeps its conservative behaviour.
  *
- * The ledger's other half is subscribed right after: without an observer for terminal exits a run
- * has no end, and every later boot reopens a session that already finished. Starting it here, not
- * earlier, is what makes the subscription land on a provider that can already report exits.
+ * The observer is subscribed before boot, not after: recovery spawns agents, and one of them can exit
+ * while the rest of boot is still running. Subscribed afterwards, that exit lands in the gap — no
+ * observer yet — and the run it belonged to stays open for ever, which is exactly the orphan boot is
+ * trying to avoid. The subscription is also what makes an exit visible at all, so it goes first.
  */
 export async function bootStewardLedgerAfterProviderReady(
   providerReady: Promise<unknown>,
@@ -26,7 +27,6 @@ export async function bootStewardLedgerAfterProviderReady(
   observe: () => Promise<void> = startRunLifecycleObserver
 ): Promise<void> {
   await providerReady.catch(() => {})
-  await boot()
   // Never fatal: a ledger without an exit observer records launches but cannot close them, which is
   // exactly the behaviour before the observer existed, and no reason to fail startup.
   try {
@@ -34,4 +34,5 @@ export async function bootStewardLedgerAfterProviderReady(
   } catch (error) {
     console.error('[steward] terminal exit observer failed to start:', error)
   }
+  await boot()
 }
