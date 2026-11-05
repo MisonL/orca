@@ -27,7 +27,12 @@ export type LedgerStore = {
   createTask(input: Omit<StewardTask, 'createdAt' | 'state'>): StewardTask
   startRun(input: StartRunInput): { run: StewardRun; created: boolean }
   bindProviderSession(runId: string, providerSessionId: string): void
-  finishRun(id: string, state: Exclude<RunState, 'running'>, endedAt?: number): void
+  finishRun(
+    id: string,
+    state: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
+    endedAt?: number,
+    event?: Omit<StewardEvent, 'id' | 'runId'>
+  ): void
   appendEvent(input: Omit<StewardEvent, 'id'>): void
 }
 
@@ -64,13 +69,14 @@ class SqliteLedgerStore implements LedgerStore {
 
   listOpenRuns(): StewardRun[] {
     this.assertOpen()
-    // Only `running` may be recovered: needs-human and archived are terminal, and re-listing them
-    // would send the same session back into the recovery queue on every boot.
+    // Only in-flight runs may be recovered: launching/recovering are pre-terminal, while
+    // needs-human and archived are terminal and re-listing them would send the same session back
+    // into the recovery queue on every boot.
     const rows = this.db
       .prepare(
         `SELECT ${RUN_COLUMNS}
            FROM steward_runs
-          WHERE state = 'running'
+          WHERE state IN ('launching', 'running', 'recovering')
           ORDER BY startedAt ASC, id ASC`
       )
       .all()
@@ -105,6 +111,8 @@ class SqliteLedgerStore implements LedgerStore {
         projectId: input.projectId,
         goal: input.goal,
         acceptance: input.acceptance,
+        // v1 task state only records "active". Terminal state is derived by aggregating the
+        // task's runs, so a freshly created task starts as running and never stores finished.
         state: 'running',
         createdAt: Date.now()
       }
@@ -121,6 +129,8 @@ class SqliteLedgerStore implements LedgerStore {
     return this.runSerializedWrite(() => {
       // Only a run with a provider session has an identity to dedupe on. A fresh launch does not
       // know its session yet, so two launches are genuinely two runs and must both be recorded.
+      // On a dedupe hit the stored run wins and a caller-supplied `input.id` is intentionally
+      // ignored: callers must use the returned `run.id` rather than assume theirs was persisted.
       if (input.providerSessionId !== null) {
         const existing = this.db
           .prepare(
@@ -217,7 +227,12 @@ class SqliteLedgerStore implements LedgerStore {
     })
   }
 
-  finishRun(id: string, state: Exclude<RunState, 'running'>, endedAt?: number): void {
+  finishRun(
+    id: string,
+    state: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
+    endedAt?: number,
+    event?: Omit<StewardEvent, 'id' | 'runId'>
+  ): void {
     this.runSerializedWrite(() => {
       const { changes } = this.db
         .prepare('UPDATE steward_runs SET state = ?, endedAt = ? WHERE id = ?')
@@ -225,6 +240,11 @@ class SqliteLedgerStore implements LedgerStore {
       if (Number(changes) === 0) {
         // Finishing an unknown run would otherwise look like success while nothing was recorded.
         throw new Error(`steward ledger has no run ${id}`)
+      }
+      // Recovery must never be able to record "needs-human" without the failure event that says
+      // why. Both writes share this transaction, so they land together or not at all.
+      if (event) {
+        this.insertEvent({ ...event, runId: id })
       }
     })
   }
@@ -252,16 +272,20 @@ class SqliteLedgerStore implements LedgerStore {
       throw new Error('steward ledger write overlapped another write')
     }
     this.writeInProgress = true
-    this.db.exec('BEGIN IMMEDIATE')
     try {
+      // BEGIN belongs inside the try: it can fail on its own (lock contention, closed file), and
+      // the guard must be reset on that path too or every later write would report "overlapped".
+      this.db.exec('BEGIN IMMEDIATE')
       const result = operation()
       this.db.exec('COMMIT')
       return result
     } catch (error) {
-      try {
-        this.db.exec('ROLLBACK')
-      } catch {
-        // SQLite already rolled the transaction back (e.g. after a fatal I/O error).
+      if (this.db.isTransaction) {
+        try {
+          this.db.exec('ROLLBACK')
+        } catch {
+          // SQLite already rolled the transaction back (e.g. after a fatal I/O error).
+        }
       }
       throw error
     } finally {

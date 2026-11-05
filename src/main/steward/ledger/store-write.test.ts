@@ -327,6 +327,90 @@ describe('ledger writes', () => {
     expect(() => store.finishRun('missing-run', 'finished')).toThrow(/missing-run/)
   })
 
+  it('finishRun writes the state change and the failure event in one transaction', () => {
+    const { store, path } = freshLedger()
+    const taskId = seedTask(store)
+    const { run } = store.startRun({
+      taskId,
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/tmp/a',
+      environmentId: '/tmp/a'
+    })
+    store.finishRun(run.id, 'needs-human', 4242, {
+      kind: 'failed',
+      payload: '{"reason":"resume-failed"}',
+      at: 4200
+    })
+
+    expect(store.listOpenRuns()).toEqual([])
+    raw(path, (db) => {
+      const row = db.prepare('SELECT state, endedAt FROM steward_runs WHERE id = ?').get(run.id)
+      expect(row?.state).toBe('needs-human')
+      expect(Number(row?.endedAt)).toBe(4242)
+      const events = db
+        .prepare('SELECT kind, payload, at FROM steward_events WHERE runId = ?')
+        .all(run.id)
+      expect(events).toHaveLength(1)
+      expect(String(events[0].kind)).toBe('failed')
+      expect(String(events[0].payload)).toBe('{"reason":"resume-failed"}')
+      expect(Number(events[0].at)).toBe(4200)
+    })
+  })
+
+  it('finishRun leaves no event behind when the run does not exist', () => {
+    const { store, path } = freshLedger()
+    expect(() =>
+      store.finishRun('missing-run', 'failed', 1, { kind: 'failed', payload: '{}', at: 1 })
+    ).toThrow(/missing-run/)
+    const eventCount = raw(path, (db) =>
+      Number(db.prepare('SELECT count(*) AS count FROM steward_events').get()?.count)
+    )
+    expect(eventCount).toBe(0)
+  })
+
+  it('keeps writing after a write fails inside its transaction', () => {
+    const { store } = freshLedger()
+    // finishRun throws after the transaction opened; the write guard must be released anyway.
+    expect(() => store.finishRun('missing-run', 'finished')).toThrow(/missing-run/)
+    const project = store.upsertProject({
+      id: 'p-after-failure',
+      worktreeId: 'r::/x',
+      kind: 'folder',
+      permissionLevel: 'restricted'
+    })
+    expect(project.id).toBe('p-after-failure')
+  })
+
+  it('keeps writing after BEGIN IMMEDIATE itself fails', () => {
+    const { store, path } = freshLedger()
+    const blocker = new SyncDatabase(path)
+    try {
+      blocker.exec('BEGIN IMMEDIATE')
+      // The store connection waits busy_timeout (5s) and then reports SQLITE_BUSY from BEGIN.
+      expect(() =>
+        store.upsertProject({
+          id: 'p-blocked',
+          worktreeId: 'r::/x',
+          kind: 'folder',
+          permissionLevel: 'restricted'
+        })
+      ).toThrow(/locked|busy/i)
+    } finally {
+      blocker.exec('ROLLBACK')
+      blocker.close()
+    }
+    // Before the fix the guard stayed latched and every later write reported "overlapped".
+    const project = store.upsertProject({
+      id: 'p-after-lock',
+      worktreeId: 'r::/x',
+      kind: 'folder',
+      permissionLevel: 'restricted'
+    })
+    expect(project.id).toBe('p-after-lock')
+  })
+
   it('appendEvent only appends; it never rewrites earlier events', () => {
     const { store, path } = freshLedger()
     const taskId = seedTask(store)
@@ -451,8 +535,8 @@ describe('ledger writes', () => {
     expect(runCount).toBe(2)
   })
 
-  it('listOpenRuns returns only running runs and excludes needs-human and archived', () => {
-    const { store } = freshLedger()
+  it('listOpenRuns returns launching, running and recovering runs but not terminal states', () => {
+    const { store, path } = freshLedger()
     const taskId = seedTask(store)
     const start = (environmentId: string) =>
       store.startRun({
@@ -463,21 +547,29 @@ describe('ledger writes', () => {
         cwd: '/tmp/a',
         environmentId
       })
-    const openA = start('/tmp/a')
-    const openB = start('/tmp/b')
-    const needsHuman = start('/tmp/c')
-    const archived = start('/tmp/d')
-    const finished = start('/tmp/e')
+    const running = start('/tmp/a')
+    const launching = start('/tmp/b')
+    const recovering = start('/tmp/c')
+    const needsHuman = start('/tmp/d')
+    const archived = start('/tmp/e')
+    const finished = start('/tmp/f')
+    const failed = start('/tmp/g')
+    raw(path, (db) => {
+      const setState = db.prepare('UPDATE steward_runs SET state = ? WHERE id = ?')
+      setState.run('launching', launching.run.id)
+      setState.run('recovering', recovering.run.id)
+    })
     store.finishRun(needsHuman.run.id, 'needs-human')
     store.finishRun(archived.run.id, 'archived')
     store.finishRun(finished.run.id, 'finished')
+    store.finishRun(failed.run.id, 'failed')
 
-    expect(
-      store
-        .listOpenRuns()
-        .map((run) => run.id)
-        .sort()
-    ).toEqual([openA.run.id, openB.run.id].sort())
+    const open = store.listOpenRuns()
+    expect(open.map((run) => run.id).sort()).toEqual(
+      [running.run.id, launching.run.id, recovering.run.id].sort()
+    )
+    // The new states must round-trip through the row parser, not be reported unreadable.
+    expect(open.map((run) => run.state).sort()).toEqual(['launching', 'recovering', 'running'])
   })
 
   it('rejects every method after close with a clear error', () => {

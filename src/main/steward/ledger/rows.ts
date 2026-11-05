@@ -43,7 +43,9 @@ function toAgent(value: SqliteRow[string]): StewardRun['agent'] {
 
 function toRunState(value: SqliteRow[string]): RunState {
   if (
+    value === 'launching' ||
     value === 'running' ||
+    value === 'recovering' ||
     value === 'finished' ||
     value === 'failed' ||
     value === 'needs-human' ||

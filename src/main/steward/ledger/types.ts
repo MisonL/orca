@@ -1,7 +1,14 @@
 /** Steward ledger entities: the durable, process-independent record of what the 7x24 steward was asked to do and what its agents are doing. */
 
-/** `needs-human` and `archived` are terminal: neither may re-enter the automatic recovery queue. */
-export type RunState = 'running' | 'finished' | 'failed' | 'needs-human' | 'archived'
+/** `launching`/`recovering` are still open; `needs-human` and `archived` are terminal, and neither may re-enter the automatic recovery queue. */
+export type RunState =
+  | 'launching'
+  | 'running'
+  | 'recovering'
+  | 'finished'
+  | 'failed'
+  | 'needs-human'
+  | 'archived'
 
 export type StewardProject = {
   id: string

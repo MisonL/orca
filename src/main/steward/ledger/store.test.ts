@@ -194,7 +194,7 @@ describe('openLedger', () => {
 })
 
 describe('listOpenRuns', () => {
-  it('returns only running runs, oldest started first', () => {
+  it('returns launching, running and recovering runs, oldest started first', () => {
     const path = temporaryLedgerPath()
     open(path).close()
     seedRuns(path, [
@@ -203,12 +203,16 @@ describe('listOpenRuns', () => {
       run({ id: 'failed-early', startedAt: 100, state: 'failed', endedAt: 150 }),
       run({ id: 'human-middle', startedAt: 200, state: 'needs-human' }),
       run({ id: 'archived-early', startedAt: 25, state: 'archived', endedAt: 30 }),
+      run({ id: 'launching-first', startedAt: 10, state: 'launching' }),
+      run({ id: 'recovering-middle', startedAt: 250, state: 'recovering' }),
       run({ id: 'running-early', startedAt: 50 })
     ])
 
     const store = open(path)
     expect(store.listOpenRuns().map((openRun) => openRun.id)).toEqual([
+      'launching-first',
       'running-early',
+      'recovering-middle',
       'running-late'
     ])
   })
