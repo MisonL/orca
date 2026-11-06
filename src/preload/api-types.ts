@@ -59,6 +59,7 @@ import type { WslDriveUncConversionApi } from './api/wsl-drive-unc-conversion-br
 import type { KeybindingsApi, SettingsApi } from './api/settings-api'
 import type { ShellApi } from './api/shell-api'
 import type { SpeechApi } from './api/speech-api'
+import type { StewardApi } from './api/steward-api'
 import type { SshApi } from './api/ssh-api'
 import type { PlainSshTerminalApi } from './api/plain-ssh-terminal-bridge'
 import type { LegacyRelayBridgeApi } from './api/legacy-relay-bridge-api'
@@ -173,6 +174,7 @@ export type PreloadApi = {
   agentStatus: AgentStatusApi
   mobile: MobileApi
   speech: SpeechApi
+  steward: StewardApi
 }
 
 export type {
@@ -190,6 +192,7 @@ export type {
   DetectedBrowserProfileInfo
 } from './api/browser/browser-api'
 export type { EmulatorApi } from './api/emulator-api'
+export type { StewardApi } from './api/steward-api'
 export type { ExportApi } from './api/filesystem-api'
 export type {
   NativeChatApi,

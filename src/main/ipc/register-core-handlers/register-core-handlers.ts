@@ -56,6 +56,7 @@ import { registerWorkspacePortHandlers } from '../workspace-ports'
 import { registerLinkPreviewHandlers } from '../link-preview'
 import { registerLocalhostWorktreeLabelHandlers } from '../localhost-worktree-labels'
 import { registerAutomationHandlers } from '../automations'
+import { registerStewardHandlers } from '../steward'
 import { registerKeybindingHandlers } from '../keybindings'
 import { registerTelemetryHandlers } from '../telemetry'
 import { registerShellHandlers } from '../shell'
@@ -230,10 +231,10 @@ export function registerCoreHandlers(
   if (automations) {
     registerAutomationHandlers(store, automations)
   }
+  // Steward IPC: the view reads the ledger over these channels.
+  registerStewardHandlers()
   if (keybindings) {
-    registerKeybindingHandlers(keybindings, () => {
-      void pluginService?.reconcileActivationState()
-    })
+    registerKeybindingHandlers(keybindings, () => void pluginService?.reconcileActivationState())
   }
   if (pluginService) {
     registerPluginHandlers(store, pluginService, marketplaceServices)

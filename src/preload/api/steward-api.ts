@@ -1,0 +1,32 @@
+import type {
+  StewardAddNoteArgs,
+  StewardChangedPayload,
+  StewardGetRunArgs,
+  StewardGetRunResult,
+  StewardListProjectEventsArgs,
+  StewardListProjectEventsResult,
+  StewardListProjectsResult,
+  StewardListRunsArgs,
+  StewardListRunsResult,
+  StewardSetProjectPermissionArgs,
+  StewardWriteResult
+} from '../../shared/steward-view-types'
+
+// The renderer's steward surface. The view shapes live in `shared/steward-view-types` so main,
+// preload and the renderer share one contract; nothing here imports main-process code.
+export type StewardApi = {
+  /** Every project the ledger knows, oldest first, each with its last recorded activity. */
+  listProjects: () => Promise<StewardListProjectsResult>
+  /** One project's own events (permission changes, notes, launch failures), oldest first. */
+  listProjectEvents: (args: StewardListProjectEventsArgs) => Promise<StewardListProjectEventsResult>
+  /** Sessions, most recently touched first. Sensitive launch fields are stripped unless opted in. */
+  listRuns: (args?: StewardListRunsArgs) => Promise<StewardListRunsResult>
+  /** One run plus its most recent events (payload hidden unless opted in). */
+  getRun: (args: StewardGetRunArgs) => Promise<StewardGetRunResult>
+  /** Record a project permission level; idempotent when the level is unchanged. */
+  setProjectPermission: (args: StewardSetProjectPermissionArgs) => Promise<StewardWriteResult>
+  /** Leave a note on a project. */
+  addNote: (args: StewardAddNoteArgs) => Promise<StewardWriteResult>
+  /** Subscribe to ledger changes; the returned function unsubscribes. */
+  onChanged: (callback: (payload: StewardChangedPayload) => void) => () => void
+}

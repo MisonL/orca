@@ -1,0 +1,437 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  StewardEvent,
+  StewardProject,
+  StewardProjectEvent,
+  StewardRunSummary
+} from '../steward/ledger/types'
+
+// The IPC surface is the whole contract here: handlers are collected by channel name, the ledger
+// singleton is replaced per test, and the renderer push is observed through the mocked ui module.
+const { handleHandlers, getLedgerMock, sendToTrustedUIRendererMock } = vi.hoisted(() => ({
+  handleHandlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
+  getLedgerMock: vi.fn(),
+  sendToTrustedUIRendererMock: vi.fn()
+}))
+
+vi.mock('electron', () => ({
+  ipcMain: {
+    handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+      handleHandlers.set(channel, handler)
+    }
+  }
+}))
+
+vi.mock('../steward/ledger/ledger-singleton', () => ({ getLedger: getLedgerMock }))
+vi.mock('./ui', () => ({ sendToTrustedUIRenderer: sendToTrustedUIRendererMock }))
+
+const CHANNELS = [
+  'steward:listProjects',
+  'steward:listProjectEvents',
+  'steward:listRuns',
+  'steward:getRun',
+  'steward:setProjectPermission',
+  'steward:addNote'
+]
+
+function runSummary(overrides: Partial<StewardRunSummary> = {}): StewardRunSummary {
+  return {
+    id: 'run-1',
+    taskId: 'task-1',
+    agent: 'claude',
+    agentCommand: '/usr/bin/claude',
+    providerSessionId: 'provider-session-1',
+    launchCommand: 'claude --dangerously-skip-permissions --model sonnet',
+    agentArgs: '--dangerously-skip-permissions',
+    agentEnv: { ANTHROPIC_API_KEY: 'sk-secret' },
+    cwd: '/repo',
+    environmentId: 'local',
+    worktreeId: 'repo::/repo',
+    ptyId: 'pty-1',
+    state: 'running',
+    startedAt: 1_000,
+    endedAt: null,
+    projectId: 'project-1',
+    updatedAt: 2_000,
+    ...overrides
+  }
+}
+
+function runEvent(overrides: Partial<StewardEvent> = {}): StewardEvent {
+  return {
+    id: 1,
+    runId: 'run-1',
+    kind: 'started',
+    payload: '{"source":"launch"}',
+    at: 1_500,
+    ...overrides
+  }
+}
+
+function project(overrides: Partial<StewardProject> = {}): StewardProject {
+  return {
+    id: 'project-1',
+    worktreeId: 'repo::/repo',
+    kind: 'git',
+    permissionLevel: 'standard',
+    createdAt: 900,
+    ...overrides
+  }
+}
+
+function projectEvent(overrides: Partial<StewardProjectEvent> = {}): StewardProjectEvent {
+  return {
+    id: 10,
+    projectId: 'project-1',
+    kind: 'note',
+    payload: '{"text":"remember the migration"}',
+    at: 1_200,
+    ...overrides
+  }
+}
+
+function makeLedger(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    listProjects: vi.fn(() => []),
+    listProjectEvents: vi.fn(() => []),
+    listRuns: vi.fn(() => []),
+    getRun: vi.fn(() => null),
+    listEvents: vi.fn(() => []),
+    getProject: vi.fn(() => null),
+    setProjectPermission: vi.fn(),
+    addProjectNote: vi.fn(),
+    ...overrides
+  }
+}
+
+function handlerFor(channel: string): (event: unknown, ...args: unknown[]) => unknown {
+  const handler = handleHandlers.get(channel)
+  if (!handler) {
+    throw new Error(`${channel} handler was not registered`)
+  }
+  return handler
+}
+
+async function loadHandlers(): Promise<void> {
+  vi.resetModules()
+  handleHandlers.clear()
+  const { registerStewardHandlers } = await import('./steward')
+  registerStewardHandlers()
+}
+
+beforeEach(() => {
+  getLedgerMock.mockReset()
+  sendToTrustedUIRendererMock.mockReset()
+  handleHandlers.clear()
+})
+
+describe('registerStewardHandlers', () => {
+  it('registers the six steward channels by their exact names', async () => {
+    await loadHandlers()
+
+    expect([...handleHandlers.keys()].sort()).toEqual([...CHANNELS].sort())
+  })
+
+  it('answers a structured error, never a throw, when the ledger is not booted', async () => {
+    getLedgerMock.mockReturnValue(null)
+    await loadHandlers()
+
+    const calls: [string, unknown][] = [
+      ['steward:listProjects', undefined],
+      ['steward:listProjectEvents', { projectId: 'project-1' }],
+      ['steward:listRuns', {}],
+      ['steward:getRun', { runId: 'run-1' }],
+      ['steward:setProjectPermission', { projectId: 'project-1', level: 'standard' }],
+      ['steward:addNote', { projectId: 'project-1', text: 'hello' }]
+    ]
+
+    for (const [channel, args] of calls) {
+      expect(await handlerFor(channel)(null, args)).toEqual({
+        error: { code: 'steward_ledger_unavailable' }
+      })
+    }
+  })
+
+  it('lists projects exactly as the ledger holds them', async () => {
+    const ledger = makeLedger({
+      listProjects: vi.fn(() => [
+        project({ id: 'project-1', createdAt: 900 }),
+        project({ id: 'project-2', kind: 'folder', permissionLevel: 'full', createdAt: 500 })
+      ])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(await handlerFor('steward:listProjects')(null)).toEqual({
+      projects: [
+        {
+          id: 'project-1',
+          worktreeId: 'repo::/repo',
+          kind: 'git',
+          permissionLevel: 'standard',
+          createdAt: 900
+        },
+        {
+          id: 'project-2',
+          worktreeId: 'repo::/repo',
+          kind: 'folder',
+          permissionLevel: 'full',
+          createdAt: 500
+        }
+      ]
+    })
+  })
+
+  it('strips the four sensitive run fields from listRuns unless the caller opts in', async () => {
+    const ledger = makeLedger({ listRuns: vi.fn(() => [runSummary()]) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listRuns')(null, {})) as {
+      runs: Record<string, unknown>[]
+    }
+
+    expect(result).toEqual({
+      runs: [
+        {
+          id: 'run-1',
+          state: 'running',
+          taskId: 'task-1',
+          projectId: 'project-1',
+          ptyId: 'pty-1',
+          worktreeId: 'repo::/repo',
+          cwd: '/repo',
+          updatedAt: 2_000,
+          startedAt: 1_000
+        }
+      ]
+    })
+    expect(result.runs[0]).not.toHaveProperty('agentCommand')
+    expect(result.runs[0]).not.toHaveProperty('agentArgs')
+    expect(result.runs[0]).not.toHaveProperty('agentEnv')
+    expect(result.runs[0]).not.toHaveProperty('launchCommand')
+    expect(ledger.listRuns).toHaveBeenCalledWith({ onlyOpen: false })
+  })
+
+  it('includes the sensitive run fields when includeSensitive is true', async () => {
+    const ledger = makeLedger({ listRuns: vi.fn(() => [runSummary()]) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listRuns')(null, { includeSensitive: true })) as {
+      runs: Record<string, unknown>[]
+    }
+
+    expect(result.runs[0]).toMatchObject({
+      agentCommand: '/usr/bin/claude',
+      agentArgs: '--dangerously-skip-permissions',
+      agentEnv: { ANTHROPIC_API_KEY: 'sk-secret' },
+      launchCommand: 'claude --dangerously-skip-permissions --model sonnet'
+    })
+  })
+
+  it('filters listRuns by project in the main process and caps the result', async () => {
+    const ledger = makeLedger({
+      listRuns: vi.fn(() => [
+        runSummary({ id: 'run-a', projectId: 'project-1', updatedAt: 300 }),
+        runSummary({ id: 'run-b', projectId: 'project-2', updatedAt: 200 }),
+        runSummary({ id: 'run-c', projectId: 'project-1', updatedAt: 100 })
+      ])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listRuns')(null, {
+      projectId: 'project-1',
+      onlyOpen: true,
+      limit: 1
+    })) as { runs: { id: string }[] }
+
+    expect(result.runs.map((run) => run.id)).toEqual(['run-a'])
+    expect(ledger.listRuns).toHaveBeenCalledWith({ onlyOpen: true })
+  })
+
+  it('returns a run with its 20 most recent events, payload hidden but measured', async () => {
+    const ledger = makeLedger({
+      getRun: vi.fn(() => runSummary({ state: 'failed' })),
+      listEvents: vi.fn(() => [runEvent(), runEvent({ id: 2, kind: 'failed', payload: '{}' })])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:getRun')(null, { runId: 'run-1' })) as {
+      run: Record<string, unknown>
+      events: Record<string, unknown>[]
+    }
+
+    expect(ledger.listEvents).toHaveBeenCalledWith('run-1', 20)
+    expect(result.run).not.toHaveProperty('launchCommand')
+    expect(result.events).toEqual([
+      { id: 1, runId: 'run-1', kind: 'started', at: 1_500, payloadBytes: 19 },
+      { id: 2, runId: 'run-1', kind: 'failed', at: 1_500, payloadBytes: 2 }
+    ])
+  })
+
+  it('includes event payloads and sensitive run fields for getRun when asked', async () => {
+    const ledger = makeLedger({
+      getRun: vi.fn(() => runSummary()),
+      listEvents: vi.fn(() => [runEvent()])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:getRun')(null, {
+      runId: 'run-1',
+      includeSensitive: true
+    })) as { run: Record<string, unknown>; events: Record<string, unknown>[] }
+
+    expect(result.run).toMatchObject({
+      launchCommand: 'claude --dangerously-skip-permissions --model sonnet'
+    })
+    expect(result.events[0]).toMatchObject({ payload: '{"source":"launch"}' })
+  })
+
+  it('reports a missing run as a structured error instead of throwing', async () => {
+    getLedgerMock.mockReturnValue(makeLedger())
+    await loadHandlers()
+
+    expect(await handlerFor('steward:getRun')(null, { runId: 'missing' })).toEqual({
+      error: { code: 'steward_run_not_found' }
+    })
+  })
+
+  it('lists project events with payload hidden but measured unless includePayload is true', async () => {
+    const event = projectEvent()
+    const ledger = makeLedger({ listProjectEvents: vi.fn(() => [event]) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const hidden = (await handlerFor('steward:listProjectEvents')(null, {
+      projectId: 'project-1'
+    })) as { events: Record<string, unknown>[] }
+    expect(hidden.events).toEqual([
+      { id: 10, projectId: 'project-1', kind: 'note', at: 1_200, payloadBytes: 33 }
+    ])
+
+    const shown = (await handlerFor('steward:listProjectEvents')(null, {
+      projectId: 'project-1',
+      includePayload: true
+    })) as { events: Record<string, unknown>[] }
+    expect(shown.events[0]).toMatchObject({ payload: '{"text":"remember the migration"}' })
+  })
+
+  it('changes a project permission and pushes exactly one project change', async () => {
+    const ledger = makeLedger({ getProject: vi.fn(() => project()) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:setProjectPermission')(null, {
+        projectId: 'project-1',
+        level: 'full'
+      })
+    ).toEqual({ ok: true })
+    expect(ledger.setProjectPermission).toHaveBeenCalledWith('project-1', 'full')
+    expect(sendToTrustedUIRendererMock).toHaveBeenCalledTimes(1)
+    expect(sendToTrustedUIRendererMock).toHaveBeenCalledWith('steward:changed', {
+      scope: 'project',
+      projectId: 'project-1'
+    })
+  })
+
+  it('reports an unknown project permission target without writing', async () => {
+    const ledger = makeLedger({ getProject: vi.fn(() => null) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:setProjectPermission')(null, {
+        projectId: 'missing',
+        level: 'full'
+      })
+    ).toEqual({ error: { code: 'steward_project_not_found' } })
+    expect(ledger.setProjectPermission).not.toHaveBeenCalled()
+    expect(sendToTrustedUIRendererMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects an unknown permission level instead of writing it', async () => {
+    const ledger = makeLedger({ getProject: vi.fn(() => project()) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:setProjectPermission')(null, {
+        projectId: 'project-1',
+        level: 'root'
+      })
+    ).toEqual({ error: { code: 'steward_invalid_input' } })
+    expect(ledger.setProjectPermission).not.toHaveBeenCalled()
+  })
+
+  it('rejects a blank note instead of writing an empty project event', async () => {
+    const ledger = makeLedger()
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:addNote')(null, { projectId: 'project-1', text: '   \n\t ' })
+    ).toEqual({ error: { code: 'steward_invalid_input' } })
+    expect(ledger.addProjectNote).not.toHaveBeenCalled()
+    expect(sendToTrustedUIRendererMock).not.toHaveBeenCalled()
+  })
+
+  it('requires a project for a note and records it with a project change push', async () => {
+    const ledger = makeLedger({ getProject: vi.fn(() => project()) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(await handlerFor('steward:addNote')(null, { text: 'hello' })).toEqual({
+      error: { code: 'steward_invalid_input' }
+    })
+    expect(ledger.addProjectNote).not.toHaveBeenCalled()
+
+    expect(
+      await handlerFor('steward:addNote')(null, { projectId: 'project-1', text: '  hello  ' })
+    ).toEqual({ ok: true })
+    // Validated trimmed, stored verbatim: surrounding whitespace is the user's, not noise to drop.
+    expect(ledger.addProjectNote).toHaveBeenCalledWith('project-1', '  hello  ')
+    expect(sendToTrustedUIRendererMock).toHaveBeenCalledWith('steward:changed', {
+      scope: 'project',
+      projectId: 'project-1'
+    })
+  })
+
+  it('refuses a note for a project the ledger does not hold', async () => {
+    const ledger = makeLedger({ getProject: vi.fn(() => null) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:addNote')(null, { projectId: 'missing', text: 'hello' })
+    ).toEqual({ error: { code: 'steward_project_not_found' } })
+    expect(ledger.addProjectNote).not.toHaveBeenCalled()
+    expect(sendToTrustedUIRendererMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps one notifier when registration is repeated', async () => {
+    getLedgerMock.mockReturnValue(makeLedger({ getProject: vi.fn(() => project()) }))
+    await loadHandlers()
+
+    const { registerStewardHandlers } = await import('./steward')
+    registerStewardHandlers()
+    registerStewardHandlers()
+
+    await handlerFor('steward:setProjectPermission')(null, {
+      projectId: 'project-1',
+      level: 'standard'
+    })
+    // A push for a run-level change carries no projectId.
+    const { emitStewardChanged } = await import('../steward/ledger/change-notifier')
+    emitStewardChanged('run')
+
+    expect(sendToTrustedUIRendererMock).toHaveBeenCalledTimes(2)
+    expect(sendToTrustedUIRendererMock).toHaveBeenLastCalledWith('steward:changed', {
+      scope: 'run'
+    })
+  })
+})
