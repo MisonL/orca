@@ -1,5 +1,6 @@
 import { setLedger } from './ledger/ledger-singleton'
 import { defaultLedgerPath, openLedger, type LedgerStore } from './ledger/store'
+import { emitStewardChanged } from './ledger/change-notifier'
 import type { StewardRun } from './ledger/types'
 import { applyRecovery, type RecoveryOutcome, type RecoverySpawn } from './recovery/apply-recovery'
 import { planRecovery } from './recovery/plan-recovery'
@@ -246,6 +247,7 @@ function declineUnknownLiveness(store: LedgerStore, run: StewardRun): void {
       payload: JSON.stringify({ reason: 'liveness-unknown', state: run.state }),
       at: Date.now()
     })
+    emitStewardChanged('run')
   } catch (error) {
     report(`could not hand run ${run.id} to a person`, error)
   }

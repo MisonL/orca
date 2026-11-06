@@ -1,5 +1,5 @@
 import { readTerminalStartFailure } from '../../../shared/terminal/pty/lifecycle/terminal-start-failure'
-import { recordSpawnedAgentLaunch } from '../../steward/ledger/record-launch'
+import { recordLaunchFailure, recordSpawnedAgentLaunch } from '../../steward/ledger/record-launch'
 import type { PtySpawnSizeSeed } from './spawn-options-assembly'
 import { isValidTerminalTabId } from '../../../shared/workspace-layout/terminal-tab-id'
 import type { AgentSessionClaimedSpawnResult } from '../../../shared/agent-session/agent-session-host-authority'
@@ -193,6 +193,16 @@ export async function commitPtySpawn(input: PtySpawnCommitInput): Promise<PtySpa
         state.pendingRegistrationClaim
       )
       state.pendingRegistrationPtyId = null
+      // A brand-new launch that died this early has no run row, so nothing below records it and the
+      // failure would leave no trace. The project-level event is what "待你拍板" reads; its payload
+      // is only the reason and the exit cause, never argv or env. Restores, resumes, reattaches and
+      // shells arrive without a launch record and are deliberately not recorded here.
+      if (input.launchRecord) {
+        recordLaunchFailure(input.launchRecord, {
+          reason: 'agent_session_exited_during_start',
+          cause: terminalStartFailure?.cause ?? { kind: 'unknown', reason: 'cause_unreported' }
+        })
+      }
       return {
         kind: 'registration-exited',
         result: input.response,

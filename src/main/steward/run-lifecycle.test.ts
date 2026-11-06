@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../sqlite/sync-database'
 import { bootStewardLedger, resetStewardBootForTests, type RecoveryStep } from './boot'
+import { setStewardChangeNotifier } from './ledger/change-notifier'
 import { setLedger } from './ledger/ledger-singleton'
 import { openLedger, type LedgerStore } from './ledger/store'
 import type { StewardRun } from './ledger/types'
@@ -145,6 +146,7 @@ const exit = (over: Partial<RunExitFacts> = {}): RunExitFacts => ({
 afterEach(() => {
   vi.restoreAllMocks()
   setLedger(null)
+  setStewardChangeNotifier(null)
   resetRunLifecycleObserverForTests()
   resetStewardBootForTests()
   harness.provider = null
@@ -388,6 +390,31 @@ describe('observeRunExit', () => {
 
     observeRunExit(exit({ code: 0 }))
     expect(stateOf(path, run.id)).toBe('finished')
+  })
+
+  it('tells the UI a run changed when an exit closes one', () => {
+    const { store } = temporaryStore()
+    launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    const changed = vi.fn()
+    setStewardChangeNotifier(changed)
+
+    observeRunExit(exit())
+
+    expect(changed).toHaveBeenCalledWith('run', undefined)
+  })
+
+  it('stays quiet when the exit proves nothing and no run is closed', () => {
+    const { store } = temporaryStore()
+    launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    const changed = vi.fn()
+    setStewardChangeNotifier(changed)
+
+    // A daemon-wide kill during an update: the run stays in flight, so there is nothing to report.
+    observeRunExit(exit({ code: 137, cause: { kind: 'signaled', signal: 9 } }))
+
+    expect(changed).not.toHaveBeenCalled()
   })
 
   it('never throws when the ledger read fails, so the provider exit fan-out survives', () => {

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../sqlite/sync-database'
 import { bootStewardLedger, resetStewardBootForTests, type RecoveryStep } from './boot'
+import { setStewardChangeNotifier } from './ledger/change-notifier'
 import { getLedger, setLedger } from './ledger/ledger-singleton'
 import { openLedger, type LedgerStore } from './ledger/store'
 import type { StewardRun } from './ledger/types'
@@ -112,6 +113,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   setLedger(null)
+  setStewardChangeNotifier(null)
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -184,6 +186,25 @@ describe('bootStewardLedger', () => {
     expect(readRunState(path, unknown.id)).toBe('needs-human')
     expect(readRuns(path)).toEqual([])
     expect(failedEventOf(path, unknown.id)).toMatchObject({ reason: 'liveness-unknown' })
+  })
+
+  it('tells the UI a run changed when boot hands one to a person', async () => {
+    const path = ledgerPath()
+    const directory = temporaryDirectory()
+    const store = openAt(path)
+    startRun(store, { cwd: directory })
+    store.close()
+
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const changed = vi.fn()
+    setStewardChangeNotifier(changed)
+    await bootStewardLedger({
+      ledgerPath: path,
+      recover: vi.fn<RecoveryStep>(async () => []),
+      probeLive: completeProbe([])
+    })
+
+    expect(changed).toHaveBeenCalledWith('run', undefined)
   })
 
   it('recovers a launching run whose session the daemon no longer has', async () => {

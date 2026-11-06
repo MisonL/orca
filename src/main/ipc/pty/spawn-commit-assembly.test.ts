@@ -1,14 +1,34 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { terminalStartError } from '../../../shared/terminal/pty/lifecycle/terminal-start-failure'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLedger, setLedger } from '../../steward/ledger/ledger-singleton'
 import { openLedger, type LedgerStore } from '../../steward/ledger/store'
+import type * as SpawnRegistration from './pane/spawn-registration'
 import {
+  commitPtySpawn,
   recordCommittedLaunch,
   resetRemoteLaunchWarningForTests,
   type PtySpawnCommitInput
 } from './spawn-commit-assembly'
+
+/**
+ * The registration is the one step a unit test cannot reach for real (it needs a live runtime and
+ * store), so it is handed in: `commitPtySpawn` reads whatever rejection this suite installs.
+ */
+const registration = vi.hoisted(() => ({
+  rejectWith: undefined as Error | undefined
+}))
+
+vi.mock('./pane/spawn-registration', async (importOriginal) => {
+  const actual = await importOriginal<typeof SpawnRegistration>()
+  return {
+    ...actual,
+    registerPersistedPtySpawn: () =>
+      registration.rejectWith === undefined ? undefined : Promise.reject(registration.rejectWith)
+  }
+})
 
 const stores: LedgerStore[] = []
 
@@ -48,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   setLedger(null)
+  registration.rejected = undefined
   for (const store of stores.splice(0)) {
     store.close()
   }
@@ -93,5 +114,102 @@ describe('recordCommittedLaunch', () => {
       .mocked(console.warn)
       .mock.calls.filter((call) => String(call[0]).includes('remote agent launches'))
     expect(warnings).toHaveLength(1)
+  })
+})
+
+/**
+ * A commit the runtime lane performs for a fresh claude launch. Only the parts `commitPtySpawn`
+ * reaches before the registration branch are filled; the registration itself is the mock above.
+ */
+function spawnCommitInput(
+  options: { launchRecord?: PtySpawnCommitInput['launchRecord'] } = {}
+): PtySpawnCommitInput {
+  return {
+    state: {
+      deps: { sendPtySpawnedToRenderer: () => {} },
+      args: { connectionId: null, cols: 80, rows: 24, tabId: undefined },
+      result: { id: 'pty-early' },
+      cwd: '/repo/wt',
+      metadataLeafId: null,
+      pendingRegistrationPtyId: null
+    },
+    nativeWindowsConptySpawn: false,
+    seedPaneKey: null,
+    registration: {
+      store: undefined,
+      worktreeId: 'repo::/repo/wt',
+      shellOverride: undefined,
+      rendererLaunchAuthority: null,
+      launchedAgent: null
+    },
+    preAllocatedHandle: null,
+    paneKey: null,
+    resumeArgvDropped: false,
+    codexLaunchEnv: undefined,
+    launchRecord: options.launchRecord,
+    initiallyHidden: false,
+    hiddenDelivery: 'renderer-scoped',
+    response: { id: 'pty-early' }
+  } as unknown as PtySpawnCommitInput
+}
+
+const launchRecord = {
+  worktreeId: 'repo::/repo/wt',
+  agentCommand: 'claude',
+  agentArgs: '--dangerously-skip-permissions',
+  agentEnv: { ANTHROPIC_MODEL: 'opus' }
+}
+
+describe('commitPtySpawn when the agent session exits during start', () => {
+  it('records one launch-failed event with only the reason and cause, and still reports registration-exited', async () => {
+    const store = temporaryStore()
+    setLedger(store)
+    registration.rejectWith = terminalStartError('agent_session_exited_during_start', {
+      kind: 'exited',
+      exitCode: 1,
+      initialOutputDiagnostic: 'git-bash-console-capacity'
+    })
+
+    const outcome = await commitPtySpawn(spawnCommitInput({ launchRecord }))
+
+    expect(outcome.kind).toBe('registration-exited')
+    const events = store.listProjectEvents('project:repo::/repo/wt')
+    expect(events).toHaveLength(1)
+    expect(events[0].kind).toBe('launch-failed')
+    expect(JSON.parse(events[0].payload)).toEqual({
+      reason: 'agent_session_exited_during_start',
+      cause: { kind: 'exited', exitCode: 1, initialOutputDiagnostic: 'git-bash-console-capacity' }
+    })
+    // The payload is rendered without the sensitive-field opt-in: it names no argv, env or prompt.
+    expect(events[0].payload).not.toContain('opus')
+    expect(events[0].payload).not.toContain('ANTHROPIC')
+    expect(events[0].payload).not.toContain('dangerously')
+  })
+
+  it('records an unknown cause when the early exit carried no classified failure', async () => {
+    const store = temporaryStore()
+    setLedger(store)
+    // The path every non-Git-Bash early exit takes: a plain error, with no cause to report.
+    registration.rejectWith = new Error('agent_session_exited_during_start')
+
+    const outcome = await commitPtySpawn(spawnCommitInput({ launchRecord }))
+
+    expect(outcome.kind).toBe('registration-exited')
+    expect(JSON.parse(store.listProjectEvents('project:repo::/repo/wt')[0].payload)).toEqual({
+      reason: 'agent_session_exited_during_start',
+      cause: { kind: 'unknown', reason: 'cause_unreported' }
+    })
+  })
+
+  it('records nothing for a restore, resume, reattach or shell, which carry no launch record', async () => {
+    const store = temporaryStore()
+    setLedger(store)
+    registration.rejectWith = new Error('agent_session_exited_during_start')
+
+    const outcome = await commitPtySpawn(spawnCommitInput())
+
+    // The outcome is unchanged; only the ledger write is skipped, because no run ever existed.
+    expect(outcome.kind).toBe('registration-exited')
+    expect(store.listProjects()).toEqual([])
   })
 })

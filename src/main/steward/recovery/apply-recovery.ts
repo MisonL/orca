@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { emitStewardChanged } from '../ledger/change-notifier'
 import { permissionLevelForArgv } from '../ledger/permission-level'
 import type { LedgerStore } from '../ledger/store'
 import { withoutResumeArgv, type RecoveryAction } from './plan-recovery'
@@ -188,6 +189,7 @@ function recordSuccess(
       accountContext: unverified ? 'unverified' : 'env-replayed',
       workspace: action.worktreeId
     })
+    emitStewardChanged('run')
   } catch (error) {
     // The process is live, but the ledger still says `recovering` with a dead session recorded —
     // the exact shape the next boot would read as "mine to recover" and open a second one. Close
@@ -233,6 +235,7 @@ function failToHuman(
       }),
       at: Date.now()
     })
+    emitStewardChanged('run')
   } catch (error) {
     return {
       runId: action.runId,
@@ -276,6 +279,7 @@ function markNeedsHuman(
       payload: JSON.stringify({ reason: eventReason, cause: reason, attemptId }),
       at: Date.now()
     })
+    emitStewardChanged('run')
     return ''
   } catch (error) {
     return `; ledger-not-marked:${errorMessage(error)}`

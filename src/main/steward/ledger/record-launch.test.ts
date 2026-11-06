@@ -1,13 +1,15 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   isRecordableAgentLaunch,
   launchRecordFor,
   recordAgentLaunch,
+  recordLaunchFailure,
   recordSpawnedAgentLaunch
 } from './record-launch'
+import { setStewardChangeNotifier } from './change-notifier'
 import { getLedger, setLedger } from './ledger-singleton'
 import { openLedger, type LedgerStore } from './store'
 
@@ -213,6 +215,20 @@ describe('recordSpawnedAgentLaunch', () => {
     setLedger(null)
     s.close()
   })
+
+  it('tells the UI a run changed once the launch is in the ledger', () => {
+    const s = temporaryStore()
+    setLedger(s)
+    const changed = vi.fn()
+    setStewardChangeNotifier(changed)
+
+    recordSpawnedAgentLaunch(facts)
+
+    expect(changed).toHaveBeenCalledWith('run', undefined)
+    setStewardChangeNotifier(null)
+    setLedger(null)
+    s.close()
+  })
 })
 
 describe('launchRecordFor', () => {
@@ -317,6 +333,113 @@ describe('recordAgentLaunch and project permission', () => {
     // The launch carries its own derived level (full here); it must not reset what the user chose.
     recordAgentLaunch(s, launch())
     expect(projectOf(s)?.permissionLevel).toBe('restricted')
+    s.close()
+  })
+})
+
+describe('recordLaunchFailure', () => {
+  const record = {
+    worktreeId: 'r::/tmp/a',
+    agentCommand: 'claude',
+    agentArgs: '--dangerously-skip-permissions',
+    agentEnv: { ANTHROPIC_MODEL: 'opus' }
+  }
+  const detail = {
+    reason: 'agent_session_exited_during_start' as const,
+    cause: { kind: 'exited' as const, exitCode: 1 }
+  }
+
+  afterEach(() => {
+    setLedger(null)
+    setStewardChangeNotifier(null)
+  })
+
+  it('records one launch-failed event carrying only the reason and the exit cause', () => {
+    const s = temporaryStore()
+    setLedger(s)
+
+    recordLaunchFailure(record, detail)
+
+    const events = s.listProjectEvents('project:r::/tmp/a')
+    expect(events).toHaveLength(1)
+    expect(events[0].kind).toBe('launch-failed')
+    const payload = JSON.parse(events[0].payload)
+    expect(payload).toEqual({
+      reason: 'agent_session_exited_during_start',
+      cause: { kind: 'exited', exitCode: 1 }
+    })
+    // Only the reason and the cause: this payload is shown without the sensitive-field opt-in.
+    expect(Object.keys(payload).sort()).toEqual(['cause', 'reason'])
+    expect(events[0].payload).not.toContain('opus')
+    expect(events[0].payload).not.toContain('dangerously')
+    s.close()
+  })
+
+  it('records the project the failed launch belonged to at the level its recipe ran at', () => {
+    const s = temporaryStore()
+    setLedger(s)
+
+    recordLaunchFailure(record, detail)
+
+    expect(s.getProject('project:r::/tmp/a')).toMatchObject({
+      worktreeId: 'r::/tmp/a',
+      kind: 'git',
+      permissionLevel: 'full'
+    })
+    s.close()
+  })
+
+  it('leaves a project level the user chose alone', () => {
+    const s = temporaryStore()
+    s.upsertProject({
+      id: 'project:r::/tmp/a',
+      worktreeId: 'r::/tmp/a',
+      kind: 'git',
+      permissionLevel: 'restricted'
+    })
+    setLedger(s)
+
+    recordLaunchFailure(record, detail)
+
+    expect(s.getProject('project:r::/tmp/a')?.permissionLevel).toBe('restricted')
+    s.close()
+  })
+
+  it('does nothing while the ledger is not booted', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setLedger(null)
+    expect(() => recordLaunchFailure(record, detail)).not.toThrow()
+    warn.mockRestore()
+  })
+
+  it('never throws when the write fails, so a rejected launch cannot fail twice', () => {
+    const s = temporaryStore()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    setLedger(
+      new Proxy(s, {
+        get: (target, key) =>
+          key === 'appendProjectEvent'
+            ? () => {
+                throw new Error('disk full')
+              }
+            : Reflect.get(target, key, target)
+      })
+    )
+
+    expect(() => recordLaunchFailure(record, detail)).not.toThrow()
+    expect(error).toHaveBeenCalledTimes(1)
+    s.close()
+  })
+
+  it('tells the UI the project changed, so the failure is visible without polling', () => {
+    const s = temporaryStore()
+    setLedger(s)
+    const changed = vi.fn()
+    setStewardChangeNotifier(changed)
+
+    recordLaunchFailure(record, detail)
+
+    expect(changed).toHaveBeenCalledWith('project', 'project:r::/tmp/a')
     s.close()
   })
 })

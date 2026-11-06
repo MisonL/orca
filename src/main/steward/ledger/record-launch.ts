@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { isRestoreSpawnIntent } from '../../../shared/host-spawn-admission'
 import { workspaceKindForWorktreeId } from '../../../shared/workspace-launch-kind'
+import type { TerminalExitCause } from '../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
 import type { SleepingAgentLaunchConfig } from '../../../shared/agent-session/lifecycle/agent-session-resume'
+import { emitStewardChanged } from './change-notifier'
 import { getLedger } from './ledger-singleton'
 import { permissionLevelForRecipe } from './permission-level'
 import type { LedgerStore } from './store'
@@ -115,6 +117,7 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
   let created: StewardRun | null = null
   try {
     created = recordAgentLaunch(ledger, { ...facts, taskId: null, agent: 'claude' })
+    emitStewardChanged('run')
   } catch (error) {
     // Not a warning: the agent is already running, and it is now running untracked. Nothing will
     // ever list, recover or end it, so the user is told which launch went missing and why.
@@ -137,6 +140,7 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
           payload: JSON.stringify({ error: errorMessage(error) }),
           at: Date.now()
         })
+        emitStewardChanged('run')
       } catch (eventError) {
         console.error(
           `[steward] run ${runId} was recorded but its launch failure could not be written:`,
@@ -144,6 +148,57 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
         )
       }
     }
+  }
+}
+
+/** What proved a launch never became a run: why it ended and the exit cause the host reported. */
+export type AgentLaunchFailure = {
+  reason: 'agent_session_exited_during_start'
+  cause: TerminalExitCause
+}
+
+/** The recipe a spawn commit carries for a fresh launch; a failure record needs only these three. */
+export type AgentLaunchFailureRecord = Pick<
+  AgentLaunchSpawnFacts,
+  'worktreeId' | 'agentCommand' | 'agentArgs'
+>
+
+/**
+ * Record a launch that died before its run row existed: the agent session exited during start, so
+ * `commitPtySpawn` returned before anything reached `steward_runs`.
+ *
+ * The project row is still created — the user pointed at a workspace, and a failure with no project
+ * would have nowhere to appear — at the level the recipe actually ran at, derived the same way a
+ * successful launch derives it. `upsertProject` never overwrites a level the user chose.
+ *
+ * The payload carries only the reason and the exit cause. It is shown without the sensitive-field
+ * opt-in, so argv, env and the launch command must never reach it (D-M2-4).
+ *
+ * Never throws: the registration was already rejected, and a ledger problem must not turn one
+ * failed launch into two.
+ */
+export function recordLaunchFailure(
+  record: AgentLaunchFailureRecord,
+  detail: AgentLaunchFailure
+): void {
+  const ledger = getLedger()
+  if (!ledger) {
+    return
+  }
+  try {
+    const project = ledger.upsertProject({
+      id: projectIdForWorktree(record.worktreeId),
+      worktreeId: record.worktreeId,
+      kind: workspaceKindForWorktreeId(record.worktreeId) === 'folder' ? 'folder' : 'git',
+      permissionLevel: permissionLevelForRecipe(record.agentArgs, record.agentCommand)
+    })
+    ledger.appendProjectEvent(project.id, 'launch-failed', JSON.stringify(detail))
+    emitStewardChanged('project', project.id)
+  } catch (error) {
+    console.error(
+      `[steward] agent launch in ${record.worktreeId} failed before it could be recorded:`,
+      error
+    )
   }
 }
 

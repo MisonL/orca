@@ -1,4 +1,5 @@
 import type { TerminalExitCause } from '../../shared/terminal/pty/lifecycle/terminal-exit-cause'
+import { emitStewardChanged } from './ledger/change-notifier'
 import { getLedger } from './ledger/ledger-singleton'
 import type { LedgerStore } from './ledger/store'
 import type { RunState } from './ledger/types'
@@ -151,6 +152,7 @@ export function observeRunExit(exit: RunExitFacts): void {
       console.info(
         `[steward] closed ${closed.length} run(s) as ${state} after pty ${exit.id} exited with code ${exit.code} (${exit.cause?.kind ?? 'no cause'})`
       )
+      emitStewardChanged('run')
     }
   } catch (error) {
     console.error('[steward] failed to close runs for an exited terminal:', error)
