@@ -111,6 +111,7 @@ export const TopLevelViewSchema = z.enum([
   'terminal',
   'settings',
   'tasks',
+  'steward',
   'activity',
   'automations',
   'space',
@@ -125,6 +126,8 @@ export const UiUpdateFields = z
     lastActiveWorktreeId: NullableString.optional(),
     // Why: sync hydration ignores this persisted startup view, so paired windows stay put.
     activeView: TopLevelViewSchema.optional(),
+    stewardActiveTab: z.enum(['briefing', 'ledger', 'decisions']).optional(),
+    lastSeenStewardAt: z.number().finite().optional(),
     sidebarWidth: z.number().finite().optional(),
     sidebarOpen: z.boolean().optional(),
     rightSidebarOpen: z.boolean().optional(),

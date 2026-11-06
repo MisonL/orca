@@ -6397,7 +6397,8 @@
           "fee535205b": "Tasks",
           "d599269755": "Hide from sidebar",
           "artifacts": "Artifacts",
-          "skills": "Skills"
+          "skills": "Skills",
+          "steward": "Steward"
         },
         "SidebarRepositoryFilterSection": {
           "d3a9c4cea1": "Clear",
@@ -7785,7 +7786,8 @@
           "showPinnedWorktreesInGroups": {
             "title": "Also show pinned worktrees in their original lists",
             "description": "Pinned worktrees stay in Pinned and also appear in All, Project, Status, and PR."
-          }
+          },
+          "stewardButton": "Show Steward Button"
         },
         "AutoRenameBranchFromWorkSetting": {
           "1626524572": "Nautilus",
@@ -10018,7 +10020,13 @@
                 "cursor": "cursor"
               }
             },
-            "matchTerminal": "match terminal"
+            "matchTerminal": "match terminal",
+            "stewardButton": {
+              "title": "Show Steward Button",
+              "description": "Show the Steward button above Tasks in the left sidebar.",
+              "steward": "steward",
+              "ledger": "ledger"
+            }
           }
         },
         "auto": {
@@ -19235,6 +19243,11 @@
           "detail": "From its shortcut, the palette and menus. If the plugin fails, Orca’s own runs.",
           "switch": "Use {{value0}} instead of Orca’s {{value1}}"
         }
+      },
+      "steward": {
+        "StewardPage": {
+          "heading": "Steward"
+        }
       }
     },
     "i18n": {
@@ -22924,7 +22937,8 @@
       "terminalSwitchInputSource": "Switch input source / language (native)",
       "newAgentTab": "New {{agent}} tab",
       "tabNewBrowserSplitRight": "New browser tab in right split",
-      "viewPlugins": "Open Plugins"
+      "viewPlugins": "Open Plugins",
+      "viewSteward": "Open Steward"
     },
     "group": {
       "global": "Global",

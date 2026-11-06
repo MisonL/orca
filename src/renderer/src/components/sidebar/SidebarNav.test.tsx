@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   openActivityPage: vi.fn(),
   openMobilePage: vi.fn(),
   openArtifactsPage: vi.fn(),
+  openStewardPage: vi.fn(),
   openModal: vi.fn(),
   updateSettings: vi.fn(),
   refreshPreflightStatus: vi.fn(),
@@ -131,6 +132,7 @@ function setSidebarState({
     openActivityPage: mocks.openActivityPage,
     openMobilePage: mocks.openMobilePage,
     openArtifactsPage: mocks.openArtifactsPage,
+    openStewardPage: mocks.openStewardPage,
     openModal: mocks.openModal,
     updateSettings: mocks.updateSettings,
     preflightStatus: { glab: { installed: false } },
@@ -477,5 +479,42 @@ describe('SidebarNav', () => {
     await clickButton(getHideButton(tasksMenu as HTMLElement))
 
     expect(mocks.updateSettings).toHaveBeenCalledWith({ showTasksButton: false })
+  })
+
+  it('places Steward above Tasks', async () => {
+    const container = await renderSidebarNav()
+
+    const stewardButton = getButtonByText(container, 'Steward')
+    const tasksButton = getButtonByText(container, 'Tasks')
+
+    expect(
+      stewardButton.compareDocumentPosition(tasksButton) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(stewardButton.getAttribute('aria-current')).toBeNull()
+  })
+
+  it('marks Steward as the current page when it is active', async () => {
+    setSidebarState()
+    mocks.state.activeView = 'steward'
+    const container = await renderSidebarNav()
+
+    expect(getButtonByText(container, 'Steward').getAttribute('aria-current')).toBe('page')
+  })
+
+  it('opens Steward from the sidebar', async () => {
+    const container = await renderSidebarNav()
+
+    await clickButton(getButtonByText(container, 'Steward'))
+
+    expect(mocks.openStewardPage).toHaveBeenCalledOnce()
+  })
+
+  it('hides Steward when its sidebar setting is off', async () => {
+    setSidebarState({
+      settings: { ...getDefaultSettings('/tmp'), showStewardButton: false }
+    })
+    const container = await renderSidebarNav()
+
+    expect(queryButtonByText(container, 'Steward')).toBeNull()
   })
 })

@@ -14,6 +14,19 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
       set((state) => ({
         activeView: state.previousViewBeforeActivity
       })),
+    openStewardPage: () => {
+      get().recordViewVisit('steward')
+      set((state) => ({
+        activeView: 'steward',
+        previousViewBeforeSteward:
+          state.activeView === 'steward' ? state.previousViewBeforeSteward : state.activeView
+      }))
+    },
+    closeStewardPage: () =>
+      set((state) => ({
+        activeView: state.previousViewBeforeSteward,
+        worktreeNavHistoryIndex: rewindHistoryIndexPastView(state, 'steward')
+      })),
     selectedAutomationId: null,
     setSelectedAutomationId: (id) => set({ selectedAutomationId: id }),
     pendingAutomationRunNavigation: null,

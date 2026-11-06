@@ -117,6 +117,7 @@ export type UiViewHistory =
   | 'terminal'
   | 'settings'
   | 'tasks'
+  | 'steward'
   | 'activity'
   | 'automations'
   | 'space'
@@ -156,6 +157,7 @@ export type UISliceCore = {
   clearManuallyUnreadTurns: (paneKeys: string[]) => void
   activeView: TopLevelView
   previousViewBeforeTasks: Exclude<UiViewHistory, 'tasks'>
+  previousViewBeforeSteward: Exclude<UiViewHistory, 'steward'>
   previousViewBeforeSettings: Exclude<UiViewHistory, 'settings'>
   previousViewBeforeActivity: Exclude<UiViewHistory, 'activity'>
   previousViewBeforeAutomations: Exclude<UiViewHistory, 'automations'>
@@ -177,6 +179,8 @@ export type UISliceCore = {
     options?: { recordTasksInteraction?: boolean }
   ) => void
   closeTaskPage: () => void
+  openStewardPage: () => void
+  closeStewardPage: () => void
   openActivityPage: () => void
   closeActivityPage: () => void
   selectedAutomationId: string | null

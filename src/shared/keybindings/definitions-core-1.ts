@@ -36,11 +36,7 @@ export const KEYBINDING_DEFINITION_CORE_1: readonly KeybindingDefinition[] = [
     group: 'Global',
     scope: 'global',
     searchKeywords: ['shortcut', 'global', 'worktree', 'switch', 'jump'],
-    defaultBindings: {
-      darwin: ['Mod+J'],
-      linux: ['Mod+Shift+J'],
-      win32: ['Mod+Shift+J']
-    }
+    defaultBindings: { darwin: ['Mod+J'], linux: ['Mod+Shift+J'], win32: ['Mod+Shift+J'] }
   },
   {
     id: 'worktree.navigateUp',
@@ -78,11 +74,7 @@ export const KEYBINDING_DEFINITION_CORE_1: readonly KeybindingDefinition[] = [
     conflictGroup: 'workspace-shell',
     searchKeywords: ['shortcut', 'global', 'worktree', 'rename', 'workspace', 'title'],
     // Why: macOS only — Windows/Linux Ctrl+Alt+R has no safe default (Ctrl+R reverse-search, Ctrl+Shift+R reload are taken).
-    defaultBindings: {
-      darwin: ['Mod+Alt+R'],
-      linux: [],
-      win32: []
-    }
+    defaultBindings: { darwin: ['Mod+Alt+R'], linux: [], win32: [] }
   },
   {
     id: 'workspace.delete',
@@ -178,6 +170,14 @@ export const KEYBINDING_DEFINITION_CORE_1: readonly KeybindingDefinition[] = [
     group: 'Global',
     scope: 'global',
     searchKeywords: ['shortcut', 'tasks', 'github issues', 'linear'],
+    defaultBindings: platformBindings([])
+  },
+  {
+    id: 'view.steward',
+    title: 'Open Steward',
+    group: 'Global',
+    scope: 'global',
+    searchKeywords: ['shortcut', 'steward', 'ledger', 'briefing'],
     defaultBindings: platformBindings([])
   },
   {

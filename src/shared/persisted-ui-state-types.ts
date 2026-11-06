@@ -39,6 +39,10 @@ export type PersistedUIState = {
   lastActiveWorktreeId: string | null
   /** Active top-level view at save time, restored on relaunch; sanitized to 'terminal' if unknown or now-gated. */
   activeView: TopLevelView
+  /** Selected Steward tab; optional so older builds ignore it. */
+  stewardActiveTab?: 'briefing' | 'ledger' | 'decisions'
+  /** Last time the user looked at Steward; optional so older builds ignore it. */
+  lastSeenStewardAt?: number
   sidebarWidth: number
   sidebarOpen?: boolean
   rightSidebarOpen: boolean

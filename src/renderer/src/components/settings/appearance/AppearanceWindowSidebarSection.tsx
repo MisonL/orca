@@ -20,6 +20,7 @@ import {
   getShowPinnedWorktreesInGroupsEntry,
   getWorkspaceCardLayoutEntry
 } from './appearance-sidebar-search'
+import { StewardSidebarSetting } from './StewardSidebarSetting'
 import { getStatusBarToggles } from './appearance-status-bar-search'
 import {
   getUsagePercentageDisplayEntry,
@@ -262,6 +263,8 @@ export function AppearanceWindowSidebarSection({
                       }
                     />
                   </SearchableSetting>
+
+                  <StewardSidebarSetting settings={settings} updateSettings={updateSettings} />
 
                   <SearchableSetting
                     title={translate(
