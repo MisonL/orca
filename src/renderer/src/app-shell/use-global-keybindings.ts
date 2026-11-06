@@ -234,6 +234,10 @@ export function useGlobalKeybindings(args: {
       if (matchShortcut('view.plugins') && handlers.get('view.plugins')?.()) {
         return
       }
+      // Steward opens the same way; main owns the desktop chord, so this covers the web client.
+      if (matchShortcut('view.steward') && handlers.get('view.steward')?.()) {
+        return
+      }
       for (const actionId of PLUGIN_COMMAND_ALIAS_ACTION_IDS) {
         if (matchShortcut(actionId) && handlers.get(actionId)?.()) {
           return

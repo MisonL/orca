@@ -187,6 +187,7 @@ const MAIN_PROCESS_INTERCEPTED_ACTIONS: Partial<
   'workspace.delete': 'afterBrowserChords',
   'workspace.openBoard': 'afterBrowserChords',
   'view.tasks': 'afterBrowserChords',
+  'view.steward': 'afterBrowserChords',
   'dashboard.toggle': 'afterBrowserChords',
   'tab.previousRecent': 'beforeBrowserChords',
   'workspace.selectByIndex': 'afterBrowserChords',

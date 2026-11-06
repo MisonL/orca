@@ -119,6 +119,31 @@ export const getShowPinnedWorktreesInGroupsEntry = createLocalizedCatalog(
   })
 )
 
+export const getStewardButtonEntry = createLocalizedCatalog((): SettingsSearchEntry => ({
+  title: translate(
+    'auto.components.settings.appearance.search.stewardButton.title',
+    'Show Steward Button'
+  ),
+  description: translate(
+    'auto.components.settings.appearance.search.stewardButton.description',
+    'Show the Steward button above Tasks in the left sidebar.'
+  ),
+  keywords: [
+    ...translateSearchKeyword(
+      'auto.components.settings.appearance.search.stewardButton.steward',
+      'steward'
+    ),
+    ...translateSearchKeyword(
+      'auto.components.settings.appearance.search.stewardButton.ledger',
+      'ledger'
+    ),
+    ...translateSearchKeyword('auto.components.settings.appearance.search.5bff6a2ef0', 'sidebar'),
+    ...translateSearchKeyword('auto.components.settings.appearance.search.6cf5f54ce1', 'button'),
+    ...translateSearchKeyword('auto.components.settings.appearance.search.648eeada79', 'hide'),
+    ...translateSearchKeyword('auto.components.settings.appearance.search.ac79fe4a04', 'show')
+  ]
+}))
+
 export const getSidebarEntries = createLocalizedCatalog((): SettingsSearchEntry[] => [
   {
     title: translate('auto.components.settings.appearance.search.155a1e7438', 'Show Tasks Button'),
@@ -186,28 +211,5 @@ export const getSidebarEntries = createLocalizedCatalog((): SettingsSearchEntry[
   getWorkspaceCardLayoutEntry(),
   getLeftSidebarAppearanceEntry(),
   getShowPinnedWorktreesInGroupsEntry(),
-  {
-    title: translate(
-      'auto.components.settings.appearance.search.stewardButton.title',
-      'Show Steward Button'
-    ),
-    description: translate(
-      'auto.components.settings.appearance.search.stewardButton.description',
-      'Show the Steward button above Tasks in the left sidebar.'
-    ),
-    keywords: [
-      ...translateSearchKeyword(
-        'auto.components.settings.appearance.search.stewardButton.steward',
-        'steward'
-      ),
-      ...translateSearchKeyword(
-        'auto.components.settings.appearance.search.stewardButton.ledger',
-        'ledger'
-      ),
-      ...translateSearchKeyword('auto.components.settings.appearance.search.5bff6a2ef0', 'sidebar'),
-      ...translateSearchKeyword('auto.components.settings.appearance.search.6cf5f54ce1', 'button'),
-      ...translateSearchKeyword('auto.components.settings.appearance.search.648eeada79', 'hide'),
-      ...translateSearchKeyword('auto.components.settings.appearance.search.ac79fe4a04', 'show')
-    ]
-  }
+  getStewardButtonEntry()
 ])

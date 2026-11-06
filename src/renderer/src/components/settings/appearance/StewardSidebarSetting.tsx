@@ -3,7 +3,7 @@ import type { GlobalSettings } from '../../../../../shared/global-settings-types
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import { SettingsSwitchRow } from '../form-controls/SettingsFormControls'
 import { translate } from '@/i18n/i18n'
-import { getSidebarEntries } from './appearance-sidebar-search'
+import { getStewardButtonEntry } from './appearance-sidebar-search'
 
 type StewardSidebarSettingProps = {
   settings: GlobalSettings
@@ -15,7 +15,7 @@ export function StewardSidebarSetting({
   settings,
   updateSettings
 }: StewardSidebarSettingProps): React.JSX.Element {
-  const entry = getSidebarEntries()[3]
+  const entry = getStewardButtonEntry()
   const title = translate(
     'auto.components.settings.AppearancePane.stewardButton',
     'Show Steward Button'

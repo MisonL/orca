@@ -262,6 +262,16 @@ export function createAppCommandHandlers(
       }
     ],
     [
+      'view.steward',
+      () => {
+        const store = useAppStore.getState()
+        if (activeView === 'settings') {
+          return false
+        }
+        return claim('view.steward', () => store.openStewardPage())
+      }
+    ],
+    [
       'view.plugins',
       createPluginsSettingsShortcutHandler(input?.target, () =>
         claim('view.plugins', openPluginsSettings)

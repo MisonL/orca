@@ -1,11 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { createUIStore } from '../ui-slice-test-harness'
 
 describe('steward view actions', () => {
-  beforeEach(() => {
-    // Each test builds a fresh store; this keeps the harness contract explicit.
-  })
-
   it('opens the steward view and records the visit in back/forward history', () => {
     const store = createUIStore()
 

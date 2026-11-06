@@ -476,6 +476,27 @@ describe('AppearancePane', () => {
     ).not.toBeNull()
   })
 
+  it('pairs the Steward row with its own search entry instead of the card-layout one', async () => {
+    mocks.state.settingsSearchQuery = 'compact display'
+    const cardLayout = await renderAppearancePane(getDefaultSettings('/tmp'))
+    expect(cardLayout.textContent).toContain('Workspace Card Layout')
+    expect(
+      cardLayout.querySelector('button[role="switch"][aria-label="Show Steward Button"]')
+    ).toBeNull()
+
+    mocks.state.settingsSearchQuery = 'worktree cards'
+    const worktreeCards = await renderAppearancePane(getDefaultSettings('/tmp'))
+    expect(
+      worktreeCards.querySelector('button[role="switch"][aria-label="Show Steward Button"]')
+    ).toBeNull()
+
+    mocks.state.settingsSearchQuery = 'ledger'
+    const ledger = await renderAppearancePane(getDefaultSettings('/tmp'))
+    expect(
+      ledger.querySelector('button[role="switch"][aria-label="Show Steward Button"]')
+    ).not.toBeNull()
+  })
+
   it('shows and updates the menu bar icon preference on desktop macOS', async () => {
     mocks.state.appPlatform = 'darwin'
     mocks.state.settingsSearchQuery = 'menu bar'
