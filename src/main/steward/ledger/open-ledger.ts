@@ -9,10 +9,12 @@ import {
   LEDGER_SCHEMA_VERSION,
   LEDGER_TABLE_COLUMNS,
   LEDGER_TABLES,
+  LEDGER_TABLES_ADDED_IN_V6,
   MIGRATE_V1_TO_V2_SQL,
   MIGRATE_V2_TO_V3_SQL,
   MIGRATE_V3_TO_V4_SQL,
-  MIGRATE_V4_TO_V5_SQL
+  MIGRATE_V4_TO_V5_SQL,
+  MIGRATE_V5_TO_V6_SQL
 } from './schema'
 
 /**
@@ -55,6 +57,10 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
           throw error
         }
       }
+      // The upgrade must produce a file that reads as this build's schema. A ledger stamped older
+      // than its actual shape has no migration step left that adds the missing column; without this
+      // probe it would open as "ready" and fail one query at a time, at run time.
+      inspectLedger(db)
     }
     if (!inMemory) {
       // journal_mode rewrites the file header: only after the probe proved this is our ledger.
@@ -78,14 +84,21 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
 type LedgerInspection = { kind: 'create' | 'ready' } | { kind: 'migrate'; from: LedgerVersion }
 
 /** Every ledger shape this build can upgrade from, oldest first. */
-type LedgerVersion = 1 | 2 | 3 | 4
+type LedgerVersion = 1 | 2 | 3 | 4 | 5
 
 /** The upgrade SQL for one step, applied in order. */
 const MIGRATION_STEPS: Record<LedgerVersion, readonly string[]> = {
-  1: [MIGRATE_V1_TO_V2_SQL, MIGRATE_V2_TO_V3_SQL, MIGRATE_V3_TO_V4_SQL, MIGRATE_V4_TO_V5_SQL],
-  2: [MIGRATE_V2_TO_V3_SQL, MIGRATE_V3_TO_V4_SQL, MIGRATE_V4_TO_V5_SQL],
-  3: [MIGRATE_V3_TO_V4_SQL, MIGRATE_V4_TO_V5_SQL],
-  4: [MIGRATE_V4_TO_V5_SQL]
+  1: [
+    MIGRATE_V1_TO_V2_SQL,
+    MIGRATE_V2_TO_V3_SQL,
+    MIGRATE_V3_TO_V4_SQL,
+    MIGRATE_V4_TO_V5_SQL,
+    MIGRATE_V5_TO_V6_SQL
+  ],
+  2: [MIGRATE_V2_TO_V3_SQL, MIGRATE_V3_TO_V4_SQL, MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL],
+  3: [MIGRATE_V3_TO_V4_SQL, MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL],
+  4: [MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL],
+  5: [MIGRATE_V5_TO_V6_SQL]
 }
 
 /** Decide whether the file is new, an older ledger to upgrade in place, or this build's schema. */
@@ -115,6 +128,7 @@ function inspectLedger(db: SyncDatabase): LedgerInspection {
     version !== 2 &&
     version !== 3 &&
     version !== 4 &&
+    version !== 5 &&
     version !== LEDGER_SCHEMA_VERSION
   ) {
     throw new Error(STEWARD_LEDGER_UNREADABLE)
@@ -126,7 +140,15 @@ function inspectLedger(db: SyncDatabase): LedgerInspection {
       .all()
       .map((row) => String(row.name))
   )
-  if (LEDGER_TABLES.some((table) => !present.has(table))) {
+  // v6 adds a table, and an older ledger is upgraded to gain it: requiring it before the migration
+  // runs would report every pre-v6 ledger as unreadable. Every table the older shape should already
+  // have is still required, so a genuinely broken file is still reported.
+  const addedLater = new Set<string>(LEDGER_TABLES_ADDED_IN_V6)
+  const requiredTables =
+    version === LEDGER_SCHEMA_VERSION
+      ? LEDGER_TABLES
+      : LEDGER_TABLES.filter((table) => !addedLater.has(table))
+  if (requiredTables.some((table) => !present.has(table))) {
     throw new Error(STEWARD_LEDGER_UNREADABLE)
   }
   if (version !== LEDGER_SCHEMA_VERSION) {

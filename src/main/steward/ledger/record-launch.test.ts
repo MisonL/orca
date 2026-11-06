@@ -155,6 +155,13 @@ describe('recordSpawnedAgentLaunch', () => {
       listRuns: (options) => s.listRuns(options),
       getRun: (id) => s.getRun(id),
       listEvents: (runId, limit) => s.listEvents(runId, limit),
+      listProjects: () => s.listProjects(),
+      listProjectEvents: (projectId, limit) => s.listProjectEvents(projectId, limit),
+      appendProjectEvent: (projectId, kind, payload, at) =>
+        s.appendProjectEvent(projectId, kind, payload, at),
+      setProjectPermission: (projectId, level, now) =>
+        s.setProjectPermission(projectId, level, now),
+      addProjectNote: (projectId, text, now) => s.addProjectNote(projectId, text, now),
       upsertProject: (input) => s.upsertProject(input),
       getProject: (id) => s.getProject(id),
       createTask: (input) => s.createTask(input),

@@ -3,7 +3,7 @@ import { getAppEnvironment } from '../../../shared/app-environment'
 import type SyncDatabase from '../../sqlite/sync-database'
 import { openLedgerDatabase } from './open-ledger'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
-import { SerializedRunWriter } from './store-run-writes'
+import { SerializedProjectWriter } from './store-project'
 import {
   EVENT_COLUMNS,
   RUN_COLUMNS,
@@ -19,6 +19,7 @@ import type {
   RunState,
   StewardEvent,
   StewardProject,
+  StewardProjectEvent,
   StewardRun,
   StewardRunSummary,
   StewardTask
@@ -62,6 +63,34 @@ export type LedgerStore = {
   getRun(id: string): StewardRunSummary | null
   /** A run's events, oldest first. `limit` keeps only the most recent ones (still oldest first). */
   listEvents(runId: string, limit?: number): StewardEvent[]
+  /** Every project, oldest first: what the view groups runs under. */
+  listProjects(): StewardProject[]
+  /**
+   * A project's own events (permission changes, notes, launch failures), oldest first. `limit` keeps
+   * only the most recent ones, still oldest first — the same convention `listEvents` follows.
+   */
+  listProjectEvents(projectId: string, limit?: number): StewardProjectEvent[]
+  /**
+   * Record one project-level event with a caller-serialized payload. This is the write point a launch
+   * that failed before it became a run uses, so its payload shape stays the caller's.
+   */
+  appendProjectEvent(
+    projectId: string,
+    kind: StewardProjectEvent['kind'],
+    payload: string,
+    at?: number
+  ): void
+  /**
+   * Change a project's permission level and record the change as one event in the same transaction.
+   * Idempotent: the level already stored leaves both the row and the event log untouched.
+   */
+  setProjectPermission(
+    projectId: string,
+    level: StewardProject['permissionLevel'],
+    now?: number
+  ): void
+  /** Leave a note for a project as one `note` event carrying the text. */
+  addProjectNote(projectId: string, text: string, now?: number): void
   upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject
   /** One project by id, or null when there is none: a read, so recovery can ask without writing. */
   getProject(id: string): StewardProject | null
@@ -137,7 +166,7 @@ export function ledgerStoreOn(db: SyncDatabase): LedgerStore {
   return new SqliteLedgerStore(db)
 }
 
-class SqliteLedgerStore extends SerializedRunWriter implements LedgerStore {
+class SqliteLedgerStore extends SerializedProjectWriter implements LedgerStore {
   getSchemaVersion(): number {
     this.assertOpen()
     const row = this.db.prepare('PRAGMA user_version').get()

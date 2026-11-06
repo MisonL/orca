@@ -1,14 +1,21 @@
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 5
+export const LEDGER_SCHEMA_VERSION = 6
 
 /** Tables the store must find in any existing ledger it opens; a versioned file missing one is reported unreadable. */
 export const LEDGER_TABLES = [
   'steward_projects',
   'steward_tasks',
   'steward_runs',
-  'steward_events'
+  'steward_events',
+  'steward_project_events'
 ] as const
+
+/**
+ * Tables a v6 migration creates. A v5-and-older ledger legitimately lacks them, so the presence
+ * check skips them until the file has been upgraded; after that they are required like any other.
+ */
+export const LEDGER_TABLES_ADDED_IN_V6 = ['steward_project_events'] as const
 
 /**
  * The columns this build's tables must have. A file stamped with `LEDGER_SCHEMA_VERSION` but missing
@@ -37,7 +44,8 @@ export const LEDGER_TABLE_COLUMNS: Readonly<
     'pty_id',
     'worktree_id'
   ],
-  steward_events: ['id', 'runId', 'kind', 'payload', 'at']
+  steward_events: ['id', 'runId', 'kind', 'payload', 'at'],
+  steward_project_events: ['id', 'projectId', 'kind', 'payload', 'at']
 }
 
 // Idempotent: a ledger opened twice must never lose rows, so re-running this is a no-op.
@@ -88,6 +96,16 @@ CREATE TABLE IF NOT EXISTS steward_events (
 );
 
 CREATE INDEX IF NOT EXISTS steward_events_runId ON steward_events (runId);
+
+CREATE TABLE IF NOT EXISTS steward_project_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  projectId TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS steward_project_events_project ON steward_project_events (projectId, id);
 `
 
 /** v1 -> v2. In-place ALTERs only: an existing ledger is never rebuilt, dropped or truncated. */
@@ -122,4 +140,22 @@ ALTER TABLE steward_runs ADD COLUMN pty_id TEXT NOT NULL DEFAULT '';
  */
 export const MIGRATE_V4_TO_V5_SQL = `
 ALTER TABLE steward_runs ADD COLUMN worktree_id TEXT NOT NULL DEFAULT '';
+`
+
+/**
+ * v5 -> v6. Storing the project level needs a home that is not a run's event log: `steward_events`
+ * requires a runId, and a permission change or a project note belongs to no run. The v6 shape adds a
+ * project-level event table with an index on (projectId, id), for listing a project's history newest
+ * first. Nothing old is altered or rebuilt — only new objects are created.
+ */
+export const MIGRATE_V5_TO_V6_SQL = `
+CREATE TABLE IF NOT EXISTS steward_project_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  projectId TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS steward_project_events_project ON steward_project_events (projectId, id);
 `

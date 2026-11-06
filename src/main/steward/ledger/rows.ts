@@ -4,6 +4,7 @@ import type {
   RunState,
   StewardEvent,
   StewardProject,
+  StewardProjectEvent,
   StewardRun,
   StewardRunSummary,
   StewardTask
@@ -20,6 +21,9 @@ export const RUN_COLUMNS_JOINED = RUN_COLUMNS.split(', ')
 
 /** Every event column in the order the store reads them. */
 export const EVENT_COLUMNS = 'id, runId, kind, payload, at'
+
+/** Every project-event column in the order the store reads them. */
+export const PROJECT_EVENT_COLUMNS = 'id, projectId, kind, payload, at'
 
 /**
  * When the ledger last recorded anything about a run: its end, its start, or the newest event. Runs
@@ -99,6 +103,16 @@ export function toStewardEvent(row: SqliteRow): StewardEvent {
   }
 }
 
+export function toStewardProjectEvent(row: SqliteRow): StewardProjectEvent {
+  return {
+    id: Number(row.id),
+    projectId: String(row.projectId),
+    kind: toProjectEventKind(row.kind),
+    payload: String(row.payload),
+    at: Number(row.at)
+  }
+}
+
 // Columns are untyped at the SQLite boundary; refuse values this build cannot represent instead of coercing a corrupt row.
 function toAgent(value: SqliteRow[string]): StewardRun['agent'] {
   if (value === 'claude') {
@@ -139,6 +153,13 @@ export function toEventKind(value: SqliteRow[string]): StewardEvent['kind'] {
   throw new Error(STEWARD_LEDGER_UNREADABLE)
 }
 
+export function toProjectEventKind(value: SqliteRow[string]): StewardProjectEvent['kind'] {
+  if (value === 'permission-changed' || value === 'note' || value === 'launch-failed') {
+    return value
+  }
+  throw new Error(STEWARD_LEDGER_UNREADABLE)
+}
+
 function toProjectKind(value: SqliteRow[string]): StewardProject['kind'] {
   if (value === 'git' || value === 'folder') {
     return value
@@ -146,7 +167,7 @@ function toProjectKind(value: SqliteRow[string]): StewardProject['kind'] {
   throw new Error(STEWARD_LEDGER_UNREADABLE)
 }
 
-function toPermissionLevel(value: SqliteRow[string]): StewardProject['permissionLevel'] {
+export function toPermissionLevel(value: SqliteRow[string]): StewardProject['permissionLevel'] {
   if (value === 'restricted' || value === 'standard' || value === 'full') {
     return value
   }

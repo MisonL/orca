@@ -11,7 +11,14 @@ import { openLedger, type LedgerStore } from './store'
  * repository's per-file line budget. Every expectation is a literal: a constant renamed together
  * with its DDL must not be able to keep these tests green.
  */
-const LEDGER_TABLE_NAMES = ['steward_events', 'steward_projects', 'steward_runs', 'steward_tasks']
+const LEDGER_TABLE_NAMES = [
+  'steward_events',
+  'steward_project_events',
+  'steward_projects',
+  'steward_runs',
+  'steward_tasks'
+]
+const PROJECT_EVENT_COLUMN_NAMES = ['id', 'projectId', 'kind', 'payload', 'at']
 const V3_RUN_COLUMN_NAMES = [
   'id',
   'taskId',
@@ -193,6 +200,40 @@ function createV4Ledger(path: string): void {
   })
 }
 
+/** A v5 ledger: v4 plus the workspace column, with a workspace recorded so the migration has data to keep. */
+function createV5Ledger(path: string): void {
+  createV4Ledger(path)
+  raw(path, (db) => {
+    db.exec("ALTER TABLE steward_runs ADD COLUMN worktree_id TEXT NOT NULL DEFAULT ''")
+    db.prepare("UPDATE steward_runs SET worktree_id = 'repo::/tmp/a' WHERE id = 'run-1'").run()
+    db.exec('PRAGMA user_version = 5')
+  })
+}
+
+/** The v6 project-event table, written out literally: the migration is tested against the real DDL. */
+const PROJECT_EVENTS_DDL = `
+CREATE TABLE IF NOT EXISTS steward_project_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  projectId TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS steward_project_events_project ON steward_project_events (projectId, id);
+`
+
+/**
+ * A file stamped with this build's version whose `steward_runs` still lacks the v5 column — the shape
+ * a v6 stamp over a v5-era run table has. Built by hand because no migration step produces it.
+ */
+function createV6StampOverV4RunTable(path: string): void {
+  createV4Ledger(path)
+  raw(path, (db) => {
+    db.exec(PROJECT_EVENTS_DDL)
+    db.exec('PRAGMA user_version = 6')
+  })
+}
+
 afterEach(() => {
   for (const store of openStores.splice(0)) {
     try {
@@ -206,12 +247,12 @@ afterEach(() => {
   }
 })
 
-describe('schema v5', () => {
-  it('creates v5 directly with the recovery columns and the events runId index', () => {
+describe('schema v6', () => {
+  it('creates v6 directly with the recovery columns, the events runId index and the project events table', () => {
     const path = temporaryLedgerPath()
     openAt(path).close()
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(6)
       const tables = db
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -224,23 +265,32 @@ describe('schema v5', () => {
         .all()
         .map((row) => String(row.name))
       expect(columns).toEqual(V5_RUN_COLUMN_NAMES)
+      const projectEventColumns = db
+        .prepare('PRAGMA table_info(steward_project_events)')
+        .all()
+        .map((row) => String(row.name))
+      expect(projectEventColumns).toEqual(PROJECT_EVENT_COLUMN_NAMES)
       const indexes = db
         .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('steward_runs', 'steward_events')"
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('steward_runs', 'steward_events', 'steward_project_events')"
         )
         .all()
         .map((row) => String(row.name))
       expect(indexes).toEqual(
-        expect.arrayContaining(['steward_runs_taskId', 'steward_events_runId'])
+        expect.arrayContaining([
+          'steward_runs_taskId',
+          'steward_events_runId',
+          'steward_project_events_project'
+        ])
       )
     })
   })
 
-  it('upgrades a v1 ledger to v5 without losing a row', () => {
+  it('upgrades a v1 ledger to v6 without losing a row', () => {
     const path = temporaryLedgerPath()
     createV1Ledger(path)
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(5)
+    expect(store.getSchemaVersion()).toBe(6)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -258,7 +308,7 @@ describe('schema v5', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(6)
       const columns = db
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
@@ -278,7 +328,7 @@ describe('schema v5', () => {
     })
   })
 
-  it('upgrades a v2 ledger to v5 by adding the agent command only', () => {
+  it('upgrades a v2 ledger to v6 by adding the agent command only', () => {
     const path = temporaryLedgerPath()
     // A v2 ledger is v1 plus the two recipe columns; build it by running the v1 steps literally.
     createV1Ledger(path)
@@ -290,7 +340,7 @@ describe('schema v5', () => {
     })
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(5)
+    expect(store.getSchemaVersion()).toBe(6)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -303,12 +353,12 @@ describe('schema v5', () => {
     })
   })
 
-  it('upgrades a v3 ledger to v5, keeping every row', () => {
+  it('upgrades a v3 ledger to v6, keeping every row', () => {
     const path = temporaryLedgerPath()
     createV3Ledger(path)
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(5)
+    expect(store.getSchemaVersion()).toBe(6)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -328,7 +378,7 @@ describe('schema v5', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(6)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
       const row = db
@@ -340,12 +390,12 @@ describe('schema v5', () => {
     })
   })
 
-  it('upgrades a v4 ledger to v5 by adding the worktree only, keeping the recorded pty', () => {
+  it('upgrades a v4 ledger to v6 by adding the worktree only, keeping the recorded pty', () => {
     const path = temporaryLedgerPath()
     createV4Ledger(path)
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(5)
+    expect(store.getSchemaVersion()).toBe(6)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -364,7 +414,7 @@ describe('schema v5', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(6)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
       const row = db
@@ -372,6 +422,43 @@ describe('schema v5', () => {
         .get('run-1')
       expect(row?.pty_id).toBe('pty-4')
       expect(row?.worktree_id).toBe('')
+    })
+  })
+
+  it('upgrades a v5 ledger to v6 by adding the project events table only, keeping every row', () => {
+    const path = temporaryLedgerPath()
+    createV5Ledger(path)
+
+    const store = openAt(path)
+    expect(store.getSchemaVersion()).toBe(6)
+    // Reads through the store still work, and the new table is usable through the new API.
+    expect(store.listProjects().map((project) => project.id)).toEqual(['p1'])
+    const open = store.listOpenRuns()
+    expect(open).toHaveLength(1)
+    expect(open[0]).toMatchObject({
+      id: 'run-1',
+      agentCommand: 'claude',
+      providerSessionId: 'sess-1',
+      ptyId: 'pty-4',
+      worktreeId: 'repo::/tmp/a',
+      state: 'running',
+      startedAt: 13
+    })
+    store.addProjectNote('p1', '留存下来的留言', 2000)
+    expect(store.listProjectEvents('p1')).toMatchObject([{ kind: 'note', at: 2000 }])
+    store.close()
+
+    raw(path, (db) => {
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(6)
+      expect(Number(db.prepare('SELECT count(*) AS c FROM steward_projects').get()?.c)).toBe(1)
+      expect(Number(db.prepare('SELECT count(*) AS c FROM steward_tasks').get()?.c)).toBe(1)
+      expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
+      expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
+      const row = db
+        .prepare(`SELECT ${V5_RUN_COLUMNS_SQL} FROM steward_runs WHERE id = ?`)
+        .get('run-1')
+      expect(row?.pty_id).toBe('pty-4')
+      expect(row?.worktree_id).toBe('repo::/tmp/a')
     })
   })
 
@@ -411,9 +498,8 @@ describe('schema v5', () => {
 
   it('rejects a ledger stamped with this build version that is missing a column', () => {
     const path = temporaryLedgerPath()
-    // Exactly the shape a v5 stamp over a v4 schema has: the tables are all there, one column is not.
-    createV4Ledger(path)
-    raw(path, (db) => db.exec('PRAGMA user_version = 5'))
+    // Every v6 table is there, one v5 column is not: the stamp alone must not make this readable.
+    createV6StampOverV4RunTable(path)
 
     const error = thrownBy(() => openLedger(path))
     // Report, never repair: the ledger is the record and this build must not guess at its shape.
@@ -421,13 +507,26 @@ describe('schema v5', () => {
     const cause = error.cause instanceof Error ? error.cause.message : ''
     expect(cause).toContain('steward_runs.worktree_id')
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(5)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(6)
       const columns = db
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
         .map((row) => String(row.name))
       expect(columns).not.toContain('worktree_id')
     })
+  })
+
+  it('reports a ledger whose stamp is older than its run table, instead of opening it', () => {
+    const path = temporaryLedgerPath()
+    // A v5 stamp over a v4 run table: the upgrade has no step left that adds the missing column, so
+    // the post-migration probe has to catch it rather than let the first query fail at run time.
+    createV4Ledger(path)
+    raw(path, (db) => db.exec('PRAGMA user_version = 5'))
+
+    const error = thrownBy(() => openLedger(path))
+    expect(error.message).toBe('steward_ledger_unreadable')
+    const cause = error.cause instanceof Error ? error.cause.message : ''
+    expect(cause).toContain('steward_runs.worktree_id')
   })
 
   describe('a migration another process already finished', () => {
@@ -451,9 +550,8 @@ describe('schema v5', () => {
 
     it('does not read a column-less ledger as current, even at the right version', () => {
       const path = temporaryLedgerPath()
-      createV4Ledger(path)
+      createV6StampOverV4RunTable(path)
       raw(path, (db) => {
-        db.exec('PRAGMA user_version = 5')
         expect(isAtCurrentSchema(db)).toBe(false)
       })
     })

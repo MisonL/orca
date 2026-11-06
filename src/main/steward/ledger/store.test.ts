@@ -9,7 +9,13 @@ import type { StewardRun } from './types'
 
 // Spelled out literally rather than imported from the implementation: a constant renamed together
 // with its DDL would otherwise keep these tests green.
-const LEDGER_TABLE_NAMES = ['steward_events', 'steward_projects', 'steward_runs', 'steward_tasks']
+const LEDGER_TABLE_NAMES = [
+  'steward_events',
+  'steward_project_events',
+  'steward_projects',
+  'steward_runs',
+  'steward_tasks'
+]
 const RUN_COLUMN_NAMES = [
   'id',
   'taskId',
@@ -143,11 +149,11 @@ afterEach(() => {
 describe('openLedger', () => {
   it('creates the schema on a fresh file and reports its version', () => {
     const store = open(temporaryLedgerPath())
-    expect(store.getSchemaVersion()).toBe(5)
+    expect(store.getSchemaVersion()).toBe(6)
     expect(store.listOpenRuns()).toEqual([])
   })
 
-  it('creates all four ledger tables and the run columns recovery depends on', () => {
+  it('creates all five ledger tables and the run columns recovery depends on', () => {
     const path = temporaryLedgerPath()
     const store = open(path)
     store.close()
@@ -159,7 +165,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     writeFileSync(path, '')
     const store = open(path)
-    expect(store.getSchemaVersion()).toBe(5)
+    expect(store.getSchemaVersion()).toBe(6)
   })
 
   it('refuses to open a file that is not a ledger database and leaves it untouched', () => {
@@ -189,7 +195,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     open(path).close()
     const newer = new SyncDatabase(path)
-    newer.exec('PRAGMA user_version = 6')
+    newer.exec('PRAGMA user_version = 7')
     newer.close()
 
     expect(() => openLedger(path)).toThrow(/steward_ledger_unreadable/)
@@ -197,7 +203,7 @@ describe('openLedger', () => {
 
   it('supports an in-memory ledger', () => {
     const store = open(':memory:')
-    expect(store.getSchemaVersion()).toBe(5)
+    expect(store.getSchemaVersion()).toBe(6)
     expect(store.listOpenRuns()).toEqual([])
   })
 })

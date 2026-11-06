@@ -86,3 +86,18 @@ export type StewardEvent = {
   payload: string
   at: number
 }
+
+/**
+ * Something the ledger recorded about a project as a whole rather than about one run: a permission
+ * level change, a note left for the project, or a launch that failed before it could become a run.
+ * These cannot live in `steward_events` — its `runId` is NOT NULL and none of them has a run — so
+ * they have their own table since schema v6.
+ */
+export type StewardProjectEvent = {
+  id: number
+  projectId: string
+  kind: 'permission-changed' | 'note' | 'launch-failed'
+  /** JSON string, the same convention `StewardEvent.payload` follows. */
+  payload: string
+  at: number
+}
