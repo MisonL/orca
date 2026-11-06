@@ -140,7 +140,6 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
           payload: JSON.stringify({ error: errorMessage(error) }),
           at: Date.now()
         })
-        emitStewardChanged('run')
       } catch (eventError) {
         console.error(
           `[steward] run ${runId} was recorded but its launch failure could not be written:`,

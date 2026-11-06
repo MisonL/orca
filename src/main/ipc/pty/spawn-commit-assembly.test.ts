@@ -68,7 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   setLedger(null)
-  registration.rejected = undefined
+  registration.rejectWith = undefined
   for (const store of stores.splice(0)) {
     store.close()
   }
