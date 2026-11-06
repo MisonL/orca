@@ -4,9 +4,11 @@
  * main-process code.
  *
  * The fields the view must hide by default (`agentCommand` / `agentArgs` / `agentEnv` /
- * `launchCommand` / event `payload`) are optional: the main process leaves them out unless the
- * caller explicitly opts in (design §8, D-M2-4).
+ * `launchCommand` / run-event `payload`) are optional: the main process leaves them out unless the
+ * caller explicitly opts in (design §8, D-M2-4). Project events are the exception: all three kinds
+ * are non-sensitive by construction, so their payload is always returned.
  */
+import type { TerminalExitCause } from './terminal/pty/lifecycle/terminal-exit-cause'
 
 /** Mirrors `RunState` in `src/main/steward/ledger/types.ts`; the view builder's return type keeps the two honest. */
 export type StewardRunState =
@@ -34,6 +36,16 @@ export type StewardProjectEventKind = 'permission-changed' | 'note' | 'launch-fa
 export type StewardProjectKind = 'git' | 'folder'
 export type StewardPermissionLevel = 'restricted' | 'standard' | 'full'
 
+/**
+ * How a run's terminal ended, projected from its newest `pty-exit` finished/failed event. Only the
+ * code and cause cross IPC; the raw payload (which also carries the pty id and incarnation) never
+ * does. `null` means the ledger holds no such event.
+ */
+export type StewardRunExit = {
+  code: number
+  cause: TerminalExitCause
+}
+
 export type StewardRunView = {
   id: string
   state: StewardRunState
@@ -44,6 +56,8 @@ export type StewardRunView = {
   cwd: string
   updatedAt: number
   startedAt: number
+  endedAt: number | null
+  exit: StewardRunExit | null
   // Opt-in only, never stripped-in on the way out of the main process unless the caller asked.
   agentCommand?: string
   agentArgs?: string
@@ -74,7 +88,8 @@ export type StewardProjectEventView = {
   kind: StewardProjectEventKind
   at: number
   payloadBytes: number
-  payload?: string
+  /** Always present: every project-event kind is non-sensitive by construction. */
+  payload: string
 }
 
 /** What `steward:changed` carries; `project` scope names the project whose events changed. */
@@ -110,7 +125,6 @@ export type StewardListRunsArgs = {
 export type StewardListProjectEventsArgs = {
   projectId: string
   limit?: number
-  includePayload?: boolean
 }
 
 export type StewardGetRunArgs = {

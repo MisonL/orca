@@ -24,10 +24,12 @@ import type {
   StewardProjectEventView,
   StewardProjectView,
   StewardRunView,
+  StewardRunExit,
   StewardSetProjectPermissionArgs,
   StewardWriteResult
 } from '../../shared/steward-view-types'
 import { sendToTrustedUIRenderer } from './ui'
+import type { TerminalExitCause } from '../../shared/terminal/pty/lifecycle/terminal-exit-cause'
 
 /** How many of a run's newest events the detail view gets; same cap the CLI's `show` prints. */
 const RECENT_EVENT_LIMIT = 20
@@ -78,11 +80,8 @@ export function registerStewardHandlers(): void {
       if (!isNonBlankString(projectId) || !isOptionalLimit(args?.limit)) {
         return INVALID_INPUT
       }
-      const includePayload = args?.includePayload === true
       return withLedger((ledger) => ({
-        events: ledger
-          .listProjectEvents(projectId, args?.limit)
-          .map((event) => toProjectEventView(event, includePayload))
+        events: ledger.listProjectEvents(projectId, args?.limit).map(toProjectEventView)
       }))
     }
   )
@@ -109,7 +108,11 @@ export function registerStewardHandlers(): void {
         const scoped =
           projectId === undefined ? runs : runs.filter((run) => run.projectId === projectId)
         const capped = limit === undefined ? scoped : scoped.slice(0, limit)
-        return { runs: capped.map((run) => toRunView(run, includeSensitive)) }
+        // One small extra query per run buys the exit projection. M2 lists at most a few hundred
+        // runs from a local SQLite file, so the cost is accepted rather than pre-joined in the store.
+        return {
+          runs: capped.map((run) => toRunView(run, includeSensitive, runExit(ledger, run.id)))
+        }
       })
     }
   )
@@ -127,11 +130,11 @@ export function registerStewardHandlers(): void {
         if (run === null) {
           return RUN_NOT_FOUND
         }
+        // One read feeds both the event list and the exit projection.
+        const events = ledger.listEvents(runId, RECENT_EVENT_LIMIT)
         return {
-          run: toRunView(run, includeSensitive),
-          events: ledger
-            .listEvents(runId, RECENT_EVENT_LIMIT)
-            .map((event) => toEventView(event, includeSensitive))
+          run: toRunView(run, includeSensitive, exitFromEvents(events)),
+          events: events.map((event) => toEventView(event, includeSensitive))
         }
       })
     }
@@ -210,7 +213,11 @@ function toProjectView(project: StewardProject): StewardProjectView {
   }
 }
 
-function toRunView(run: StewardRunSummary, includeSensitive: boolean): StewardRunView {
+function toRunView(
+  run: StewardRunSummary,
+  includeSensitive: boolean,
+  exit: StewardRunExit | null
+): StewardRunView {
   const view: StewardRunView = {
     id: run.id,
     state: run.state,
@@ -220,7 +227,9 @@ function toRunView(run: StewardRunSummary, includeSensitive: boolean): StewardRu
     worktreeId: run.worktreeId,
     cwd: run.cwd,
     updatedAt: run.updatedAt,
-    startedAt: run.startedAt
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    exit
   }
   return includeSensitive
     ? {
@@ -244,16 +253,81 @@ function toEventView(event: StewardEvent, includeSensitive: boolean): StewardEve
   return includeSensitive ? { ...view, payload: event.payload } : view
 }
 
-function toProjectEventView(
-  event: StewardProjectEvent,
-  includePayload: boolean
-): StewardProjectEventView {
-  const view: StewardProjectEventView = {
+function toProjectEventView(event: StewardProjectEvent): StewardProjectEventView {
+  return {
     id: event.id,
     projectId: event.projectId,
     kind: event.kind,
     at: event.at,
-    payloadBytes: Buffer.byteLength(event.payload, 'utf8')
+    payloadBytes: Buffer.byteLength(event.payload, 'utf8'),
+    // Project-event payloads are non-sensitive by construction (`{from,to}` / `{text}` /
+    // `{reason,cause}`), so the decisions pane never has to opt in to see why something failed.
+    payload: event.payload
   }
-  return includePayload ? { ...view, payload: event.payload } : view
+}
+
+/** The run's exit projection, read from its newest events. Costs one indexed query per run. */
+function runExit(ledger: LedgerStore, runId: string): StewardRunExit | null {
+  return exitFromEvents(ledger.listEvents(runId, RECENT_EVENT_LIMIT))
+}
+
+/**
+ * Project a run's end from its events: the newest `finished`/`failed` event whose payload is a
+ * `pty-exit` record. Only `{ code, cause }` leaves this function — the raw payload also carries the
+ * pty id and incarnation id, and never crosses IPC.
+ */
+function exitFromEvents(events: readonly StewardEvent[]): StewardRunExit | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event.kind !== 'finished' && event.kind !== 'failed') {
+      continue
+    }
+    const exit = parsePtyExit(event.payload)
+    if (exit !== null) {
+      return exit
+    }
+  }
+  return null
+}
+
+function parsePtyExit(payload: string): StewardRunExit | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(payload)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed) || parsed.source !== 'pty-exit' || typeof parsed.code !== 'number') {
+    return null
+  }
+  const cause = parsed.cause
+  return isTerminalExitCause(cause) ? { code: parsed.code, cause } : null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+const EXIT_UNKNOWN_REASONS = new Set([
+  'stop_unverified',
+  'host_status_unavailable',
+  'cause_unreported'
+])
+
+function isTerminalExitCause(value: unknown): value is TerminalExitCause {
+  if (!isRecord(value)) {
+    return false
+  }
+  switch (value.kind) {
+    case 'operator_close':
+      return true
+    case 'signaled':
+      return typeof value.signal === 'number'
+    case 'exited':
+      return typeof value.exitCode === 'number'
+    case 'unknown':
+      return typeof value.reason === 'string' && EXIT_UNKNOWN_REASONS.has(value.reason)
+    default:
+      return false
+  }
 }

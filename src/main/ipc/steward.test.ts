@@ -202,7 +202,9 @@ describe('registerStewardHandlers', () => {
           worktreeId: 'repo::/repo',
           cwd: '/repo',
           updatedAt: 2_000,
-          startedAt: 1_000
+          startedAt: 1_000,
+          endedAt: null,
+          exit: null
         }
       ]
     })
@@ -266,9 +268,66 @@ describe('registerStewardHandlers', () => {
 
     expect(ledger.listEvents).toHaveBeenCalledWith('run-1', 20)
     expect(result.run).not.toHaveProperty('launchCommand')
+    expect(result.run).toMatchObject({ endedAt: null, exit: null })
     expect(result.events).toEqual([
       { id: 1, runId: 'run-1', kind: 'started', at: 1_500, payloadBytes: 19 },
       { id: 2, runId: 'run-1', kind: 'failed', at: 1_500, payloadBytes: 2 }
+    ])
+  })
+
+  it('projects a run exit from its newest pty-exit finished/failed event', async () => {
+    const cause = { kind: 'exited', exitCode: 1 }
+    const ledger = makeLedger({
+      getRun: vi.fn(() => runSummary({ state: 'failed', endedAt: 2_500 })),
+      listEvents: vi.fn(() => [
+        runEvent({ id: 1, kind: 'started', payload: '{"source":"launch"}' }),
+        runEvent({
+          id: 2,
+          kind: 'failed',
+          payload: JSON.stringify({ source: 'pty-exit', ptyId: 'pty-1', code: 1, cause })
+        })
+      ])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:getRun')(null, { runId: 'run-1' })) as {
+      run: Record<string, unknown>
+    }
+
+    expect(result.run).toMatchObject({ endedAt: 2_500, exit: { code: 1, cause } })
+    // The projection is the only exit data that leaves main; the raw event payload stays hidden.
+    expect(JSON.stringify(result.run)).not.toContain('pty-exit')
+    expect(JSON.stringify(result.run)).not.toContain('incarnationId')
+  })
+
+  it('carries the exit projection into listRuns too, and null when no pty-exit event exists', async () => {
+    const cause = { kind: 'signaled', signal: 9 }
+    const ledger = makeLedger({
+      listRuns: vi.fn(() => [runSummary({ id: 'run-1' }), runSummary({ id: 'run-2' })]),
+      listEvents: vi.fn((runId: string) =>
+        runId === 'run-1'
+          ? [
+              runEvent({
+                id: 3,
+                runId: 'run-1',
+                kind: 'finished',
+                payload: JSON.stringify({ source: 'pty-exit', ptyId: 'pty-1', code: 137, cause })
+              })
+            ]
+          : [runEvent({ id: 4, runId: 'run-2', kind: 'failed', payload: '{"reason":"nope"}' })]
+      )
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listRuns')(null, {})) as {
+      runs: { id: string; exit: unknown }[]
+    }
+
+    expect(result.runs).toEqual([
+      expect.objectContaining({ id: 'run-1', exit: { code: 137, cause } }),
+      expect.objectContaining({ id: 'run-2', exit: null })
     ])
   })
 
@@ -300,24 +359,39 @@ describe('registerStewardHandlers', () => {
     })
   })
 
-  it('lists project events with payload hidden but measured unless includePayload is true', async () => {
-    const event = projectEvent()
-    const ledger = makeLedger({ listProjectEvents: vi.fn(() => [event]) })
+  it('returns project-event payloads unconditionally: none of the three kinds is sensitive', async () => {
+    const launchFailed = projectEvent({
+      id: 11,
+      kind: 'launch-failed',
+      payload: '{"reason":"spawn failed","cause":{"kind":"exited","exitCode":1}}'
+    })
+    const ledger = makeLedger({ listProjectEvents: vi.fn(() => [projectEvent(), launchFailed]) })
     getLedgerMock.mockReturnValue(ledger)
     await loadHandlers()
 
-    const hidden = (await handlerFor('steward:listProjectEvents')(null, {
+    // No flag is passed: the caller gets the payload because the ledger holds no secret here.
+    const result = (await handlerFor('steward:listProjectEvents')(null, {
       projectId: 'project-1'
     })) as { events: Record<string, unknown>[] }
-    expect(hidden.events).toEqual([
-      { id: 10, projectId: 'project-1', kind: 'note', at: 1_200, payloadBytes: 33 }
-    ])
 
-    const shown = (await handlerFor('steward:listProjectEvents')(null, {
-      projectId: 'project-1',
-      includePayload: true
-    })) as { events: Record<string, unknown>[] }
-    expect(shown.events[0]).toMatchObject({ payload: '{"text":"remember the migration"}' })
+    expect(result.events).toEqual([
+      {
+        id: 10,
+        projectId: 'project-1',
+        kind: 'note',
+        at: 1_200,
+        payloadBytes: 33,
+        payload: '{"text":"remember the migration"}'
+      },
+      {
+        id: 11,
+        projectId: 'project-1',
+        kind: 'launch-failed',
+        at: 1_200,
+        payloadBytes: 64,
+        payload: '{"reason":"spawn failed","cause":{"kind":"exited","exitCode":1}}'
+      }
+    ])
   })
 
   it('changes a project permission and pushes exactly one project change', async () => {

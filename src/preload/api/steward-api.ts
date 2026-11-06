@@ -15,9 +15,9 @@ import type {
 // The renderer's steward surface. The view shapes live in `shared/steward-view-types` so main,
 // preload and the renderer share one contract; nothing here imports main-process code.
 export type StewardApi = {
-  /** Every project the ledger knows, oldest first, each with its last recorded activity. */
+  /** Every project the ledger knows, in ledger order. Ordering by recent activity is the view's job. */
   listProjects: () => Promise<StewardListProjectsResult>
-  /** One project's own events (permission changes, notes, launch failures), oldest first. */
+  /** One project's own events (permission changes, notes, launch failures), oldest first; payloads are always present. */
   listProjectEvents: (args: StewardListProjectEventsArgs) => Promise<StewardListProjectEventsResult>
   /** Sessions, most recently touched first. Sensitive launch fields are stripped unless opted in. */
   listRuns: (args?: StewardListRunsArgs) => Promise<StewardListRunsResult>
