@@ -19275,6 +19275,67 @@
         "StewardDecisionsEmptyState": {
           "heading": "Nothing needs your call",
           "copy": "Runs that stop for a person, and launches that failed before they began, will appear here."
+        },
+        "steward": {
+          "ledger": {
+            "model": {
+              "runStateLaunching": "Launching",
+              "runStateRunning": "Running",
+              "runStateRecovering": "Recovering",
+              "runStateFinished": "Finished",
+              "runStateFailed": "Failed",
+              "runStateNeedsHuman": "Needs a person",
+              "runStateArchived": "Archived",
+              "exitUnknown": "No exit recorded",
+              "exitClosed": "Closed by request (exit code {{value0}})",
+              "exitSignaled": "Killed by signal {{value0}} (exit code {{value1}})",
+              "exitExited": "Exited with code {{value0}}",
+              "exitStopUnverified": "Stop requested, exit never confirmed (exit code {{value0}})",
+              "exitUnreported": "Ended without a reported cause (exit code {{value0}})",
+              "levelRestricted": "Restricted",
+              "levelStandard": "Standard",
+              "levelFull": "Full access",
+              "restrictedAttended": "For attended use; restrictions are not enforced unattended"
+            },
+            "pane": {
+              "projects": "Projects",
+              "projectsLabel": "Projects under the steward",
+              "noActivity": "No activity yet"
+            }
+          },
+          "project": {
+            "detail": {
+              "eventPermissionChanged": "Permission changed",
+              "eventNote": "Note",
+              "eventLaunchFailed": "Launch failed",
+              "permissionChangedDetail": "{{value0}} → {{value1}}",
+              "runEnded": "Session ended",
+              "runStarted": "Session started",
+              "exitPending": "Still running; no exit yet",
+              "command": "Command",
+              "arguments": "Arguments",
+              "environment": "Environment",
+              "startedAt": "Started {{value0}}",
+              "lastActivity": "Last activity {{value0}}",
+              "exitLine": "Exit: {{value0}}",
+              "kindGit": "Git worktree",
+              "kindFolder": "Folder",
+              "sessions": "Sessions",
+              "showSensitive": "Show commands and environment",
+              "sensitiveWarning": "May contain prompts and secrets",
+              "sensitiveFailed": "The command and environment fields could not be read.",
+              "noSessions": "No sessions recorded for this project yet.",
+              "history": "History",
+              "noHistory": "Nothing recorded for this project yet.",
+              "sourceProject": "project",
+              "sourceRun": "run"
+            }
+          }
+        },
+        "StewardPermissionSelect": {
+          "label": "Permission level",
+          "recordOnly": "This setting does not change any launch permission today; it is a record only. Real enforcement lands in v1.1 (restricted) and M3 (dispatch).",
+          "saveFailed": "The permission level could not be saved."
         }
       }
     },

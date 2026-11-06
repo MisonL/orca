@@ -2,6 +2,11 @@ import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
+import type {
+  StewardProjectEventView,
+  StewardProjectView,
+  StewardRunView
+} from '../../../../shared/steward-view-types'
 import {
   StewardDecisionsEmptyState,
   StewardLedgerEmptyState,
@@ -9,6 +14,7 @@ import {
   StewardPageSkeleton,
   StewardPanePlaceholder
 } from './steward-states'
+import { StewardLedgerPane } from './steward-ledger-pane'
 import { countPending, isStewardTab, STEWARD_TABS, type StewardTab } from './steward-view-types'
 import { useStewardLedger } from './use-steward-ledger'
 
@@ -22,18 +28,12 @@ function tabLabel(tab: StewardTab): string {
   return translate('auto.components.steward.StewardPage.tabDecisions', 'Needs your call')
 }
 
-/** Placeholder only: Task 6/7/8 land the real briefing, ledger and decisions panes here. */
+/** Placeholder only: Tasks 7/8 land the real briefing and decisions panes here. */
 function panePlaceholder(tab: StewardTab): string {
   if (tab === 'briefing') {
     return translate(
       'auto.components.steward.StewardPage.paneBriefing',
       'What happened since you last looked will be read here.'
-    )
-  }
-  if (tab === 'ledger') {
-    return translate(
-      'auto.components.steward.StewardPage.paneLedger',
-      'Projects and their sessions will be listed here.'
     )
   }
   return translate(
@@ -43,7 +43,8 @@ function panePlaceholder(tab: StewardTab): string {
 }
 
 export default function StewardPage(): React.JSX.Element {
-  const { projectEvents, runs, loading, refreshing, error, refresh, hasData } = useStewardLedger()
+  const ledger = useStewardLedger()
+  const { projectEvents, runs, loading, refreshing, error, refresh, hasData } = ledger
   const [tab, setTab] = useState<StewardTab>('briefing')
   const [persistedTab, setPersistedTab] = useState<StewardTab | undefined>()
   const [persistedRead, setPersistedRead] = useState(false)
@@ -144,7 +145,15 @@ export default function StewardPage(): React.JSX.Element {
         {loading ? (
           <StewardPageSkeleton />
         ) : error && !hasData ? null : (
-          <StewardBody tab={tab} hasData={hasData} pendingCount={pendingCount} />
+          <StewardBody
+            tab={tab}
+            hasData={hasData}
+            pendingCount={pendingCount}
+            projects={ledger.projects}
+            runs={runs}
+            projectEvents={projectEvents}
+            onChanged={refresh}
+          />
         )}
       </div>
     </div>
@@ -154,15 +163,28 @@ export default function StewardPage(): React.JSX.Element {
 function StewardBody({
   tab,
   hasData,
-  pendingCount
+  pendingCount,
+  projects,
+  runs,
+  projectEvents,
+  onChanged
 }: {
   tab: StewardTab
   hasData: boolean
   pendingCount: number
+  projects: readonly StewardProjectView[]
+  runs: readonly StewardRunView[]
+  projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  onChanged: () => void
 }): React.JSX.Element {
   if (tab === 'ledger') {
     return hasData ? (
-      <StewardPanePlaceholder text={panePlaceholder('ledger')} />
+      <StewardLedgerPane
+        projects={projects}
+        runs={runs}
+        projectEvents={projectEvents}
+        onChanged={onChanged}
+      />
     ) : (
       <StewardLedgerEmptyState />
     )

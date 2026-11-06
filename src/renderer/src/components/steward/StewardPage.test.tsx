@@ -186,7 +186,7 @@ describe('StewardPage states', () => {
 
     fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
     await act(async () => {})
-    expect(container.textContent).toContain('Projects and their sessions will be listed here.')
+    expect(getByRole('list', { name: 'Projects under the steward' })).toBeTruthy()
 
     harness.api.steward.listProjects.mockResolvedValue({
       error: { code: 'steward_ledger_unreadable' }
@@ -201,7 +201,7 @@ describe('StewardPage states', () => {
     const alert = await waitFor(() => getByRole('alert'))
     expect(alert.textContent).toContain('steward_ledger_unreadable')
     // The stale project keeps the ledger pane out of its empty state, and the skeleton never returns.
-    expect(container.textContent).toContain('Projects and their sessions will be listed here.')
+    expect(getByRole('list', { name: 'Projects under the steward' })).toBeTruthy()
     expect(container.textContent).not.toContain('No projects yet')
     expect(container.querySelector('[role="status"]')).toBeNull()
   })
