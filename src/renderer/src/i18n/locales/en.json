@@ -19246,7 +19246,34 @@
       },
       "steward": {
         "StewardPage": {
-          "heading": "Steward"
+          "heading": "Steward",
+          "tabBriefing": "Briefing",
+          "tabLedger": "Project ledger",
+          "tabDecisions": "Needs your call",
+          "paneBriefing": "What happened since you last looked will be read here.",
+          "paneLedger": "Projects and their sessions will be listed here.",
+          "paneDecisions": "Runs and launches waiting for a person will be listed here.",
+          "statusUnavailable": "Ledger unavailable",
+          "statusRunning": "Ledger open · the steward process is running",
+          "tabsLabel": "Steward sections"
+        },
+        "StewardPageSkeleton": {
+          "loading": "Loading the steward ledger"
+        },
+        "StewardPageErrorBanner": {
+          "unavailable": "The steward ledger is not open on this machine yet.",
+          "unreadable": "The steward ledger could not be read.",
+          "failed": "The steward ledger could not be loaded.",
+          "cliHint": "Check it with orca steward ledger list --json",
+          "retry": "Retry"
+        },
+        "StewardLedgerEmptyState": {
+          "heading": "No projects yet",
+          "copy": "Sessions you start from a repository show up here once the steward knows the project."
+        },
+        "StewardDecisionsEmptyState": {
+          "heading": "Nothing needs your call",
+          "copy": "Runs that stop for a person, and launches that failed before they began, will appear here."
         }
       }
     },
