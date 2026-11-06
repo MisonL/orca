@@ -155,6 +155,7 @@ describe('StewardPage states', () => {
 
     const alert = await waitFor(() => getByRole('alert'))
     expect(alert.textContent).toContain('steward_ledger_unavailable')
+    expect(alert.textContent).toContain('The steward ledger is not open on this machine yet.')
     expect(alert.textContent).toContain('orca steward ledger list --json')
     expect(container.textContent).not.toContain('No projects yet')
 
@@ -162,6 +163,47 @@ describe('StewardPage states', () => {
     fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
     await act(async () => {})
     expect(container.textContent).not.toContain('No projects yet')
+  })
+
+  it('names an unreadable ledger separately from one that is not open', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({
+      error: { code: 'steward_ledger_unreadable' }
+    })
+    const { getByRole } = await renderPage()
+
+    const alert = await waitFor(() => getByRole('alert'))
+    expect(alert.textContent).toContain('The steward ledger could not be read.')
+    expect(alert.textContent).not.toContain('The steward ledger is not open on this machine yet.')
+  })
+
+  it('keeps the last good rows when a refresh fails, without going back to the skeleton', async () => {
+    harness.api.steward.listProjects.mockResolvedValueOnce({ projects: [makeProject()] })
+    harness.api.steward.listRuns.mockResolvedValueOnce({ runs: [makeRun({ state: 'running' })] })
+    const { container, getByRole } = await renderPage()
+    await waitFor(() => {
+      expect(container.querySelector('[role="status"]')).toBeNull()
+    })
+
+    fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
+    await act(async () => {})
+    expect(container.textContent).toContain('Projects and their sessions will be listed here.')
+
+    harness.api.steward.listProjects.mockResolvedValue({
+      error: { code: 'steward_ledger_unreadable' }
+    })
+    vi.useFakeTimers()
+    harness.pushChange({ scope: 'all' })
+    await act(async () => {
+      vi.advanceTimersByTime(300)
+    })
+    vi.useRealTimers()
+
+    const alert = await waitFor(() => getByRole('alert'))
+    expect(alert.textContent).toContain('steward_ledger_unreadable')
+    // The stale project keeps the ledger pane out of its empty state, and the skeleton never returns.
+    expect(container.textContent).toContain('Projects and their sessions will be listed here.')
+    expect(container.textContent).not.toContain('No projects yet')
+    expect(container.querySelector('[role="status"]')).toBeNull()
   })
 })
 
@@ -220,6 +262,21 @@ describe('StewardPage entry tab', () => {
         'true'
       )
     })
+  })
+
+  it('does not persist the tab it derived on entry', async () => {
+    harness.api.steward.listRuns.mockResolvedValue({
+      runs: [makeRun({ id: 'run-1', state: 'needs-human' })]
+    })
+    const { getByRole } = await renderPage()
+
+    await waitFor(() => {
+      expect(getByRole('tab', { name: 'Needs your call' }).getAttribute('aria-selected')).toBe(
+        'true'
+      )
+    })
+    // The entry rule is derived, not a preference: writing it would overwrite the stored tab.
+    expect(harness.api.ui.set).not.toHaveBeenCalled()
   })
 
   it('persists the tab the user picks', async () => {

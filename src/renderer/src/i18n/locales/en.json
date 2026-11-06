@@ -19254,8 +19254,9 @@
           "paneLedger": "Projects and their sessions will be listed here.",
           "paneDecisions": "Runs and launches waiting for a person will be listed here.",
           "statusUnavailable": "Ledger unavailable",
-          "statusRunning": "Ledger open · the steward process is running",
-          "tabsLabel": "Steward sections"
+          "statusRunning": "Orca is running · ledger open",
+          "tabsLabel": "Steward sections",
+          "statusOpening": "Opening the ledger"
         },
         "StewardPageSkeleton": {
           "loading": "Loading the steward ledger"

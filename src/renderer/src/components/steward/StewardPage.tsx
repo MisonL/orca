@@ -43,7 +43,7 @@ function panePlaceholder(tab: StewardTab): string {
 }
 
 export default function StewardPage(): React.JSX.Element {
-  const { projectEvents, runs, loading, error, refresh, hasData } = useStewardLedger()
+  const { projectEvents, runs, loading, refreshing, error, refresh, hasData } = useStewardLedger()
   const [tab, setTab] = useState<StewardTab>('briefing')
   const [persistedTab, setPersistedTab] = useState<StewardTab | undefined>()
   const [persistedRead, setPersistedRead] = useState(false)
@@ -96,12 +96,15 @@ export default function StewardPage(): React.JSX.Element {
     window.api.ui.set({ stewardActiveTab: next }).catch(console.error)
   }, [])
 
+  // The header only claims what a settled read showed; until then it says it is still opening.
   const statusLine = error
     ? translate('auto.components.steward.StewardPage.statusUnavailable', 'Ledger unavailable')
-    : translate(
-        'auto.components.steward.StewardPage.statusRunning',
-        'Ledger open · the steward process is running'
-      )
+    : !firstReadSettled
+      ? translate('auto.components.steward.StewardPage.statusOpening', 'Opening the ledger')
+      : translate(
+          'auto.components.steward.StewardPage.statusRunning',
+          'Orca is running · ledger open'
+        )
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -111,7 +114,9 @@ export default function StewardPage(): React.JSX.Element {
         </h1>
         <p className="text-xs text-muted-foreground">{statusLine}</p>
       </header>
-      {error ? <StewardPageErrorBanner code={error.code} onRetry={refresh} /> : null}
+      {error ? (
+        <StewardPageErrorBanner code={error.code} refreshing={refreshing} onRetry={refresh} />
+      ) : null}
       <div
         role="tablist"
         aria-label={translate('auto.components.steward.StewardPage.tabsLabel', 'Steward sections')}

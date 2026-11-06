@@ -29,8 +29,14 @@ type LedgerSnapshot = LedgerData & {
 export type StewardLedger = LedgerSnapshot & {
   /** The ledger knows at least one project; false is the genuine empty state, never a failure. */
   hasData: boolean
+  /** A read is in flight right now, first one included; `loading` is only the skeleton gate. */
+  refreshing: boolean
   refresh: () => void
-  /** Runs after every completed read with the change that triggered it (null for the first read). */
+  /**
+   * Runs after every settled read — success or failure — with the change that triggered it (null
+   * for the first read and for a manual refresh). A listener must tolerate a failed read: the
+   * snapshot then keeps the previous rows and carries an error.
+   */
   subscribe: (listener: (change: StewardChangedPayload | null) => void) => () => void
 }
 
@@ -86,6 +92,7 @@ async function readLedger(): Promise<LedgerRead> {
  */
 export function useStewardLedger(): StewardLedger {
   const [snapshot, setSnapshot] = useState<LedgerSnapshot>(INITIAL_SNAPSHOT)
+  const [refreshing, setRefreshing] = useState(false)
   const mountedRef = useRef(true)
   const requestRef = useRef(0)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -96,6 +103,7 @@ export function useStewardLedger(): StewardLedger {
     const request = requestRef.current + 1
     requestRef.current = request
     const change = changedRef.current
+    setRefreshing(true)
     const result = await readLedger()
     // Why: a slow earlier read must not overwrite the rows a later one already produced.
     if (!mountedRef.current || request !== requestRef.current) {
@@ -104,9 +112,11 @@ export function useStewardLedger(): StewardLedger {
     if (!result.ok) {
       // Keep the last good rows: a failed refresh is a banner, not an empty ledger.
       setSnapshot((current) => ({ ...current, loading: false, error: { code: result.code } }))
-      return
+    } else {
+      setSnapshot({ ...result.data, loading: false, error: null })
     }
-    setSnapshot({ ...result.data, loading: false, error: null })
+    setRefreshing(false)
+    // Subscribers hear about failures too, so a pane can retry or explain instead of going quiet.
     for (const listener of listenersRef.current) {
       listener(change)
     }
@@ -158,6 +168,7 @@ export function useStewardLedger(): StewardLedger {
   return {
     ...snapshot,
     hasData: snapshot.projects.length > 0,
+    refreshing,
     refresh,
     subscribe
   }

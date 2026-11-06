@@ -6,9 +6,9 @@ import { translate } from '@/i18n/i18n'
 import type { StewardViewErrorCode } from './steward-view-types'
 
 const SKELETON_ROWS = [
-  { id: 'row-1', title: 'w-40', detail: 'w-28' },
-  { id: 'row-2', title: 'w-32', detail: 'w-24' },
-  { id: 'row-3', title: 'w-44', detail: 'w-32' }
+  { id: 'row-1', textWidth: 'w-40', metaWidth: 'w-28' },
+  { id: 'row-2', textWidth: 'w-32', metaWidth: 'w-24' },
+  { id: 'row-3', textWidth: 'w-44', metaWidth: 'w-32' }
 ] as const
 
 /** First load only; later refreshes keep the old rows (§7.4: no skeleton flash over live data). */
@@ -26,9 +26,9 @@ export function StewardPageSkeleton(): React.JSX.Element {
     >
       {SKELETON_ROWS.map((row) => (
         <div key={row.id} className="flex items-center gap-3">
-          <span className={cn('h-3.5 animate-pulse rounded bg-muted/60', row.title)} />
+          <span className={cn('h-3.5 animate-pulse rounded bg-muted/60', row.textWidth)} />
           <span className="h-3.5 w-24 animate-pulse rounded bg-muted/60" />
-          <span className={cn('h-3.5 animate-pulse rounded bg-muted/60', row.detail)} />
+          <span className={cn('h-3.5 animate-pulse rounded bg-muted/60', row.metaWidth)} />
         </div>
       ))}
     </div>
@@ -58,9 +58,12 @@ function errorMessage(code: StewardViewErrorCode): string {
 /** §7.4: a read failure is a banner with the error code and a CLI check, never an empty state. */
 export function StewardPageErrorBanner({
   code,
+  refreshing,
   onRetry
 }: {
   code: StewardViewErrorCode
+  /** A read is already in flight; a second Retry would only race it. */
+  refreshing: boolean
   onRetry: () => void
 }): React.JSX.Element {
   return (
@@ -80,7 +83,7 @@ export function StewardPageErrorBanner({
           </span>
         </p>
       </div>
-      <Button type="button" variant="outline" size="xs" onClick={onRetry}>
+      <Button type="button" variant="outline" size="xs" disabled={refreshing} onClick={onRetry}>
         {translate('auto.components.steward.StewardPageErrorBanner.retry', 'Retry')}
       </Button>
     </div>
