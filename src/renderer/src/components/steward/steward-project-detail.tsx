@@ -4,106 +4,32 @@ import { cn } from '@/lib/utils'
 import { useEffect, useId, useMemo, useState } from 'react'
 import type React from 'react'
 import type {
-  StewardProjectEventKind,
   StewardProjectEventView,
   StewardProjectView,
   StewardRunView
 } from '../../../../shared/steward-view-types'
+import { timelineEntryDetail, timelineEntryLabel } from './steward-history-copy'
 import {
   buildProjectTimeline,
   exitReasonLabel,
   formatLedgerRunAnchor,
   formatLedgerTime,
-  runStateLabel,
-  type StewardTimelineEntry
+  runStateLabel
 } from './steward-ledger-model'
 import { StewardPermissionSelect } from './steward-permission-select'
 
 const EMPTY_SENSITIVE_RUNS: ReadonlyMap<string, StewardRunView> = new Map()
 
-function parsePayload(payload: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(payload)
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null
-  } catch {
-    return null
-  }
-}
-
-function projectEventKindLabel(kind: StewardProjectEventKind): string {
-  switch (kind) {
-    case 'permission-changed':
-      return translate(
-        'auto.components.steward.steward.project.detail.eventPermissionChanged',
-        'Permission changed'
-      )
-    case 'note':
-      return translate('auto.components.steward.steward.project.detail.eventNote', 'Note')
-    case 'launch-failed':
-      return translate(
-        'auto.components.steward.steward.project.detail.eventLaunchFailed',
-        'Launch failed'
-      )
-  }
-}
-
-/** Project payloads are non-sensitive by construction, so they are shown as the evidence they are. */
-function projectEventDetail(event: StewardProjectEventView): string {
-  const payload = parsePayload(event.payload)
-  if (payload === null) {
-    return event.payload
-  }
-  if (event.kind === 'note') {
-    const text = payload['text']
-    return typeof text === 'string' ? text : event.payload
-  }
-  if (event.kind === 'permission-changed') {
-    const from = payload['from']
-    const to = payload['to']
-    return typeof from === 'string' && typeof to === 'string'
-      ? translate(
-          'auto.components.steward.steward.project.detail.permissionChangedDetail',
-          '{{value0}} → {{value1}}',
-          { value0: from, value1: to }
-        )
-      : event.payload
-  }
-  return event.payload
-}
-
-function timelineEntryLabel(entry: StewardTimelineEntry): string {
-  if (entry.source === 'project' && entry.projectEvent) {
-    return projectEventKindLabel(entry.projectEvent.kind)
-  }
-  return entry.kind === 'run-ended'
-    ? translate('auto.components.steward.steward.project.detail.runEnded', 'Session ended')
-    : translate('auto.components.steward.steward.project.detail.runStarted', 'Session started')
-}
-
-function timelineEntryDetail(entry: StewardTimelineEntry): string {
-  if (entry.source === 'project' && entry.projectEvent) {
-    return projectEventDetail(entry.projectEvent)
-  }
-  const run = entry.run
-  if (!run) {
-    return ''
-  }
-  return entry.kind === 'run-ended'
-    ? `${formatLedgerRunAnchor(run)} · ${exitReasonLabel(run.exit)}`
-    : `${formatLedgerRunAnchor(run)} · ${formatLedgerTime(run.startedAt)}`
-}
-
-/** A run is only "still running" while the ledger agrees; a terminal state without an exit event is honest about that. */
+/** The ledger writes `endedAt` whenever a run ends, so it — not a state list — proves an exit. */
 function runExitLine(run: StewardRunView): string {
-  if (
-    run.endedAt !== null ||
-    run.state === 'finished' ||
-    run.state === 'failed' ||
-    run.state === 'archived'
-  ) {
+  if (run.endedAt !== null) {
     return exitReasonLabel(run.exit)
+  }
+  if (run.state === 'needs-human') {
+    return translate(
+      'auto.components.steward.steward.project.detail.exitJudged',
+      'The ledger stopped this session and recorded no exit'
+    )
   }
   return translate(
     'auto.components.steward.steward.project.detail.exitPending',
@@ -121,17 +47,28 @@ function runStateChipClass(state: StewardRunView['state']): string {
   return 'bg-muted text-muted-foreground'
 }
 
-function SensitiveRunFields({
-  run
-}: {
-  run: StewardRunView | undefined
-}): React.JSX.Element | null {
+/** Only ever fed the opt-in read; the hook's rows carry no sensitive fields by contract (D-M2-4). */
+function SensitiveRunFields({ run }: { run: StewardRunView | undefined }): React.JSX.Element {
   if (!run) {
-    return null
+    return (
+      <p className="text-[11px] text-muted-foreground">
+        {translate(
+          'auto.components.steward.steward.project.detail.sensitivePending',
+          'Commands and environment not loaded for this session.'
+        )}
+      </p>
+    )
   }
   const environment = Object.entries(run.agentEnv ?? {})
   if (!run.agentCommand && !run.agentArgs && environment.length === 0) {
-    return null
+    return (
+      <p className="text-[11px] text-muted-foreground">
+        {translate(
+          'auto.components.steward.steward.project.detail.sensitiveEmpty',
+          'No command or environment recorded for this session.'
+        )}
+      </p>
+    )
   }
   return (
     <dl className="space-y-1 rounded-md bg-muted/40 p-2 font-mono text-[11px] leading-4">
@@ -177,9 +114,11 @@ function SensitiveRunFields({
 
 function RunRow({
   run,
+  showSensitive,
   sensitiveRun
 }: {
   run: StewardRunView
+  showSensitive: boolean
   sensitiveRun: StewardRunView | undefined
 }): React.JSX.Element {
   return (
@@ -216,7 +155,7 @@ function RunRow({
           value0: runExitLine(run)
         })}
       </p>
-      <SensitiveRunFields run={sensitiveRun} />
+      {showSensitive ? <SensitiveRunFields run={sensitiveRun} /> : null}
     </li>
   )
 }
@@ -242,14 +181,15 @@ export function StewardProjectDetail({
   const [showSensitive, setShowSensitive] = useState(false)
   const [sensitiveRuns, setSensitiveRuns] =
     useState<ReadonlyMap<string, StewardRunView>>(EMPTY_SENSITIVE_RUNS)
-  const [sensitiveFailed, setSensitiveFailed] = useState(false)
   const timeline = useMemo(() => buildProjectTimeline(runs, events), [runs, events])
+  // A signature, not the array identity: the hook hands back a fresh array on every read, but only a
+  // changed set of sessions needs the opt-in read repeated.
+  const runsSignature = runs.map((run) => `${run.id}:${String(run.updatedAt)}`).join('|')
 
   // R12: the hook's rows never carry command/env; only this explicit opt-in does (D-M2-4).
   useEffect(() => {
     if (!showSensitive) {
       setSensitiveRuns(EMPTY_SENSITIVE_RUNS)
-      setSensitiveFailed(false)
       return
     }
     let cancelled = false
@@ -259,21 +199,22 @@ export function StewardProjectDetail({
         if (cancelled) {
           return
         }
+        // A failed read leaves the map empty: each row then says it has no data, never blank space.
         if ('error' in result) {
-          setSensitiveFailed(true)
+          setSensitiveRuns(EMPTY_SENSITIVE_RUNS)
           return
         }
         setSensitiveRuns(new Map(result.runs.map((run) => [run.id, run])))
       })
       .catch(() => {
         if (!cancelled) {
-          setSensitiveFailed(true)
+          setSensitiveRuns(EMPTY_SENSITIVE_RUNS)
         }
       })
     return () => {
       cancelled = true
     }
-  }, [showSensitive, project.id])
+  }, [showSensitive, project.id, runsSignature])
 
   return (
     <article className="flex min-w-0 flex-1 flex-col gap-4">
@@ -323,14 +264,6 @@ export function StewardProjectDetail({
             'May contain prompts and secrets'
           )}
         </p>
-        {sensitiveFailed ? (
-          <p className="text-xs text-destructive">
-            {translate(
-              'auto.components.steward.steward.project.detail.sensitiveFailed',
-              'The command and environment fields could not be read.'
-            )}
-          </p>
-        ) : null}
         {runs.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             {translate(
@@ -341,7 +274,12 @@ export function StewardProjectDetail({
         ) : (
           <ul role="list" className="space-y-1.5">
             {runs.map((run) => (
-              <RunRow key={run.id} run={run} sensitiveRun={sensitiveRuns.get(run.id)} />
+              <RunRow
+                key={run.id}
+                run={run}
+                showSensitive={showSensitive}
+                sensitiveRun={sensitiveRuns.get(run.id)}
+              />
             ))}
           </ul>
         )}

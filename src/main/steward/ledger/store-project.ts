@@ -91,7 +91,7 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
       this.insertProjectEvent({
         projectId,
         kind: 'permission-changed',
-        payload: JSON.stringify({ from, to: level }),
+        payload: JSON.stringify({ from, to: level, actor: 'user' }),
         at
       })
     })

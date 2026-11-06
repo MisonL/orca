@@ -19287,15 +19287,16 @@
               "runStateNeedsHuman": "Needs a person",
               "runStateArchived": "Archived",
               "exitUnknown": "No exit recorded",
-              "exitClosed": "Closed by request (exit code {{value0}})",
-              "exitSignaled": "Killed by signal {{value0}} (exit code {{value1}})",
+              "exitClosed": "Closed by request",
+              "exitSignaled": "Killed by signal {{value0}}",
               "exitExited": "Exited with code {{value0}}",
-              "exitStopUnverified": "Stop requested, exit never confirmed (exit code {{value0}})",
-              "exitUnreported": "Ended without a reported cause (exit code {{value0}})",
+              "exitStopUnverified": "Stop requested, exit never confirmed",
+              "exitUnreported": "Ended without a reported cause",
               "levelRestricted": "Restricted",
               "levelStandard": "Standard",
               "levelFull": "Full access",
-              "restrictedAttended": "For attended use; restrictions are not enforced unattended"
+              "restrictedAttended": "For attended use; restrictions are not enforced unattended",
+              "exitCodeSuffix": "(exit code {{value0}})"
             },
             "pane": {
               "projects": "Projects",
@@ -19305,12 +19306,6 @@
           },
           "project": {
             "detail": {
-              "eventPermissionChanged": "Permission changed",
-              "eventNote": "Note",
-              "eventLaunchFailed": "Launch failed",
-              "permissionChangedDetail": "{{value0}} → {{value1}}",
-              "runEnded": "Session ended",
-              "runStarted": "Session started",
               "exitPending": "Still running; no exit yet",
               "command": "Command",
               "arguments": "Arguments",
@@ -19323,19 +19318,33 @@
               "sessions": "Sessions",
               "showSensitive": "Show commands and environment",
               "sensitiveWarning": "May contain prompts and secrets",
-              "sensitiveFailed": "The command and environment fields could not be read.",
               "noSessions": "No sessions recorded for this project yet.",
               "history": "History",
               "noHistory": "Nothing recorded for this project yet.",
               "sourceProject": "project",
-              "sourceRun": "run"
+              "sourceRun": "run",
+              "exitJudged": "The ledger stopped this session and recorded no exit",
+              "sensitivePending": "Commands and environment not loaded for this session.",
+              "sensitiveEmpty": "No command or environment recorded for this session."
+            }
+          },
+          "history": {
+            "copy": {
+              "launchAgentStart": "The agent session exited during startup",
+              "eventPermissionChanged": "Permission changed",
+              "eventNote": "Note",
+              "eventLaunchFailed": "Launch failed",
+              "runEnded": "Session ended",
+              "runStarted": "Session started"
             }
           }
         },
         "StewardPermissionSelect": {
           "label": "Permission level",
           "recordOnly": "This setting does not change any launch permission today; it is a record only. Real enforcement lands in v1.1 (restricted) and M3 (dispatch).",
-          "saveFailed": "The permission level could not be saved."
+          "saveFailed": "The permission level could not be saved.",
+          "saveUnavailable": "The ledger is not open on this machine, so the level was not saved.",
+          "saveProjectMissing": "The ledger no longer knows this project, so the level was not saved."
         }
       }
     },

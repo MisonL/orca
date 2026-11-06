@@ -3,8 +3,29 @@ import type React from 'react'
 import type { StewardPermissionLevel } from '../../../../shared/steward-view-types'
 import { translate } from '@/i18n/i18n'
 import { permissionLevelHint, permissionLevelLabel } from './steward-ledger-model'
+import type { StewardViewErrorCode } from './steward-view-types'
 
 const LEVELS: readonly StewardPermissionLevel[] = ['restricted', 'standard', 'full']
+
+/** Per-code copy, same as the read-side banner: "not running" and "no such project" need different fixes. */
+function saveFailureMessage(code: StewardViewErrorCode): string {
+  if (code === 'steward_ledger_unavailable') {
+    return translate(
+      'auto.components.steward.StewardPermissionSelect.saveUnavailable',
+      'The ledger is not open on this machine, so the level was not saved.'
+    )
+  }
+  if (code === 'steward_project_not_found') {
+    return translate(
+      'auto.components.steward.StewardPermissionSelect.saveProjectMissing',
+      'The ledger no longer knows this project, so the level was not saved.'
+    )
+  }
+  return translate(
+    'auto.components.steward.StewardPermissionSelect.saveFailed',
+    'The permission level could not be saved.'
+  )
+}
 
 export function StewardPermissionSelect({
   projectId,
@@ -19,7 +40,7 @@ export function StewardPermissionSelect({
   const selectId = useId()
   const noteId = useId()
   const [saving, setSaving] = useState(false)
-  const [saveFailed, setSaveFailed] = useState(false)
+  const [saveError, setSaveError] = useState<StewardViewErrorCode | null>(null)
   const hint = permissionLevelHint(level)
 
   async function change(next: StewardPermissionLevel): Promise<void> {
@@ -27,17 +48,18 @@ export function StewardPermissionSelect({
       return
     }
     setSaving(true)
-    setSaveFailed(false)
-    let written = false
+    setSaveError(null)
+    let code: StewardViewErrorCode | null = null
     try {
       const result = await window.api.steward.setProjectPermission({ projectId, level: next })
-      written = !('error' in result)
+      code = 'error' in result ? result.error.code : null
     } catch {
-      written = false
+      // A rejected IPC call carries no code; the read-failed analogue is the honest generic.
+      code = 'steward_read_failed'
     }
     setSaving(false)
-    if (!written) {
-      setSaveFailed(true)
+    if (code !== null) {
+      setSaveError(code)
       return
     }
     onChanged()
@@ -73,14 +95,9 @@ export function StewardPermissionSelect({
           'This setting does not change any launch permission today; it is a record only. Real enforcement lands in v1.1 (restricted) and M3 (dispatch).'
         )}
       </p>
-      {saveFailed ? (
-        <p className="text-xs text-destructive">
-          {translate(
-            'auto.components.steward.StewardPermissionSelect.saveFailed',
-            'The permission level could not be saved.'
-          )}
-        </p>
-      ) : null}
+      {saveError === null ? null : (
+        <p className="text-xs text-destructive">{saveFailureMessage(saveError)}</p>
+      )}
     </section>
   )
 }

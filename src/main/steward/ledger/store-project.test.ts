@@ -96,7 +96,12 @@ describe('setProjectPermission', () => {
         at: 1000
       }
     ])
-    expect(JSON.parse(events[0].payload)).toEqual({ from: 'standard', to: 'full' })
+    // §6.7 pins the payload shape: the actor is the user, which the detail shows as the source.
+    expect(JSON.parse(events[0].payload)).toEqual({
+      from: 'standard',
+      to: 'full',
+      actor: 'user'
+    })
   })
 
   it('does nothing when the level is already the one asked for', () => {

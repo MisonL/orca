@@ -13,6 +13,7 @@ import type {
   StewardProjectView,
   StewardRunView
 } from '../../../../shared/steward-view-types'
+import type { TerminalExitCause } from '../../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
 import { splitWorktreeIdForFilesystem } from '../../../../shared/worktree/id'
 import { basename, dirname } from '@/lib/path'
 import { getIntlLocale, translate } from '@/i18n/i18n'
@@ -146,8 +147,21 @@ export function buildProjectTimeline(
       })
     }
   }
-  // Stable, so events the store already ordered within one millisecond keep that order.
-  return entries.toSorted((left, right) => right.at - left.at)
+  // R12: (at DESC, id DESC). The two streams have different id domains, so a mixed tie falls back
+  // to the key's string order — deterministic, never the map's insertion accident.
+  return entries.toSorted(compareTimelineEntries)
+}
+
+function compareTimelineEntries(left: StewardTimelineEntry, right: StewardTimelineEntry): number {
+  if (left.at !== right.at) {
+    return right.at - left.at
+  }
+  const leftId = left.projectEvent?.id
+  const rightId = right.projectEvent?.id
+  if (leftId !== undefined && rightId !== undefined) {
+    return rightId - leftId
+  }
+  return left.key < right.key ? 1 : left.key > right.key ? -1 : 0
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -189,24 +203,16 @@ export function runStateLabel(state: StewardRunView['state']): string {
   }
 }
 
-/** The exit cause in words, read from the `run.exit` projection — never from an event payload. */
-export function exitReasonLabel(exit: StewardRunView['exit']): string {
-  if (exit === null) {
-    return translate('auto.components.steward.steward.ledger.model.exitUnknown', 'No exit recorded')
-  }
-  const cause = exit.cause
+/** The exit cause in words. One switch serves both `run.exit` and a `launch-failed` payload. */
+export function exitCauseLabel(cause: TerminalExitCause): string {
   if (cause.kind === 'operator_close') {
-    return translate(
-      'auto.components.steward.steward.ledger.model.exitClosed',
-      'Closed by request (exit code {{value0}})',
-      { value0: exit.code }
-    )
+    return translate('auto.components.steward.steward.ledger.model.exitClosed', 'Closed by request')
   }
   if (cause.kind === 'signaled') {
     return translate(
       'auto.components.steward.steward.ledger.model.exitSignaled',
-      'Killed by signal {{value0}} (exit code {{value1}})',
-      { value0: cause.signal, value1: exit.code }
+      'Killed by signal {{value0}}',
+      { value0: cause.signal }
     )
   }
   if (cause.kind === 'exited') {
@@ -219,14 +225,32 @@ export function exitReasonLabel(exit: StewardRunView['exit']): string {
   return cause.reason === 'stop_unverified'
     ? translate(
         'auto.components.steward.steward.ledger.model.exitStopUnverified',
-        'Stop requested, exit never confirmed (exit code {{value0}})',
-        { value0: exit.code }
+        'Stop requested, exit never confirmed'
       )
     : translate(
         'auto.components.steward.steward.ledger.model.exitUnreported',
-        'Ended without a reported cause (exit code {{value0}})',
-        { value0: exit.code }
+        'Ended without a reported cause'
       )
+}
+
+/** The exit code as evidence; the launch-failure payload carries none, so callers skip it there. */
+export function exitCodeLabel(code: number): string {
+  return translate(
+    'auto.components.steward.steward.ledger.model.exitCodeSuffix',
+    '(exit code {{value0}})',
+    { value0: code }
+  )
+}
+
+/** The exit cause in words, read from the `run.exit` projection — never from an event payload. */
+export function exitReasonLabel(exit: StewardRunView['exit']): string {
+  if (exit === null) {
+    return translate('auto.components.steward.steward.ledger.model.exitUnknown', 'No exit recorded')
+  }
+  // `exited` already names the code; the other causes carry it as a parenthetical.
+  return exit.cause.kind === 'exited'
+    ? exitCauseLabel(exit.cause)
+    : `${exitCauseLabel(exit.cause)} ${exitCodeLabel(exit.code)}`
 }
 
 export function permissionLevelLabel(level: StewardPermissionLevel): string {

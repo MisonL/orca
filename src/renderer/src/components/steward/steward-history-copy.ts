@@ -1,0 +1,155 @@
+/**
+ * The words the detail's history section shows for one timeline entry.
+ *
+ * A `launch-failed` payload carries `{reason, cause}`; the cause is translated by the same switch
+ * that words up `run.exit`, and an unknown reason is shown verbatim rather than guessed. The raw
+ * JSON keys never reach the screen.
+ */
+import type {
+  StewardPermissionLevel,
+  StewardProjectEventKind,
+  StewardProjectEventView
+} from '../../../../shared/steward-view-types'
+import type { TerminalExitCause } from '../../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
+import type { StewardTimelineEntry } from './steward-ledger-model'
+import {
+  exitCauseLabel,
+  exitReasonLabel,
+  formatLedgerRunAnchor,
+  formatLedgerTime,
+  permissionLevelLabel
+} from './steward-ledger-model'
+import { translate } from '@/i18n/i18n'
+
+function parsePayload(payload: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(payload)
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
+function permissionLevelOf(value: unknown): StewardPermissionLevel | null {
+  return value === 'restricted' || value === 'standard' || value === 'full' ? value : null
+}
+
+/** Narrow a payload's `cause` back to the projection shape; anything else is not evidence. */
+function parseExitCause(value: unknown): TerminalExitCause | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null
+  }
+  const record = value as Record<string, unknown>
+  if (record['kind'] === 'operator_close') {
+    return { kind: 'operator_close' }
+  }
+  if (record['kind'] === 'signaled') {
+    return typeof record['signal'] === 'number'
+      ? { kind: 'signaled', signal: record['signal'] }
+      : null
+  }
+  if (record['kind'] === 'exited') {
+    return typeof record['exitCode'] === 'number'
+      ? { kind: 'exited', exitCode: record['exitCode'] }
+      : null
+  }
+  if (
+    record['kind'] === 'unknown' &&
+    (record['reason'] === 'stop_unverified' ||
+      record['reason'] === 'host_status_unavailable' ||
+      record['reason'] === 'cause_unreported')
+  ) {
+    return { kind: 'unknown', reason: record['reason'] }
+  }
+  return null
+}
+
+function launchFailureReasonLabel(reason: string): string {
+  return reason === 'agent_session_exited_during_start'
+    ? translate(
+        'auto.components.steward.steward.history.copy.launchAgentStart',
+        'The agent session exited during startup'
+      )
+    : reason
+}
+
+function launchFailureLabel(payload: string): string {
+  const parsed = parsePayload(payload)
+  if (parsed === null) {
+    return payload
+  }
+  const reason = typeof parsed['reason'] === 'string' ? parsed['reason'] : ''
+  const cause = parseExitCause(parsed['cause'])
+  if (reason === '' && cause === null) {
+    return payload
+  }
+  const parts: string[] = []
+  if (reason !== '') {
+    parts.push(launchFailureReasonLabel(reason))
+  }
+  if (cause !== null) {
+    parts.push(exitCauseLabel(cause))
+  }
+  return parts.join(' · ')
+}
+
+function projectEventKindLabel(kind: StewardProjectEventKind): string {
+  switch (kind) {
+    case 'permission-changed':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventPermissionChanged',
+        'Permission changed'
+      )
+    case 'note':
+      return translate('auto.components.steward.steward.history.copy.eventNote', 'Note')
+    case 'launch-failed':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventLaunchFailed',
+        'Launch failed'
+      )
+  }
+}
+
+/** Project payloads are non-sensitive by construction, so they are shown as the evidence they are. */
+function projectEventDetail(event: StewardProjectEventView): string {
+  const payload = parsePayload(event.payload)
+  if (payload === null) {
+    return event.payload
+  }
+  if (event.kind === 'note') {
+    const text = payload['text']
+    return typeof text === 'string' ? text : event.payload
+  }
+  if (event.kind === 'permission-changed') {
+    const from = permissionLevelOf(payload['from'])
+    const to = permissionLevelOf(payload['to'])
+    return from !== null && to !== null
+      ? `${permissionLevelLabel(from)} → ${permissionLevelLabel(to)}`
+      : event.payload
+  }
+  return launchFailureLabel(event.payload)
+}
+
+export function timelineEntryLabel(entry: StewardTimelineEntry): string {
+  if (entry.source === 'project' && entry.projectEvent) {
+    return projectEventKindLabel(entry.projectEvent.kind)
+  }
+  return entry.kind === 'run-ended'
+    ? translate('auto.components.steward.steward.history.copy.runEnded', 'Session ended')
+    : translate('auto.components.steward.steward.history.copy.runStarted', 'Session started')
+}
+
+export function timelineEntryDetail(entry: StewardTimelineEntry): string {
+  if (entry.source === 'project' && entry.projectEvent) {
+    return projectEventDetail(entry.projectEvent)
+  }
+  const run = entry.run
+  if (!run) {
+    return ''
+  }
+  return entry.kind === 'run-ended'
+    ? `${formatLedgerRunAnchor(run)} · ${exitReasonLabel(run.exit)}`
+    : `${formatLedgerRunAnchor(run)} · ${formatLedgerTime(run.startedAt)}`
+}

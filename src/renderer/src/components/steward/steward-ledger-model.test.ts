@@ -177,13 +177,22 @@ describe('buildProjectTimeline (R11)', () => {
     expect(timeline.map((entry) => entry.kind)).toEqual(['run-started'])
   })
 
-  it('keeps the ledger order of equally timed project events', () => {
+  it('puts the later write first when timestamps tie (R12: at DESC, id DESC)', () => {
     const timeline = buildProjectTimeline(
       [],
       [makeEvent({ id: 3, at: 50 }), makeEvent({ id: 2, at: 50 }), makeEvent({ id: 9, at: 50 })]
     )
 
-    expect(timeline.map((entry) => entry.projectEvent?.id)).toEqual([3, 2, 9])
+    expect(timeline.map((entry) => entry.projectEvent?.id)).toEqual([9, 3, 2])
+  })
+
+  it('orders a same-millisecond run anchor and project event deterministically', () => {
+    const timeline = buildProjectTimeline(
+      [makeRun({ id: 'run-a', startedAt: 50 })],
+      [makeEvent({ id: 4, at: 50 })]
+    )
+
+    expect(timeline.map((entry) => entry.key)).toEqual(['run-started:run-a', 'event:4'])
   })
 })
 

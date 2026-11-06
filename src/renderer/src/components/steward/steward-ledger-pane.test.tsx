@@ -245,7 +245,11 @@ describe('StewardProjectDetail', () => {
           id: 4,
           kind: 'launch-failed',
           at: 40,
-          payload: '{"reason":"agent exited during startup"}'
+          // The production payload shape, verbatim (`AgentLaunchFailure`).
+          payload: JSON.stringify({
+            reason: 'agent_session_exited_during_start',
+            cause: { kind: 'exited', exitCode: 1 }
+          })
         })
       ]
     })
@@ -254,9 +258,68 @@ describe('StewardProjectDetail', () => {
     fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
     await act(async () => {})
 
-    expect(container.textContent).toContain('No sessions recorded for this project yet.')
-    expect(container.textContent).toContain('Launch failed')
-    expect(container.textContent).toContain('agent exited during startup')
+    const text = container.textContent ?? ''
+    expect(text).toContain('No sessions recorded for this project yet.')
+    expect(text).toContain('Launch failed')
+    expect(text).toContain('The agent session exited during startup')
+    expect(text).toContain('Exited with code 1')
+    // Readable prose, not the JSON: the reason and the cause are words, and no key name survives.
+    expect(text).not.toContain('agent_session_exited_during_start')
+    expect(text).not.toContain('"kind"')
+    expect(text).not.toContain('"cause"')
+    expect(text).not.toContain('exitCode')
+  })
+
+  it('shows an unrecognised launch-failure reason verbatim rather than guessing', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listProjectEvents.mockResolvedValue({
+      events: [
+        makeEvent({ id: 4, kind: 'launch-failed', at: 40, payload: '{"reason":"pty_vanished"}' })
+      ]
+    })
+    const { container, getByRole } = await renderLedger()
+    fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
+    await act(async () => {})
+
+    expect(container.textContent).toContain('pty_vanished')
+  })
+
+  it('writes a permission change in the ledger’s own tier labels', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listProjectEvents.mockResolvedValue({
+      events: [
+        makeEvent({
+          id: 5,
+          kind: 'permission-changed',
+          at: 60,
+          payload: '{"from":"standard","to":"full","actor":"user"}'
+        })
+      ]
+    })
+    const { container, getByRole } = await renderLedger()
+    fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
+    await act(async () => {})
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('Permission changed')
+    expect(text).toContain('Standard → Full access')
+    expect(text).not.toContain('standard → full')
+  })
+
+  it('says a needs-human session was judged by the ledger when no exit was recorded', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listRuns.mockResolvedValue({
+      runs: [makeRun({ id: 'run-1', state: 'needs-human', endedAt: null, exit: null })]
+    })
+    const { container, getByRole } = await renderLedger()
+    // A needs-human session is a pending decision, so §7.1 opens elsewhere; the ledger is one click away.
+    fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
+    await act(async () => {})
+
+    const row = container.querySelector('section ul[role="list"] > li')?.textContent ?? ''
+    expect(row).toContain('Needs a person')
+    expect(row).toContain('The ledger stopped this session and recorded no exit')
+    expect(row).not.toContain('Still running')
   })
 
   it('mixes project events and run lifecycle anchors newest first, each tagged with its source', async () => {
@@ -290,25 +353,24 @@ describe('StewardProjectDetail', () => {
 
   it('keeps command and environment hidden until the opt-in is checked', async () => {
     harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    // The baseline read answers with sensitive fields too — a contract violation by the IPC layer.
+    // The view must still render by its own flag, never by what the rows happen to carry.
+    const overzealousRun = makeRun({
+      id: 'run-1',
+      agentCommand: 'claude',
+      agentArgs: '--dangerously-skip-permissions',
+      agentEnv: { ANTHROPIC_API_KEY: 'sk-secret' },
+      launchCommand: 'bash -lc launch-command-only-marker'
+    })
     harness.api.steward.listRuns.mockImplementation(async (args: StewardListRunsArgs = {}) =>
-      args.includeSensitive === true
-        ? {
-            runs: [
-              makeRun({
-                id: 'run-1',
-                agentCommand: 'claude',
-                agentArgs: '--dangerously-skip-permissions',
-                agentEnv: { ANTHROPIC_API_KEY: 'sk-secret' }
-              })
-            ]
-          }
-        : { runs: [makeRun({ id: 'run-1' })] }
+      args.includeSensitive === true ? { runs: [overzealousRun] } : { runs: [overzealousRun] }
     )
     const { container, getByRole } = await renderLedger()
 
     expect(container.textContent).not.toContain('ANTHROPIC_API_KEY')
     expect(container.textContent).not.toContain('sk-secret')
     expect(container.textContent).not.toContain('--dangerously-skip-permissions')
+    expect(container.textContent).not.toContain('launch-command-only-marker')
     // The warning sits next to the switch from the start, whether or not it is on (R12).
     expect(container.textContent).toContain('May contain prompts and secrets')
     expect(harness.api.steward.listRuns).not.toHaveBeenCalledWith(
@@ -321,6 +383,8 @@ describe('StewardProjectDetail', () => {
     })
     expect(container.textContent).toContain('sk-secret')
     expect(container.textContent).toContain('--dangerously-skip-permissions')
+    // `launchCommand` is one of the four sensitive fields; R12 renders only the other three.
+    expect(container.textContent).not.toContain('launch-command-only-marker')
     expect(harness.api.steward.listRuns).toHaveBeenCalledWith({
       projectId: 'project-1',
       includeSensitive: true
@@ -330,6 +394,70 @@ describe('StewardProjectDetail', () => {
     await waitFor(() => {
       expect(container.textContent).not.toContain('sk-secret')
     })
+    expect(container.textContent).not.toContain('ANTHROPIC_API_KEY')
+  })
+
+  it('follows a newly recorded session while the opt-in is on', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    const stale = makeRun({
+      id: 'run-1',
+      updatedAt: 100,
+      agentCommand: 'claude',
+      agentEnv: { A: '1' }
+    })
+    const fresh = makeRun({
+      id: 'run-2',
+      updatedAt: 900,
+      agentCommand: 'codex',
+      agentEnv: { B: '2' }
+    })
+    harness.api.steward.listRuns.mockImplementation(async (args: StewardListRunsArgs = {}) =>
+      args.includeSensitive === true ? { runs: [fresh, stale] } : { runs: [stale] }
+    )
+    const { container, getByRole } = await renderLedger()
+
+    fireEvent.click(getByRole('checkbox'))
+    await waitFor(() => {
+      expect(container.textContent).toContain('A=1')
+    })
+
+    // The ledger gains a session; the pane must carry its command too, not leave a blank row.
+    harness.api.steward.listRuns.mockImplementation(async (args: StewardListRunsArgs = {}) =>
+      args.includeSensitive === true ? { runs: [fresh, stale] } : { runs: [fresh, stale] }
+    )
+    act(() => {
+      harness.pushChange({ scope: 'run' })
+    })
+
+    await waitFor(() => {
+      const rows = [...container.querySelectorAll('section ul[role="list"] > li')]
+      expect(rows).toHaveLength(2)
+      expect(rows[0]?.textContent).toContain('codex')
+      expect(rows[0]?.textContent).toContain('B=2')
+    })
+    expect(container.textContent).not.toContain(
+      'Commands and environment not loaded for this session.'
+    )
+  })
+
+  it('says so per row when the opt-in read refuses, instead of leaving a blank line', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listRuns.mockImplementation(async (args: StewardListRunsArgs = {}) =>
+      args.includeSensitive === true
+        ? { error: { code: 'steward_ledger_unreadable' } }
+        : { runs: [makeRun({ id: 'run-1' })] }
+    )
+    const { container, getByRole } = await renderLedger()
+
+    fireEvent.click(getByRole('checkbox'))
+
+    await waitFor(() => {
+      expect(container.textContent).toContain(
+        'Commands and environment not loaded for this session.'
+      )
+    })
+    const row = container.querySelector('section ul[role="list"] > li')?.textContent ?? ''
+    expect(row).toContain('Commands and environment not loaded for this session.')
   })
 })
 
@@ -371,7 +499,7 @@ describe('StewardPermissionSelect', () => {
     expect(permissionSelect().value).toBe('restricted')
   })
 
-  it('reports a refused write without pretending the level changed', async () => {
+  it('names a missing project when the write is refused', async () => {
     harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
     harness.api.steward.setProjectPermission.mockResolvedValue({
       error: { code: 'steward_project_not_found' }
@@ -381,8 +509,41 @@ describe('StewardPermissionSelect', () => {
     fireEvent.change(permissionSelect(), { target: { value: 'full' } })
 
     await waitFor(() => {
+      expect(detailArticle().textContent).toContain(
+        'The ledger no longer knows this project, so the level was not saved.'
+      )
+    })
+    // A refused write must not pretend the recorded level moved.
+    expect(permissionSelect().value).toBe('standard')
+  })
+
+  it('names the closed ledger separately, and falls back to generic copy for the rest', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.setProjectPermission.mockResolvedValue({
+      error: { code: 'steward_ledger_unavailable' }
+    })
+    await renderLedger()
+
+    fireEvent.change(permissionSelect(), { target: { value: 'full' } })
+    await waitFor(() => {
+      expect(detailArticle().textContent).toContain(
+        'The ledger is not open on this machine, so the level was not saved.'
+      )
+    })
+    expect(detailArticle().textContent).not.toContain(
+      'The ledger no longer knows this project, so the level was not saved.'
+    )
+
+    cleanup()
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.setProjectPermission.mockResolvedValue({
+      error: { code: 'steward_invalid_input' }
+    })
+    await renderLedger()
+
+    fireEvent.change(permissionSelect(), { target: { value: 'full' } })
+    await waitFor(() => {
       expect(detailArticle().textContent).toContain('The permission level could not be saved.')
     })
-    expect(permissionSelect().value).toBe('standard')
   })
 })
