@@ -82,6 +82,13 @@ export function registerWorkspaceShortcutIpcBridge(unsubs: (() => void)[]): void
   )
 
   unsubs.push(
+    window.api.ui.onOpenSteward(() => {
+      const store = useAppStore.getState()
+      runBuiltInOrReplacement('view.steward', () => store.openStewardPage())
+    })
+  )
+
+  unsubs.push(
     window.api.ui.onJumpToWorktreeIndex((index) => {
       const store = useAppStore.getState()
       // Route Cmd+J digits to palette recents because main already prevented their native input.

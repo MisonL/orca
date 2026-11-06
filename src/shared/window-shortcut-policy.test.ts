@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  getWindowShortcutActionId,
   isRecentTabSwitcherCommitRelease,
   matchesRecentTabSwitcherChord,
   resolveWindowShortcutAction,
@@ -254,6 +255,23 @@ describe('resolveWindowShortcutAction', () => {
         overrides
       )
     ).toEqual({ type: 'openTasks' })
+  })
+
+  it('resolves a bound steward shortcut and leaves it inert while unbound', () => {
+    const boundInput = {
+      code: 'KeyS',
+      key: 's',
+      meta: false,
+      control: true,
+      alt: true,
+      shift: false
+    }
+
+    expect(resolveWindowShortcutAction(boundInput, 'linux')).toBeNull()
+    expect(
+      resolveWindowShortcutAction(boundInput, 'linux', { 'view.steward': ['Mod+Alt+S'] })
+    ).toEqual({ type: 'openSteward' })
+    expect(getWindowShortcutActionId({ type: 'openSteward' })).toBe('view.steward')
   })
 
   it('resolves workspace delete by default and honors custom terminal-active bindings', () => {

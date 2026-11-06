@@ -134,6 +134,11 @@ export const uiStateAndMenuCommandsApi = {
     ipcRenderer.on('ui:openTasks', listener)
     return () => ipcRenderer.removeListener('ui:openTasks', listener)
   },
+  onOpenSteward: (callback: () => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent) => callback()
+    ipcRenderer.on('ui:openSteward', listener)
+    return () => ipcRenderer.removeListener('ui:openSteward', listener)
+  },
   onToggleAgentDashboard: (callback: () => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent) => callback()
     ipcRenderer.on('ui:toggleAgentDashboard', listener)

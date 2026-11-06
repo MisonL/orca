@@ -40,6 +40,7 @@ export type WindowShortcutAction =
   | { type: 'deleteCurrentWorkspace' }
   | { type: 'openWorkspaceBoard' }
   | { type: 'openTasks' }
+  | { type: 'openSteward' }
   | { type: 'toggleAgentDashboard' }
   | { type: 'switchRecentTab' }
   | { type: 'jumpToWorktreeIndex'; index: number }
@@ -170,17 +171,11 @@ export function resolveWindowShortcutAction(
   options: WindowShortcutResolveOptions = {}
 ): WindowShortcutAction | null {
   if (actionMatches('worktree.history.back', input, platform, keybindings, options)) {
-    return {
-      type: 'worktreeHistoryNavigate',
-      direction: 'back'
-    }
+    return { type: 'worktreeHistoryNavigate', direction: 'back' }
   }
 
   if (actionMatches('worktree.history.forward', input, platform, keybindings, options)) {
-    return {
-      type: 'worktreeHistoryNavigate',
-      direction: 'forward'
-    }
+    return { type: 'worktreeHistoryNavigate', direction: 'forward' }
   }
 
   if (actionMatches('floatingTerminal.toggle', input, platform, keybindings, options)) {
@@ -242,6 +237,10 @@ export function resolveWindowShortcutAction(
 
   if (actionMatches('view.tasks', input, platform, keybindings, options)) {
     return { type: 'openTasks' }
+  }
+
+  if (actionMatches('view.steward', input, platform, keybindings, options)) {
+    return { type: 'openSteward' }
   }
 
   if (actionMatches('dashboard.toggle', input, platform, keybindings, options)) {
@@ -315,6 +314,8 @@ export function getWindowShortcutActionId(action: WindowShortcutAction): Keybind
       return 'workspace.openBoard'
     case 'openTasks':
       return 'view.tasks'
+    case 'openSteward':
+      return 'view.steward'
     case 'toggleAgentDashboard':
       return 'dashboard.toggle'
     case 'switchRecentTab':
