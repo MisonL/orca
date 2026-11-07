@@ -19251,8 +19251,6 @@
           "tabLedger": "Project ledger",
           "tabDecisions": "Needs your call",
           "paneBriefing": "What happened since you last looked will be read here.",
-          "paneLedger": "Projects and their sessions will be listed here.",
-          "paneDecisions": "Runs and launches waiting for a person will be listed here.",
           "statusUnavailable": "Ledger unavailable",
           "statusRunning": "Orca is running · ledger open",
           "tabsLabel": "Steward sections",
@@ -19270,7 +19268,7 @@
         },
         "StewardLedgerEmptyState": {
           "heading": "No projects yet",
-          "copy": "Sessions you start from a repository show up here once the steward knows the project."
+          "copy": "Sessions you start from a repository show up here once the steward knows the project. Remote execution environments are not part of the ledger yet (v1.1)."
         },
         "StewardDecisionsEmptyState": {
           "heading": "Nothing needs your call",
@@ -19336,6 +19334,42 @@
               "eventLaunchFailed": "Launch failed",
               "runEnded": "Session ended",
               "runStarted": "Session started"
+            }
+          },
+          "decisions": {
+            "model": {
+              "eventStarted": "Session started",
+              "eventPrompt": "Prompt sent",
+              "eventTool": "Tool ran",
+              "eventReport": "Report",
+              "eventHumanInput": "Answer given",
+              "eventFinished": "Session finished",
+              "eventFailed": "Session failed",
+              "eventRecovery": "Recovery",
+              "eventArchived": "Session archived",
+              "eventHumanAction": "Answered by a person"
+            },
+            "pane": {
+              "ledgerClosed": "The ledger is not open on this machine, so nothing was recorded.",
+              "decisionGone": "The ledger no longer holds this decision, so nothing was recorded.",
+              "answerFailed": "The answer could not be recorded.",
+              "launchFailed": "Launch failed",
+              "pendingLabel": "Waiting for you",
+              "recordedAt": "Recorded {{value0}}",
+              "markHandled": "Mark as handled",
+              "handledHeading": "Recently handled",
+              "handledLabel": "Recently handled",
+              "undo": "Undo",
+              "recentEvents": "Recent events",
+              "eventsFailed": "This session’s events could not be read.",
+              "folder": "Folder",
+              "started": "Started",
+              "ended": "Ended",
+              "noEnd": "No end recorded",
+              "exit": "Exit",
+              "reason": "Reason",
+              "recorded": "Recorded",
+              "noEvents": "No events recorded."
             }
           }
         },

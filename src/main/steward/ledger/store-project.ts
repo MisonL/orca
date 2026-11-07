@@ -109,7 +109,8 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
     })
   }
 
-  protected insertProjectEvent(input: Omit<StewardProjectEvent, 'id'>): void {
+  /** A row nobody has answered yet: the marker is set by `setProjectEventHandled`, never at insert. */
+  protected insertProjectEvent(input: Omit<StewardProjectEvent, 'id' | 'handled'>): void {
     this.db
       .prepare(
         'INSERT INTO steward_project_events (projectId, kind, payload, at) VALUES (?, ?, ?, ?)'

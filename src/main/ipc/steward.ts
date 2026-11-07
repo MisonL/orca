@@ -25,14 +25,12 @@ import type {
   StewardProjectView,
   StewardRunView,
   StewardRunExit,
+  StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardWriteResult
 } from '../../shared/steward-view-types'
+import { exitFromEvents, RECENT_EVENT_LIMIT, runExit } from './steward-run-exit'
 import { sendToTrustedUIRenderer } from './ui'
-import type { TerminalExitCause } from '../../shared/terminal/pty/lifecycle/terminal-exit-cause'
-
-/** How many of a run's newest events the detail view gets; same cap the CLI's `show` prints. */
-const RECENT_EVENT_LIMIT = 20
 
 /** The ledger answered, but with a refusal: the renderer localizes `code`, so no copy crosses IPC. */
 const LEDGER_UNAVAILABLE: StewardError = { error: { code: 'steward_ledger_unavailable' } }
@@ -40,6 +38,7 @@ const LEDGER_UNREADABLE: StewardError = { error: { code: 'steward_ledger_unreada
 const INVALID_INPUT: StewardError = { error: { code: 'steward_invalid_input' } }
 const PROJECT_NOT_FOUND: StewardError = { error: { code: 'steward_project_not_found' } }
 const RUN_NOT_FOUND: StewardError = { error: { code: 'steward_run_not_found' } }
+const EVENT_NOT_FOUND: StewardError = { error: { code: 'steward_event_not_found' } }
 
 /**
  * Run every request against the live ledger. A missing ledger is its own answer — the renderer must
@@ -185,6 +184,62 @@ export function registerStewardHandlers(): void {
     }
     return result
   })
+
+  ipcMain.handle(
+    'steward:setDecisionHandled',
+    (_event, args?: StewardSetDecisionHandledArgs): StewardWriteResult => {
+      const runId = args?.runId
+      const projectEventId = args?.projectEventId
+      const handled = args?.handled
+      // §3.1.1: the two ids are mutually exclusive — both or neither is a malformed request — and a
+      // given id must be the right shape for its kind.
+      if (typeof handled !== 'boolean') {
+        return INVALID_INPUT
+      }
+      if ((runId === undefined) === (projectEventId === undefined)) {
+        return INVALID_INPUT
+      }
+      if (runId !== undefined && !isNonBlankString(runId)) {
+        return INVALID_INPUT
+      }
+      if (projectEventId !== undefined && !isEventId(projectEventId)) {
+        return INVALID_INPUT
+      }
+      if (runId !== undefined) {
+        const runResult = withLedger<StewardWriteResult>((ledger) => {
+          // The pre-check makes the code exact; `setRunHandled` throwing would otherwise arrive as
+          // `steward_ledger_unreadable` and misreport a missing run as a broken ledger.
+          if (ledger.getRun(runId) === null) {
+            return RUN_NOT_FOUND
+          }
+          ledger.setRunHandled(runId, handled)
+          return { ok: true }
+        })
+        if ('ok' in runResult) {
+          emitStewardChanged('run')
+        }
+        return runResult
+      }
+      const eventResult = withLedger<{ ok: true; projectId: string } | StewardError>((ledger) => {
+        const event = ledger.getProjectEvent(projectEventId ?? 0)
+        if (event === null) {
+          return EVENT_NOT_FOUND
+        }
+        ledger.setProjectEventHandled(projectEventId ?? 0, handled)
+        return { ok: true, projectId: event.projectId }
+      })
+      // The push names the project whose events changed; the run path names no project at all.
+      if ('ok' in eventResult) {
+        emitStewardChanged('project', eventResult.projectId)
+        return { ok: true }
+      }
+      return eventResult
+    }
+  )
+}
+
+function isEventId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
 function isNonBlankString(value: unknown): value is string {
@@ -229,6 +284,7 @@ function toRunView(
     updatedAt: run.updatedAt,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
+    handled: run.handled,
     exit
   }
   return includeSensitive
@@ -260,74 +316,9 @@ function toProjectEventView(event: StewardProjectEvent): StewardProjectEventView
     kind: event.kind,
     at: event.at,
     payloadBytes: Buffer.byteLength(event.payload, 'utf8'),
+    handled: event.handled,
     // Project-event payloads are non-sensitive by construction (`{from,to}` / `{text}` /
     // `{reason,cause}`), so the decisions pane never has to opt in to see why something failed.
     payload: event.payload
-  }
-}
-
-/** The run's exit projection, read from its newest events. Costs one indexed query per run. */
-function runExit(ledger: LedgerStore, runId: string): StewardRunExit | null {
-  return exitFromEvents(ledger.listEvents(runId, RECENT_EVENT_LIMIT))
-}
-
-/**
- * Project a run's end from its events: the newest `finished`/`failed` event whose payload is a
- * `pty-exit` record. Only `{ code, cause }` leaves this function — the raw payload also carries the
- * pty id and incarnation id, and never crosses IPC.
- */
-function exitFromEvents(events: readonly StewardEvent[]): StewardRunExit | null {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if (event.kind !== 'finished' && event.kind !== 'failed') {
-      continue
-    }
-    const exit = parsePtyExit(event.payload)
-    if (exit !== null) {
-      return exit
-    }
-  }
-  return null
-}
-
-function parsePtyExit(payload: string): StewardRunExit | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(payload)
-  } catch {
-    return null
-  }
-  if (!isRecord(parsed) || parsed.source !== 'pty-exit' || typeof parsed.code !== 'number') {
-    return null
-  }
-  const cause = parsed.cause
-  return isTerminalExitCause(cause) ? { code: parsed.code, cause } : null
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-const EXIT_UNKNOWN_REASONS = new Set([
-  'stop_unverified',
-  'host_status_unavailable',
-  'cause_unreported'
-])
-
-function isTerminalExitCause(value: unknown): value is TerminalExitCause {
-  if (!isRecord(value)) {
-    return false
-  }
-  switch (value.kind) {
-    case 'operator_close':
-      return true
-    case 'signaled':
-      return typeof value.signal === 'number'
-    case 'exited':
-      return typeof value.exitCode === 'number'
-    case 'unknown':
-      return typeof value.reason === 'string' && EXIT_UNKNOWN_REASONS.has(value.reason)
-    default:
-      return false
   }
 }

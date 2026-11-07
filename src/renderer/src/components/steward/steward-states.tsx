@@ -90,7 +90,7 @@ export function StewardPageErrorBanner({
   )
 }
 
-/** The ledger tab's empty state: no repo has been put under the steward yet. */
+/** The ledger tab's empty state: no repo has been put under the steward yet (D-M2-2). */
 export function StewardLedgerEmptyState(): React.JSX.Element {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-2 px-5 py-5 text-center md:px-8">
@@ -101,7 +101,7 @@ export function StewardLedgerEmptyState(): React.JSX.Element {
       <p className="max-w-sm text-xs leading-5 text-muted-foreground">
         {translate(
           'auto.components.steward.StewardLedgerEmptyState.copy',
-          'Sessions you start from a repository show up here once the steward knows the project.'
+          'Sessions you start from a repository show up here once the steward knows the project. Remote execution environments are not part of the ledger yet (v1.1).'
         )}
       </p>
     </div>

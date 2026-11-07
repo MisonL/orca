@@ -112,8 +112,12 @@ function projectEventKindLabel(kind: StewardProjectEventKind): string {
   }
 }
 
-/** Project payloads are non-sensitive by construction, so they are shown as the evidence they are. */
-function projectEventDetail(event: StewardProjectEventView): string {
+/**
+ * Project payloads are non-sensitive by construction, so they are shown as the evidence they are —
+ * the ledger's history section and the decisions pane share this one wording rather than each
+ * keeping its own translation of `{reason, cause}`.
+ */
+export function projectEventDetail(event: StewardProjectEventView): string {
   const payload = parsePayload(event.payload)
   if (payload === null) {
     return event.payload

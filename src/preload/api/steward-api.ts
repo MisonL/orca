@@ -8,6 +8,7 @@ import type {
   StewardListProjectsResult,
   StewardListRunsArgs,
   StewardListRunsResult,
+  StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardWriteResult
 } from '../../shared/steward-view-types'
@@ -27,6 +28,11 @@ export type StewardApi = {
   setProjectPermission: (args: StewardSetProjectPermissionArgs) => Promise<StewardWriteResult>
   /** Leave a note on a project. */
   addNote: (args: StewardAddNoteArgs) => Promise<StewardWriteResult>
+  /**
+   * §3.1.1: answer one decision with exactly one of `runId` / `projectEventId` (both or neither is
+   * refused), or take the answer back with `handled: false`. The run's state never changes.
+   */
+  setDecisionHandled: (args: StewardSetDecisionHandledArgs) => Promise<StewardWriteResult>
   /** Subscribe to ledger changes; the returned function unsubscribes. */
   onChanged: (callback: (payload: StewardChangedPayload) => void) => () => void
 }

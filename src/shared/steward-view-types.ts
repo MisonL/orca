@@ -31,6 +31,7 @@ export type StewardEventKind =
   | 'failed'
   | 'recovery'
   | 'archived'
+  | 'human-action'
 
 export type StewardProjectEventKind = 'permission-changed' | 'note' | 'launch-failed'
 export type StewardProjectKind = 'git' | 'folder'
@@ -58,6 +59,11 @@ export type StewardRunView = {
   startedAt: number
   endedAt: number | null
   exit: StewardRunExit | null
+  /**
+   * §3.1.1: whether a person has answered a decision this run was waiting on (the v7 `handledAt`
+   * column, `!== null`). Answering does not change `state`: `needs-human` stays terminal.
+   */
+  handled: boolean
   // Opt-in only, never stripped-in on the way out of the main process unless the caller asked.
   agentCommand?: string
   agentArgs?: string
@@ -88,6 +94,8 @@ export type StewardProjectEventView = {
   kind: StewardProjectEventKind
   at: number
   payloadBytes: number
+  /** §3.1.1: whether a person has answered this event (only `launch-failed` is answered). */
+  handled: boolean
   /** Always present: every project-event kind is non-sensitive by construction. */
   payload: string
 }
@@ -110,6 +118,7 @@ export type StewardErrorCode =
   | 'steward_invalid_input'
   | 'steward_project_not_found'
   | 'steward_run_not_found'
+  | 'steward_event_not_found'
 
 export type StewardError = {
   error: { code: StewardErrorCode }
@@ -140,6 +149,16 @@ export type StewardSetProjectPermissionArgs = {
 export type StewardAddNoteArgs = {
   projectId: string
   text: string
+}
+
+/**
+ * Answer one decision (§3.1.1). Exactly one of the two ids must be given — the handler refuses both
+ * or neither — and `handled: false` takes the answer back.
+ */
+export type StewardSetDecisionHandledArgs = {
+  runId?: string
+  projectEventId?: number
+  handled: boolean
 }
 
 export type StewardListProjectsResult = { projects: StewardProjectView[] } | StewardError

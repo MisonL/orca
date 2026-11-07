@@ -8,12 +8,12 @@ import type {
   StewardRunView
 } from '../../../../shared/steward-view-types'
 import {
-  StewardDecisionsEmptyState,
   StewardLedgerEmptyState,
   StewardPageErrorBanner,
   StewardPageSkeleton,
   StewardPanePlaceholder
 } from './steward-states'
+import { StewardDecisionsPane } from './steward-decisions-pane'
 import { StewardLedgerPane } from './steward-ledger-pane'
 import { countPending, isStewardTab, STEWARD_TABS, type StewardTab } from './steward-view-types'
 import { useStewardLedger } from './use-steward-ledger'
@@ -28,17 +28,11 @@ function tabLabel(tab: StewardTab): string {
   return translate('auto.components.steward.StewardPage.tabDecisions', 'Needs your call')
 }
 
-/** Placeholder only: Tasks 7/8 land the real briefing and decisions panes here. */
-function panePlaceholder(tab: StewardTab): string {
-  if (tab === 'briefing') {
-    return translate(
-      'auto.components.steward.StewardPage.paneBriefing',
-      'What happened since you last looked will be read here.'
-    )
-  }
+/** Placeholder only: Task 8 lands the real briefing pane here. */
+function briefingPlaceholder(): string {
   return translate(
-    'auto.components.steward.StewardPage.paneDecisions',
-    'Runs and launches waiting for a person will be listed here.'
+    'auto.components.steward.StewardPage.paneBriefing',
+    'What happened since you last looked will be read here.'
   )
 }
 
@@ -148,7 +142,6 @@ export default function StewardPage(): React.JSX.Element {
           <StewardBody
             tab={tab}
             hasData={hasData}
-            pendingCount={pendingCount}
             projects={ledger.projects}
             runs={runs}
             projectEvents={projectEvents}
@@ -163,7 +156,6 @@ export default function StewardPage(): React.JSX.Element {
 function StewardBody({
   tab,
   hasData,
-  pendingCount,
   projects,
   runs,
   projectEvents,
@@ -171,7 +163,6 @@ function StewardBody({
 }: {
   tab: StewardTab
   hasData: boolean
-  pendingCount: number
   projects: readonly StewardProjectView[]
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
@@ -190,12 +181,17 @@ function StewardBody({
     )
   }
   if (tab === 'decisions') {
-    return pendingCount > 0 ? (
-      <StewardPanePlaceholder text={panePlaceholder('decisions')} />
-    ) : (
-      <StewardDecisionsEmptyState />
+    // The pane owns its own empty state, because "nothing needs you" and "nothing left to undo" are
+    // two different screens: the recently-handled list has to stay reachable with nothing pending.
+    return (
+      <StewardDecisionsPane
+        projects={projects}
+        runs={runs}
+        projectEvents={projectEvents}
+        onChanged={onChanged}
+      />
     )
   }
   // No empty state on briefing (§7.4: health is silence); Task 8 lands the real pane and its rule.
-  return <StewardPanePlaceholder text={panePlaceholder('briefing')} />
+  return <StewardPanePlaceholder text={briefingPlaceholder()} />
 }

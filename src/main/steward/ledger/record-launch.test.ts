@@ -159,6 +159,7 @@ describe('recordSpawnedAgentLaunch', () => {
       listEvents: (runId, limit) => s.listEvents(runId, limit),
       listProjects: () => s.listProjects(),
       listProjectEvents: (projectId, limit) => s.listProjectEvents(projectId, limit),
+      getProjectEvent: (eventId) => s.getProjectEvent(eventId),
       appendProjectEvent: (projectId, kind, payload, at) =>
         s.appendProjectEvent(projectId, kind, payload, at),
       setProjectPermission: (projectId, level, now) =>
@@ -176,7 +177,10 @@ describe('recordSpawnedAgentLaunch', () => {
       claimRun: (id, attemptId) => s.claimRun(id, attemptId),
       reattachRun: (id, ptyId, attemptId, facts) => s.reattachRun(id, ptyId, attemptId, facts),
       finishRun: (id, state, endedAt, event) => s.finishRun(id, state, endedAt, event),
-      appendEvent: (input) => s.appendEvent(input)
+      appendEvent: (input) => s.appendEvent(input),
+      setRunHandled: (runId, handled, now) => s.setRunHandled(runId, handled, now),
+      setProjectEventHandled: (eventId, handled, now) =>
+        s.setProjectEventHandled(eventId, handled, now)
     }
     setLedger(failing)
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})

@@ -1,0 +1,183 @@
+/**
+ * The pure half of the 待你拍板 pane: which decisions are waiting, in what order, and how a card words
+ * the entry behind it.
+ *
+ * Ordering lives here, not in the component, for the same reason the ledger's does: it is a rule the
+ * badge, the list and any future count must agree on. The two categories are merged by their own
+ * timestamps — a blocked run by when the ledger last touched it, a failed launch by when it was
+ * recorded — so the newest thing that needs a person is always the first one on screen.
+ */
+import type {
+  StewardEventKind,
+  StewardProjectEventView,
+  StewardProjectView,
+  StewardRunView
+} from '../../../../shared/steward-view-types'
+import { translate } from '@/i18n/i18n'
+import { formatLedgerRunAnchor, projectDisplayName } from './steward-ledger-model'
+import {
+  isPendingProjectEvent,
+  isPendingProjectEventKind,
+  isPendingRun,
+  isPendingRunState
+} from './steward-view-types'
+
+export type StewardRunDecision = {
+  source: 'run'
+  key: string
+  /** The run's `updatedAt`: when the ledger last recorded anything about it. */
+  at: number
+  projectName: string
+  run: StewardRunView
+}
+
+export type StewardProjectEventDecision = {
+  source: 'project-event'
+  key: string
+  /** The event's own ledger timestamp. */
+  at: number
+  projectName: string
+  event: StewardProjectEventView
+}
+
+export type StewardDecisionItem = StewardRunDecision | StewardProjectEventDecision
+
+export type StewardDecisions = {
+  /** Everything still waiting on a person, newest first. */
+  pending: StewardDecisionItem[]
+  /** Everything a person has already answered, newest first: the pane's undo list (§7.5). */
+  handled: StewardDecisionItem[]
+}
+
+/** Every decision in the ledger, as both lists. Answered items are excluded from `pending` by the predicate. */
+export function buildDecisions(
+  projects: readonly StewardProjectView[],
+  runs: readonly StewardRunView[],
+  projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+): StewardDecisions {
+  const names = new Map(projects.map((project) => [project.id, project.worktreeId]))
+  const items: StewardDecisionItem[] = []
+
+  for (const run of runs) {
+    if (isPendingRun(run)) {
+      items.push(runDecision(run, names))
+      continue
+    }
+    // An answered run keeps its terminal state — the marker is not a state change — so the handled
+    // list is "this category, answered", not "any run carrying a marker".
+    if (isPendingRunState(run.state) && run.handled) {
+      items.push(runDecision(run, names))
+    }
+  }
+  for (const events of Object.values(projectEvents)) {
+    for (const event of events) {
+      if (!isPendingProjectEventKind(event.kind)) {
+        continue
+      }
+      if (isPendingProjectEvent(event) || event.handled) {
+        items.push(eventDecision(event, names))
+      }
+    }
+  }
+
+  const ordered = items.toSorted(compareDecisions)
+  return {
+    pending: ordered.filter((item) => !isHandledDecision(item)),
+    handled: ordered.filter(isHandledDecision)
+  }
+}
+
+export function isHandledDecision(item: StewardDecisionItem): boolean {
+  return item.source === 'run' ? item.run.handled : item.event.handled
+}
+
+/** R12's key, applied to a merged list: newest first, and a same-millisecond tie is still deterministic. */
+function compareDecisions(left: StewardDecisionItem, right: StewardDecisionItem): number {
+  return right.at - left.at || (left.key < right.key ? 1 : left.key > right.key ? -1 : 0)
+}
+
+function runDecision(
+  run: StewardRunView,
+  projectWorktrees: ReadonlyMap<string, string>
+): StewardRunDecision {
+  return {
+    source: 'run',
+    key: `run:${run.id}`,
+    at: run.updatedAt,
+    projectName: projectName(run.projectId, run.worktreeId, projectWorktrees),
+    run
+  }
+}
+
+function eventDecision(
+  event: StewardProjectEventView,
+  projectWorktrees: ReadonlyMap<string, string>
+): StewardProjectEventDecision {
+  return {
+    source: 'project-event',
+    key: `event:${String(event.id)}`,
+    at: event.at,
+    // A project-level event carries no path of its own, so it borrows the project's worktree.
+    projectName: projectName(event.projectId, '', projectWorktrees),
+    event
+  }
+}
+
+/** §6.8: the name comes from the worktree path. A run's own path wins; the project id is the last resort. */
+function projectName(
+  projectId: string,
+  worktreeId: string,
+  projectWorktrees: ReadonlyMap<string, string>
+): string {
+  const path = worktreeId !== '' ? worktreeId : (projectWorktrees.get(projectId) ?? '')
+  return path === '' ? projectId : projectDisplayName(path)
+}
+
+/** The session anchor the card shows: the folder the run was started in. */
+export function decisionRunAnchor(run: StewardRunView): string {
+  return formatLedgerRunAnchor(run)
+}
+
+/** One run event in words. The payload never reaches this function — only the kind does. */
+export function runEventKindLabel(kind: StewardEventKind): string {
+  switch (kind) {
+    case 'started':
+      return translate(
+        'auto.components.steward.steward.decisions.model.eventStarted',
+        'Session started'
+      )
+    case 'prompt':
+      return translate('auto.components.steward.steward.decisions.model.eventPrompt', 'Prompt sent')
+    case 'tool':
+      return translate('auto.components.steward.steward.decisions.model.eventTool', 'Tool ran')
+    case 'report':
+      return translate('auto.components.steward.steward.decisions.model.eventReport', 'Report')
+    case 'human-input':
+      return translate(
+        'auto.components.steward.steward.decisions.model.eventHumanInput',
+        'Answer given'
+      )
+    case 'finished':
+      return translate(
+        'auto.components.steward.steward.decisions.model.eventFinished',
+        'Session finished'
+      )
+    case 'failed':
+      return translate(
+        'auto.components.steward.steward.decisions.model.eventFailed',
+        'Session failed'
+      )
+    case 'recovery':
+      return translate('auto.components.steward.steward.decisions.model.eventRecovery', 'Recovery')
+    case 'archived':
+      return translate(
+        'auto.components.steward.steward.decisions.model.eventArchived',
+        'Session archived'
+      )
+    case 'human-action':
+      return translate(
+        'auto.components.steward.steward.decisions.model.eventHumanAction',
+        'Answered by a person'
+      )
+  }
+}

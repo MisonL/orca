@@ -34,6 +34,8 @@ const RUN_COLUMN_NAMES = [
   'worktree_id'
 ]
 const RUN_COLUMNS = RUN_COLUMN_NAMES.join(', ')
+/** v7 adds the decision marker to the run table; it is nullable, so seeding keeps the 15 writable ones. */
+const V7_RUN_COLUMN_NAMES = [...RUN_COLUMN_NAMES, 'handledAt']
 
 const temporaryDirectories: string[] = []
 const openStores: { close(): void }[] = []
@@ -149,7 +151,7 @@ afterEach(() => {
 describe('openLedger', () => {
   it('creates the schema on a fresh file and reports its version', () => {
     const store = open(temporaryLedgerPath())
-    expect(store.getSchemaVersion()).toBe(6)
+    expect(store.getSchemaVersion()).toBe(7)
     expect(store.listOpenRuns()).toEqual([])
   })
 
@@ -158,14 +160,14 @@ describe('openLedger', () => {
     const store = open(path)
     store.close()
     expect(ledgerTableNames(path)).toEqual(LEDGER_TABLE_NAMES)
-    expect(ledgerColumnNames(path, 'steward_runs')).toEqual(RUN_COLUMN_NAMES)
+    expect(ledgerColumnNames(path, 'steward_runs')).toEqual(V7_RUN_COLUMN_NAMES)
   })
 
   it('treats a zero-byte file as a fresh ledger', () => {
     const path = temporaryLedgerPath()
     writeFileSync(path, '')
     const store = open(path)
-    expect(store.getSchemaVersion()).toBe(6)
+    expect(store.getSchemaVersion()).toBe(7)
   })
 
   it('refuses to open a file that is not a ledger database and leaves it untouched', () => {
@@ -195,7 +197,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     open(path).close()
     const newer = new SyncDatabase(path)
-    newer.exec('PRAGMA user_version = 7')
+    newer.exec('PRAGMA user_version = 8')
     newer.close()
 
     expect(() => openLedger(path)).toThrow(/steward_ledger_unreadable/)
@@ -203,7 +205,7 @@ describe('openLedger', () => {
 
   it('supports an in-memory ledger', () => {
     const store = open(':memory:')
-    expect(store.getSchemaVersion()).toBe(6)
+    expect(store.getSchemaVersion()).toBe(7)
     expect(store.listOpenRuns()).toEqual([])
   })
 })

@@ -1,6 +1,6 @@
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 6
+export const LEDGER_SCHEMA_VERSION = 7
 
 /** Tables the store must find in any existing ledger it opens; a versioned file missing one is reported unreadable. */
 export const LEDGER_TABLES = [
@@ -42,10 +42,11 @@ export const LEDGER_TABLE_COLUMNS: Readonly<
     'startedAt',
     'endedAt',
     'pty_id',
-    'worktree_id'
+    'worktree_id',
+    'handledAt'
   ],
   steward_events: ['id', 'runId', 'kind', 'payload', 'at'],
-  steward_project_events: ['id', 'projectId', 'kind', 'payload', 'at']
+  steward_project_events: ['id', 'projectId', 'kind', 'payload', 'at', 'handledAt']
 }
 
 // Idempotent: a ledger opened twice must never lose rows, so re-running this is a no-op.
@@ -82,7 +83,8 @@ CREATE TABLE IF NOT EXISTS steward_runs (
   startedAt INTEGER NOT NULL,
   endedAt INTEGER,
   pty_id TEXT NOT NULL DEFAULT '',
-  worktree_id TEXT NOT NULL DEFAULT ''
+  worktree_id TEXT NOT NULL DEFAULT '',
+  handledAt INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS steward_runs_taskId ON steward_runs (taskId);
@@ -102,7 +104,8 @@ CREATE TABLE IF NOT EXISTS steward_project_events (
   projectId TEXT NOT NULL,
   kind TEXT NOT NULL,
   payload TEXT NOT NULL,
-  at INTEGER NOT NULL
+  at INTEGER NOT NULL,
+  handledAt INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS steward_project_events_project ON steward_project_events (projectId, id);
@@ -159,3 +162,26 @@ CREATE TABLE IF NOT EXISTS steward_project_events (
 
 CREATE INDEX IF NOT EXISTS steward_project_events_project ON steward_project_events (projectId, id);
 `
+
+/**
+ * v6 -> v7. A person looking at a blocked run is a fact the ledger has to keep, and it cannot be a
+ * state change: `needs-human` is terminal on purpose, because reviving it would put the run back on
+ * the automatic recovery queue that the human never authorised. The marker is therefore its own
+ * nullable column — `NULL` means "nobody has looked yet" — on the run and on the project-level event
+ * (a launch that failed before it became a run is answered by the same gesture).
+ *
+ * `ALTER TABLE ... ADD COLUMN` has no `IF NOT EXISTS`, so the columns are listed as data and the
+ * migration probes each one before writing it. Two processes can open the same v6 ledger at once,
+ * and the loser's upgrade must then find the column already there and continue rather than abort a
+ * migration that already succeeded. The SQL below is derived from that list, so the statement applied
+ * and the column it is guarded by can never disagree. Existing rows keep `NULL`, which reads as
+ * "unhandled" — never as a guess.
+ */
+export const MIGRATE_V6_TO_V7_COLUMNS = [
+  { table: 'steward_runs', column: 'handledAt' },
+  { table: 'steward_project_events', column: 'handledAt' }
+] as const
+
+export const MIGRATE_V6_TO_V7_SQL = MIGRATE_V6_TO_V7_COLUMNS.map(
+  ({ table, column }) => `ALTER TABLE ${table} ADD COLUMN ${column} INTEGER;`
+).join('\n')

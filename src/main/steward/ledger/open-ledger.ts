@@ -14,7 +14,9 @@ import {
   MIGRATE_V2_TO_V3_SQL,
   MIGRATE_V3_TO_V4_SQL,
   MIGRATE_V4_TO_V5_SQL,
-  MIGRATE_V5_TO_V6_SQL
+  MIGRATE_V5_TO_V6_SQL,
+  MIGRATE_V6_TO_V7_COLUMNS,
+  MIGRATE_V6_TO_V7_SQL
 } from './schema'
 
 /**
@@ -84,7 +86,7 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
 type LedgerInspection = { kind: 'create' | 'ready' } | { kind: 'migrate'; from: LedgerVersion }
 
 /** Every ledger shape this build can upgrade from, oldest first. */
-type LedgerVersion = 1 | 2 | 3 | 4 | 5
+type LedgerVersion = 1 | 2 | 3 | 4 | 5 | 6
 
 /** The upgrade SQL for one step, applied in order. */
 const MIGRATION_STEPS: Record<LedgerVersion, readonly string[]> = {
@@ -93,12 +95,20 @@ const MIGRATION_STEPS: Record<LedgerVersion, readonly string[]> = {
     MIGRATE_V2_TO_V3_SQL,
     MIGRATE_V3_TO_V4_SQL,
     MIGRATE_V4_TO_V5_SQL,
-    MIGRATE_V5_TO_V6_SQL
+    MIGRATE_V5_TO_V6_SQL,
+    MIGRATE_V6_TO_V7_SQL
   ],
-  2: [MIGRATE_V2_TO_V3_SQL, MIGRATE_V3_TO_V4_SQL, MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL],
-  3: [MIGRATE_V3_TO_V4_SQL, MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL],
-  4: [MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL],
-  5: [MIGRATE_V5_TO_V6_SQL]
+  2: [
+    MIGRATE_V2_TO_V3_SQL,
+    MIGRATE_V3_TO_V4_SQL,
+    MIGRATE_V4_TO_V5_SQL,
+    MIGRATE_V5_TO_V6_SQL,
+    MIGRATE_V6_TO_V7_SQL
+  ],
+  3: [MIGRATE_V3_TO_V4_SQL, MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL, MIGRATE_V6_TO_V7_SQL],
+  4: [MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL, MIGRATE_V6_TO_V7_SQL],
+  5: [MIGRATE_V5_TO_V6_SQL, MIGRATE_V6_TO_V7_SQL],
+  6: [MIGRATE_V6_TO_V7_SQL]
 }
 
 /** Decide whether the file is new, an older ledger to upgrade in place, or this build's schema. */
@@ -129,6 +139,7 @@ function inspectLedger(db: SyncDatabase): LedgerInspection {
     version !== 3 &&
     version !== 4 &&
     version !== 5 &&
+    version !== 6 &&
     version !== LEDGER_SCHEMA_VERSION
   ) {
     throw new Error(STEWARD_LEDGER_UNREADABLE)
@@ -250,8 +261,38 @@ function createLedgerSchema(db: SyncDatabase): void {
 function migrateLedgerSchema(db: SyncDatabase, from: LedgerVersion): void {
   runTransaction(db, () => {
     for (const step of MIGRATION_STEPS[from]) {
+      // The v7 step is the one a concurrent opener can race on: two processes upgrading the same v6
+      // file both run it, and only the `PRAGMA table_info` probe keeps the loser's ALTER from failing
+      // on a column the winner had just added. Everything before it was idempotent SQL.
+      if (step === MIGRATE_V6_TO_V7_SQL) {
+        addMissingColumns(db, MIGRATE_V6_TO_V7_COLUMNS)
+        continue
+      }
       db.exec(step)
     }
     db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION}`)
   })
+}
+
+/**
+ * Run one `ALTER TABLE ... ADD COLUMN` per column the ledger does not have yet. The probe happens
+ * inside the caller's transaction, so after a concurrent winner's COMMIT the loser sees the column
+ * and skips its ALTER instead of reporting a duplicate column name.
+ */
+function addMissingColumns(
+  db: SyncDatabase,
+  columns: readonly { table: string; column: string }[]
+): void {
+  for (const { table, column } of columns) {
+    const present = new Set(
+      db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((row) => String(row.name))
+    )
+    if (present.has(column)) {
+      continue
+    }
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER`)
+  }
 }

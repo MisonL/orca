@@ -5,11 +5,13 @@
  * decisions pane) and Task 8 (the sidebar badge count) import it instead of re-deriving the rule,
  * so the count and the list can never disagree.
  *
- * M2 has three pending categories; two exist today:
- *  - a run in `needs-human`
- *  - a project event of kind `launch-failed`
- * Task 7 adds the third (system notices for runs transferred to a person on first boot). Extend
- * `isPendingProjectEventKind` here, not inside the pane.
+ * M2 has two pending categories, and being *unanswered* is half of each:
+ *  - a run in `needs-human` that no person has answered yet
+ *  - a project event of kind `launch-failed` that no person has answered yet
+ * A run the ledger moved to `needs-human` on boot (unknown liveness) reaches the first branch from
+ * the run side; there is deliberately no third "system notice" category, because that would be a
+ * second name for one fact. Answering is the v7 `handled` marker, and it is not a state change:
+ * `needs-human` stays terminal, so `isPendingRun` must read both.
  */
 import type {
   StewardErrorCode,
@@ -37,30 +39,36 @@ export function isPendingRunState(state: StewardRunView['state']): boolean {
   return state === 'needs-human'
 }
 
-/** Task 7 adds the system-notice branch here so the badge and the list stay in step. */
+/** The one kind a decision is ever about: a launch that failed before it became a run. */
 export function isPendingProjectEventKind(kind: StewardProjectEventKind): boolean {
   return kind === 'launch-failed'
 }
 
-export function isPendingRun(run: Pick<StewardRunView, 'state'>): boolean {
-  return isPendingRunState(run.state)
+export function isPendingRun(run: Pick<StewardRunView, 'state' | 'handled'>): boolean {
+  return isPendingRunState(run.state) && !run.handled
 }
 
-export function isPendingProjectEvent(event: Pick<StewardProjectEventView, 'kind'>): boolean {
-  return isPendingProjectEventKind(event.kind)
+export function isPendingProjectEvent(
+  event: Pick<StewardProjectEventView, 'kind' | 'handled'>
+): boolean {
+  return isPendingProjectEventKind(event.kind) && !event.handled
 }
 
 /** Runs and project events answer the same question through one entry point. */
 export function isPendingDecision(
-  subject: Pick<StewardRunView, 'state'> | Pick<StewardProjectEventView, 'kind'>
+  subject:
+    | Pick<StewardRunView, 'state' | 'handled'>
+    | Pick<StewardProjectEventView, 'kind' | 'handled'>
 ): boolean {
   return 'state' in subject ? isPendingRun(subject) : isPendingProjectEvent(subject)
 }
 
 /** Count for the entry-tab rule, the decisions empty state and Task 8's badge. */
 export function countPending(
-  runs: readonly Pick<StewardRunView, 'state'>[],
-  projectEvents: Readonly<Record<string, readonly Pick<StewardProjectEventView, 'kind'>[]>>
+  runs: readonly Pick<StewardRunView, 'state' | 'handled'>[],
+  projectEvents: Readonly<
+    Record<string, readonly Pick<StewardProjectEventView, 'kind' | 'handled'>[]>
+  >
 ): number {
   let count = 0
   for (const run of runs) {

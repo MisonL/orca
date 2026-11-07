@@ -3,7 +3,7 @@ import { getAppEnvironment } from '../../../shared/app-environment'
 import type SyncDatabase from '../../sqlite/sync-database'
 import { openLedgerDatabase } from './open-ledger'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
-import { SerializedProjectWriter } from './store-project'
+import { SerializedDecisionWriter } from './store-decision'
 import {
   EVENT_COLUMNS,
   RUN_COLUMNS,
@@ -70,6 +70,8 @@ export type LedgerStore = {
    * only the most recent ones, still oldest first — the same convention `listEvents` follows.
    */
   listProjectEvents(projectId: string, limit?: number): StewardProjectEvent[]
+  /** One project-level event by id, or null when there is none: a read, so a caller can answer "no such event". */
+  getProjectEvent(eventId: number): StewardProjectEvent | null
   /**
    * Record one project-level event with a caller-serialized payload. This is the write point a launch
    * that failed before it became a run uses, so its payload shape stays the caller's.
@@ -128,6 +130,14 @@ export type LedgerStore = {
     event?: Omit<StewardEvent, 'id' | 'runId'>
   ): void
   appendEvent(input: Omit<StewardEvent, 'id'>): void
+  /**
+   * Record that a person answered a blocked run, or took that answer back. Idempotent, and the run's
+   * state is untouched: `needs-human` is terminal, so an acknowledgement is never a revival. A
+   * `human-action` event marks the change.
+   */
+  setRunHandled(runId: string, handled: boolean, now?: number): void
+  /** The same marker for one project-level event. Idempotent, and it writes no event of its own. */
+  setProjectEventHandled(eventId: number, handled: boolean, now?: number): void
 }
 
 /**
@@ -166,7 +176,7 @@ export function ledgerStoreOn(db: SyncDatabase): LedgerStore {
   return new SqliteLedgerStore(db)
 }
 
-class SqliteLedgerStore extends SerializedProjectWriter implements LedgerStore {
+class SqliteLedgerStore extends SerializedDecisionWriter implements LedgerStore {
   getSchemaVersion(): number {
     this.assertOpen()
     const row = this.db.prepare('PRAGMA user_version').get()

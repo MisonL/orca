@@ -10,6 +10,7 @@ import type {
   StewardListProjectsResult,
   StewardListRunsArgs,
   StewardListRunsResult,
+  StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardWriteResult
 } from '../../shared/steward-view-types'
@@ -29,6 +30,8 @@ export const stewardApi = {
     ipcRenderer.invoke('steward:setProjectPermission', args),
   addNote: (args: StewardAddNoteArgs): Promise<StewardWriteResult> =>
     ipcRenderer.invoke('steward:addNote', args),
+  setDecisionHandled: (args: StewardSetDecisionHandledArgs): Promise<StewardWriteResult> =>
+    ipcRenderer.invoke('steward:setDecisionHandled', args),
   onChanged: (callback: (payload: StewardChangedPayload) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: StewardChangedPayload) =>
       callback(payload)

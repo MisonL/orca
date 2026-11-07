@@ -59,13 +59,16 @@ export type StewardRun = {
 }
 
 /**
- * A run read back for inspection: the stored row plus the two facts a listing needs. `projectId` comes
- * from the run's task, and `updatedAt` is the last moment the ledger recorded anything about the run
- * (its start, its end, or a state-change event), which is what "most recently touched" means here.
+ * A run read back for inspection: the stored row plus the three facts a listing needs. `projectId`
+ * comes from the run's task, `updatedAt` is the last moment the ledger recorded anything about the
+ * run (its start, its end, or a state-change event), which is what "most recently touched" means
+ * here, and `handled` says whether a person has looked at a decision this run was waiting on.
  */
 export type StewardRunSummary = StewardRun & {
   projectId: string
   updatedAt: number
+  /** Schema v7: the run's decision marker, as the view reads it (`handledAt !== null`). */
+  handled: boolean
 }
 
 export type StewardEvent = {
@@ -82,6 +85,8 @@ export type StewardEvent = {
     | 'recovery'
     /** A live run was superseded by a run that already owned the same provider session. */
     | 'archived'
+    /** A person answered a blocked run (or took that answer back); the payload names the action. */
+    | 'human-action'
   /** JSON string. */
   payload: string
   at: number
@@ -100,4 +105,10 @@ export type StewardProjectEvent = {
   /** JSON string, the same convention `StewardEvent.payload` follows. */
   payload: string
   at: number
+  /**
+   * Schema v7: whether a person has answered this event (a launch that failed before it became a
+   * run is the kind a decision is about). Written by `setProjectEventHandled`; no extra event is
+   * logged, because a fourth project-event kind would break the payload-by-construction argument.
+   */
+  handled: boolean
 }

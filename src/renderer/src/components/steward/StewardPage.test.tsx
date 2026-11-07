@@ -31,6 +31,7 @@ function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
     startedAt: 1,
     endedAt: null,
     exit: null,
+    handled: false,
     ...overrides
   }
 }
@@ -56,6 +57,7 @@ function makeProjectEvent(
     at: 1,
     payloadBytes: 2,
     payload: '{}',
+    handled: false,
     ...overrides
   }
 }

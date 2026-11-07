@@ -31,7 +31,8 @@ const CHANNELS = [
   'steward:listRuns',
   'steward:getRun',
   'steward:setProjectPermission',
-  'steward:addNote'
+  'steward:addNote',
+  'steward:setDecisionHandled'
 ]
 
 function runSummary(overrides: Partial<StewardRunSummary> = {}): StewardRunSummary {
@@ -53,6 +54,7 @@ function runSummary(overrides: Partial<StewardRunSummary> = {}): StewardRunSumma
     endedAt: null,
     projectId: 'project-1',
     updatedAt: 2_000,
+    handled: false,
     ...overrides
   }
 }
@@ -86,6 +88,7 @@ function projectEvent(overrides: Partial<StewardProjectEvent> = {}): StewardProj
     kind: 'note',
     payload: '{"text":"remember the migration"}',
     at: 1_200,
+    handled: false,
     ...overrides
   }
 }
@@ -100,6 +103,9 @@ function makeLedger(overrides: Record<string, unknown> = {}): Record<string, unk
     getProject: vi.fn(() => null),
     setProjectPermission: vi.fn(),
     addProjectNote: vi.fn(),
+    getProjectEvent: vi.fn(() => projectEvent()),
+    setRunHandled: vi.fn(),
+    setProjectEventHandled: vi.fn(),
     ...overrides
   }
 }
@@ -142,7 +148,8 @@ describe('registerStewardHandlers', () => {
       ['steward:listRuns', {}],
       ['steward:getRun', { runId: 'run-1' }],
       ['steward:setProjectPermission', { projectId: 'project-1', level: 'standard' }],
-      ['steward:addNote', { projectId: 'project-1', text: 'hello' }]
+      ['steward:addNote', { projectId: 'project-1', text: 'hello' }],
+      ['steward:setDecisionHandled', { runId: 'run-1', handled: true }]
     ]
 
     for (const [channel, args] of calls) {
@@ -204,6 +211,7 @@ describe('registerStewardHandlers', () => {
           updatedAt: 2_000,
           startedAt: 1_000,
           endedAt: null,
+          handled: false,
           exit: null
         }
       ]
@@ -381,6 +389,7 @@ describe('registerStewardHandlers', () => {
         kind: 'note',
         at: 1_200,
         payloadBytes: 33,
+        handled: false,
         payload: '{"text":"remember the migration"}'
       },
       {
@@ -389,6 +398,7 @@ describe('registerStewardHandlers', () => {
         kind: 'launch-failed',
         at: 1_200,
         payloadBytes: 64,
+        handled: false,
         payload: '{"reason":"spawn failed","cause":{"kind":"exited","exitCode":1}}'
       }
     ])
@@ -484,6 +494,100 @@ describe('registerStewardHandlers', () => {
       await handlerFor('steward:addNote')(null, { projectId: 'missing', text: 'hello' })
     ).toEqual({ error: { code: 'steward_project_not_found' } })
     expect(ledger.addProjectNote).not.toHaveBeenCalled()
+    expect(sendToTrustedUIRendererMock).not.toHaveBeenCalled()
+  })
+
+  it('marks a run handled and pushes exactly one run change', async () => {
+    const ledger = makeLedger({ getRun: vi.fn(() => runSummary({ state: 'needs-human' })) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:setDecisionHandled')(null, { runId: 'run-1', handled: true })
+    ).toEqual({ ok: true })
+    expect(ledger.setRunHandled).toHaveBeenCalledWith('run-1', true)
+    expect(ledger.setProjectEventHandled).not.toHaveBeenCalled()
+    expect(sendToTrustedUIRendererMock).toHaveBeenCalledTimes(1)
+    expect(sendToTrustedUIRendererMock).toHaveBeenCalledWith('steward:changed', { scope: 'run' })
+  })
+
+  it('takes an acknowledgement back through the same channel', async () => {
+    const ledger = makeLedger({ getRun: vi.fn(() => runSummary({ state: 'needs-human' })) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:setDecisionHandled')(null, { runId: 'run-1', handled: false })
+    ).toEqual({ ok: true })
+    expect(ledger.setRunHandled).toHaveBeenCalledWith('run-1', false)
+  })
+
+  it('marks a project event handled and pushes the change for its own project', async () => {
+    const ledger = makeLedger({
+      getProjectEvent: vi.fn(() => projectEvent({ id: 11, projectId: 'project-2' }))
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:setDecisionHandled')(null, { projectEventId: 11, handled: true })
+    ).toEqual({ ok: true })
+    expect(ledger.getProjectEvent).toHaveBeenCalledWith(11)
+    expect(ledger.setProjectEventHandled).toHaveBeenCalledWith(11, true)
+    expect(ledger.setRunHandled).not.toHaveBeenCalled()
+    expect(sendToTrustedUIRendererMock).toHaveBeenCalledTimes(1)
+    expect(sendToTrustedUIRendererMock).toHaveBeenCalledWith('steward:changed', {
+      scope: 'project',
+      projectId: 'project-2'
+    })
+  })
+
+  it('refuses both ids, neither id, and a non-boolean handled flag', async () => {
+    const ledger = makeLedger({ getRun: vi.fn(() => runSummary()) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const malformed: unknown[] = [
+      { runId: 'run-1', projectEventId: 11, handled: true },
+      { handled: true },
+      {},
+      { runId: 'run-1' },
+      { projectEventId: 11, handled: 'yes' },
+      { runId: '   ', handled: true },
+      { projectEventId: 1.5, handled: true }
+    ]
+
+    for (const args of malformed) {
+      expect(await handlerFor('steward:setDecisionHandled')(null, args)).toEqual({
+        error: { code: 'steward_invalid_input' }
+      })
+    }
+    expect(ledger.setRunHandled).not.toHaveBeenCalled()
+    expect(ledger.setProjectEventHandled).not.toHaveBeenCalled()
+    expect(sendToTrustedUIRendererMock).not.toHaveBeenCalled()
+  })
+
+  it('reports an unknown run without writing or pushing', async () => {
+    const ledger = makeLedger({ getRun: vi.fn(() => null) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:setDecisionHandled')(null, { runId: 'missing', handled: true })
+    ).toEqual({ error: { code: 'steward_run_not_found' } })
+    expect(ledger.setRunHandled).not.toHaveBeenCalled()
+    expect(sendToTrustedUIRendererMock).not.toHaveBeenCalled()
+  })
+
+  it('reports an unknown project event separately from an unknown run', async () => {
+    const ledger = makeLedger({ getProjectEvent: vi.fn(() => null) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(
+      await handlerFor('steward:setDecisionHandled')(null, { projectEventId: 9999, handled: true })
+    ).toEqual({ error: { code: 'steward_event_not_found' } })
+    expect(ledger.setProjectEventHandled).not.toHaveBeenCalled()
     expect(sendToTrustedUIRendererMock).not.toHaveBeenCalled()
   })
 

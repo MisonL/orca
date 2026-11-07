@@ -23,7 +23,7 @@ export const RUN_COLUMNS_JOINED = RUN_COLUMNS.split(', ')
 export const EVENT_COLUMNS = 'id, runId, kind, payload, at'
 
 /** Every project-event column in the order the store reads them. */
-export const PROJECT_EVENT_COLUMNS = 'id, projectId, kind, payload, at'
+export const PROJECT_EVENT_COLUMNS = 'id, projectId, kind, payload, at, handledAt'
 
 /**
  * When the ledger last recorded anything about a run: its end, its start, or the newest event. Runs
@@ -37,7 +37,8 @@ const RUN_UPDATED_AT_SQL = `max(
 /** Run rows joined to the project their task belongs to, with the columns `StewardRunSummary` adds. */
 export const RUN_SUMMARY_SELECT_SQL = `SELECT ${RUN_COLUMNS_JOINED},
        COALESCE(t.projectId, '') AS projectId,
-       ${RUN_UPDATED_AT_SQL} AS updatedAt
+       ${RUN_UPDATED_AT_SQL} AS updatedAt,
+       r.handledAt AS handledAt
   FROM steward_runs r
   LEFT JOIN steward_tasks t ON t.id = r.taskId`
 
@@ -89,7 +90,8 @@ export function toStewardRunSummary(row: SqliteRow): StewardRunSummary {
     ...toStewardRun(row),
     // A run whose task row is gone keeps an empty project rather than inventing one.
     projectId: String(row.projectId ?? ''),
-    updatedAt: Number(row.updatedAt ?? 0)
+    updatedAt: Number(row.updatedAt ?? 0),
+    handled: isHandled(row.handledAt)
   }
 }
 
@@ -109,8 +111,17 @@ export function toStewardProjectEvent(row: SqliteRow): StewardProjectEvent {
     projectId: String(row.projectId),
     kind: toProjectEventKind(row.kind),
     payload: String(row.payload),
-    at: Number(row.at)
+    at: Number(row.at),
+    handled: isHandled(row.handledAt)
   }
+}
+
+/**
+ * The marker column as the ledger publishes it. The timestamp itself stays inside the store — the
+ * view only ever asks "has a person looked at this", and schema v7 exposes no `handledAt`.
+ */
+function isHandled(value: SqliteRow[string]): boolean {
+  return value !== null && value !== undefined
 }
 
 // Columns are untyped at the SQLite boundary; refuse values this build cannot represent instead of coercing a corrupt row.
@@ -146,7 +157,8 @@ export function toEventKind(value: SqliteRow[string]): StewardEvent['kind'] {
     value === 'finished' ||
     value === 'failed' ||
     value === 'recovery' ||
-    value === 'archived'
+    value === 'archived' ||
+    value === 'human-action'
   ) {
     return value
   }
