@@ -143,6 +143,36 @@ function isPidAlive(pid) {
   }
 }
 
+/**
+ * A zombie is a pid the kernel still lists after the process has exited: it holds no initial
+ * environment (`ps eww` shows none), and a signal to it does nothing. `ps -p` reports it as alive,
+ * which is what makes a killed tree look like it "lost its profile evidence" and abort the teardown.
+ *
+ * Callers use this only to *remove* a pid from the set they may signal, never to add one. A pid that
+ * reads as neither alive nor defunct keeps failing the evidence check exactly as before.
+ */
+function isPidDefunct(pid) {
+  let line
+  try {
+    line = execFileSync('ps', ['-p', String(pid), '-o', 'stat=,command='], {
+      encoding: 'utf8',
+      stdio: 'pipe'
+    }).trim()
+  } catch {
+    return false
+  }
+  const match = /^(\S+)\s*(.*)$/.exec(line)
+  if (!match) {
+    return false
+  }
+  return match[1].includes('Z') || match[2].includes('<defunct>')
+}
+
+/** Alive, and not a zombie: the only state in which a pid may be signalled or counted as surviving. */
+function isPidRunning(pid) {
+  return isPidAlive(pid) && !isPidDefunct(pid)
+}
+
 /** The full `ps eww` line for a pid: the command followed by the initial environment. */
 function processEnvironmentLine(pid) {
   try {
@@ -226,7 +256,7 @@ function resolveVerifiedTree({ runnerPid, profileDir, record }) {
         `refusing to signal ${entry.pid}: it is this script or one of its ancestors (${entry.command})`
       )
     }
-    if (!isPidAlive(entry.pid)) {
+    if (!isPidRunning(entry.pid)) {
       gone.push(entry)
       continue
     }
@@ -294,14 +324,18 @@ async function shutdownVerifiedTree({ label, runnerPid, profileDir, record }) {
   }
   const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
-    if (verified.every((entry) => !isPidAlive(entry.pid))) {
+    if (verified.every((entry) => !isPidRunning(entry.pid))) {
       return { signalled: [runnerPid], escalated: [] }
     }
     await sleep(250)
   }
-  const survivors = verified.filter((entry) => isPidAlive(entry.pid))
+  const survivors = verified.filter((entry) => isPidRunning(entry.pid))
+  // A verified pid that turned into a zombie since the resolve is already gone: drop it, never signal it.
   const escalated = []
   for (const entry of [...survivors].sort((a, b) => b.depth - a.depth || b.pid - a.pid)) {
+    if (isPidDefunct(entry.pid)) {
+      continue
+    }
     const environmentLine = processEnvironmentLine(entry.pid)
     if (
       environmentLine === null ||
@@ -504,6 +538,8 @@ export {
   cliLedgerShow,
   descendantTree,
   isPidAlive,
+  isPidDefunct,
+  isPidRunning,
   isolatedEnv,
   killVerifiedTree,
   log,

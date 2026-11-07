@@ -44,7 +44,7 @@ import {
   cliLedgerList,
   cliLedgerPathLine,
   cliLedgerShow,
-  isPidAlive,
+  isPidRunning,
   killVerifiedTree,
   log,
   logStep,
@@ -189,7 +189,7 @@ async function runRound({ round, workRoot, cliEntry, seedBundle }) {
     inFlight: result.assertions.inFlightBeforeFirstCrash
   })
   await sleep(3_000)
-  const survivors1 = crash1.signalled.filter((entry) => isPidAlive(entry.pid))
+  const survivors1 = crash1.signalled.filter((entry) => isPidRunning(entry.pid))
   assert(survivors1.length === 0, `pids survived kill -9: ${survivors1.map((e) => e.pid)}`)
   logStep(round, `kill -9 done: ${crash1.signalled.length} pid(s), none survived`)
 
@@ -228,7 +228,7 @@ async function runRound({ round, workRoot, cliEntry, seedBundle }) {
       recoveringRunId: recoveringObservation.runId
     })
     await sleep(3_000)
-    const survivors2 = crash2.signalled.filter((entry) => isPidAlive(entry.pid))
+    const survivors2 = crash2.signalled.filter((entry) => isPidRunning(entry.pid))
     assert(
       survivors2.length === 0,
       `pids survived the second kill -9: ${survivors2.map((e) => e.pid)}`
@@ -457,7 +457,7 @@ async function dryRun({ workRoot, cliEntry, seedBundle }) {
     profileDir,
     record: instance.record
   })
-  const left = verified.filter((entry) => isPidAlive(entry.pid))
+  const left = verified.filter((entry) => isPidRunning(entry.pid))
   log(
     `teardown: SIGTERM to runnerPid ${instance.record.runnerPid}, escalated=${JSON.stringify(shutdown.escalated)}`
   )

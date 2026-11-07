@@ -71,7 +71,8 @@ const {
   registerNativeChatHandlersMock,
   registerEmulatorFrameStreamHandlersMock,
   registerEmulatorVideoStreamHandlersMock,
-  registerEmulatorScrcpyTouchHandlerMock
+  registerEmulatorScrcpyTouchHandlerMock,
+  registerStewardHandlersMock
 } = vi.hoisted(() => ({
   getPathMock: vi.fn(() => '/test/user-data'),
   listEnvironmentsMock: vi.fn(() => []),
@@ -143,7 +144,8 @@ const {
   registerNativeChatHandlersMock: vi.fn(),
   registerEmulatorFrameStreamHandlersMock: vi.fn(),
   registerEmulatorVideoStreamHandlersMock: vi.fn(),
-  registerEmulatorScrcpyTouchHandlerMock: vi.fn()
+  registerEmulatorScrcpyTouchHandlerMock: vi.fn(),
+  registerStewardHandlersMock: vi.fn()
 }))
 
 vi.mock('electron', () => ({
@@ -448,6 +450,10 @@ vi.mock('../native-chat', () => ({
   registerNativeChatHandlers: registerNativeChatHandlersMock
 }))
 
+vi.mock('../steward', () => ({
+  registerStewardHandlers: registerStewardHandlersMock
+}))
+
 import { agentSessionRefusalError } from '../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { recordStructuredAgentSessionHostInstallRefusal } from '../../runtime/agent-session/structured-agent-session-host-refusal'
 import { registerCoreHandlers } from './register-core-handlers'
@@ -532,6 +538,7 @@ describe('registerCoreHandlers', () => {
     registerEmulatorFrameStreamHandlersMock.mockReset()
     registerEmulatorVideoStreamHandlersMock.mockReset()
     registerEmulatorScrcpyTouchHandlerMock.mockReset()
+    registerStewardHandlersMock.mockReset()
   })
 
   it('reports malformed runtime session lists as host diagnostics', async () => {
