@@ -17,6 +17,7 @@ export function createUiTaskActions(set: UISliceSet, get: UISliceGet): Partial<U
     activeView: 'terminal',
     previousViewBeforeTasks: 'terminal',
     previousViewBeforeSteward: 'terminal',
+    pendingStewardDecisionFocus: false,
     previousViewBeforeSettings: 'terminal',
     previousViewBeforeActivity: 'terminal',
     previousViewBeforeAutomations: 'terminal',

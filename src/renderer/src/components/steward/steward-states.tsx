@@ -108,8 +108,7 @@ export function StewardLedgerEmptyState(): React.JSX.Element {
   )
 }
 
-/** §7.4: the decisions tab has its own empty copy — it is silence, not a missing ledger. */
-export function StewardDecisionsEmptyState(): React.JSX.Element {
+/** §7.4: the decisions tab has its own empty copy — it is silence, not a missing ledger. */ export function StewardDecisionsEmptyState(): React.JSX.Element {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-2 px-5 py-5 text-center md:px-8">
       <Inbox className="size-8 text-muted-foreground" />
@@ -125,15 +124,6 @@ export function StewardDecisionsEmptyState(): React.JSX.Element {
           'Runs that stop for a person, and launches that failed before they began, will appear here.'
         )}
       </p>
-    </div>
-  )
-}
-
-/** Placeholder body: Tasks 6-8 replace it with the real pane content. */
-export function StewardPanePlaceholder({ text }: { text: string }): React.JSX.Element {
-  return (
-    <div className="flex min-h-0 flex-1 items-center px-6 py-4">
-      <p className="text-sm text-muted-foreground">{text}</p>
     </div>
   )
 }

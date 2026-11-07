@@ -39,7 +39,15 @@ export type NotificationSettings = {
   notifyHiddenWorkspaces: boolean
 }
 
-export type NotificationEventSource = 'agent-task-complete' | 'terminal-bell' | 'test'
+/**
+ * `steward-decision` is Orca's own queue for the person (a run stopped for a human, a launch failed
+ * before it began). It carries no worktree or pane: clicking it opens the steward, not a terminal.
+ */
+export type NotificationEventSource =
+  | 'agent-task-complete'
+  | 'terminal-bell'
+  | 'steward-decision'
+  | 'test'
 
 export type StructuredNotificationRead = StructuredAttentionRead & {
   paneKey: string
@@ -100,6 +108,11 @@ export type NotificationDispatchRequest = {
   surface?: 'terminal' | 'agent-session'
   /** Producer-owned once-only news identity bypasses workspace burst dedupe so distinct events survive. */
   attentionKey?: string
+  /**
+   * Steward only: the copy for one decision, written by the renderer that holds the ledger facts.
+   * Main clamps it, so the ≤100-word promise is kept even if a call site misbehaves.
+   */
+  stewardNotice?: { title: string; body: string }
   structuredOrigin?: StructuredAttentionOrigin
   /** The execution host already pushed this to its paired phones, so main must not fan it out again. */
   mobileDeliveredByHost?: boolean

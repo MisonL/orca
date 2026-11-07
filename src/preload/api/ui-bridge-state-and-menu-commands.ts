@@ -3,6 +3,7 @@ import type { BrowserTabCreateRequest } from '../../shared/browser-tab-create-re
 import { ipcRenderer } from 'electron'
 import type { PersistedUIState } from '../../shared/persisted-ui-state-types'
 import type { KeybindingActionId } from '../../shared/keybindings'
+import type { StewardOpenRequest } from '../../shared/ui-chrome-types'
 import type { PreloadApi } from '../api-types'
 import type {
   RemoteCliBrowserScopeQuery,
@@ -134,8 +135,9 @@ export const uiStateAndMenuCommandsApi = {
     ipcRenderer.on('ui:openTasks', listener)
     return () => ipcRenderer.removeListener('ui:openTasks', listener)
   },
-  onOpenSteward: (callback: () => void): (() => void) => {
-    const listener = (_event: Electron.IpcRendererEvent) => callback()
+  onOpenSteward: (callback: (request?: StewardOpenRequest) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, request?: StewardOpenRequest) =>
+      callback(request)
     ipcRenderer.on('ui:openSteward', listener)
     return () => ipcRenderer.removeListener('ui:openSteward', listener)
   },

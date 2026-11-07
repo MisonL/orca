@@ -8,6 +8,8 @@ const englishNotificationCopy: NotificationTranslator = (_key, fallback) => fall
 const NOTIFICATION_AGENT_LABEL_MAX_LENGTH = 40
 const NOTIFICATION_TITLE_CONTEXT_MAX_LENGTH = 80
 const NOTIFICATION_BODY_PREVIEW_MAX_LENGTH = 180
+/** §6.5 / §12.1: a pushed notification never exceeds 100 words, however long the sentence handed in. */
+const NOTIFICATION_WORD_LIMIT = 100
 
 export function buildNotificationOptions(
   args: NotificationDispatchRequest,
@@ -35,6 +37,10 @@ export function buildNotificationOptions(
     }
   }
 
+  if (args.source === 'steward-decision') {
+    return buildStewardDecisionOptions(args, translate)
+  }
+
   const richOptions = buildAgentTaskCompleteNotificationOptions(args, translate)
   if (richOptions) {
     return richOptions
@@ -45,6 +51,40 @@ export function buildNotificationOptions(
 
 function translateWorkspace(translate: NotificationTranslator): string {
   return translate('notifications.workspaceFallback', 'workspace')
+}
+
+/**
+ * The steward names the decision (which thing, one clause of context, where to answer); main only
+ * holds the line. A missing notice still points at the steward rather than showing an empty banner.
+ */
+function buildStewardDecisionOptions(
+  args: NotificationDispatchRequest,
+  translate: NotificationTranslator
+): { title: string; body: string } {
+  const notice = args.stewardNotice
+  const title = clampNotificationLine(notice?.title)
+  const body = clampNotificationLine(notice?.body)
+  return {
+    title:
+      title === ''
+        ? translate('notifications.steward.title', 'The steward needs your call')
+        : title,
+    body:
+      body === ''
+        ? translate('notifications.steward.bodyFallback', 'Open Orca → Steward → Needs your call.')
+        : body
+  }
+}
+
+/** One line, at most 100 words: a banner is a sentence, not a paragraph. */
+function clampNotificationLine(value: string | undefined): string {
+  if (value === undefined) {
+    return ''
+  }
+  const words = value.replace(/\s+/g, ' ').trim().split(' ')
+  return words.length > NOTIFICATION_WORD_LIMIT
+    ? words.slice(0, NOTIFICATION_WORD_LIMIT).join(' ')
+    : words.join(' ')
 }
 
 // Fill after translating: headless, pre-init and wrapped translators only map keys to templates.

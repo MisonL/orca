@@ -22,6 +22,16 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
           state.activeView === 'steward' ? state.previousViewBeforeSteward : state.activeView
       }))
     },
+    openStewardDecisions: () => {
+      get().recordViewVisit('steward')
+      set((state) => ({
+        activeView: 'steward',
+        previousViewBeforeSteward:
+          state.activeView === 'steward' ? state.previousViewBeforeSteward : state.activeView,
+        pendingStewardDecisionFocus: true
+      }))
+    },
+    clearPendingStewardDecisionFocus: () => set({ pendingStewardDecisionFocus: false }),
     closeStewardPage: () =>
       set((state) => ({
         activeView: state.previousViewBeforeSteward,

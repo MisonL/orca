@@ -181,6 +181,14 @@ export type UISliceCore = {
   closeTaskPage: () => void
   openStewardPage: () => void
   closeStewardPage: () => void
+  /**
+   * Set when a surface (the steward notification) asks for the decisions list. The Steward view
+   * consumes it and clears it; the view's own entry rule only runs once, so this is how a click
+   * still lands on 待你拍板 while the view is already open.
+   */
+  pendingStewardDecisionFocus: boolean
+  openStewardDecisions: () => void
+  clearPendingStewardDecisionFocus: () => void
   openActivityPage: () => void
   closeActivityPage: () => void
   selectedAutomationId: string | null

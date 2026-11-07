@@ -2,6 +2,7 @@ import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
+import { useAppStore } from '@/store'
 import type {
   StewardProjectEventView,
   StewardProjectView,
@@ -10,9 +11,9 @@ import type {
 import {
   StewardLedgerEmptyState,
   StewardPageErrorBanner,
-  StewardPageSkeleton,
-  StewardPanePlaceholder
+  StewardPageSkeleton
 } from './steward-states'
+import { StewardBriefingPane } from './steward-briefing-pane'
 import { StewardDecisionsPane } from './steward-decisions-pane'
 import { StewardLedgerPane } from './steward-ledger-pane'
 import { countPending, isStewardTab, STEWARD_TABS, type StewardTab } from './steward-view-types'
@@ -28,14 +29,6 @@ function tabLabel(tab: StewardTab): string {
   return translate('auto.components.steward.StewardPage.tabDecisions', 'Needs your call')
 }
 
-/** Placeholder only: Task 8 lands the real briefing pane here. */
-function briefingPlaceholder(): string {
-  return translate(
-    'auto.components.steward.StewardPage.paneBriefing',
-    'What happened since you last looked will be read here.'
-  )
-}
-
 export default function StewardPage(): React.JSX.Element {
   const ledger = useStewardLedger()
   const { projectEvents, runs, loading, refreshing, error, refresh, hasData } = ledger
@@ -43,8 +36,12 @@ export default function StewardPage(): React.JSX.Element {
   const [persistedTab, setPersistedTab] = useState<StewardTab | undefined>()
   const [persistedRead, setPersistedRead] = useState(false)
   const [firstReadSettled, setFirstReadSettled] = useState(false)
+  const [lastSeenAt, setLastSeenAt] = useState<number | null>(null)
+  const [highlightFirstDecision, setHighlightFirstDecision] = useState(false)
   const entryDecidedRef = useRef(false)
   const pendingCount = countPending(runs, projectEvents)
+  const pendingDecisionFocus = useAppStore((s) => s.pendingStewardDecisionFocus)
+  const clearPendingStewardDecisionFocus = useAppStore((s) => s.clearPendingStewardDecisionFocus)
 
   // Why: `stewardActiveTab` is not a store field and not in the persisted-UI write baseline, so the
   // read and the write both go straight through `window.api.ui` — the same path
@@ -54,8 +51,12 @@ export default function StewardPage(): React.JSX.Element {
     window.api.ui
       .get()
       .then((ui) => {
-        if (!cancelled && isStewardTab(ui?.stewardActiveTab)) {
-          setPersistedTab(ui.stewardActiveTab)
+        if (!cancelled) {
+          if (isStewardTab(ui?.stewardActiveTab)) {
+            setPersistedTab(ui.stewardActiveTab)
+          }
+          // §9: 0 means the view has never been left before, which the briefing words differently.
+          setLastSeenAt(ui?.lastSeenStewardAt ?? 0)
         }
       })
       .catch(() => undefined)
@@ -66,6 +67,15 @@ export default function StewardPage(): React.JSX.Element {
       })
     return () => {
       cancelled = true
+    }
+  }, [])
+
+  // §9: the anchor is written when the view is left — which is exactly when this page unmounts
+  // (`AppWorkspaceShell` renders it only for `activeView === 'steward'`). A write while still open
+  // would erase the very window the briefing is describing.
+  useEffect(() => {
+    return () => {
+      window.api.ui.set({ lastSeenStewardAt: Date.now() }).catch(() => undefined)
     }
   }, [])
 
@@ -85,10 +95,23 @@ export default function StewardPage(): React.JSX.Element {
     setTab(pendingCount > 0 ? 'decisions' : (persistedTab ?? 'briefing'))
   }, [pendingCount, persistedRead, persistedTab, firstReadSettled])
 
+  // A notification click is an explicit "show me the queue", so it overrides the entry rule — and it
+  // must work while the view is already open, where that rule has long since fired.
+  useEffect(() => {
+    if (!pendingDecisionFocus) {
+      return
+    }
+    entryDecidedRef.current = true
+    setTab('decisions')
+    setHighlightFirstDecision(true)
+    clearPendingStewardDecisionFocus()
+  }, [pendingDecisionFocus, clearPendingStewardDecisionFocus])
+
   const selectTab = useCallback((next: StewardTab) => {
     entryDecidedRef.current = true
+    setHighlightFirstDecision(false)
     setTab(next)
-    window.api.ui.set({ stewardActiveTab: next }).catch(console.error)
+    window.api.ui.set({ stewardActiveTab: next }).catch(() => undefined)
   }, [])
 
   // The header only claims what a settled read showed; until then it says it is still opening.
@@ -145,6 +168,8 @@ export default function StewardPage(): React.JSX.Element {
             projects={ledger.projects}
             runs={runs}
             projectEvents={projectEvents}
+            lastSeenAt={lastSeenAt}
+            highlightFirstDecision={highlightFirstDecision}
             onChanged={refresh}
           />
         )}
@@ -159,6 +184,8 @@ function StewardBody({
   projects,
   runs,
   projectEvents,
+  lastSeenAt,
+  highlightFirstDecision,
   onChanged
 }: {
   tab: StewardTab
@@ -166,6 +193,8 @@ function StewardBody({
   projects: readonly StewardProjectView[]
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  lastSeenAt: number | null
+  highlightFirstDecision: boolean
   onChanged: () => void
 }): React.JSX.Element {
   if (tab === 'ledger') {
@@ -188,10 +217,11 @@ function StewardBody({
         projects={projects}
         runs={runs}
         projectEvents={projectEvents}
+        highlightFirst={highlightFirstDecision}
         onChanged={onChanged}
       />
     )
   }
-  // No empty state on briefing (§7.4: health is silence); Task 8 lands the real pane and its rule.
-  return <StewardPanePlaceholder text={briefingPlaceholder()} />
+  // No empty state on briefing (§7.4: health is silence): the pane renders nothing to say nothing.
+  return <StewardBriefingPane runs={runs} projectEvents={projectEvents} lastSeenAt={lastSeenAt} />
 }

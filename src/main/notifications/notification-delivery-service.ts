@@ -114,10 +114,14 @@ export function createNotificationDeliveryService(
       const notificationOptions = buildNotificationOptions(request, translateMain)
 
       // Desktop focus need not silence phones; execution hosts retire their own delivered alerts.
+      // Steward decisions stay desktop-only for M2: the phone has no steward view to open, and the
+      // push contract's sources are shared with the mobile client and gateway, so a source it cannot
+      // route must not be invented here (§6.5 asks for a badge and a view, not a second channel).
       if (
         !request.mobileDeliveredByHost &&
         deps.dispatchMobileNotification &&
-        request.source !== 'test'
+        request.source !== 'test' &&
+        request.source !== 'steward-decision'
       ) {
         if (
           reserveNotificationCooldown(

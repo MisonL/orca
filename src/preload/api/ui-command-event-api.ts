@@ -8,6 +8,7 @@ import type {
   JiraSavedFilterMutation
 } from '../../shared/jira/jira-saved-filters'
 import type { BrowserTabCreateRequest } from '../../shared/browser-tab-create-request'
+import type { StewardOpenRequest } from '../../shared/ui-chrome-types'
 import type { MarkdownDocument } from '../../shared/filesystem-entry-types'
 import type { PersistedUIState } from '../../shared/persisted-ui-state-types'
 import type { TuiAgent } from '../../shared/agent-launch/catalog/tui-agent'
@@ -112,7 +113,7 @@ export type UiCommandEventApi = {
   onDeleteCurrentWorkspace: (callback: () => void) => () => void
   onOpenWorkspaceBoard: (callback: () => void) => () => void
   onOpenTasks: (callback: () => void) => () => void
-  onOpenSteward: (callback: () => void) => () => void
+  onOpenSteward: (callback: (request?: StewardOpenRequest) => void) => () => void
   onToggleAgentDashboard: (callback: () => void) => () => void
   onJumpToWorktreeIndex: (callback: (index: number) => void) => () => void
   onJumpToTabIndex: (callback: (index: number) => void) => () => void

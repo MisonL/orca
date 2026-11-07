@@ -3,6 +3,14 @@ import type { LinearCustomViewModel } from './linear/project-types'
 
 export type TaskViewPresetId = 'all' | 'issues' | 'review' | 'my-issues' | 'my-prs' | 'prs'
 
+/**
+ * Why the shell is opening the steward. A notification click means "show me the queue" (§6.5); the
+ * shortcut means "show me the view", which keeps its own tab rule (§7.1).
+ */
+export type StewardOpenRequest = {
+  focusDecisions?: boolean
+}
+
 export type OpenInApplication = {
   id: string
   label: string

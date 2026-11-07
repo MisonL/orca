@@ -1,32 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type {
-  StewardChangedPayload,
-  StewardProjectEventView,
-  StewardProjectView,
-  StewardRunView
-} from '../../../../shared/steward-view-types'
+import type { StewardChangedPayload } from '../../../../shared/steward-view-types'
+import {
+  CHANGE_DEBOUNCE_MS,
+  readStewardLedger,
+  type StewardLedgerData
+} from './steward-ledger-read'
 import type { StewardViewErrorCode } from './steward-view-types'
 
-/** Sessions the ledger pane lists; the whole M2 ledger fits in one read at this size. */
-const RUNS_LIMIT = 200
-/** Enough project events per project to show the latest launch failure or note. */
-const PROJECT_EVENTS_LIMIT = 20
-/** Trailing edge: a burst of ledger writes collapses into one read. */
-const CHANGE_DEBOUNCE_MS = 300
-
-type LedgerData = {
-  projects: StewardProjectView[]
-  projectEvents: Record<string, StewardProjectEventView[]>
-  runs: StewardRunView[]
-}
-
-type LedgerSnapshot = LedgerData & {
+export type StewardLedger = StewardLedgerData & {
   /** True only until the first read settles; later refreshes keep the old rows on screen. */
   loading: boolean
   error: { code: StewardViewErrorCode } | null
-}
-
-export type StewardLedger = LedgerSnapshot & {
   /** The ledger knows at least one project; false is the genuine empty state, never a failure. */
   hasData: boolean
   /** A read is in flight right now, first one included; `loading` is only the skeleton gate. */
@@ -40,7 +24,10 @@ export type StewardLedger = LedgerSnapshot & {
   subscribe: (listener: (change: StewardChangedPayload | null) => void) => () => void
 }
 
-type LedgerRead = { ok: true; data: LedgerData } | { ok: false; code: StewardViewErrorCode }
+type LedgerSnapshot = StewardLedgerData & {
+  loading: boolean
+  error: { code: StewardViewErrorCode } | null
+}
 
 const INITIAL_SNAPSHOT: LedgerSnapshot = {
   projects: [],
@@ -48,42 +35,6 @@ const INITIAL_SNAPSHOT: LedgerSnapshot = {
   runs: [],
   loading: true,
   error: null
-}
-
-async function readLedger(): Promise<LedgerRead> {
-  try {
-    const projectsResult = await window.api.steward.listProjects()
-    if ('error' in projectsResult) {
-      return { ok: false, code: projectsResult.error.code }
-    }
-    const projects = projectsResult.projects
-    const [runsResult, ...eventResults] = await Promise.all([
-      window.api.steward.listRuns({ limit: RUNS_LIMIT }),
-      ...projects.map((project) =>
-        window.api.steward.listProjectEvents({
-          projectId: project.id,
-          limit: PROJECT_EVENTS_LIMIT
-        })
-      )
-    ])
-    if ('error' in runsResult) {
-      return { ok: false, code: runsResult.error.code }
-    }
-    const projectEvents: Record<string, StewardProjectEventView[]> = {}
-    for (const [index, project] of projects.entries()) {
-      const eventsResult = eventResults[index]
-      if (!eventsResult) {
-        return { ok: false, code: 'steward_read_failed' }
-      }
-      if ('error' in eventsResult) {
-        return { ok: false, code: eventsResult.error.code }
-      }
-      projectEvents[project.id] = eventsResult.events
-    }
-    return { ok: true, data: { projects, projectEvents, runs: runsResult.runs } }
-  } catch {
-    return { ok: false, code: 'steward_read_failed' }
-  }
 }
 
 /**
@@ -104,7 +55,7 @@ export function useStewardLedger(): StewardLedger {
     requestRef.current = request
     const change = changedRef.current
     setRefreshing(true)
-    const result = await readLedger()
+    const result = await readStewardLedger()
     // Why: a slow earlier read must not overwrite the rows a later one already produced.
     if (!mountedRef.current || request !== requestRef.current) {
       return

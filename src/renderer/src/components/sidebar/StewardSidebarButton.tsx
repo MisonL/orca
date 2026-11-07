@@ -3,18 +3,26 @@ import { ConciergeBell } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAppStore } from '@/store'
 import { translate } from '@/i18n/i18n'
+import { useStewardAttentionCount } from '@/components/steward/use-steward-attention-count'
 
-/** Fixed Steward entry above Tasks; the badge slot is hydrated by the Steward view once it has counts. */
+/**
+ * Fixed Steward entry above Tasks. The badge is the "who is waiting for me" count (§6.5): it comes
+ * from the ledger through the decisions predicate, not from the view being open, so it is right even
+ * for someone who never opens the steward. It stays hidden until a read has answered, so it never
+ * shows a zero it cannot prove.
+ */
 export function StewardSidebarButton(): React.JSX.Element | null {
   const activeView = useAppStore((s) => s.activeView)
   const openStewardPage = useAppStore((s) => s.openStewardPage)
   const showStewardButton = useAppStore((s) => s.settings?.showStewardButton !== false)
+  const attentionCount = useStewardAttentionCount()
 
   if (!showStewardButton) {
     return null
   }
 
   const stewardActive = activeView === 'steward'
+  const badgeCount = attentionCount ?? 0
 
   return (
     <button
@@ -35,7 +43,23 @@ export function StewardSidebarButton(): React.JSX.Element | null {
       <span className="flex-1">
         {translate('auto.components.sidebar.SidebarNav.steward', 'Steward')}
       </span>
-      <span data-steward-badge className="hidden" />
+      {badgeCount > 0 ? (
+        <span
+          data-steward-badge
+          className={cn('icon-superscript-count', badgeCount > 99 && 'origin-center scale-x-65')}
+          data-multiple-digits={badgeCount > 9}
+          // §10: the count is not only a colour or a shape.
+          aria-label={translate(
+            'auto.components.sidebar.StewardSidebarButton.badge',
+            '{{value0}} decisions wait for your call',
+            { value0: String(badgeCount) }
+          )}
+        >
+          {badgeCount > 99 ? '99+' : badgeCount}
+        </span>
+      ) : (
+        <span data-steward-badge className="hidden" />
+      )}
     </button>
   )
 }

@@ -25,3 +25,29 @@ describe('steward view actions', () => {
     expect(store.getState().activeView).toBe('tasks')
   })
 })
+
+describe('steward decision focus', () => {
+  it('opens the steward asking for the decisions list, and consuming it is a no-op for navigation', () => {
+    const store = createUIStore()
+    store.getState().setActiveView('tasks')
+
+    store.getState().openStewardDecisions()
+    expect(store.getState().activeView).toBe('steward')
+    expect(store.getState().previousViewBeforeSteward).toBe('tasks')
+    expect(store.getState().pendingStewardDecisionFocus).toBe(true)
+
+    store.getState().clearPendingStewardDecisionFocus()
+    expect(store.getState().pendingStewardDecisionFocus).toBe(false)
+    expect(store.getState().activeView).toBe('steward')
+  })
+
+  it('keeps the intent when the steward view is already open, so the page can still switch tabs', () => {
+    const store = createUIStore()
+    store.getState().openStewardPage()
+
+    store.getState().openStewardDecisions()
+
+    expect(store.getState().pendingStewardDecisionFocus).toBe(true)
+    expect(store.getState().previousViewBeforeSteward).toBe('terminal')
+  })
+})

@@ -7438,6 +7438,9 @@
           "needsInput": "Needs input",
           "running": "Running",
           "idle": "Idle"
+        },
+        "StewardSidebarButton": {
+          "badge": "{{value0}} decisions wait for your call"
         }
       },
       "shared": {
@@ -19250,7 +19253,6 @@
           "tabBriefing": "Briefing",
           "tabLedger": "Project ledger",
           "tabDecisions": "Needs your call",
-          "paneBriefing": "What happened since you last looked will be read here.",
           "statusUnavailable": "Ledger unavailable",
           "statusRunning": "Orca is running · ledger open",
           "tabsLabel": "Steward sections",
@@ -19371,6 +19373,31 @@
               "recorded": "Recorded",
               "noEvents": "No events recorded."
             }
+          },
+          "briefing": {
+            "startedOne": "One session started",
+            "started": "{{value0}} sessions started",
+            "endedOne": "One session ended",
+            "ended": "{{value0}} sessions ended",
+            "launchFailedOne": "One launch failed before it started",
+            "launchFailed": "{{value0}} launches failed before they started",
+            "appearedOne": "One decision appeared that needs you",
+            "appeared": "{{value0}} decisions appeared that need you",
+            "stillWaitingOne": "One earlier decision still waits for you",
+            "stillWaiting": "{{value0}} earlier decisions still wait for you",
+            "alsoWaitingOne": "One decision is still waiting for you in all",
+            "alsoWaiting": "{{value0}} decisions are waiting for you in all",
+            "headingFirstVisit": "The ledger already holds this",
+            "heading": "Since you last looked",
+            "label": "What happened while you were away"
+          },
+          "notify": {
+            "titleOne": "A decision needs you",
+            "titleMany": "{{value0}} decisions need you",
+            "where": "Open Steward → Needs your call to answer.",
+            "launchFailed": "A launch failed in {{value0}} ({{value1}}). {{value2}}",
+            "sessionStopped": "A session in {{value0}} stopped for a person ({{value1}}). {{value2}}",
+            "many": "{{value0}} decisions are waiting. Newest: {{value1}}. {{value2}}"
           }
         },
         "StewardPermissionSelect": {
@@ -21731,6 +21758,10 @@
     "startupRegistration": {
       "title": "Orca is ready to notify you",
       "body": "Allow notifications so Orca can alert you when agents finish or terminals need attention."
+    },
+    "steward": {
+      "title": "The steward needs your call",
+      "bodyFallback": "Open Orca → Steward → Needs your call."
     }
   },
   "sessionSearch": {

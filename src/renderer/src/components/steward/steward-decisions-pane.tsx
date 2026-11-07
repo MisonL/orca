@@ -74,11 +74,17 @@ export function StewardDecisionsPane({
   projects,
   runs,
   projectEvents,
+  highlightFirst = false,
   onChanged
 }: {
   projects: readonly StewardProjectView[]
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  /**
+   * §6.5: a notification or badge click lands "on the top decision", which is a position on screen —
+   * the first row, not a deep link (M2 has no stable route id yet).
+   */
+  highlightFirst?: boolean
   /** Re-read the ledger after a write. The main process pushes the same change for other windows. */
   onChanged: () => void
 }): React.JSX.Element {
@@ -93,6 +99,21 @@ export function StewardDecisionsPane({
   const [sessionEvents, setSessionEvents] =
     useState<ReadonlyMap<string, readonly StewardEventView[]>>(NO_SESSION_EVENTS)
   const [eventsMissing, setEventsMissing] = useState<ReadonlySet<string>>(NOTHING_EXPANDED)
+  const [focusedKey, setFocusedKey] = useState<string | null>(null)
+  const newestPendingKey = decisions.pending[0]?.key ?? null
+
+  // Why a key rather than a boolean: a later refresh must not silently re-highlight a different row,
+  // and once the person interacts (or the row is answered away) the mark is gone.
+  useEffect(() => {
+    if (!highlightFirst || newestPendingKey === null) {
+      return
+    }
+    setFocusedKey(newestPendingKey)
+    const row = document.querySelector(
+      `[data-steward-decision-key="${CSS.escape(newestPendingKey)}"]`
+    )
+    row?.scrollIntoView?.({ block: 'nearest' })
+  }, [highlightFirst, newestPendingKey])
 
   // A signature, not the array identity: the hook hands back fresh arrays on every read, but only an
   // opened card that has no events yet needs the read repeated.
@@ -140,6 +161,7 @@ export function StewardDecisionsPane({
   }, [expandedRunsSignature, sessionEvents, eventsMissing])
 
   const toggle = (key: string): void => {
+    setFocusedKey(null)
     setExpanded((current) => {
       const next = new Set(current)
       if (!next.delete(key)) {
@@ -196,7 +218,17 @@ export function StewardDecisionsPane({
           className="space-y-2"
         >
           {decisions.pending.map((item) => (
-            <li key={item.key} className="rounded-md border border-border/60 px-3 py-2">
+            <li
+              key={item.key}
+              data-steward-decision-key={item.key}
+              data-steward-focus={focusedKey === item.key ? 'true' : undefined}
+              className={cn(
+                'rounded-md border px-3 py-2',
+                focusedKey === item.key
+                  ? 'border-primary bg-primary/5 ring-1 ring-primary/40'
+                  : 'border-border/60'
+              )}
+            >
               <button
                 type="button"
                 aria-expanded={expanded.has(item.key)}

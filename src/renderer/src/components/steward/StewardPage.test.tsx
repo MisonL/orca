@@ -16,6 +16,21 @@ import type {
   StewardProjectView,
   StewardRunView
 } from '../../../../shared/steward-view-types'
+
+// The page consumes the "a notification asked for the decisions list" flag (§6.5) and clears it, so
+// the sidebar/bridge side can set it without knowing whether the page is mounted.
+const storeMock = vi.hoisted(() => {
+  const clearPendingStewardDecisionFocus = vi.fn()
+  return {
+    state: { pendingStewardDecisionFocus: false, clearPendingStewardDecisionFocus },
+    clearPendingStewardDecisionFocus
+  }
+})
+
+vi.mock('@/store', () => ({
+  useAppStore: (selector: (state: typeof storeMock.state) => unknown) => selector(storeMock.state)
+}))
+
 import StewardPage from './StewardPage'
 
 function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
@@ -80,7 +95,7 @@ function createHarness() {
       })
     },
     ui: {
-      get: vi.fn().mockResolvedValue({ stewardActiveTab: undefined }),
+      get: vi.fn().mockResolvedValue({ stewardActiveTab: undefined, lastSeenStewardAt: 0 }),
       set: vi.fn().mockResolvedValue(undefined)
     }
   }
@@ -103,6 +118,8 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   harness = createHarness()
   window.api = harness.api as unknown as Window['api']
+  storeMock.state.pendingStewardDecisionFocus = false
+  storeMock.clearPendingStewardDecisionFocus.mockClear()
 })
 
 afterEach(() => {
@@ -320,5 +337,119 @@ describe('StewardPage refresh', () => {
 
     unmount()
     expect(harness.hasChangeListener()).toBe(false)
+  })
+})
+
+describe('StewardPage briefing', () => {
+  it('stays silent when nothing happened since the last visit and nothing waits', async () => {
+    harness.api.ui.get.mockResolvedValue({ stewardActiveTab: undefined, lastSeenStewardAt: 1_000 })
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listRuns.mockResolvedValue({
+      runs: [makeRun({ state: 'finished', startedAt: 10, endedAt: 20, updatedAt: 20 })]
+    })
+    const { getByRole } = await renderPage()
+
+    await waitFor(() => {
+      expect(getByRole('tab', { name: 'Briefing' })).toBeTruthy()
+    })
+    expect(getByRole('tab', { name: 'Briefing' }).getAttribute('aria-selected')).toBe('true')
+    expect(document.body.textContent).not.toContain('Since you last looked')
+    expect(document.body.textContent).not.toContain('The ledger already holds this')
+  })
+
+  it('reads out what happened while the person was away', async () => {
+    harness.api.ui.get.mockResolvedValue({ stewardActiveTab: undefined, lastSeenStewardAt: 1_000 })
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listRuns.mockResolvedValue({
+      runs: [
+        makeRun({
+          id: 'run-1',
+          state: 'finished',
+          startedAt: 900,
+          endedAt: 1_200,
+          updatedAt: 1_200
+        })
+      ]
+    })
+    // Already answered: it is still a failure that happened, but it does not pull the view to the
+    // decisions tab, so the briefing stays on screen.
+    harness.api.steward.listProjectEvents.mockResolvedValue({
+      events: [makeProjectEvent({ id: 4, kind: 'launch-failed', at: 1_300, handled: true })]
+    })
+    const { getByRole, getByText } = await renderPage()
+
+    await waitFor(() => {
+      expect(getByRole('tab', { name: 'Briefing' }).getAttribute('aria-selected')).toBe('true')
+    })
+    expect(getByText('Since you last looked')).toBeTruthy()
+    expect(getByText('One launch failed before it started')).toBeTruthy()
+    expect(getByText('One session ended')).toBeTruthy()
+  })
+
+  it('says what the ledger holds when the view has never been opened before', async () => {
+    harness.api.ui.get.mockResolvedValue({ stewardActiveTab: undefined, lastSeenStewardAt: 0 })
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listRuns.mockResolvedValue({
+      runs: [makeRun({ id: 'run-1', state: 'finished', startedAt: 10, endedAt: 20, updatedAt: 20 })]
+    })
+    const { getByText } = await renderPage()
+
+    await waitFor(() => {
+      expect(getByText('The ledger already holds this')).toBeTruthy()
+    })
+    expect(getByText('One session started')).toBeTruthy()
+  })
+})
+
+describe('StewardPage visit anchor', () => {
+  it('records the moment the view is left, so the next visit has an anchor', async () => {
+    const { unmount } = await renderPage()
+    await waitFor(() => {
+      expect(harness.api.ui.get).toHaveBeenCalled()
+    })
+    expect(harness.api.ui.set).not.toHaveBeenCalledWith(
+      expect.objectContaining({ lastSeenStewardAt: expect.any(Number) })
+    )
+
+    unmount()
+
+    await waitFor(() => {
+      expect(harness.api.ui.set).toHaveBeenCalledWith({ lastSeenStewardAt: expect.any(Number) })
+    })
+  })
+})
+
+describe('StewardPage decision focus', () => {
+  it('lands on the decisions tab and highlights the newest decision when a notification asks', async () => {
+    storeMock.state.pendingStewardDecisionFocus = true
+    harness.api.steward.listRuns.mockResolvedValue({
+      runs: [makeRun({ id: 'run-1', state: 'needs-human', updatedAt: 50 })]
+    })
+    const { container, getByRole } = await renderPage()
+
+    await waitFor(() => {
+      expect(getByRole('tab', { name: 'Needs your call' }).getAttribute('aria-selected')).toBe(
+        'true'
+      )
+    })
+    // The mark is a position on the newest row, not a deep link to one fact inside it.
+    const highlighted = container.querySelector('[data-steward-focus="true"]')
+    expect(highlighted).not.toBeNull()
+    expect(highlighted?.getAttribute('data-steward-decision-key')).toBe('run:run-1')
+    // The intent is consumed, not stored: a later entry must fall back to the entry rule.
+    expect(storeMock.clearPendingStewardDecisionFocus).toHaveBeenCalled()
+  })
+
+  it('leaves the user on their own tab when nothing asked for the decisions list', async () => {
+    harness.api.ui.get.mockResolvedValue({ stewardActiveTab: 'ledger', lastSeenStewardAt: 0 })
+    const { container, getByRole } = await renderPage()
+
+    await waitFor(() => {
+      expect(getByRole('tab', { name: 'Project ledger' }).getAttribute('aria-selected')).toBe(
+        'true'
+      )
+    })
+    expect(container.querySelector('[data-steward-focus="true"]')).toBeNull()
+    expect(storeMock.clearPendingStewardDecisionFocus).not.toHaveBeenCalled()
   })
 })
