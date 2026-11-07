@@ -97,8 +97,22 @@ describe('StewardSidebarButton badge', () => {
     })
     // §10: assistive tech must be able to read "1 decision waits", not just the digit.
     expect(badge?.getAttribute('role')).toBe('status')
-    expect(badge?.getAttribute('aria-label')).toBe('1 decisions wait for your call')
+    expect(badge?.getAttribute('aria-label')).toBe('1 decision waits for your call')
     expect(getByRole('status').textContent).toBe('1')
+  })
+
+  it('says "decisions" once more than one waits (R18: one literal key per number form)', async () => {
+    harness = createHarness([makeRun(), makeRun({ id: 'run-2' })])
+    window.api = harness.api as unknown as Window['api']
+    const { container, getByRole } = render(<StewardSidebarButton />)
+
+    const badge = await waitFor(() => {
+      const element = container.querySelector('[data-steward-badge]')
+      expect(element?.textContent).toBe('2')
+      return element
+    })
+    expect(badge?.getAttribute('aria-label')).toBe('2 decisions wait for your call')
+    expect(getByRole('status').textContent).toBe('2')
   })
 
   it('never counts an answered decision', async () => {

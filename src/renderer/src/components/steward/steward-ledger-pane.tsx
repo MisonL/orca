@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type React from 'react'
 import type {
   StewardProjectEventView,
@@ -9,11 +9,16 @@ import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import { buildLedgerProjects, formatLedgerTime } from './steward-ledger-model'
 import { StewardProjectDetail } from './steward-project-detail'
+import { isEditableTarget, stewardListMove, stewardListMoveOf } from './use-steward-keyboard'
 
 /**
  * The project ledger: every project under the steward, most recent activity first (§8), with the
  * selected project's sessions and mixed history on the right (R11). Selection is local UI state;
  * the ledger stays the only source of facts.
+ *
+ * Keyboard (§7.3, Task 9): the project rows are one roving-tabindex widget — ↑/↓ move selection and
+ * focus together between siblings, Enter opens the detail, and Esc inside the detail puts focus back
+ * on the selected row. Fields that own their arrow keys keep them.
  */
 export function StewardLedgerPane({
   projects,
@@ -32,11 +37,73 @@ export function StewardLedgerPane({
     [projects, runs, projectEvents]
   )
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   // Derive instead of syncing in an effect: a vanished project falls back to the freshest one.
   const selected = rows.find((row) => row.project.id === selectedId) ?? rows[0]
 
+  const registerRow = useCallback(
+    (id: string) =>
+      (button: HTMLButtonElement | null): void => {
+        if (button === null) {
+          rowRefs.current.delete(id)
+        } else {
+          rowRefs.current.set(id, button)
+        }
+      },
+    []
+  )
+
+  const selectAndFocus = useCallback((id: string): void => {
+    setSelectedId(id)
+    // The row already exists, so the focus change can follow the click-level handler directly.
+    rowRefs.current.get(id)?.focus()
+  }, [])
+
+  const onRowKeyDown = useCallback(
+    (event: React.KeyboardEvent, id: string): void => {
+      // A modified arrow (⌘↑/⇧↓ …) belongs to the platform, and an editable target owns its keys.
+      if (isEditableTarget(event.target) || event.altKey || event.metaKey || event.ctrlKey) {
+        return
+      }
+      const move = stewardListMoveOf(event.key)
+      if (move !== null) {
+        event.preventDefault()
+        const next = stewardListMove(
+          rows.findIndex((row) => row.project.id === id),
+          move,
+          rows.length
+        )
+        const target = next === null ? undefined : rows[next]
+        if (target !== undefined) {
+          selectAndFocus(target.project.id)
+        }
+        return
+      }
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault()
+        selectAndFocus(id)
+      }
+    },
+    [rows, selectAndFocus]
+  )
+
+  const selectedRowId = selected?.project.id
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 py-4 md:flex-row md:gap-6">
+    <div
+      className="flex min-h-0 flex-1 flex-col gap-4 px-6 py-4 md:flex-row md:gap-6"
+      onKeyDown={(event) => {
+        // §7.3: Esc leaves the detail and lands back on the row the detail came from.
+        if (event.key !== 'Escape' || selectedRowId === undefined) {
+          return
+        }
+        if (isEditableTarget(event.target)) {
+          return
+        }
+        event.preventDefault()
+        selectAndFocus(selectedRowId)
+      }}
+    >
       <div className="md:w-56 md:shrink-0">
         <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           {translate('auto.components.steward.steward.ledger.pane.projects', 'Projects')}
@@ -50,21 +117,17 @@ export function StewardLedgerPane({
           className="space-y-1"
         >
           {rows.map((row) => {
-            const isSelected = row.project.id === selected?.project.id
+            const isSelected = row.project.id === selectedRowId
             return (
               <li key={row.project.id}>
                 <button
+                  ref={registerRow(row.project.id)}
                   type="button"
+                  data-steward-project-row={row.project.id}
                   aria-current={isSelected ? 'true' : undefined}
+                  tabIndex={isSelected ? 0 : -1}
                   onClick={() => setSelectedId(row.project.id)}
-                  // Why: a real button already activates on Enter; this keeps selection explicit in
-                  // tests and the shell's Esc/arrow keys stay with Task 9.
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault()
-                      setSelectedId(row.project.id)
-                    }
-                  }}
+                  onKeyDown={(event) => onRowKeyDown(event, row.project.id)}
                   className={cn(
                     'flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors',
                     isSelected

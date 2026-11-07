@@ -309,6 +309,52 @@ describe('StewardPage entry tab', () => {
   })
 })
 
+describe('StewardPage tab keyboard (§7.3)', () => {
+  it('cycles to the next tab with ⌥→ and persists the pick', async () => {
+    const { getByRole } = await renderPage()
+
+    fireEvent.keyDown(getByRole('tab', { name: 'Briefing' }), {
+      key: 'ArrowRight',
+      altKey: true
+    })
+    await act(async () => {})
+
+    expect(getByRole('tab', { name: 'Project ledger' }).getAttribute('aria-selected')).toBe('true')
+    expect(harness.api.ui.set).toHaveBeenCalledWith({ stewardActiveTab: 'ledger' })
+  })
+
+  it('cycles back with ⌥← and wraps around both ends', async () => {
+    const { getByRole } = await renderPage()
+
+    fireEvent.keyDown(getByRole('tab', { name: 'Briefing' }), {
+      key: 'ArrowLeft',
+      altKey: true
+    })
+    await act(async () => {})
+    // Briefing is the first tab: ⌥← wraps to the last one.
+    expect(getByRole('tab', { name: 'Needs your call' }).getAttribute('aria-selected')).toBe('true')
+    expect(harness.api.ui.set).toHaveBeenCalledWith({ stewardActiveTab: 'decisions' })
+
+    fireEvent.keyDown(getByRole('tab', { name: 'Needs your call' }), {
+      key: 'ArrowRight',
+      altKey: true
+    })
+    await act(async () => {})
+    expect(getByRole('tab', { name: 'Briefing' }).getAttribute('aria-selected')).toBe('true')
+    expect(harness.api.ui.set).toHaveBeenCalledWith({ stewardActiveTab: 'briefing' })
+  })
+
+  it('ignores a plain arrow, which belongs to the pane under the focus', async () => {
+    const { getByRole } = await renderPage()
+
+    fireEvent.keyDown(getByRole('tab', { name: 'Briefing' }), { key: 'ArrowRight' })
+    await act(async () => {})
+
+    expect(getByRole('tab', { name: 'Briefing' }).getAttribute('aria-selected')).toBe('true')
+    expect(harness.api.ui.set).not.toHaveBeenCalled()
+  })
+})
+
 describe('StewardPage refresh', () => {
   it('refreshes once, 300ms after the last change push', async () => {
     await renderPage()

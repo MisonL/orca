@@ -17,7 +17,9 @@ export const STEWARD_COMMAND_SPECS: CommandSpec[] = [
       'Every state is listed, including terminal ones such as needs-human. --open narrows the list to the states recovery can still act on (launching, running, recovering).',
       'Runs are ordered by the last thing the ledger recorded about them, newest first. A missing ledger reads as an empty list and is never created by this command.',
       'The ledger is read from a snapshot copy, so the file on disk is never opened: a ledger that crashed with frames still to replay keeps them for the recovery that needs them.',
-      '--include-payload adds the recorded command line, launch arguments and environment. Those can contain prompts and credentials.'
+      'Every run and every project event carries `handled`, the same marker the steward view reads (`handledAt !== null`). The view’s pending count is: runs with state needs-human and handled false, plus project events with kind launch-failed and handled false. —open narrows only the runs, so a pending count recomputed from an --open listing is not the view’s number.',
+      'The JSON view also carries the 20 most recent project events per project (`projectEvents`), because a launch that failed before it became a run is a pending decision too. Project events never hold argv, prompts or environment.',
+      '--include-payload adds the recorded command line, launch arguments, environment and raw event payloads. Those can contain prompts and credentials.'
     ]
   },
   {

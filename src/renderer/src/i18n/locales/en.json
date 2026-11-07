@@ -7440,7 +7440,8 @@
           "idle": "Idle"
         },
         "StewardSidebarButton": {
-          "badge": "{{value0}} decisions wait for your call"
+          "badge": "{{value0}} decisions wait for your call",
+          "badgeOne": "{{value0}} decision waits for your call"
         }
       },
       "shared": {

@@ -61,6 +61,13 @@ function seed(store: ReturnType<typeof openLedger>): void {
     ptyId: 'pty-1'
   })
   store.appendEvent({ runId: 'run-1', kind: 'started', payload: '{}', at: Date.now() })
+  store.appendProjectEvent(
+    'project-1',
+    'launch-failed',
+    JSON.stringify({ reason: 'agent_session_exited_during_start' }),
+    Date.now()
+  )
+  store.addProjectNote('project-1', 'look at this later', Date.now() + 1)
 }
 
 /** A ledger closed cleanly: no -wal, no -shm, every frame checkpointed. */
@@ -97,6 +104,12 @@ function readEverything(reader: LedgerReader): void {
   expect(reader.listOpenRuns().map((run) => run.id)).toEqual(['run-1'])
   expect(reader.getRun('run-1')?.projectId).toBe('project-1')
   expect(reader.listEvents('run-1').map((event) => event.kind)).toEqual(['started'])
+  // §5: the CLI recomputes the view's pending count, so the read half must reach project events.
+  expect(reader.listProjects().map((project) => project.id)).toEqual(['project-1'])
+  expect(reader.listProjectEvents('project-1').map((event) => event.kind)).toEqual([
+    'launch-failed',
+    'note'
+  ])
 }
 
 afterEach(() => {

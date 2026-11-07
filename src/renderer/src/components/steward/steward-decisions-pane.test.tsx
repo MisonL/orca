@@ -269,11 +269,14 @@ describe('StewardDecisionsPane evidence', () => {
     await waitFor(() => {
       expect(document.body.textContent).toContain('Exited with code 3')
     })
+    // §7.3: Enter opens the evidence; answering stays an explicit button press.
+    expect(harness.api.steward.setDecisionHandled).not.toHaveBeenCalled()
 
     fireEvent.click(toggleOf(pendingItems()[0] as HTMLElement))
     await waitFor(() => {
       expect(document.body.textContent).not.toContain('Exited with code 3')
     })
+    expect(harness.api.steward.setDecisionHandled).not.toHaveBeenCalled()
   })
 
   it('words a failed launch up without argv or environment', async () => {

@@ -18,6 +18,7 @@ import { StewardDecisionsPane } from './steward-decisions-pane'
 import { StewardLedgerPane } from './steward-ledger-pane'
 import { countPending, isStewardTab, STEWARD_TABS, type StewardTab } from './steward-view-types'
 import { useStewardLedger } from './use-steward-ledger'
+import { useStewardTabCycleKeys } from './use-steward-keyboard'
 
 function tabLabel(tab: StewardTab): string {
   if (tab === 'briefing') {
@@ -120,6 +121,9 @@ export default function StewardPage(): React.JSX.Element {
     window.api.ui.set({ stewardActiveTab: next }).catch(() => undefined)
   }, [])
 
+  // §7.3: ⌥←/→ cycle the three tabs from anywhere in the view, and the pick persists like a click.
+  const onTabCycleKeys = useStewardTabCycleKeys(tab, selectTab)
+
   // The header only claims what a settled read showed; until then it says it is still opening.
   const statusLine = error
     ? translate('auto.components.steward.StewardPage.statusUnavailable', 'Ledger unavailable')
@@ -131,7 +135,7 @@ export default function StewardPage(): React.JSX.Element {
         )
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden" onKeyDown={onTabCycleKeys}>
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-6 py-4">
         <h1 className="text-lg font-semibold tracking-tight">
           {translate('auto.components.steward.StewardPage.heading', 'Steward')}

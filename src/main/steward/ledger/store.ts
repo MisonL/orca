@@ -142,11 +142,20 @@ export type LedgerStore = {
 
 /**
  * The read half of the ledger API. A read-only consumer (the CLI) is handed exactly this, so it
- * cannot write even by accident.
+ * cannot write even by accident. `listProjects`/`listProjectEvents` are here because §5 of the M2
+ * design promises the view's numbers can be recomputed from the CLI, and a pending decision can be a
+ * project-level `launch-failed` event (§3.1.1).
  */
 export type LedgerReader = Pick<
   LedgerStore,
-  'close' | 'getSchemaVersion' | 'listOpenRuns' | 'listRuns' | 'getRun' | 'listEvents'
+  | 'close'
+  | 'getSchemaVersion'
+  | 'listOpenRuns'
+  | 'listRuns'
+  | 'getRun'
+  | 'listEvents'
+  | 'listProjects'
+  | 'listProjectEvents'
 >
 
 export const LEDGER_FILE_NAME = 'steward-ledger.db'

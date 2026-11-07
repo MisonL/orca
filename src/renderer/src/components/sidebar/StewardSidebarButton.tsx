@@ -51,11 +51,21 @@ export function StewardSidebarButton(): React.JSX.Element | null {
           data-steward-badge
           className={cn('icon-superscript-count', badgeCount > 99 && 'origin-center scale-x-65')}
           data-multiple-digits={badgeCount > 9}
-          aria-label={translate(
-            'auto.components.sidebar.StewardSidebarButton.badge',
-            '{{value0}} decisions wait for your call',
-            { value0: String(badgeCount) }
-          )}
+          aria-label={
+            // R18: singular and plural are two literal keys rather than one dynamic `.one`/`.other`
+            // lookup, so the localization scanner sees both spellings (same rule as the briefing).
+            badgeCount === 1
+              ? translate(
+                  'auto.components.sidebar.StewardSidebarButton.badgeOne',
+                  '{{value0}} decision waits for your call',
+                  { value0: String(badgeCount) }
+                )
+              : translate(
+                  'auto.components.sidebar.StewardSidebarButton.badge',
+                  '{{value0}} decisions wait for your call',
+                  { value0: String(badgeCount) }
+                )
+          }
         >
           {badgeCount > 99 ? '99+' : badgeCount}
         </span>

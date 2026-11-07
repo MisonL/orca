@@ -87,6 +87,104 @@ function seedLedger(runs: { id: string; state?: 'running' | 'needs-human' }[]): 
   }
 }
 
+/**
+ * The pending-count fixture (R17): one unanswered and one answered `needs-human` run, one running
+ * run, one unanswered and one answered `launch-failed` event, and one note. Recomputing
+ * `countPending` from a single `--json` output must yield 2.
+ */
+const LAUNCH_FAILED_PAYLOAD = JSON.stringify({
+  reason: 'agent_session_exited_during_start',
+  cause: { kind: 'exited', exitCode: 1 }
+})
+const NOTE_TEXT = 'NOTE-MARKER'
+
+function seedDecisionLedger(): void {
+  const store = openLedger(ledgerPath())
+  try {
+    store.upsertProject({
+      id: 'project-1',
+      worktreeId: 'repo::/repo',
+      kind: 'git',
+      permissionLevel: 'standard'
+    })
+    store.createTask({ id: 'task-1', projectId: 'project-1', goal: 'ship it', acceptance: 'tests' })
+    store.startRun({
+      id: 'run-answered',
+      taskId: 'task-1',
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      agentCommand: '/opt/bin/claude',
+      agentArgs: '',
+      agentEnv: {},
+      cwd: '/repo',
+      environmentId: '/repo',
+      ptyId: 'pty-answered',
+      worktreeId: 'repo::/repo'
+    })
+    store.finishRun('run-answered', 'needs-human', 2_000)
+    store.setRunHandled('run-answered', true, 2_100)
+    store.startRun({
+      id: 'run-pending',
+      taskId: 'task-1',
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      agentCommand: '/opt/bin/claude',
+      agentArgs: '',
+      agentEnv: {},
+      cwd: '/repo',
+      environmentId: '/repo',
+      ptyId: 'pty-pending',
+      worktreeId: 'repo::/repo'
+    })
+    store.finishRun('run-pending', 'needs-human', 3_000)
+    store.startRun({
+      id: 'run-running',
+      taskId: 'task-1',
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      agentCommand: '/opt/bin/claude',
+      agentArgs: '',
+      agentEnv: {},
+      cwd: '/repo',
+      environmentId: '/repo',
+      ptyId: 'pty-running',
+      worktreeId: 'repo::/repo'
+    })
+    store.appendProjectEvent('project-1', 'launch-failed', LAUNCH_FAILED_PAYLOAD, 4_000)
+    store.appendProjectEvent('project-1', 'launch-failed', LAUNCH_FAILED_PAYLOAD, 5_000)
+    store.appendProjectEvent('project-1', 'note', JSON.stringify({ text: NOTE_TEXT }), 6_000)
+    const answered = store.listProjectEvents('project-1')[0]
+    if (answered === undefined) {
+      throw new Error('seeded project event missing')
+    }
+    store.setProjectEventHandled(answered.id, true, 6_100)
+  } finally {
+    store.close()
+  }
+}
+
+/** The `countPending` rule the renderer uses, applied to what the CLI printed. */
+function pendingFromJson(printed: Record<string, unknown>): {
+  total: number
+  runs: number
+  projectEvents: number
+} {
+  const runs = (printed.runs as { state: string; handled: boolean }[]).filter(
+    (run) => run.state === 'needs-human' && !run.handled
+  )
+  const projectEvents = (printed.projectEvents as { kind: string; handled: boolean }[]).filter(
+    (event) => event.kind === 'launch-failed' && !event.handled
+  )
+  return {
+    total: runs.length + projectEvents.length,
+    runs: runs.length,
+    projectEvents: projectEvents.length
+  }
+}
+
 /** Every marker that must stay out of the default output. */
 const RECORDED_MARKERS = [LAUNCH_MARKER, COMMAND_MARKER, ARGS_MARKER, ENV_MARKER, PAYLOAD_MARKER]
 
@@ -161,7 +259,7 @@ describe('orca steward ledger list', () => {
   it('prints an empty run list for a missing ledger without creating one', async () => {
     await main(['steward', 'ledger', 'list', '--json'], '/tmp/repo')
 
-    expect(printedJson()).toEqual({ runs: [] })
+    expect(printedJson()).toEqual({ runs: [], projectEvents: [] })
     expect(process.exitCode).toBeUndefined()
     expect(existsSync(ledgerPath())).toBe(false)
     expect(readdirSync(userDataPath)).toEqual([])
@@ -182,6 +280,69 @@ describe('orca steward ledger list', () => {
       ptyId: expect.stringMatching(/^pty-run-/),
       updatedAt: expect.any(Number)
     })
+  })
+
+  it('reports the handled marker, so the view’s pending count can be recomputed from --json (R17)', async () => {
+    seedDecisionLedger()
+
+    await main(['steward', 'ledger', 'list', '--json'], '/tmp/repo')
+
+    const printed = printedJson()
+    const runs = printed.runs as Record<string, unknown>[]
+    const runHandled = new Map(runs.map((run) => [String(run.id), run.handled]))
+    expect(runHandled).toEqual(
+      new Map([
+        ['run-answered', true],
+        ['run-pending', false],
+        ['run-running', false]
+      ])
+    )
+    const projectEvents = printed.projectEvents as Record<string, unknown>[]
+    expect(projectEvents.map((event) => event.kind)).toEqual([
+      'launch-failed',
+      'launch-failed',
+      'note'
+    ])
+    expect(projectEvents.map((event) => event.handled)).toEqual([true, false, false])
+    // The same predicate as `countPending`: needs-human && !handled, launch-failed && !handled.
+    expect(pendingFromJson(printed)).toEqual({ total: 2, runs: 1, projectEvents: 1 })
+  })
+
+  it('keeps a project event’s payload out until --include-payload, like every other recorded text', async () => {
+    seedDecisionLedger()
+
+    await main(['steward', 'ledger', 'list', '--json'], '/tmp/repo')
+    const withoutPayload = printedJson()
+    expectNoRecordedMarkers(JSON.stringify(withoutPayload))
+    const projectEvent = (withoutPayload.projectEvents as Record<string, unknown>[])[0]
+    expect(projectEvent).toMatchObject({
+      projectId: 'project-1',
+      kind: 'launch-failed',
+      payloadBytes: Buffer.byteLength(LAUNCH_FAILED_PAYLOAD, 'utf8')
+    })
+    expect(projectEvent).not.toHaveProperty('payload')
+
+    await main(['steward', 'ledger', 'list', '--include-payload', '--json'], '/tmp/repo')
+    const withPayload = printedJson(1)
+    expect((withPayload.projectEvents as Record<string, unknown>[])[2]).toMatchObject({
+      kind: 'note',
+      payload: JSON.stringify({ text: NOTE_TEXT })
+    })
+  })
+
+  it('prints project events and the answered marker in the human listing, payload still opt-in', async () => {
+    seedDecisionLedger()
+
+    await main(['steward', 'ledger', 'list'], '/tmp/repo')
+    const output = String(vi.mocked(console.log).mock.calls[0]?.[0])
+    expect(output).toContain('launch-failed')
+    expect(output).toContain('project project-1')
+    expect(output).toContain('handled')
+    // A note is a person's own text; the human listing names it only with the opt-in.
+    expect(output).not.toContain(NOTE_TEXT)
+
+    await main(['steward', 'ledger', 'list', '--include-payload'], '/tmp/repo')
+    expect(String(vi.mocked(console.log).mock.calls[1]?.[0])).toContain(NOTE_TEXT)
   })
 
   it('narrows to in-flight runs with --open', async () => {
@@ -263,7 +424,14 @@ describe('orca steward ledger show', () => {
     await main(['steward', 'ledger', 'show', 'run-open', '--json'], '/tmp/repo')
 
     expect(printedJson()).toMatchObject({
-      run: { id: 'run-open', state: 'running', projectId: 'project-1', taskId: 'task-1' },
+      // R17: `show` carries the same handled marker `list` does, because it is the same run view.
+      run: {
+        id: 'run-open',
+        state: 'running',
+        projectId: 'project-1',
+        taskId: 'task-1',
+        handled: false
+      },
       events: [
         {
           kind: 'started',

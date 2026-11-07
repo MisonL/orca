@@ -98,7 +98,9 @@ function withCleanup(reader: LedgerReader, cleanup: () => void): LedgerReader {
     listOpenRuns: () => reader.listOpenRuns(),
     listRuns: (options) => reader.listRuns(options),
     getRun: (id) => reader.getRun(id),
-    listEvents: (runId, limit) => reader.listEvents(runId, limit)
+    listEvents: (runId, limit) => reader.listEvents(runId, limit),
+    listProjects: () => reader.listProjects(),
+    listProjectEvents: (projectId, limit) => reader.listProjectEvents(projectId, limit)
   }
 }
 

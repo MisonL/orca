@@ -183,6 +183,110 @@ describe('StewardLedgerPane order', () => {
   })
 })
 
+describe('StewardProjectDetail keyboard navigation (§7.3)', () => {
+  const row = (id: string): HTMLButtonElement => {
+    const element = document.querySelector(`[data-steward-project-row="${id}"]`)
+    if (!(element instanceof HTMLButtonElement)) {
+      throw new Error(`no project row ${id}`)
+    }
+    return element
+  }
+
+  async function renderThreeProjects(): Promise<void> {
+    harness.api.steward.listProjects.mockResolvedValue({
+      projects: [
+        makeProject({ id: 'fresh', worktreeId: 'repo::/work/fresh' }),
+        makeProject({ id: 'middle', worktreeId: 'repo::/work/middle' }),
+        makeProject({ id: 'stale', worktreeId: 'repo::/work/stale' })
+      ]
+    })
+    harness.api.steward.listRuns.mockResolvedValue({
+      runs: [
+        makeRun({ id: 'run-fresh', projectId: 'fresh', updatedAt: 900 }),
+        makeRun({ id: 'run-middle', projectId: 'middle', updatedAt: 500 }),
+        makeRun({ id: 'run-stale', projectId: 'stale', updatedAt: 100 })
+      ]
+    })
+    await renderLedger()
+  }
+
+  it('moves selection and DOM focus with ↓/↑, stopping at the ends', async () => {
+    await renderThreeProjects()
+    const first = row('fresh')
+    first.focus()
+    expect(document.activeElement).toBe(first)
+    expect(first.tabIndex).toBe(0)
+    expect(row('middle').tabIndex).toBe(-1)
+
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    await act(async () => {})
+    expect(document.activeElement).toBe(row('middle'))
+    expect(row('middle').getAttribute('aria-current')).toBe('true')
+    expect(detailArticle().textContent).toContain('middle')
+    expect(row('fresh').tabIndex).toBe(-1)
+    expect(row('middle').tabIndex).toBe(0)
+
+    fireEvent.keyDown(row('middle'), { key: 'ArrowDown' })
+    await act(async () => {})
+    expect(document.activeElement).toBe(row('stale'))
+    expect(detailArticle().textContent).toContain('stale')
+
+    // The list stops at its last row; it does not wrap around and lose the user's place.
+    fireEvent.keyDown(row('stale'), { key: 'ArrowDown' })
+    await act(async () => {})
+    expect(document.activeElement).toBe(row('stale'))
+
+    fireEvent.keyDown(row('stale'), { key: 'ArrowUp' })
+    await act(async () => {})
+    expect(document.activeElement).toBe(row('middle'))
+    expect(detailArticle().textContent).toContain('middle')
+  })
+
+  it('leaves a modified arrow to the platform', async () => {
+    await renderThreeProjects()
+    fireEvent.keyDown(row('fresh'), { key: 'ArrowDown', altKey: true })
+    await act(async () => {})
+    expect(detailArticle().textContent).toContain('fresh')
+    expect(row('fresh').getAttribute('aria-current')).toBe('true')
+
+    fireEvent.keyDown(row('fresh'), { key: 'ArrowDown', metaKey: true })
+    await act(async () => {})
+    expect(detailArticle().textContent).toContain('fresh')
+    expect(row('fresh').getAttribute('aria-current')).toBe('true')
+  })
+
+  it('opens the detail on Enter from a focused row', async () => {
+    await renderThreeProjects()
+    expect(detailArticle().textContent).toContain('fresh')
+
+    fireEvent.keyDown(row('stale'), { key: 'Enter' })
+    await act(async () => {})
+    expect(row('stale').getAttribute('aria-current')).toBe('true')
+    expect(document.activeElement).toBe(row('stale'))
+    expect(detailArticle().textContent).toContain('stale')
+  })
+
+  it('returns from the detail on Esc, with focus back on its project row', async () => {
+    await renderThreeProjects()
+    const detail = detailArticle()
+    const select = detail.querySelector('select')
+    expect(select).not.toBeNull()
+
+    // A select owns its own keys (its popup uses arrows and Esc); the pane must not steal that Esc.
+    ;(select as HTMLSelectElement).focus()
+    fireEvent.keyDown(select as HTMLSelectElement, { key: 'Escape' })
+    await act(async () => {})
+    expect(document.activeElement).toBe(select)
+
+    const checkbox = detail.querySelector('button[role="checkbox"]')
+    expect(checkbox).not.toBeNull()
+    ;(checkbox as HTMLElement).focus()
+    fireEvent.keyDown(checkbox as HTMLElement, { key: 'Escape' })
+    await act(async () => {})
+    expect(document.activeElement).toBe(row('fresh'))
+  })
+})
+
 describe('StewardProjectDetail', () => {
   async function renderTwoProjects(): Promise<void> {
     harness.api.steward.listProjects.mockResolvedValue({

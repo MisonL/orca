@@ -3,8 +3,8 @@
  *
  * Plain lines rather than a chat surface — M2 has no conversation to continue, and a chat shell with
  * nothing behind it would promise one. The pane renders nothing when `buildBriefing` says there is
- * nothing to report (§7.4: health is silence), and says nothing about a failed read: the page's own
- * banner owns that.
+ * nothing to report (§7.4: health is silence), and it names a failed anchor read itself rather than
+ * leaving that to the page's ledger banner: a rejected read must not look like silence (§7.4).
  */
 import type React from 'react'
 import { translate } from '@/i18n/i18n'
