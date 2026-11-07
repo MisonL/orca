@@ -88,7 +88,7 @@ export function StewardPermissionSelect({
           ))}
         </select>
       </div>
-      {hint === null ? null : <p className="text-xs text-amber-600 dark:text-amber-500">{hint}</p>}
+      {hint === null ? null : <p className="text-xs text-status-warning-text">{hint}</p>}
       <p id={noteId} className="max-w-prose text-xs leading-5 text-muted-foreground">
         {translate(
           'auto.components.steward.StewardPermissionSelect.recordOnly',

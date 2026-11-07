@@ -88,14 +88,17 @@ afterEach(() => {
 
 describe('StewardSidebarButton badge', () => {
   it('shows the number of decisions waiting for a call', async () => {
-    const { container } = render(<StewardSidebarButton />)
+    const { container, getByRole } = render(<StewardSidebarButton />)
 
-    await waitFor(() => {
-      expect(container.querySelector('[data-steward-badge]')?.textContent).toBe('1')
+    const badge = await waitFor(() => {
+      const element = container.querySelector('[data-steward-badge]')
+      expect(element?.textContent).toBe('1')
+      return element
     })
-    expect(container.querySelector('[data-steward-badge]')?.getAttribute('aria-label')).toContain(
-      '1'
-    )
+    // §10: assistive tech must be able to read "1 decision waits", not just the digit.
+    expect(badge?.getAttribute('role')).toBe('status')
+    expect(badge?.getAttribute('aria-label')).toBe('1 decisions wait for your call')
+    expect(getByRole('status').textContent).toBe('1')
   })
 
   it('never counts an answered decision', async () => {

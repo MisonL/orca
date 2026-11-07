@@ -98,12 +98,41 @@ describe('collectStewardDecisions', () => {
 })
 
 describe('buildStewardDecisionNotification', () => {
+  const WHERE = 'Open Steward → Needs your call to answer.'
+
+  function occurrences(haystack: string, needle: string): number {
+    return haystack.split(needle).length - 1
+  }
+
   it('says which thing needs a person, one line of context and where to answer', () => {
     const decisions = collectStewardDecisions([project()], [run()])
-    expect(buildStewardDecisionNotification(decisions)).toEqual({
+    expect(buildStewardDecisionNotification(decisions, decisions.length)).toEqual({
       title: 'A decision needs you',
-      body: 'A session in orca stopped for a person (Exited with code 3). Open Steward → Needs your call to answer.'
+      body: `A session in orca stopped for a person (Exited with code 3). ${WHERE}`
     })
+  })
+
+  it('names the destination exactly once', () => {
+    const one = collectStewardDecisions([project()], [run()])
+    const single = buildStewardDecisionNotification(one, one.length)
+
+    expect(occurrences(single!.body, WHERE)).toBe(1)
+    expect(single!.body.endsWith('.')).toBe(true)
+    expect(single!.body).not.toContain('..')
+  })
+
+  it('counts the whole queue, not just what this read noticed', () => {
+    // One fresh decision, three waiting in total: the banner describes the queue it opens.
+    const fresh = collectStewardDecisions([project()], [run({ id: 'run-fresh', updatedAt: 900 })])
+    const notification = buildStewardDecisionNotification(fresh, 3)
+
+    expect(notification).toEqual({
+      title: '3 decisions need you',
+      body: `3 decisions are waiting for you. Newest: A session in orca stopped for a person (Exited with code 3). ${WHERE}`
+    })
+    expect(occurrences(notification!.body, WHERE)).toBe(1)
+    // One destination, at the end: the count sentence and the clause each take their own period.
+    expect(notification!.body.indexOf(WHERE)).toBe(notification!.body.length - WHERE.length)
   })
 
   it('stays under 100 words with many decisions, a long name and a long reason', () => {
@@ -126,14 +155,16 @@ describe('buildStewardDecisionNotification', () => {
       }
     )
 
-    const notification = buildStewardDecisionNotification(decisions)
+    const notification = buildStewardDecisionNotification(decisions, decisions.length)
     expect(notification).not.toBeNull()
     expect(notification!.body.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(100)
     expect(notification!.title.split(/\s+/)).toHaveLength(4)
-    expect(notification!.body).toContain('7 decisions are waiting')
+    expect(notification!.body.startsWith('7 decisions are waiting for you. Newest: ')).toBe(true)
+    expect(notification!.body.endsWith(WHERE)).toBe(true)
+    expect(occurrences(notification!.body, WHERE)).toBe(1)
   })
 
   it('has nothing to say when nothing needs a person', () => {
-    expect(buildStewardDecisionNotification([])).toBeNull()
+    expect(buildStewardDecisionNotification([], 3)).toBeNull()
   })
 })

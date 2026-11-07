@@ -47,45 +47,53 @@ export function collectStewardDecisions(
   }))
 }
 
-/** `null` when nothing waits: an empty notice is worse than no notice. */
+/**
+ * `null` when nothing waits: an empty notice is worse than no notice.
+ *
+ * `decisions` is what is *new* (they pick the "Newest"); `totalCount` is everything still waiting,
+ * because the banner describes the queue the person will find when they open it — not the slice of
+ * it this read happened to notice.
+ */
 export function buildStewardDecisionNotification(
-  decisions: readonly StewardDecisionSummary[]
+  decisions: readonly StewardDecisionSummary[],
+  totalCount: number
 ): StewardNotice | null {
   const newest = decisions[0]
   if (newest === undefined) {
     return null
   }
   const title =
-    decisions.length === 1
+    totalCount === 1
       ? translate('auto.components.steward.steward.notify.titleOne', 'A decision needs you')
       : translate(
           'auto.components.steward.steward.notify.titleMany',
           '{{value0}} decisions need you',
-          { value0: String(decisions.length) }
+          { value0: String(totalCount) }
+        )
+  // The clause only describes the thing; the destination is appended once, below.
+  const one =
+    newest.kind === 'launch-failed'
+      ? translate(
+          'auto.components.steward.steward.notify.launchFailed',
+          'A launch failed in {{value0}} ({{value1}}).',
+          { value0: newest.projectName, value1: newest.context }
+        )
+      : translate(
+          'auto.components.steward.steward.notify.sessionStopped',
+          'A session in {{value0}} stopped for a person ({{value1}}).',
+          { value0: newest.projectName, value1: newest.context }
         )
   const where = translate(
     'auto.components.steward.steward.notify.where',
     'Open Steward → Needs your call to answer.'
   )
-  const one =
-    newest.kind === 'launch-failed'
-      ? translate(
-          'auto.components.steward.steward.notify.launchFailed',
-          'A launch failed in {{value0}} ({{value1}}). {{value2}}',
-          { value0: newest.projectName, value1: newest.context, value2: where }
-        )
-      : translate(
-          'auto.components.steward.steward.notify.sessionStopped',
-          'A session in {{value0}} stopped for a person ({{value1}}). {{value2}}',
-          { value0: newest.projectName, value1: newest.context, value2: where }
-        )
   const body =
-    decisions.length === 1
-      ? one
+    totalCount === 1
+      ? `${one} ${where}`
       : translate(
           'auto.components.steward.steward.notify.many',
-          '{{value0}} decisions are waiting. Newest: {{value1}}. {{value2}}',
-          { value0: String(decisions.length), value1: one, value2: where }
+          '{{value0}} decisions are waiting for you. Newest: {{value1}} {{value2}}',
+          { value0: String(totalCount), value1: one, value2: where }
         )
   return { title, body }
 }

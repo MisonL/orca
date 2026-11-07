@@ -16,6 +16,7 @@ import type {
   StewardRunView
 } from '../../../../shared/steward-view-types'
 import { useStewardAttentionCount } from './use-steward-attention-count'
+import { countPending } from './steward-view-types'
 
 function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
   return {
@@ -150,6 +151,10 @@ describe('useStewardAttentionCount', () => {
     const { result } = await renderCount()
 
     await expectCount(result, 2)
+    // R15: the badge is literally `countPending` over the same rows, not a second rule.
+    expect(result.current).toBe(
+      countPending(harness.state.runs, { 'project-1': harness.state.events })
+    )
     expect(harness.api.notifications.dispatch).not.toHaveBeenCalled()
   })
 
@@ -279,6 +284,58 @@ describe('useStewardAttentionCount', () => {
     })
     await expectCount(result, 0)
     expect(harness.api.notifications.dispatch).not.toHaveBeenCalled()
+  })
+
+  it('discards a slow read that lands after a newer one', async () => {
+    const { result } = await renderCount()
+    await expectCount(result, 0)
+
+    // From here on the hook's reads are answered by hand, in the order the test chooses.
+    const pendingReads: ((value: { projects: never[] }) => void)[] = []
+    harness.api.steward.listProjects.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          pendingReads.push(resolve as (value: { projects: never[] }) => void)
+        })
+    )
+
+    vi.useFakeTimers()
+    harness.pushChange()
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    vi.useRealTimers()
+    await waitFor(() => {
+      expect(pendingReads).toHaveLength(1)
+    })
+
+    vi.useFakeTimers()
+    harness.pushChange()
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    vi.useRealTimers()
+    await waitFor(() => {
+      expect(pendingReads).toHaveLength(2)
+    })
+
+    // The newer read answers first with two decisions, then the older one answers with five.
+    harness.state.runs = [
+      makeRun({ id: 'run-1', state: 'needs-human' }),
+      makeRun({ id: 'run-2', state: 'needs-human' })
+    ]
+    await act(async () => {
+      pendingReads[1]?.({ projects: [] })
+    })
+    await expectCount(result, 2)
+
+    harness.state.runs = Array.from({ length: 5 }, (_, index) =>
+      makeRun({ id: `run-old-${index}`, state: 'needs-human' })
+    )
+    await act(async () => {
+      pendingReads[0]?.({ projects: [] })
+    })
+    await expectCount(result, 2)
   })
 
   it('stays quiet when the ledger cannot be read', async () => {

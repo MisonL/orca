@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { CHANGE_DEBOUNCE_MS, readStewardLedger } from './steward-ledger-read'
+import { countPending } from './steward-view-types'
 import { buildStewardDecisionNotification, collectStewardDecisions } from './steward-notify'
 
 /**
@@ -22,6 +23,7 @@ export function useStewardAttentionCount(): number | null {
   const [count, setCount] = useState<number | null>(null)
   const seenKeysRef = useRef<ReadonlySet<string> | null>(null)
   const mountedRef = useRef(true)
+  const requestRef = useRef(0)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -35,17 +37,23 @@ export function useStewardAttentionCount(): number | null {
     const notifications = notificationsApi()
 
     const apply = async (): Promise<void> => {
+      const request = requestRef.current + 1
+      requestRef.current = request
       const result = await readStewardLedger()
-      // A refused read is not an empty ledger: keep the number and the seen set as they were.
-      if (!mountedRef.current || !result.ok) {
+      // A slow earlier read must not overwrite what a later one already established, and a refused
+      // read is not an empty ledger: keep the number and the seen set as they were.
+      if (!mountedRef.current || request !== requestRef.current || !result.ok) {
         return
       }
+      // R15, literally: the badge is `countPending` over the same rows the decisions pane lists.
+      // `collectStewardDecisions` below only supplies notification identity and "Newest".
+      const pendingCount = countPending(result.data.runs, result.data.projectEvents)
       const decisions = collectStewardDecisions(
         result.data.projects,
         result.data.runs,
         result.data.projectEvents
       )
-      setCount(decisions.length)
+      setCount(pendingCount)
       const seen = seenKeysRef.current
       seenKeysRef.current = new Set(decisions.map((decision) => decision.key))
       if (seen === null) {
@@ -55,7 +63,7 @@ export function useStewardAttentionCount(): number | null {
       if (fresh.length === 0) {
         return
       }
-      const notice = buildStewardDecisionNotification(fresh)
+      const notice = buildStewardDecisionNotification(fresh, pendingCount)
       const newest = fresh[0]
       if (notice === null || newest === undefined || !notifications) {
         return

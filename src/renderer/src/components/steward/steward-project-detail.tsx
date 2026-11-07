@@ -258,7 +258,7 @@ export function StewardProjectDetail({
             </label>
           </div>
         </div>
-        <p id={sensitiveWarningId} className="text-[11px] text-amber-600 dark:text-amber-500">
+        <p id={sensitiveWarningId} className="text-[11px] text-status-warning-text">
           {translate(
             'auto.components.steward.steward.project.detail.sensitiveWarning',
             'May contain prompts and secrets'

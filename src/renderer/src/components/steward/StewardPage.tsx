@@ -37,6 +37,7 @@ export default function StewardPage(): React.JSX.Element {
   const [persistedRead, setPersistedRead] = useState(false)
   const [firstReadSettled, setFirstReadSettled] = useState(false)
   const [lastSeenAt, setLastSeenAt] = useState<number | null>(null)
+  const [lastSeenReadFailed, setLastSeenReadFailed] = useState(false)
   const [highlightFirstDecision, setHighlightFirstDecision] = useState(false)
   const entryDecidedRef = useRef(false)
   const pendingCount = countPending(runs, projectEvents)
@@ -59,7 +60,12 @@ export default function StewardPage(): React.JSX.Element {
           setLastSeenAt(ui?.lastSeenStewardAt ?? 0)
         }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        // §7.4: the briefing says it could not read the anchor rather than looking like silence.
+        if (!cancelled) {
+          setLastSeenReadFailed(true)
+        }
+      })
       .finally(() => {
         if (!cancelled) {
           setPersistedRead(true)
@@ -169,6 +175,7 @@ export default function StewardPage(): React.JSX.Element {
             runs={runs}
             projectEvents={projectEvents}
             lastSeenAt={lastSeenAt}
+            lastSeenReadFailed={lastSeenReadFailed}
             highlightFirstDecision={highlightFirstDecision}
             onChanged={refresh}
           />
@@ -185,6 +192,7 @@ function StewardBody({
   runs,
   projectEvents,
   lastSeenAt,
+  lastSeenReadFailed,
   highlightFirstDecision,
   onChanged
 }: {
@@ -194,6 +202,7 @@ function StewardBody({
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
   lastSeenAt: number | null
+  lastSeenReadFailed: boolean
   highlightFirstDecision: boolean
   onChanged: () => void
 }): React.JSX.Element {
@@ -223,5 +232,12 @@ function StewardBody({
     )
   }
   // No empty state on briefing (§7.4: health is silence): the pane renders nothing to say nothing.
-  return <StewardBriefingPane runs={runs} projectEvents={projectEvents} lastSeenAt={lastSeenAt} />
+  return (
+    <StewardBriefingPane
+      runs={runs}
+      projectEvents={projectEvents}
+      lastSeenAt={lastSeenAt}
+      anchorReadFailed={lastSeenReadFailed}
+    />
+  )
 }

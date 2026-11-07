@@ -117,13 +117,32 @@ function lines(briefing: StewardBriefing): string[] {
 export function StewardBriefingPane({
   runs,
   projectEvents,
-  lastSeenAt
+  lastSeenAt,
+  anchorReadFailed = false
 }: {
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
   /** `null` while the stored anchor is still being read; `0` means this view was never opened. */
   lastSeenAt: number | null
+  /**
+   * §7.4: a read failure is a banner, never silence. Silence would be indistinguishable from "nothing
+   * happened", which is the one claim this pane must not make without evidence.
+   */
+  anchorReadFailed?: boolean
 }): React.JSX.Element | null {
+  // §7.4: a failed read is named. It must win over the pending guard below, or a rejected read would
+  // be indistinguishable from "nothing happened" — the one claim this pane must not make without
+  // evidence. (The page also holds the body back until the read settles.)
+  if (anchorReadFailed) {
+    return (
+      <p role="alert" className="px-6 py-4 text-xs text-destructive">
+        {translate(
+          'auto.components.steward.steward.briefing.anchorFailed',
+          'The briefing could not be read.'
+        )}
+      </p>
+    )
+  }
   // Reading the anchor is not the same as having none: claiming "never opened" while the answer is
   // still in flight would be the one wrong sentence in this pane.
   if (lastSeenAt === null) {

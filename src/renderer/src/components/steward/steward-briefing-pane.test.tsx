@@ -72,6 +72,23 @@ describe('StewardBriefingPane', () => {
     expect(container.querySelector('section')).toBeNull()
   })
 
+  it('says it could not read the anchor instead of looking like silence', () => {
+    const { container, getByRole, queryByText } = render(
+      <StewardBriefingPane
+        runs={[makeRun({ state: 'needs-human' })]}
+        projectEvents={{}}
+        lastSeenAt={null}
+        anchorReadFailed
+      />
+    )
+
+    expect(getByRole('alert').textContent).toBe('The briefing could not be read.')
+    // A failure is named, never turned into narrative the ledger did not provide.
+    expect(container.querySelector('section')).toBeNull()
+    expect(queryByText('Since you last looked')).toBeNull()
+    expect(queryByText('The ledger already holds this')).toBeNull()
+  })
+
   it('renders nothing while the visit anchor is still being read', () => {
     const { container } = render(
       <StewardBriefingPane

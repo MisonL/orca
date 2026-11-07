@@ -19389,15 +19389,16 @@
             "alsoWaiting": "{{value0}} decisions are waiting for you in all",
             "headingFirstVisit": "The ledger already holds this",
             "heading": "Since you last looked",
-            "label": "What happened while you were away"
+            "label": "What happened while you were away",
+            "anchorFailed": "The briefing could not be read."
           },
           "notify": {
             "titleOne": "A decision needs you",
             "titleMany": "{{value0}} decisions need you",
             "where": "Open Steward → Needs your call to answer.",
-            "launchFailed": "A launch failed in {{value0}} ({{value1}}). {{value2}}",
-            "sessionStopped": "A session in {{value0}} stopped for a person ({{value1}}). {{value2}}",
-            "many": "{{value0}} decisions are waiting. Newest: {{value1}}. {{value2}}"
+            "launchFailed": "A launch failed in {{value0}} ({{value1}}).",
+            "sessionStopped": "A session in {{value0}} stopped for a person ({{value1}}).",
+            "many": "{{value0}} decisions are waiting for you. Newest: {{value1}} {{value2}}"
           }
         },
         "StewardPermissionSelect": {

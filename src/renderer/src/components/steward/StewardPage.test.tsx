@@ -401,6 +401,18 @@ describe('StewardPage briefing', () => {
   })
 })
 
+describe('StewardPage briefing read failure', () => {
+  it('names an unreadable visit anchor instead of showing a silent briefing', async () => {
+    harness.api.ui.get.mockRejectedValue(new Error('ipc unavailable'))
+    const { container, getByRole } = await renderPage()
+
+    const alert = await waitFor(() => getByRole('alert'))
+    expect(alert.textContent).toBe('The briefing could not be read.')
+    expect(container.textContent).not.toContain('Since you last looked')
+    expect(container.textContent).not.toContain('The ledger already holds this')
+  })
+})
+
 describe('StewardPage visit anchor', () => {
   it('records the moment the view is left, so the next visit has an anchor', async () => {
     const { unmount } = await renderPage()

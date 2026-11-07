@@ -44,11 +44,13 @@ export function StewardSidebarButton(): React.JSX.Element | null {
         {translate('auto.components.sidebar.SidebarNav.steward', 'Steward')}
       </span>
       {badgeCount > 0 ? (
+        // §10: the count is text, not a colour or a shape — `role="status"` gives it a name AT can
+        // read out, and a live-region nudge when a decision arrives while the person is elsewhere.
         <span
+          role="status"
           data-steward-badge
           className={cn('icon-superscript-count', badgeCount > 99 && 'origin-center scale-x-65')}
           data-multiple-digits={badgeCount > 9}
-          // §10: the count is not only a colour or a shape.
           aria-label={translate(
             'auto.components.sidebar.StewardSidebarButton.badge',
             '{{value0}} decisions wait for your call',
