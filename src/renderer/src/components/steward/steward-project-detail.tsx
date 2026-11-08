@@ -17,6 +17,7 @@ import {
   runStateLabel
 } from './steward-ledger-model'
 import { StewardPermissionSelect } from './steward-permission-select'
+import { StewardProjectNote } from './steward-project-note'
 
 const EMPTY_SENSITIVE_RUNS: ReadonlyMap<string, StewardRunView> = new Map()
 
@@ -237,6 +238,9 @@ export function StewardProjectDetail({
         level={project.permissionLevel}
         onChanged={onChanged}
       />
+
+      {/* §7.5: the note is a project-level action, so it sits with the project, not with a card. */}
+      <StewardProjectNote projectId={project.id} onChanged={onChanged} />
 
       <section aria-labelledby={sessionsLabelId} className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
