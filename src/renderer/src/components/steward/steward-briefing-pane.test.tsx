@@ -64,6 +64,8 @@ describe('StewardBriefingPane', () => {
       <StewardBriefingPane
         runs={[makeRun({ startedAt: 10, endedAt: 20 })]}
         projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
         lastSeenAt={1_000}
       />
     )
@@ -77,6 +79,8 @@ describe('StewardBriefingPane', () => {
       <StewardBriefingPane
         runs={[makeRun({ state: 'needs-human' })]}
         projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
         lastSeenAt={null}
         anchorReadFailed
       />
@@ -94,6 +98,8 @@ describe('StewardBriefingPane', () => {
       <StewardBriefingPane
         runs={[makeRun({ state: 'needs-human' })]}
         projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
         lastSeenAt={null}
       />
     )
@@ -115,6 +121,16 @@ describe('StewardBriefingPane', () => {
           })
         ]}
         projectEvents={{ 'project-1': [makeEvent({ at: 1_300 })] }}
+        pendingRuns={[
+          makeRun({
+            id: 'run-2',
+            state: 'needs-human',
+            startedAt: 10,
+            endedAt: 20,
+            updatedAt: 1_400
+          })
+        ]}
+        pendingProjectEvents={{ 'project-1': [makeEvent({ at: 1_300 })] }}
         lastSeenAt={1_000}
       />
     )
@@ -133,6 +149,8 @@ describe('StewardBriefingPane', () => {
       <StewardBriefingPane
         runs={[makeRun({ id: 'run-1', state: 'finished', startedAt: 10, endedAt: 20 })]}
         projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
         lastSeenAt={0}
       />
     )
@@ -144,15 +162,40 @@ describe('StewardBriefingPane', () => {
   })
 
   it('counts a waiting decision once, as waiting, when nothing new arrived', () => {
+    const waiting = makeRun({ state: 'needs-human', startedAt: 10, endedAt: 20, updatedAt: 20 })
     const { getByText, queryByText } = render(
       <StewardBriefingPane
-        runs={[makeRun({ state: 'needs-human', startedAt: 10, endedAt: 20, updatedAt: 20 })]}
+        runs={[waiting]}
         projectEvents={{}}
+        pendingRuns={[waiting]}
+        pendingProjectEvents={{}}
         lastSeenAt={1_000}
       />
     )
 
     expect(getByText('One earlier decision still waits for you')).toBeTruthy()
     expect(queryByText('One decision appeared that needs you')).toBeNull()
+  })
+
+  it('still speaks about a decision the window has moved past (§2.1)', () => {
+    const oldDecision = makeRun({
+      state: 'needs-human',
+      startedAt: 10,
+      endedAt: 20,
+      updatedAt: 20
+    })
+    const { container, getByText } = render(
+      <StewardBriefingPane
+        runs={[]}
+        projectEvents={{}}
+        pendingRuns={[oldDecision]}
+        pendingProjectEvents={{}}
+        lastSeenAt={1_000}
+      />
+    )
+
+    // Nothing happened since the anchor, but something old still waits: silence would be a lie.
+    expect(container.querySelector('section')).not.toBeNull()
+    expect(getByText('One earlier decision still waits for you')).toBeTruthy()
   })
 })

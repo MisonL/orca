@@ -121,8 +121,8 @@ export function useStewardAttentionCount(): number | null {
 }
 
 /**
- * The sidebar renders in tests and in the web shell without a preload bridge, and a missing bridge
- * must read as "no count", never as a crash in the navigation.
+ * The resident bridge renders in tests and in the web shell without a preload bridge, and a missing
+ * bridge must read as "no count", never as a crash in the background services.
  */
 function stewardApi(): Window['api']['steward'] | undefined {
   return windowApi()?.steward

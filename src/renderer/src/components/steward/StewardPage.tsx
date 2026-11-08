@@ -266,6 +266,9 @@ function StewardBody({
     <StewardBriefingPane
       runs={runs}
       projectEvents={projectEvents}
+      // §2.1: "still waiting" is counted from the whole ledger, not from the display window.
+      pendingRuns={pendingRuns}
+      pendingProjectEvents={pendingProjectEvents}
       lastSeenAt={lastSeenAt}
       anchorReadFailed={lastSeenReadFailed}
     />

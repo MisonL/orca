@@ -21,8 +21,19 @@ export type StewardBriefingRun = Pick<
 export type StewardBriefingProjectEvent = Pick<StewardProjectEventView, 'kind' | 'handled' | 'at'>
 
 export type StewardBriefingSubject = {
+  /**
+   * The display window: what the ledger pane lists. Everything narrated as *happened* (sessions
+   * started or ended, launches that failed) is read from here.
+   */
   runs: readonly StewardBriefingRun[]
   projectEvents: Readonly<Record<string, readonly StewardBriefingProjectEvent[]>>
+  /**
+   * §2.1: the uncapped pending read. "Still waiting" is a property of the whole ledger, not of a
+   * display window — an old `needs-human` row or launch failure the window has moved past still
+   * waits, and a briefing that counted from the window would go silently wrong about it.
+   */
+  pendingRuns: readonly StewardBriefingRun[]
+  pendingProjectEvents: Readonly<Record<string, readonly StewardBriefingProjectEvent[]>>
 }
 
 export type StewardBriefing = {
@@ -33,13 +44,14 @@ export type StewardBriefing = {
   launchesFailed: number
   /** Decisions that appeared inside the window. */
   decisionsAppeared: number
-  /** Everything still unanswered, however old — the count the badge shows. */
+  /** Everything still unanswered, however old — the count the badge shows, from the pending read. */
   waitingDecisions: number
 }
 
 /**
  * `null` when there is nothing to narrate. A first visit counts the whole ledger; a return counts
- * only what landed after the anchor.
+ * only what landed after the anchor. "Still waiting" is the one count that ignores the anchor and
+ * the window: it is a fact about the queue, not about the gap.
  */
 export function buildBriefing(
   subject: StewardBriefingSubject,
@@ -64,7 +76,6 @@ export function buildBriefing(
 
   let launchesFailed = 0
   let decisionsAppeared = 0
-  let waitingDecisions = 0
   for (const events of Object.values(subject.projectEvents)) {
     for (const event of events) {
       // A failed launch is an event whatever anyone did about it; only the decision view filters on
@@ -72,11 +83,8 @@ export function buildBriefing(
       if (event.kind === 'launch-failed' && since(event.at)) {
         launchesFailed += 1
       }
-      if (!isPendingProjectEvent(event)) {
-        continue
-      }
-      waitingDecisions += 1
-      if (since(event.at)) {
+      // "Appeared" is windowed like every other happened-while-you-were-away line: it is news.
+      if (isPendingProjectEvent(event) && since(event.at)) {
         decisionsAppeared += 1
       }
     }
@@ -85,11 +93,28 @@ export function buildBriefing(
     if (!isPendingRun(run)) {
       continue
     }
-    waitingDecisions += 1
-    // Why `updatedAt`: the ledger has no separate "became a decision" column, and the decisions list
-    // orders the same way (steward-decisions-model), so the two can never disagree about the newest.
+    // Why `updatedAt`: the ledger has no separate "became a decision" column, and this line only
+    // asks whether the decision is newer than the visit anchor. It is *not* the decisions pane's
+    // ordering field — that one dates a run by `endedAt` (R22), which is the same moment in practice
+    // but a different field; neither number is presented as the other's.
     if (since(run.updatedAt)) {
       decisionsAppeared += 1
+    }
+  }
+
+  // "Still waiting" is counted from the pending read, never from the window: `needs-human` is
+  // terminal and never deleted, so the window eventually stops holding decisions that still wait.
+  let waitingDecisions = 0
+  for (const events of Object.values(subject.pendingProjectEvents)) {
+    for (const event of events) {
+      if (isPendingProjectEvent(event)) {
+        waitingDecisions += 1
+      }
+    }
+  }
+  for (const run of subject.pendingRuns) {
+    if (isPendingRun(run)) {
+      waitingDecisions += 1
     }
   }
 

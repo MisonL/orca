@@ -117,11 +117,16 @@ function lines(briefing: StewardBriefing): string[] {
 export function StewardBriefingPane({
   runs,
   projectEvents,
+  pendingRuns,
+  pendingProjectEvents,
   lastSeenAt,
   anchorReadFailed = false
 }: {
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  /** §2.1: the uncapped pending read — "still waiting" must not be counted from a display window. */
+  pendingRuns: readonly StewardRunView[]
+  pendingProjectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
   /** `null` while the stored anchor is still being read; `0` means this view was never opened. */
   lastSeenAt: number | null
   /**
@@ -148,7 +153,10 @@ export function StewardBriefingPane({
   if (lastSeenAt === null) {
     return null
   }
-  const briefing = buildBriefing({ runs, projectEvents }, lastSeenAt)
+  const briefing = buildBriefing(
+    { runs, projectEvents, pendingRuns, pendingProjectEvents },
+    lastSeenAt
+  )
   if (briefing === null) {
     return null
   }

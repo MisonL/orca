@@ -4,8 +4,8 @@
  *
  * Ordering lives here, not in the component, for the same reason the ledger's does: it is a rule the
  * badge, the list and any future count must agree on. The two categories are merged by their own
- * timestamps — a blocked run by when the ledger last touched it, a failed launch by when it was
- * recorded — so the newest thing that needs a person is always the first one on screen.
+ * decision timestamps — a blocked run by when it ended, a failed launch by when it was recorded —
+ * so the newest thing that needs a person is always the first one on screen.
  */
 import type {
   StewardEventKind,

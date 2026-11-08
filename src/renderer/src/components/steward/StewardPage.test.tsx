@@ -505,6 +505,42 @@ describe('StewardPage briefing read failure', () => {
   })
 })
 
+describe('StewardPage briefing beyond the display window', () => {
+  it('still reports a decision the session window has moved past, instead of going silent', async () => {
+    harness.api.ui.get.mockResolvedValue({ stewardActiveTab: undefined, lastSeenStewardAt: 1_000 })
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    // Nothing new in the window; the only decision is older than it.
+    harness.api.steward.listRuns.mockImplementation(async (args?: { onlyPending?: boolean }) =>
+      args?.onlyPending === true
+        ? {
+            runs: [
+              makeRun({
+                id: 'run-old',
+                state: 'needs-human',
+                startedAt: 10,
+                endedAt: 20,
+                updatedAt: 20
+              })
+            ]
+          }
+        : { runs: [] }
+    )
+    const { getByRole, getByText } = await renderPage()
+
+    // The pending count still pulls the entry rule to 待你拍板; the briefing tab must still speak.
+    await waitFor(() => {
+      expect(getByRole('tab', { name: 'Needs your call' }).getAttribute('aria-selected')).toBe(
+        'true'
+      )
+    })
+    fireEvent.click(getByRole('tab', { name: 'Briefing' }))
+    await act(async () => {})
+
+    expect(getByText('Since you last looked')).toBeTruthy()
+    expect(getByText('One earlier decision still waits for you')).toBeTruthy()
+  })
+})
+
 describe('StewardPage visit anchor', () => {
   it('records the moment the view is left, so the next visit has an anchor', async () => {
     const { unmount } = await renderPage()
