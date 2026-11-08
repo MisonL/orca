@@ -189,6 +189,14 @@ export type UISliceCore = {
   pendingStewardDecisionFocus: boolean
   openStewardDecisions: () => void
   clearPendingStewardDecisionFocus: () => void
+  /**
+   * How many decisions wait on a person, as last read by the resident `StewardAttentionBridge`
+   * (§6.5). `null` means "not read yet", never zero: the badge stays hidden rather than showing a
+   * count it cannot prove. Published, not persisted — it is a fact about the ledger, not a
+   * preference, so it is recomputed on every launch.
+   */
+  stewardAttentionCount: number | null
+  setStewardAttentionCount: (count: number | null) => void
   openActivityPage: () => void
   closeActivityPage: () => void
   selectedAutomationId: string | null

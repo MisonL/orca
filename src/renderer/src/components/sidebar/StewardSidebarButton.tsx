@@ -3,19 +3,20 @@ import { ConciergeBell } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAppStore } from '@/store'
 import { translate } from '@/i18n/i18n'
-import { useStewardAttentionCount } from '@/components/steward/use-steward-attention-count'
 
 /**
  * Fixed Steward entry above Tasks. The badge is the "who is waiting for me" count (§6.5): it comes
  * from the ledger through the decisions predicate, not from the view being open, so it is right even
- * for someone who never opens the steward. It stays hidden until a read has answered, so it never
- * shows a zero it cannot prove.
+ * for someone who never opens the steward. The count itself is published into the store by the
+ * resident `StewardAttentionBridge` — this button must not mount a listener of its own, because a
+ * collapsed sidebar unmounts its navigation and would take the listener with it. It stays hidden
+ * until a read has answered, so it never shows a zero it cannot prove.
  */
 export function StewardSidebarButton(): React.JSX.Element | null {
   const activeView = useAppStore((s) => s.activeView)
   const openStewardPage = useAppStore((s) => s.openStewardPage)
   const showStewardButton = useAppStore((s) => s.settings?.showStewardButton !== false)
-  const attentionCount = useStewardAttentionCount()
+  const attentionCount = useAppStore((s) => s.stewardAttentionCount)
 
   if (!showStewardButton) {
     return null

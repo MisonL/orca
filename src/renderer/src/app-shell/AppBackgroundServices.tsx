@@ -5,6 +5,7 @@ import { AiVaultTabTitleSyncGate } from '../components/AiVaultTabTitleSyncGate'
 import RetainedAgentsSyncGate from '../components/dashboard/RetainedAgentsSyncGate'
 import { WorkspacePortScanner } from '../components/ports/WorkspacePortScanner'
 import { SavedHostScopeWidenGate } from '../components/sidebar/worktree-list/listing/SavedHostScopeWidenGate'
+import { StewardAttentionBridge } from '../components/steward/StewardAttentionBridge'
 import { MacosTccPromptNoticeHost } from '../hooks/MacosTccPromptNoticeHost'
 import { useAppStore } from '../store/index'
 import { ActiveWorkspaceSyncGate } from './ActiveWorkspaceSyncGate'
@@ -41,6 +42,8 @@ export function AppBackgroundServices(): React.JSX.Element {
       <StructuredAgentSessionStatusBridge />
       {/* Background chats have no mounted pane but still need completion attention. */}
       <StructuredAgentSessionAttentionBridge />
+      {/* The steward's badge and notifications must not depend on the sidebar being open (§6.5). */}
+      <StewardAttentionBridge />
     </>
   )
 }

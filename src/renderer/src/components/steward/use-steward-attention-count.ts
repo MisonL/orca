@@ -4,11 +4,13 @@ import { countPending } from './steward-view-types'
 import { buildStewardDecisionNotification, collectStewardDecisions } from './steward-notify'
 
 /**
- * The sidebar's attention count — and the only place the steward pushes a system notification.
+ * The steward's attention count — and the only place the steward pushes a system notification.
  *
- * The sidebar is mounted for the whole session, so this hook is the steward's one always-on
- * listener: it re-reads the ledger on `steward:changed` (trailing-edge debounce, like the view) and
- * counts with `countPending`'s decisions, so badge and list can never disagree (R15).
+ * It is mounted by `StewardAttentionBridge` in `AppBackgroundServices`, not by the sidebar: the
+ * sidebar unmounts its navigation when collapsed, so a listener living there would go dark with it.
+ * The bridge outlives every surface, which is what makes this the steward's always-on listener: it
+ * re-reads the ledger on `steward:changed` (trailing-edge debounce, like the view) and counts with
+ * `countPending`'s decisions, so badge and list can never disagree (R15).
  *
  * The notification is bound to the same read for a reason: "a decision just appeared" is a fact
  * about the ledger, not about which screen is open. Two rules keep it from becoming noise:
@@ -79,7 +81,19 @@ export function useStewardAttentionCount(): number | null {
           attentionKey: newest.key,
           stewardNotice: notice
         })
-      ).catch(() => undefined)
+      ).catch(() => {
+        // A rejected dispatch must not swallow the blocker with it: unmark the key, so the next read
+        // treats the decision as fresh and tries again. Whatever a racing later `apply` writes, it
+        // only ever *adds* keys — deleting from a copy cannot strand one that still waits; the
+        // worst case is one extra round of debounce before the retry.
+        const seen = seenKeysRef.current
+        if (seen === null) {
+          return
+        }
+        const next = new Set(seen)
+        next.delete(newest.key)
+        seenKeysRef.current = next
+      })
     }
 
     void apply()

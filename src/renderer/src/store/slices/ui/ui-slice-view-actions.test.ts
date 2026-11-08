@@ -51,3 +51,18 @@ describe('steward decision focus', () => {
     expect(store.getState().previousViewBeforeSteward).toBe('terminal')
   })
 })
+
+describe('steward attention count', () => {
+  it('starts unknown and is published by the resident bridge, never persisted', () => {
+    const store = createUIStore()
+
+    // `null` is "nobody has read the ledger yet", not zero: a hidden badge cannot prove silence.
+    expect(store.getState().stewardAttentionCount).toBeNull()
+
+    store.getState().setStewardAttentionCount(2)
+    expect(store.getState().stewardAttentionCount).toBe(2)
+
+    store.getState().setStewardAttentionCount(null)
+    expect(store.getState().stewardAttentionCount).toBeNull()
+  })
+})

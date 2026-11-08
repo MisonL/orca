@@ -1,20 +1,20 @@
 // @vitest-environment happy-dom
 
 /**
- * The sidebar badge (§6.5): a persistent count of what waits for the person, drawn from the same
- * ledger read the decisions list uses, and absent when nothing waits — the badge is a reminder, not
- * decoration.
+ * The sidebar badge (§6.5): a persistent count of what waits for the person, rendered straight from
+ * the store field the resident bridge publishes. The button itself no longer reads the ledger — a
+ * collapsed sidebar unmounts its buttons, and a listener there would go dark with it.
  */
 
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { StewardChangedPayload, StewardRunView } from '../../../../shared/steward-view-types'
 
 const storeMock = vi.hoisted(() => ({
   state: {
     activeView: 'terminal',
     openStewardPage: vi.fn(),
-    settings: { showStewardButton: true }
+    settings: { showStewardButton: true },
+    stewardAttentionCount: null as number | null
   }
 }))
 
@@ -24,127 +24,74 @@ vi.mock('@/store', () => ({
 
 import { StewardSidebarButton } from '../sidebar/StewardSidebarButton'
 
-function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
-  return {
-    id: 'run-1',
-    state: 'needs-human',
-    taskId: 'task-1',
-    projectId: 'project-1',
-    ptyId: 'pty-1',
-    worktreeId: 'repo::/work/orca',
-    cwd: '/work/orca',
-    updatedAt: 100,
-    startedAt: 50,
-    endedAt: 90,
-    exit: null,
-    handled: false,
-    ...overrides
-  }
-}
-
-function createHarness(runs: StewardRunView[]) {
-  let changeListener: ((payload: StewardChangedPayload) => void) | null = null
-  const state = { runs }
-  const api = {
-    steward: {
-      listProjects: vi.fn().mockResolvedValue({ projects: [] }),
-      listProjectEvents: vi.fn().mockResolvedValue({ events: [] }),
-      listRuns: vi.fn(async () => ({ runs: state.runs })),
-      onChanged: vi.fn((callback: (payload: StewardChangedPayload) => void) => {
-        changeListener = callback
-        return () => {
-          changeListener = null
-        }
-      })
-    },
-    notifications: {
-      dispatch: vi.fn().mockResolvedValue({ delivered: true })
-    }
-  }
-  return {
-    api,
-    state,
-    pushChange(payload: StewardChangedPayload = { scope: 'run' }): void {
-      act(() => {
-        changeListener?.(payload)
-      })
-    }
-  }
-}
-
-let harness: ReturnType<typeof createHarness>
-
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  harness = createHarness([makeRun()])
-  window.api = harness.api as unknown as Window['api']
+  storeMock.state.activeView = 'terminal'
+  storeMock.state.settings = { showStewardButton: true }
+  storeMock.state.stewardAttentionCount = null
 })
 
 afterEach(() => {
   cleanup()
-  vi.restoreAllMocks()
-  vi.useRealTimers()
 })
 
+function badgeOf(container: HTMLElement): HTMLElement | null {
+  return container.querySelector('[data-steward-badge]')
+}
+
 describe('StewardSidebarButton badge', () => {
-  it('shows the number of decisions waiting for a call', async () => {
+  it('stays hidden until the bridge has read the ledger at all', () => {
+    const { container } = render(<StewardSidebarButton />)
+
+    // `null` is "nobody has read yet", not zero: a hidden badge never shows a count it cannot prove.
+    const badge = badgeOf(container)
+    expect(badge).not.toBeNull()
+    expect(badge?.textContent).toBe('')
+    expect(badge?.className).toContain('hidden')
+  })
+
+  it('stays hidden when nothing waits', () => {
+    storeMock.state.stewardAttentionCount = 0
+    const { container } = render(<StewardSidebarButton />)
+
+    expect(badgeOf(container)?.className).toContain('hidden')
+  })
+
+  it('shows the number of decisions waiting for a call', () => {
+    storeMock.state.stewardAttentionCount = 1
     const { container, getByRole } = render(<StewardSidebarButton />)
 
-    const badge = await waitFor(() => {
-      const element = container.querySelector('[data-steward-badge]')
-      expect(element?.textContent).toBe('1')
-      return element
-    })
     // §10: assistive tech must be able to read "1 decision waits", not just the digit.
-    expect(badge?.getAttribute('role')).toBe('status')
-    expect(badge?.getAttribute('aria-label')).toBe('1 decision waits for your call')
-    expect(getByRole('status').textContent).toBe('1')
+    const badge = getByRole('status')
+    expect(badge.textContent).toBe('1')
+    expect(badge.getAttribute('aria-label')).toBe('1 decision waits for your call')
+    expect(badgeOf(container)?.textContent).toBe('1')
   })
 
-  it('says "decisions" once more than one waits (R18: one literal key per number form)', async () => {
-    harness = createHarness([makeRun(), makeRun({ id: 'run-2' })])
-    window.api = harness.api as unknown as Window['api']
-    const { container, getByRole } = render(<StewardSidebarButton />)
+  it('says "decisions" once more than one waits (R18: one literal key per number form)', () => {
+    storeMock.state.stewardAttentionCount = 2
+    const { getByRole } = render(<StewardSidebarButton />)
 
-    const badge = await waitFor(() => {
-      const element = container.querySelector('[data-steward-badge]')
-      expect(element?.textContent).toBe('2')
-      return element
-    })
-    expect(badge?.getAttribute('aria-label')).toBe('2 decisions wait for your call')
-    expect(getByRole('status').textContent).toBe('2')
+    const badge = getByRole('status')
+    expect(badge.textContent).toBe('2')
+    expect(badge.getAttribute('aria-label')).toBe('2 decisions wait for your call')
   })
 
-  it('never counts an answered decision', async () => {
-    harness = createHarness([makeRun({ handled: true })])
-    window.api = harness.api as unknown as Window['api']
-    const { container } = render(<StewardSidebarButton />)
+  it('clamps the digits at 99+ without rounding the announced count', () => {
+    storeMock.state.stewardAttentionCount = 105
+    const { getByRole } = render(<StewardSidebarButton />)
 
-    await waitFor(() => {
-      expect(harness.api.steward.listRuns).toHaveBeenCalled()
-    })
-    expect(container.querySelector('[data-steward-badge]')?.textContent).toBe('')
+    const badge = getByRole('status')
+    expect(badge.textContent).toBe('99+')
+    expect(badge.getAttribute('aria-label')).toBe('105 decisions wait for your call')
+    expect(badge.getAttribute('data-multiple-digits')).toBe('true')
   })
 
-  it('follows the ledger when a decision appears', async () => {
-    harness = createHarness([])
-    window.api = harness.api as unknown as Window['api']
-    const { container } = render(<StewardSidebarButton />)
-    await waitFor(() => {
-      expect(harness.api.steward.listRuns).toHaveBeenCalled()
-    })
-    expect(container.querySelector('[data-steward-badge]')?.textContent).toBe('')
+  it('follows the bridge: a store update re-renders the badge without touching the ledger', () => {
+    const { container, rerender } = render(<StewardSidebarButton />)
+    expect(badgeOf(container)?.textContent).toBe('')
 
-    harness.state.runs = [makeRun(), makeRun({ id: 'run-2' })]
-    vi.useFakeTimers()
-    harness.pushChange()
-    act(() => {
-      vi.advanceTimersByTime(300)
-    })
-    vi.useRealTimers()
-
-    await waitFor(() => {
-      expect(container.querySelector('[data-steward-badge]')?.textContent).toBe('2')
-    })
+    storeMock.state.stewardAttentionCount = 3
+    rerender(<StewardSidebarButton />)
+    expect(badgeOf(container)?.textContent).toBe('3')
   })
 })

@@ -223,6 +223,35 @@ describe('useStewardAttentionCount', () => {
     expect(harness.api.notifications.dispatch).toHaveBeenCalledTimes(1)
   })
 
+  it('re-announces a decision whose notification was rejected instead of dropping it', async () => {
+    const { result } = await renderCount()
+    await expectCount(result, 0)
+    harness.api.notifications.dispatch.mockRejectedValueOnce(new Error('notification host down'))
+
+    harness.state.runs = [makeRun({ state: 'needs-human' })]
+    pushAndSettle()
+    await waitFor(() => {
+      expect(harness.api.notifications.dispatch).toHaveBeenCalledTimes(1)
+    })
+
+    // A failed banner must not become a silently lost blocker: the key is unmarked, so the next read
+    // treats it as fresh and tries again.
+    pushAndSettle()
+    await waitFor(() => {
+      expect(harness.api.notifications.dispatch).toHaveBeenCalledTimes(2)
+    })
+    expect(harness.api.notifications.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ notificationId: 'steward-decision:run:run-1' })
+    )
+
+    // The retry succeeded, so it is news no longer: a further push stays quiet.
+    pushAndSettle()
+    await waitFor(() => {
+      expect(harness.api.steward.listProjects).toHaveBeenCalledTimes(4)
+    })
+    expect(harness.api.notifications.dispatch).toHaveBeenCalledTimes(2)
+  })
+
   it('announces each newly waiting decision and stays quiet for one already announced', async () => {
     harness.state.runs = [makeRun({ id: 'run-1', state: 'needs-human' })]
     await renderCount()

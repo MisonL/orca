@@ -32,6 +32,9 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
       }))
     },
     clearPendingStewardDecisionFocus: () => set({ pendingStewardDecisionFocus: false }),
+    // Published by the resident `StewardAttentionBridge`, never persisted: `null` is "no read yet".
+    stewardAttentionCount: null,
+    setStewardAttentionCount: (count) => set({ stewardAttentionCount: count }),
     closeStewardPage: () =>
       set((state) => ({
         activeView: state.previousViewBeforeSteward,
