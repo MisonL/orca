@@ -59,7 +59,8 @@ function decisionTitle(item: StewardDecisionItem): string {
 }
 
 function decisionTime(item: StewardDecisionItem): number {
-  return item.source === 'run' ? item.run.updatedAt : item.event.at
+  // R22: the card's own stamp, never `run.updatedAt` — that field moves when a person answers.
+  return item.at
 }
 
 /**

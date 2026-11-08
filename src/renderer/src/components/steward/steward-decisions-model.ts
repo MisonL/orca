@@ -25,7 +25,12 @@ import {
 export type StewardRunDecision = {
   source: 'run'
   key: string
-  /** The run's `updatedAt`: when the ledger last recorded anything about it. */
+  /**
+   * The decision time is when the session ended (`endedAt`, falling back to `updatedAt` for a run
+   * the ledger has not given an end). Confirming or undoing writes a `human-action` event and so
+   * refreshes `updatedAt` — neither may move this stamp, or "recently handled" would show when a
+   * person clicked instead of when the session actually stopped (R22).
+   */
   at: number
   projectName: string
   run: StewardRunView
@@ -103,7 +108,9 @@ function runDecision(
   return {
     source: 'run',
     key: `run:${run.id}`,
-    at: run.updatedAt,
+    // A decision is dated by the fact it is about — the session ending — not by the answer that
+    // followed it: answering refreshes `updatedAt` and must not reorder or re-time the card.
+    at: run.endedAt ?? run.updatedAt,
     projectName: projectName(run.projectId, run.worktreeId, projectWorktrees),
     run
   }

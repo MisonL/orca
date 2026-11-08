@@ -18,6 +18,7 @@ import type {
   StewardWriteResult
 } from '../../../../shared/steward-view-types'
 import StewardPage from './StewardPage'
+import { formatLedgerTime } from './steward-ledger-model'
 
 function makeProject(overrides: Partial<StewardProjectView> = {}): StewardProjectView {
   return {
@@ -182,8 +183,8 @@ describe('StewardDecisionsPane list', () => {
     harness = createHarness({
       projects: [makeProject()],
       runs: [
-        makeRun({ id: 'older', cwd: '/work/beta', updatedAt: 100 }),
-        makeRun({ id: 'newer', cwd: '/work/alpha', updatedAt: 900 })
+        makeRun({ id: 'older', cwd: '/work/beta', updatedAt: 100, endedAt: 100 }),
+        makeRun({ id: 'newer', cwd: '/work/alpha', updatedAt: 900, endedAt: 900 })
       ],
       events: [makeEvent({ at: 500 })]
     })
@@ -360,6 +361,22 @@ describe('StewardDecisionsPane answering', () => {
       expect(pendingItems()).toHaveLength(1)
     })
     expect(pendingItems()[0]?.textContent).toContain('orca')
+  })
+
+  it('dates a handled decision by when the session ended, not when it was answered', async () => {
+    harness = createHarness({
+      projects: [makeProject()],
+      // Answering refreshes `updatedAt` (5s), so a card dated by it would show the click, not the
+      // stop. R22: the decision time is the end of the session.
+      runs: [makeRun({ id: 'run-1', handled: true, endedAt: 90, updatedAt: 5_000 })]
+    })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    fireEvent.click(buttonNamed(document.body, 'Recently handled'))
+    const handled = handledList().textContent ?? ''
+    expect(handled).toContain(formatLedgerTime(90))
+    expect(handled).not.toContain(formatLedgerTime(5_000))
   })
 
   it('names a run the ledger no longer holds instead of pretending it was saved', async () => {

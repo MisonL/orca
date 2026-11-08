@@ -84,9 +84,11 @@ describe('collectStewardDecisions', () => {
   })
 
   it('names a run that stopped for a person and a launch that failed, newest first', () => {
-    const decisions = collectStewardDecisions([project()], [run({ updatedAt: 500 })], {
-      'project-1': [launchFailure({ at: 600 }), launchFailure({ id: 6, at: 10, handled: true })]
-    })
+    const decisions = collectStewardDecisions(
+      [project()],
+      [run({ updatedAt: 500, endedAt: 500 })],
+      { 'project-1': [launchFailure({ at: 600 }), launchFailure({ id: 6, at: 10, handled: true })] }
+    )
 
     expect(decisions.map((decision) => [decision.kind, decision.key, decision.at])).toEqual([
       ['launch-failed', 'steward-decision:event:7', 600],

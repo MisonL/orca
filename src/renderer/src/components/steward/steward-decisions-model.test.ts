@@ -60,7 +60,10 @@ describe('buildDecisions', () => {
   it('merges blocked runs and failed launches into one list, newest first', () => {
     const decisions = buildDecisions(
       [project()],
-      [run({ id: 'oldest', updatedAt: 100 }), run({ id: 'newest', updatedAt: 900 })],
+      [
+        run({ id: 'oldest', updatedAt: 100, endedAt: 100 }),
+        run({ id: 'newest', updatedAt: 900, endedAt: 900 })
+      ],
       { 'project-1': [event({ id: 7, at: 500 })] }
     )
 
@@ -73,7 +76,7 @@ describe('buildDecisions', () => {
 
   it('keeps a same-millisecond tie in one stable order, whichever source comes first', () => {
     const events = { 'project-1': [event({ id: 3, at: 500 })] }
-    const runs = [run({ id: 'same', updatedAt: 500 })]
+    const runs = [run({ id: 'same', updatedAt: 500, endedAt: 500 })]
 
     const first = buildDecisions([project()], runs, events)
     const second = buildDecisions([project()], runs, events)
@@ -88,14 +91,67 @@ describe('buildDecisions', () => {
     const decisions = buildDecisions(
       [project()],
       [
-        run({ id: 'answered', handled: true, updatedAt: 900 }),
-        run({ id: 'waiting', updatedAt: 800 })
+        run({ id: 'answered', handled: true, updatedAt: 900, endedAt: 900 }),
+        run({ id: 'waiting', updatedAt: 800, endedAt: 800 })
       ],
       { 'project-1': [event({ id: 4, handled: true, at: 700 })] }
     )
 
     expect(decisions.pending.map((item) => item.key)).toEqual(['run:waiting'])
     expect(decisions.handled.map((item) => item.key)).toEqual(['run:answered', 'event:4'])
+  })
+
+  it('dates a run by when it ended, so answering does not move the decision time', () => {
+    const beforeAnswer = buildDecisions(
+      [project()],
+      [run({ id: 'stopped', endedAt: 90, updatedAt: 100 })],
+      {}
+    )
+    // Confirming writes a `human-action` event, which refreshes `updatedAt` (here: 200). "Recently
+    // handled" must still read as when the session stopped, not when a person clicked.
+    const afterAnswer = buildDecisions(
+      [project()],
+      [run({ id: 'stopped', endedAt: 90, updatedAt: 200, handled: true })],
+      {}
+    )
+
+    expect(beforeAnswer.pending[0]?.at).toBe(90)
+    expect(afterAnswer.handled[0]?.at).toBe(90)
+    // Identity and order survive the answer: the same fact, moved from one list to the other.
+    expect(afterAnswer.handled[0]?.key).toBe(beforeAnswer.pending[0]?.key)
+  })
+
+  it('keeps the newest-first order when an answered decision refreshes its updatedAt', () => {
+    const beforeAnswer = buildDecisions(
+      [project()],
+      [
+        run({ id: 'older', endedAt: 100, updatedAt: 100 }),
+        run({ id: 'newer', endedAt: 900, updatedAt: 900 })
+      ],
+      {}
+    )
+    const afterAnswer = buildDecisions(
+      [project()],
+      [
+        run({ id: 'older', endedAt: 100, updatedAt: 100 }),
+        run({ id: 'newer', endedAt: 900, updatedAt: 5_000, handled: true })
+      ],
+      {}
+    )
+
+    expect(beforeAnswer.pending.map((item) => item.key)).toEqual(['run:newer', 'run:older'])
+    expect(afterAnswer.pending.map((item) => item.key)).toEqual(['run:older'])
+    expect(afterAnswer.handled.map((item) => [item.key, item.at])).toEqual([['run:newer', 900]])
+  })
+
+  it('falls back to updatedAt for a run the ledger has not given an end', () => {
+    const decisions = buildDecisions(
+      [project()],
+      [run({ id: 'no-end', endedAt: null, updatedAt: 700 })],
+      {}
+    )
+
+    expect(decisions.pending[0]?.at).toBe(700)
   })
 
   it('leaves out a healthy run, a note and a permission change', () => {
