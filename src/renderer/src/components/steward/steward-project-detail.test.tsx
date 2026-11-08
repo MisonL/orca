@@ -11,7 +11,7 @@
  */
 
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type {
   StewardProjectEventView,
   StewardProjectView,
@@ -44,12 +44,12 @@ function createHarness() {
 }
 
 let harness: ReturnType<typeof createHarness>
-let onChanged: ReturnType<typeof vi.fn>
+let onChanged: Mock<() => void>
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   harness = createHarness()
-  onChanged = vi.fn()
+  onChanged = vi.fn<() => void>()
   window.api = harness.api as unknown as Window['api']
 })
 

@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StewardChangedPayload, StewardRunView } from '../../../../shared/steward-view-types'
 
 const storeMock = vi.hoisted(() => ({
-  state: { setStewardAttentionCount: vi.fn() as (count: number | null) => void }
+  state: { setStewardAttentionCount: vi.fn() }
 }))
 
 vi.mock('@/store', () => ({
