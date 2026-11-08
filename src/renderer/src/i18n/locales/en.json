@@ -19302,7 +19302,8 @@
             "pane": {
               "projects": "Projects",
               "projectsLabel": "Projects under the steward",
-              "noActivity": "No activity yet"
+              "noActivity": "No activity yet",
+              "runsTruncated": "Only the most recent {{value0}} sessions are listed."
             }
           },
           "project": {
@@ -19326,7 +19327,14 @@
               "sourceRun": "run",
               "exitJudged": "The ledger stopped this session and recorded no exit",
               "sensitivePending": "Commands and environment not loaded for this session.",
-              "sensitiveEmpty": "No command or environment recorded for this session."
+              "sensitiveEmpty": "No command or environment recorded for this session.",
+              "noteUnavailable": "The ledger is not open on this machine, so the note was not recorded.",
+              "noteProjectMissing": "The ledger no longer knows this project, so the note was not recorded.",
+              "noteInvalid": "The note was empty, so nothing was recorded.",
+              "noteFailed": "The note could not be recorded.",
+              "noteLabel": "Note for this project",
+              "notePlaceholder": "One line for this project’s history",
+              "noteSubmit": "Leave note"
             }
           },
           "history": {
