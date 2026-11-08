@@ -1,0 +1,207 @@
+/**
+ * The view's one read, and the pending copies it carries.
+ *
+ * The window read (`RUNS_LIMIT` / `PROJECT_EVENTS_LIMIT`) is a *display* window: it decides what the
+ * ledger pane lists, never what counts as waiting. `needs-human` is terminal and never deleted, so a
+ * blocker older than the window must still reach the badge and the decisions list — that is the
+ * second, uncapped read these tests pin.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  StewardProjectEventView,
+  StewardProjectView,
+  StewardRunView
+} from '../../../../shared/steward-view-types'
+import {
+  mergePendingProjectEvents,
+  mergePendingRuns,
+  readStewardLedger,
+  RUNS_LIMIT
+} from './steward-ledger-read'
+
+function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
+  return {
+    id: 'run-1',
+    state: 'needs-human',
+    taskId: 'task-1',
+    projectId: 'project-1',
+    ptyId: 'pty-1',
+    worktreeId: 'repo::/repo',
+    cwd: '/repo',
+    updatedAt: 100,
+    startedAt: 50,
+    endedAt: 90,
+    exit: null,
+    handled: false,
+    ...overrides
+  }
+}
+
+function makeEvent(overrides: Partial<StewardProjectEventView> = {}): StewardProjectEventView {
+  return {
+    id: 1,
+    projectId: 'project-1',
+    kind: 'launch-failed',
+    at: 10,
+    payloadBytes: 2,
+    payload: '{}',
+    handled: false,
+    ...overrides
+  }
+}
+
+function makeProject(overrides: Partial<StewardProjectView> = {}): StewardProjectView {
+  return {
+    id: 'project-1',
+    worktreeId: 'repo::/repo',
+    kind: 'git',
+    permissionLevel: 'standard',
+    createdAt: 1,
+    ...overrides
+  }
+}
+
+function stubApi(overrides: {
+  projects?: StewardProjectView[]
+  runs?: unknown
+  pendingRuns?: unknown
+  events?: unknown
+  pendingEvents?: unknown
+}): { listRuns: ReturnType<typeof vi.fn>; listProjectEvents: ReturnType<typeof vi.fn> } {
+  const listRuns = vi.fn(async (args: { onlyPending?: boolean } = {}) =>
+    args.onlyPending === true
+      ? (overrides.pendingRuns ?? { runs: [] })
+      : (overrides.runs ?? { runs: [] })
+  )
+  const listProjectEvents = vi.fn(
+    async (args: { projectId: string; limit?: number; onlyPending?: boolean }) =>
+      args.onlyPending === true
+        ? (overrides.pendingEvents ?? { events: [] })
+        : (overrides.events ?? { events: [] })
+  )
+  const api = {
+    steward: {
+      listProjects: vi.fn(async () => ({ projects: overrides.projects ?? [] })),
+      listProjectEvents,
+      listRuns
+    }
+  }
+  vi.stubGlobal('window', { api })
+  return { listRuns, listProjectEvents }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('readStewardLedger', () => {
+  it('reads the display window and the uncapped pending set in one pass', async () => {
+    const { listRuns, listProjectEvents } = stubApi({
+      projects: [makeProject()],
+      runs: { runs: [makeRun({ id: 'run-window' })] },
+      pendingRuns: { runs: [makeRun({ id: 'run-window' }), makeRun({ id: 'run-old' })] },
+      events: { events: [makeEvent({ id: 1, kind: 'note' })] },
+      pendingEvents: { events: [makeEvent({ id: 2 })] }
+    })
+
+    const result = await readStewardLedger()
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      return
+    }
+    expect(result.data.runs.map((run) => run.id)).toEqual(['run-window'])
+    expect(result.data.pendingRuns.map((run) => run.id)).toEqual(['run-window', 'run-old'])
+    expect(result.data.projectEvents['project-1']?.map((event) => event.id)).toEqual([1])
+    expect(result.data.pendingProjectEvents['project-1']?.map((event) => event.id)).toEqual([2])
+    expect(listRuns).toHaveBeenCalledWith({ limit: RUNS_LIMIT })
+    expect(listRuns).toHaveBeenCalledWith({ onlyPending: true })
+    expect(listProjectEvents).toHaveBeenCalledWith({ projectId: 'project-1', limit: 20 })
+    expect(listProjectEvents).toHaveBeenCalledWith({ projectId: 'project-1', onlyPending: true })
+  })
+
+  it('names a failed pending read instead of quietly counting a shorter queue', async () => {
+    stubApi({ pendingRuns: { error: { code: 'steward_ledger_unreadable' } } })
+
+    expect(await readStewardLedger()).toEqual({
+      ok: false,
+      code: 'steward_ledger_unreadable'
+    })
+  })
+
+  it('names a failed pending project-event read too', async () => {
+    stubApi({
+      projects: [makeProject()],
+      runs: { runs: [] },
+      pendingRuns: { runs: [] },
+      events: { events: [] },
+      pendingEvents: { error: { code: 'steward_ledger_unavailable' } }
+    })
+
+    expect(await readStewardLedger()).toEqual({
+      ok: false,
+      code: 'steward_ledger_unavailable'
+    })
+  })
+
+  it('reports a rejected IPC call as read-failed', async () => {
+    vi.stubGlobal('window', {
+      api: {
+        steward: {
+          listProjects: vi.fn(async () => {
+            throw new Error('ipc unavailable')
+          })
+        }
+      }
+    })
+
+    expect(await readStewardLedger()).toEqual({ ok: false, code: 'steward_read_failed' })
+  })
+})
+
+describe('mergePendingRuns', () => {
+  it('keeps the window order, lets the pending copy win and appends what the window lost', () => {
+    const windowRun = makeRun({ id: 'run-window', updatedAt: 100, handled: false })
+    const pendingWindowRun = makeRun({ id: 'run-window', updatedAt: 100, handled: true })
+    const oldRun = makeRun({ id: 'run-old', updatedAt: 10 })
+
+    const merged = mergePendingRuns([windowRun], [pendingWindowRun, oldRun])
+
+    expect(merged.map((run) => [run.id, run.handled])).toEqual([
+      ['run-window', true],
+      ['run-old', false]
+    ])
+  })
+
+  it('drops a duplicate id instead of listing the same decision twice', () => {
+    const run = makeRun({ id: 'run-1' })
+
+    expect(mergePendingRuns([run], [run, makeRun({ id: 'run-1', handled: true })])).toHaveLength(1)
+  })
+})
+
+describe('mergePendingProjectEvents', () => {
+  it('merges per project, pending copies first and outside-window events kept', () => {
+    const windowEvent = makeEvent({ id: 7, kind: 'note' })
+    const pendingWindowEvent = makeEvent({ id: 7, kind: 'launch-failed' })
+    const oldEvent = makeEvent({ id: 3, at: 5 })
+
+    const merged = mergePendingProjectEvents(
+      { 'project-1': [windowEvent] },
+      { 'project-1': [pendingWindowEvent, oldEvent], 'project-2': [makeEvent({ id: 9 })] }
+    )
+
+    expect(Object.keys(merged)).toEqual(['project-1', 'project-2'])
+    expect(merged['project-1']?.map((event) => [event.id, event.kind])).toEqual([
+      [7, 'launch-failed'],
+      [3, 'launch-failed']
+    ])
+    expect(merged['project-2']?.map((event) => event.id)).toEqual([9])
+  })
+
+  it('keeps a window project with nothing pending as it was', () => {
+    const merged = mergePendingProjectEvents({ 'project-1': [makeEvent({ id: 1 })] }, {})
+
+    expect(merged['project-1']?.map((event) => event.id)).toEqual([1])
+  })
+})

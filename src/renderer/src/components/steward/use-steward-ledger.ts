@@ -33,6 +33,9 @@ const INITIAL_SNAPSHOT: LedgerSnapshot = {
   projects: [],
   projectEvents: {},
   runs: [],
+  // §2.1: the pending copies start empty like the window does — "not read yet", not "nothing waits".
+  pendingRuns: [],
+  pendingProjectEvents: {},
   loading: true,
   error: null
 }

@@ -186,7 +186,8 @@ describe('useStewardAttentionCount', () => {
     ]
     pushAndSettle()
     await waitFor(() => {
-      expect(harness.api.steward.listRuns).toHaveBeenCalledTimes(3)
+      // One read per push (`listProjects` once per read; each read asks for two run lists).
+      expect(harness.api.steward.listProjects).toHaveBeenCalledTimes(3)
     })
 
     expect(harness.api.notifications.dispatch).not.toHaveBeenCalled()
@@ -217,7 +218,7 @@ describe('useStewardAttentionCount', () => {
     // The same decision seen again through another push is not news.
     pushAndSettle()
     await waitFor(() => {
-      expect(harness.api.steward.listRuns).toHaveBeenCalledTimes(3)
+      expect(harness.api.steward.listProjects).toHaveBeenCalledTimes(3)
     })
     expect(harness.api.notifications.dispatch).toHaveBeenCalledTimes(1)
   })
@@ -280,7 +281,7 @@ describe('useStewardAttentionCount', () => {
     harness.state.runs = [makeRun({ state: 'needs-human', handled: true })]
     pushAndSettle()
     await waitFor(() => {
-      expect(harness.api.steward.listRuns).toHaveBeenCalledTimes(2)
+      expect(harness.api.steward.listProjects).toHaveBeenCalledTimes(2)
     })
     await expectCount(result, 0)
     expect(harness.api.notifications.dispatch).not.toHaveBeenCalled()

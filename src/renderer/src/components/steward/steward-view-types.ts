@@ -1,9 +1,11 @@
 /**
- * Renderer-side Steward shapes plus the one pending-decision predicate.
+ * Renderer-side Steward shapes plus the aggregations the view reads.
  *
- * `isPendingDecision` is the single answer to "does the 待你拍板 list show this?". Task 7 (the
- * decisions pane) and Task 8 (the sidebar badge count) import it instead of re-deriving the rule,
- * so the count and the list can never disagree.
+ * The pending rules themselves live in `shared/steward-view-types` — one implementation for the main
+ * process (which filters `onlyPending` reads with it), the CLI (which recomputes the same count, §5)
+ * and this view (which counts and lists with it). This file only re-exports those rules under the
+ * names the view already used, and folds them into the two aggregations below. A second copy of
+ * `=== 'needs-human'` anywhere would let the badge and the list drift apart, so there is none.
  *
  * M2 has two pending categories, and being *unanswered* is half of each:
  *  - a run in `needs-human` that no person has answered yet
@@ -11,13 +13,21 @@
  * A run the ledger moved to `needs-human` on boot (unknown liveness) reaches the first branch from
  * the run side; there is deliberately no third "system notice" category, because that would be a
  * second name for one fact. Answering is the v7 `handled` marker, and it is not a state change:
- * `needs-human` stays terminal, so `isPendingRun` must read both.
+ * `needs-human` stays terminal.
  */
-import type {
-  StewardErrorCode,
-  StewardProjectEventKind,
-  StewardProjectEventView,
-  StewardRunView
+import {
+  isPendingProjectEventView,
+  isPendingRunView,
+  type StewardErrorCode,
+  type StewardProjectEventView,
+  type StewardRunView
+} from '../../../../shared/steward-view-types'
+
+export {
+  isPendingProjectEventKind,
+  isPendingProjectEventView as isPendingProjectEvent,
+  isPendingRunState,
+  isPendingRunView as isPendingRun
 } from '../../../../shared/steward-view-types'
 
 /** The three top-level Steward tabs; mirrors `PersistedUIState['stewardActiveTab']`. */
@@ -35,32 +45,13 @@ export function isStewardTab(value: unknown): value is StewardTab {
  */
 export type StewardViewErrorCode = StewardErrorCode | 'steward_read_failed'
 
-export function isPendingRunState(state: StewardRunView['state']): boolean {
-  return state === 'needs-human'
-}
-
-/** The one kind a decision is ever about: a launch that failed before it became a run. */
-export function isPendingProjectEventKind(kind: StewardProjectEventKind): boolean {
-  return kind === 'launch-failed'
-}
-
-export function isPendingRun(run: Pick<StewardRunView, 'state' | 'handled'>): boolean {
-  return isPendingRunState(run.state) && !run.handled
-}
-
-export function isPendingProjectEvent(
-  event: Pick<StewardProjectEventView, 'kind' | 'handled'>
-): boolean {
-  return isPendingProjectEventKind(event.kind) && !event.handled
-}
-
 /** Runs and project events answer the same question through one entry point. */
 export function isPendingDecision(
   subject:
     | Pick<StewardRunView, 'state' | 'handled'>
     | Pick<StewardProjectEventView, 'kind' | 'handled'>
 ): boolean {
-  return 'state' in subject ? isPendingRun(subject) : isPendingProjectEvent(subject)
+  return 'state' in subject ? isPendingRunView(subject) : isPendingProjectEventView(subject)
 }
 
 /** Count for the entry-tab rule, the decisions empty state and Task 8's badge. */
@@ -72,13 +63,13 @@ export function countPending(
 ): number {
   let count = 0
   for (const run of runs) {
-    if (isPendingRun(run)) {
+    if (isPendingRunView(run)) {
       count += 1
     }
   }
   for (const events of Object.values(projectEvents)) {
     for (const event of events) {
-      if (isPendingProjectEvent(event)) {
+      if (isPendingProjectEventView(event)) {
         count += 1
       }
     }

@@ -129,11 +129,19 @@ export type StewardListRunsArgs = {
   onlyOpen?: boolean
   includeSensitive?: boolean
   limit?: number
+  /**
+   * §2.1: answer every run still waiting on a person (`state === 'needs-human' && !handled`), with no
+   * `limit` applied. The pending set must never be truncated, because `needs-human` is terminal and
+   * never deleted: a blocker that fell out of a display window would silently stop counting.
+   */
+  onlyPending?: boolean
 }
 
 export type StewardListProjectEventsArgs = {
   projectId: string
   limit?: number
+  /** Same rule as `StewardListRunsArgs['onlyPending']`, for `launch-failed` project events. */
+  onlyPending?: boolean
 }
 
 export type StewardGetRunArgs = {
@@ -166,3 +174,30 @@ export type StewardListRunsResult = { runs: StewardRunView[] } | StewardError
 export type StewardGetRunResult = { run: StewardRunView; events: StewardEventView[] } | StewardError
 export type StewardListProjectEventsResult = { events: StewardProjectEventView[] } | StewardError
 export type StewardWriteResult = { ok: true } | StewardError
+
+/**
+ * The two "who is still owed an answer" rules, as the one implementation every reader shares:
+ * the main-process `onlyPending` filters, the CLI's pending recomputation (§5) and the renderer's
+ * badge and decisions list all call these, so none of them can drift from the others.
+ *
+ * Being *unanswered* is half of each rule: a run the ledger stopped for a person stays `needs-human`
+ * after the answer (the marker is not a state change), so the view half must read both fields.
+ */
+export function isPendingRunState(state: StewardRunState): boolean {
+  return state === 'needs-human'
+}
+
+/** The one kind a decision is ever about: a launch that failed before it became a run. */
+export function isPendingProjectEventKind(kind: StewardProjectEventKind): boolean {
+  return kind === 'launch-failed'
+}
+
+export function isPendingRunView(run: Pick<StewardRunView, 'state' | 'handled'>): boolean {
+  return isPendingRunState(run.state) && !run.handled
+}
+
+export function isPendingProjectEventView(
+  event: Pick<StewardProjectEventView, 'kind' | 'handled'>
+): boolean {
+  return isPendingProjectEventKind(event.kind) && !event.handled
+}

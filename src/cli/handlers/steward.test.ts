@@ -308,6 +308,59 @@ describe('orca steward ledger list', () => {
     expect(pendingFromJson(printed)).toEqual({ total: 2, runs: 1, projectEvents: 1 })
   })
 
+  it('keeps an old unhandled launch failure in the JSON beyond the 20 most recent events', async () => {
+    const store = openLedger(ledgerPath())
+    let answeredId = 0
+    try {
+      store.upsertProject({
+        id: 'project-1',
+        worktreeId: 'repo::/repo',
+        kind: 'git',
+        permissionLevel: 'standard'
+      })
+      // The oldest record is a launch that failed before it became a run — a decision still waiting.
+      store.appendProjectEvent('project-1', 'launch-failed', LAUNCH_FAILED_PAYLOAD, 10)
+      // Two older records that are not pending decisions: an answered failure and a note.
+      store.appendProjectEvent('project-1', 'launch-failed', LAUNCH_FAILED_PAYLOAD, 20)
+      store.appendProjectEvent('project-1', 'note', JSON.stringify({ text: NOTE_TEXT }), 30)
+      const answered = store.listProjectEvents('project-1')[1]
+      if (answered === undefined) {
+        throw new Error('seeded project event missing')
+      }
+      answeredId = answered.id
+      store.setProjectEventHandled(answered.id, true, 35)
+      // Enough later activity to push all three out of the 20-event window.
+      for (let index = 0; index < 24; index += 1) {
+        store.appendProjectEvent(
+          'project-1',
+          'note',
+          JSON.stringify({ text: `filler-${String(index)}` }),
+          100 + index
+        )
+      }
+    } finally {
+      store.close()
+    }
+
+    await main(['steward', 'ledger', 'list', '--json'], '/tmp/repo')
+
+    const printed = printedJson()
+    const projectEvents = printed.projectEvents as {
+      id: number
+      kind: string
+      handled: boolean
+    }[]
+    // The window still holds its 20 most recent events…
+    expect(projectEvents).toHaveLength(21)
+    // …plus the pending failure the window dropped, and nothing else from outside it.
+    expect(projectEvents[0]).toMatchObject({ kind: 'launch-failed', handled: false })
+    expect(projectEvents.filter((event) => event.kind === 'launch-failed')).toHaveLength(1)
+    expect(projectEvents.some((event) => event.id === answeredId)).toBe(false)
+    expect(projectEvents.some((event) => event.id === 3)).toBe(false)
+    // §5: the view's pending count is recomputable from one listing.
+    expect(pendingFromJson(printed)).toEqual({ total: 1, runs: 0, projectEvents: 1 })
+  })
+
   it('keeps a project event’s payload out until --include-payload, like every other recorded text', async () => {
     seedDecisionLedger()
 

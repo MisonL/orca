@@ -226,6 +226,52 @@ describe('StewardPage states', () => {
   })
 })
 
+describe('StewardPage pending decisions beyond the display window', () => {
+  it('still opens on the decisions tab for a decision the session window no longer holds', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    // The display window is the newest sessions; the pending read is the whole ledger. `needs-human`
+    // is terminal and never deleted, so an old blocker must not vanish with the window.
+    harness.api.steward.listRuns.mockImplementation(async (args?: { onlyPending?: boolean }) =>
+      args?.onlyPending === true
+        ? { runs: [makeRun({ id: 'run-old', state: 'needs-human', updatedAt: 10 })] }
+        : { runs: [makeRun({ id: 'run-new', state: 'finished', updatedAt: 900 })] }
+    )
+    const { container, getByRole } = await renderPage()
+
+    await waitFor(() => {
+      expect(getByRole('tab', { name: 'Needs your call' }).getAttribute('aria-selected')).toBe(
+        'true'
+      )
+    })
+    expect(container.querySelector('[data-steward-decision-key="run:run-old"]')).not.toBeNull()
+    expect(container.querySelector('[data-steward-decision-key="run:run-new"]')).toBeNull()
+  })
+
+  it('still lands on the decisions tab for an old pending launch failure', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listRuns.mockImplementation(async (args?: { onlyPending?: boolean }) =>
+      args?.onlyPending === true
+        ? { runs: [] }
+        : { runs: [makeRun({ id: 'run-new', state: 'running', updatedAt: 900 })] }
+    )
+    harness.api.steward.listProjectEvents.mockImplementation(
+      async (args?: { onlyPending?: boolean }) =>
+        args?.onlyPending === true
+          ? { events: [makeProjectEvent({ id: 99, at: 10 })] }
+          : { events: [makeProjectEvent({ id: 100, kind: 'note', at: 900 })] }
+    )
+    const { container, getByRole } = await renderPage()
+
+    await waitFor(() => {
+      expect(getByRole('tab', { name: 'Needs your call' }).getAttribute('aria-selected')).toBe(
+        'true'
+      )
+    })
+    expect(container.querySelector('[data-steward-decision-key="event:99"]')).not.toBeNull()
+    expect(container.querySelector('[data-steward-decision-key="event:100"]')).toBeNull()
+  })
+})
+
 describe('StewardPage entry tab', () => {
   it('opens on the decisions tab when a run needs a person', async () => {
     harness.api.steward.listRuns.mockResolvedValue({

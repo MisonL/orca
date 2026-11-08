@@ -6,12 +6,19 @@
  * person has looked at everything.
  */
 import { describe, expect, it } from 'vitest'
-import type { StewardProjectEventView, StewardRunView } from '../../../../shared/steward-view-types'
+import {
+  isPendingProjectEventView,
+  isPendingRunView,
+  type StewardProjectEventView,
+  type StewardRunView
+} from '../../../../shared/steward-view-types'
 import {
   countPending,
   isPendingDecision,
   isPendingProjectEvent,
-  isPendingRun
+  isPendingRun,
+  isPendingProjectEventKind,
+  isPendingRunState
 } from './steward-view-types'
 
 function run(overrides: Partial<StewardRunView> = {}): StewardRunView {
@@ -96,6 +103,17 @@ describe('isPendingDecision', () => {
     expect(isPendingDecision(projectEvent())).toBe(true)
     expect(isPendingDecision(run({ handled: true }))).toBe(false)
     expect(isPendingDecision(projectEvent({ handled: true }))).toBe(false)
+  })
+})
+
+describe('one pending rule for main, the CLI and the view', () => {
+  it('re-exports the shared predicates instead of holding a second copy', () => {
+    // Identity, not behaviour: a local re-implementation would pass every test above while letting
+    // the main-process filter and the renderer count drift apart. Sharing the function is the fix.
+    expect(isPendingRun).toBe(isPendingRunView)
+    expect(isPendingProjectEvent).toBe(isPendingProjectEventView)
+    expect(isPendingRunState('needs-human')).toBe(true)
+    expect(isPendingProjectEventKind('launch-failed')).toBe(true)
   })
 })
 

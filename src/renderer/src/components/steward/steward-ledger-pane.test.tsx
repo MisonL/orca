@@ -15,6 +15,7 @@ import type {
   StewardRunView
 } from '../../../../shared/steward-view-types'
 import StewardPage from './StewardPage'
+import { RUNS_LIMIT } from './steward-ledger-read'
 
 function makeProject(overrides: Partial<StewardProjectView> = {}): StewardProjectView {
   return {
@@ -564,6 +565,30 @@ describe('StewardProjectDetail', () => {
     })
     const row = container.querySelector('section ul[role="list"] > li')?.textContent ?? ''
     expect(row).toContain('Commands and environment not loaded for this session.')
+  })
+})
+
+describe('StewardLedgerPane display window', () => {
+  it('says so when the session list is at its limit, so the list never claims to be the ledger', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listRuns.mockResolvedValue({
+      runs: Array.from({ length: RUNS_LIMIT }, (_, index) =>
+        makeRun({ id: `run-${String(index)}`, updatedAt: index })
+      )
+    })
+    const { container } = await renderLedger()
+
+    expect(container.textContent).toContain(
+      `Only the most recent ${String(RUNS_LIMIT)} sessions are listed.`
+    )
+  })
+
+  it('says nothing while the whole ledger fits in the window', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.listRuns.mockResolvedValue({ runs: [makeRun({ id: 'run-1' })] })
+    const { container } = await renderLedger()
+
+    expect(container.textContent).not.toContain('Only the most recent')
   })
 })
 

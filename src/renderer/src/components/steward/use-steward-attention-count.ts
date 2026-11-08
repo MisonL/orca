@@ -46,12 +46,14 @@ export function useStewardAttentionCount(): number | null {
         return
       }
       // R15, literally: the badge is `countPending` over the same rows the decisions pane lists.
+      // Those rows are the uncapped pending read (§2.1), never the display window: `needs-human` is
+      // terminal, so a decision older than the window is still waiting and must still be counted.
       // `collectStewardDecisions` below only supplies notification identity and "Newest".
-      const pendingCount = countPending(result.data.runs, result.data.projectEvents)
+      const pendingCount = countPending(result.data.pendingRuns, result.data.pendingProjectEvents)
       const decisions = collectStewardDecisions(
         result.data.projects,
-        result.data.runs,
-        result.data.projectEvents
+        result.data.pendingRuns,
+        result.data.pendingProjectEvents
       )
       setCount(pendingCount)
       const seen = seenKeysRef.current

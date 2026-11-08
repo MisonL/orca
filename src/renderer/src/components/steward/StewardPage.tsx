@@ -16,6 +16,7 @@ import {
 import { StewardBriefingPane } from './steward-briefing-pane'
 import { StewardDecisionsPane } from './steward-decisions-pane'
 import { StewardLedgerPane } from './steward-ledger-pane'
+import { mergePendingProjectEvents, mergePendingRuns, RUNS_LIMIT } from './steward-ledger-read'
 import { countPending, isStewardTab, STEWARD_TABS, type StewardTab } from './steward-view-types'
 import { useStewardLedger } from './use-steward-ledger'
 import { useStewardTabCycleKeys } from './use-steward-keyboard'
@@ -32,7 +33,17 @@ function tabLabel(tab: StewardTab): string {
 
 export default function StewardPage(): React.JSX.Element {
   const ledger = useStewardLedger()
-  const { projectEvents, runs, loading, refreshing, error, refresh, hasData } = ledger
+  const {
+    projectEvents,
+    runs,
+    pendingRuns,
+    pendingProjectEvents,
+    loading,
+    refreshing,
+    error,
+    refresh,
+    hasData
+  } = ledger
   const [tab, setTab] = useState<StewardTab>('briefing')
   const [persistedTab, setPersistedTab] = useState<StewardTab | undefined>()
   const [persistedRead, setPersistedRead] = useState(false)
@@ -41,7 +52,9 @@ export default function StewardPage(): React.JSX.Element {
   const [lastSeenReadFailed, setLastSeenReadFailed] = useState(false)
   const [highlightFirstDecision, setHighlightFirstDecision] = useState(false)
   const entryDecidedRef = useRef(false)
-  const pendingCount = countPending(runs, projectEvents)
+  // §2.1: the count and the entry rule read the uncapped pending set, never the display window — an
+  // old `needs-human` row must still open the view on 待你拍板.
+  const pendingCount = countPending(pendingRuns, pendingProjectEvents)
   const pendingDecisionFocus = useAppStore((s) => s.pendingStewardDecisionFocus)
   const clearPendingStewardDecisionFocus = useAppStore((s) => s.clearPendingStewardDecisionFocus)
 
@@ -178,6 +191,8 @@ export default function StewardPage(): React.JSX.Element {
             projects={ledger.projects}
             runs={runs}
             projectEvents={projectEvents}
+            pendingRuns={pendingRuns}
+            pendingProjectEvents={pendingProjectEvents}
             lastSeenAt={lastSeenAt}
             lastSeenReadFailed={lastSeenReadFailed}
             highlightFirstDecision={highlightFirstDecision}
@@ -195,6 +210,8 @@ function StewardBody({
   projects,
   runs,
   projectEvents,
+  pendingRuns,
+  pendingProjectEvents,
   lastSeenAt,
   lastSeenReadFailed,
   highlightFirstDecision,
@@ -205,6 +222,8 @@ function StewardBody({
   projects: readonly StewardProjectView[]
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  pendingRuns: readonly StewardRunView[]
+  pendingProjectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
   lastSeenAt: number | null
   lastSeenReadFailed: boolean
   highlightFirstDecision: boolean
@@ -216,6 +235,9 @@ function StewardBody({
         projects={projects}
         runs={runs}
         projectEvents={projectEvents}
+        // The pane lists "the most recent sessions", so it must say when that is not the whole
+        // ledger: the window is a display limit, and honesty about it is §5's recomputability.
+        runsTruncated={runs.length >= RUNS_LIMIT}
         onChanged={onChanged}
       />
     ) : (
@@ -223,13 +245,17 @@ function StewardBody({
     )
   }
   if (tab === 'decisions') {
+    // §2.1: the decisions list is built from the uncapped pending set, with the window rows folded
+    // in so the newest copy of a row wins. Answering never depends on a display limit.
+    const decisionRuns = mergePendingRuns(runs, pendingRuns)
+    const decisionProjectEvents = mergePendingProjectEvents(projectEvents, pendingProjectEvents)
     // The pane owns its own empty state, because "nothing needs you" and "nothing left to undo" are
     // two different screens: the recently-handled list has to stay reachable with nothing pending.
     return (
       <StewardDecisionsPane
         projects={projects}
-        runs={runs}
-        projectEvents={projectEvents}
+        runs={decisionRuns}
+        projectEvents={decisionProjectEvents}
         highlightFirst={highlightFirstDecision}
         onChanged={onChanged}
       />

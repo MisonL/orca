@@ -8,26 +8,28 @@ import type {
   StewardProjectEvent,
   StewardRunSummary
 } from '../steward/ledger/types'
-import type {
-  StewardAddNoteArgs,
-  StewardChangedPayload,
-  StewardError,
-  StewardEventView,
-  StewardGetRunArgs,
-  StewardGetRunResult,
-  StewardListProjectEventsArgs,
-  StewardListProjectEventsResult,
-  StewardListProjectsResult,
-  StewardListRunsArgs,
-  StewardListRunsResult,
-  StewardPermissionLevel,
-  StewardProjectEventView,
-  StewardProjectView,
-  StewardRunView,
-  StewardRunExit,
-  StewardSetDecisionHandledArgs,
-  StewardSetProjectPermissionArgs,
-  StewardWriteResult
+import {
+  isPendingProjectEventView,
+  isPendingRunView,
+  type StewardAddNoteArgs,
+  type StewardChangedPayload,
+  type StewardError,
+  type StewardEventView,
+  type StewardGetRunArgs,
+  type StewardGetRunResult,
+  type StewardListProjectEventsArgs,
+  type StewardListProjectEventsResult,
+  type StewardListProjectsResult,
+  type StewardListRunsArgs,
+  type StewardListRunsResult,
+  type StewardPermissionLevel,
+  type StewardProjectEventView,
+  type StewardProjectView,
+  type StewardRunView,
+  type StewardRunExit,
+  type StewardSetDecisionHandledArgs,
+  type StewardSetProjectPermissionArgs,
+  type StewardWriteResult
 } from '../../shared/steward-view-types'
 import { exitFromEvents, RECENT_EVENT_LIMIT, runExit } from './steward-run-exit'
 import { sendToTrustedUIRenderer } from './ui'
@@ -76,11 +78,21 @@ export function registerStewardHandlers(): void {
     'steward:listProjectEvents',
     (_event, args?: StewardListProjectEventsArgs): StewardListProjectEventsResult => {
       const projectId = args?.projectId
-      if (!isNonBlankString(projectId) || !isOptionalLimit(args?.limit)) {
+      if (
+        !isNonBlankString(projectId) ||
+        !isOptionalLimit(args?.limit) ||
+        !isOptionalBoolean(args?.onlyPending)
+      ) {
         return INVALID_INPUT
       }
+      const onlyPending = args?.onlyPending === true
       return withLedger((ledger) => ({
-        events: ledger.listProjectEvents(projectId, args?.limit).map(toProjectEventView)
+        // `onlyPending` answers "what is still owed an answer", which must never be truncated: a
+        // display limit here would let the badge and the decisions list undercount the ledger.
+        events: (onlyPending
+          ? ledger.listProjectEvents(projectId).filter(isPendingProjectEventView)
+          : ledger.listProjectEvents(projectId, args?.limit)
+        ).map(toProjectEventView)
       }))
     }
   )
@@ -92,12 +104,26 @@ export function registerStewardHandlers(): void {
       if (projectId !== undefined && !isNonBlankString(projectId)) {
         return INVALID_INPUT
       }
-      if (!isOptionalLimit(args?.limit)) {
+      if (!isOptionalLimit(args?.limit) || !isOptionalBoolean(args?.onlyPending)) {
         return INVALID_INPUT
       }
       const includeSensitive = args?.includeSensitive === true
       const limit = args?.limit
+      const onlyPending = args?.onlyPending === true
       return withLedger((ledger) => {
+        // "Who is still waiting" is a property of the whole ledger, not of a display window: the
+        // read is unfiltered, unlimited and state-agnostic, and the pending rule is applied here
+        // with the same shared predicate the renderer counts with. `limit` and `onlyOpen` are
+        // deliberately ignored — `needs-human` is not an open state, so the combination means
+        // nothing, and spec §8 promises the pending answer is complete.
+        if (onlyPending) {
+          const pending = ledger.listRuns({}).filter(isPendingRunView)
+          const scoped =
+            projectId === undefined ? pending : pending.filter((run) => run.projectId === projectId)
+          return {
+            runs: scoped.map((run) => toRunView(run, includeSensitive, runExit(ledger, run.id)))
+          }
+        }
         // The store cannot filter by project, so a project-scoped list is filtered here and only
         // then capped: capping first would drop the newest runs of the requested project.
         const runs = ledger.listRuns({
@@ -248,6 +274,10 @@ function isNonBlankString(value: unknown): value is string {
 
 function isOptionalLimit(value: unknown): value is number | undefined {
   return value === undefined || (typeof value === 'number' && Number.isInteger(value) && value >= 0)
+}
+
+function isOptionalBoolean(value: unknown): value is boolean | undefined {
+  return value === undefined || typeof value === 'boolean'
 }
 
 function isPermissionLevel(value: unknown): value is StewardPermissionLevel {

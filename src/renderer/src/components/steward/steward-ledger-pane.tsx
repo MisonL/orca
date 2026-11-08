@@ -8,6 +8,7 @@ import type {
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import { buildLedgerProjects, formatLedgerTime } from './steward-ledger-model'
+import { RUNS_LIMIT } from './steward-ledger-read'
 import { StewardProjectDetail } from './steward-project-detail'
 import { isEditableTarget, stewardListMove, stewardListMoveOf } from './use-steward-keyboard'
 
@@ -15,6 +16,11 @@ import { isEditableTarget, stewardListMove, stewardListMoveOf } from './use-stew
  * The project ledger: every project under the steward, most recent activity first (§8), with the
  * selected project's sessions and mixed history on the right (R11). Selection is local UI state;
  * the ledger stays the only source of facts.
+ *
+ * The session rows are a **display window** (`RUNS_LIMIT`), not the ledger: `runsTruncated` says so
+ * in words when the window is full, because a list that silently stopped at 200 would read as "this
+ * is everything" (§5: the view's numbers must be recomputable). The pending set never passes
+ * through this window — see `steward-ledger-read`.
  *
  * Keyboard (§7.3, Task 9): the project rows are one roving-tabindex widget — ↑/↓ move selection and
  * focus together between siblings, Enter opens the detail, and Esc inside the detail puts focus back
@@ -24,11 +30,14 @@ export function StewardLedgerPane({
   projects,
   runs,
   projectEvents,
+  runsTruncated,
   onChanged
 }: {
   projects: readonly StewardProjectView[]
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  /** True when the session window is full, so the pane must not present it as the whole ledger. */
+  runsTruncated: boolean
   /** Re-read the ledger after a write (permission level) so the pane shows what was recorded. */
   onChanged: () => void
 }): React.JSX.Element {
@@ -108,6 +117,17 @@ export function StewardLedgerPane({
         <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           {translate('auto.components.steward.steward.ledger.pane.projects', 'Projects')}
         </h2>
+        {runsTruncated ? (
+          // §5: the window is a display limit, so say it instead of letting the list pose as the
+          // whole ledger. The pending set is unaffected — it never passes through the window.
+          <p className="mb-2 text-[11px] text-status-warning-text">
+            {translate(
+              'auto.components.steward.steward.ledger.pane.runsTruncated',
+              'Only the most recent {{value0}} sessions are listed.',
+              { value0: String(RUNS_LIMIT) }
+            )}
+          </p>
+        ) : null}
         <ul
           role="list"
           aria-label={translate(

@@ -261,6 +261,93 @@ describe('registerStewardHandlers', () => {
     expect(ledger.listRuns).toHaveBeenCalledWith({ onlyOpen: true })
   })
 
+  it('answers the whole pending set with onlyPending, ignoring limit and onlyOpen', async () => {
+    const ledger = makeLedger({
+      listRuns: vi.fn(() => [
+        runSummary({ id: 'run-busy', state: 'running', updatedAt: 900 }),
+        runSummary({ id: 'run-waiting', state: 'needs-human', updatedAt: 800 }),
+        runSummary({ id: 'run-answered', state: 'needs-human', handled: true, updatedAt: 700 }),
+        runSummary({ id: 'run-old-waiting', state: 'needs-human', updatedAt: 100 })
+      ])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    // needs-human is terminal and never deleted, so an old blocker must survive any window: a limit
+    // here would make the badge, the list and the CLI disagree with the ledger itself.
+    const result = (await handlerFor('steward:listRuns')(null, {
+      onlyOpen: true,
+      limit: 1,
+      onlyPending: true
+    })) as { runs: { id: string }[] }
+
+    expect(result.runs.map((run) => run.id)).toEqual(['run-waiting', 'run-old-waiting'])
+    // The whole ledger is read and filtered here, never in SQL: no limit, no state narrowing.
+    expect(ledger.listRuns).toHaveBeenCalledWith({})
+  })
+
+  it('answers the whole pending project-event set with onlyPending, ignoring limit', async () => {
+    const ledger = makeLedger({
+      listProjectEvents: vi.fn(() => [
+        projectEvent({ id: 10, kind: 'note', at: 900 }),
+        projectEvent({ id: 11, kind: 'launch-failed', handled: true, at: 800 }),
+        projectEvent({ id: 12, kind: 'launch-failed', at: 100 })
+      ])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listProjectEvents')(null, {
+      projectId: 'project-1',
+      limit: 1,
+      onlyPending: true
+    })) as { events: { id: number }[] }
+
+    expect(result.events.map((event) => event.id)).toEqual([12])
+    expect(ledger.listProjectEvents).toHaveBeenCalledWith('project-1')
+  })
+
+  it('refuses a non-boolean onlyPending on both list channels', async () => {
+    const ledger = makeLedger({ listRuns: vi.fn(() => []), listProjectEvents: vi.fn(() => []) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    expect(await handlerFor('steward:listRuns')(null, { onlyPending: 'yes' })).toEqual({
+      error: { code: 'steward_invalid_input' }
+    })
+    expect(
+      await handlerFor('steward:listProjectEvents')(null, {
+        projectId: 'project-1',
+        onlyPending: 1
+      })
+    ).toEqual({ error: { code: 'steward_invalid_input' } })
+    expect(ledger.listRuns).not.toHaveBeenCalled()
+    expect(ledger.listProjectEvents).not.toHaveBeenCalled()
+  })
+
+  it('keeps the windowed read unchanged when onlyPending is false or absent', async () => {
+    const ledger = makeLedger({
+      listRuns: vi.fn(() => [
+        runSummary({ id: 'run-1', state: 'needs-human' }),
+        runSummary({ id: 'run-2', state: 'running' })
+      ])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const withoutFlag = (await handlerFor('steward:listRuns')(null, {
+      limit: 1
+    })) as { runs: { id: string }[] }
+    expect(withoutFlag.runs.map((run) => run.id)).toEqual(['run-1'])
+
+    const explicitFalse = (await handlerFor('steward:listRuns')(null, {
+      limit: 1,
+      onlyPending: false
+    })) as { runs: { id: string }[] }
+    expect(explicitFalse.runs.map((run) => run.id)).toEqual(['run-1'])
+    expect(ledger.listRuns).toHaveBeenCalledWith({ onlyOpen: false, limit: 1 })
+  })
+
   it('returns a run with its 20 most recent events, payload hidden but measured', async () => {
     const ledger = makeLedger({
       getRun: vi.fn(() => runSummary({ state: 'failed' })),
