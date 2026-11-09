@@ -326,6 +326,51 @@ describe('answerPending', () => {
     expect(s.listProjectEvents('p1').find((e) => e.id === eventId)?.handled).toBe(false)
   })
 
+  it('lets redo-output reject evidence that passed: that is what a feedback redo needs', () => {
+    const s = makeStore()
+    seedRun(s, 'r1')
+    const accepted = claim(s)
+    s.settleAcceptance({ decisionId: accepted.id, outcome: OUTCOME('evidence-passed') })
+    const redo = claim(s, 'm2')
+    s.appendProjectEvent('p1', 'evidence-passed', '{}', 10)
+    const eventId = s.listProjectEvents('p1')[0].id
+
+    s.answerPending({
+      eventId,
+      action: 'redo-output',
+      decisionId: redo.id,
+      runId: 'r1',
+      feedback: 'the tests do not cover the retry',
+      outcome: OUTCOME('rejected')
+    })
+
+    expect(s.getOutcome('r1')).toMatchObject({ outcome: 'rejected' })
+    expect(s.getDecision(redo.id)).toMatchObject({ stage: 'applied', verdict: { kind: 'retry' } })
+    expect(s.listProjectEvents('p1').find((e) => e.id === eventId)?.handled).toBe(true)
+  })
+
+  it('refuses to reject evidence that passed for any answer but redo-output', () => {
+    const s = makeStore()
+    seedRun(s, 'r1')
+    s.settleAcceptance({ decisionId: claim(s).id, outcome: OUTCOME('evidence-passed') })
+    const { id } = claim(s, 'm2')
+    s.appendProjectEvent('p1', 'evidence-passed', '{}', 10)
+    const eventId = s.listProjectEvents('p1')[0].id
+
+    expect(() =>
+      s.answerPending({
+        eventId,
+        action: 'acknowledge',
+        decisionId: id,
+        runId: 'r1',
+        outcome: OUTCOME('rejected')
+      })
+    ).toThrow(/only redo-output rejects evidence that passed, not acknowledge/)
+
+    expect(s.getOutcome('r1')?.outcome).toBe('evidence-passed')
+    expect(s.listProjectEvents('p1').find((e) => e.id === eventId)?.handled).toBe(false)
+  })
+
   it('refuses an outcome the stored one cannot become, leaving the card unmarked', () => {
     const s = makeStore()
     seedRun(s, 'r1')

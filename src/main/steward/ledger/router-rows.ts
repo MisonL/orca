@@ -23,8 +23,12 @@ export const OUTCOME_COLUMNS = 'runId, taskId, outcome, evidenceJson, decidedBy,
 
 /**
  * Every outcome that may follow the stored one.
- * - `evidence-passed` is waiting for a person: it can only become `accepted` (or stay put). A later
- *   report may not downgrade it — the evidence passed, and the card is still open.
+ * - `evidence-passed` waits for a person: it becomes `accepted` when they accept the output, and
+ *   `rejected` when they ask for a redo with feedback (design §2.4, the card's second action). That
+ *   `rejected` edge belongs to the human redo path only — a retry needs the old attempt's conclusion
+ *   reversed to have a reason to exist — so `settleAcceptance`, the automatic path, refuses it
+ *   explicitly. No automatic downgrade of passed evidence: `failed` and `not-verified` are not
+ *   reachable from `evidence-passed`.
  * - `rejected` is not terminal (design §2.3): a retried attempt that succeeds moves it to
  *   `evidence-passed`, and giving up on the retry moves it to `failed`.
  * - `accepted`, `failed` and `not-verified` are terminal: an acceptance is never undone by a later
@@ -33,7 +37,7 @@ export const OUTCOME_COLUMNS = 'runId, taskId, outcome, evidenceJson, decidedBy,
 export const OUTCOME_SUCCESSORS: Readonly<
   Record<StewardRunOutcome['outcome'], readonly StewardRunOutcome['outcome'][]>
 > = {
-  'evidence-passed': ['evidence-passed', 'accepted'],
+  'evidence-passed': ['evidence-passed', 'accepted', 'rejected'],
   rejected: ['evidence-passed', 'failed'],
   accepted: ['accepted'],
   'not-verified': ['not-verified'],

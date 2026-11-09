@@ -176,6 +176,13 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
     evidenceJson?: string
   }): void {
     this.runSerializedWrite(() => {
+      // The table allows `evidence-passed → rejected` for the human redo path; the automatic path
+      // must not take it, so it is refused here before the table is even consulted.
+      if (input.outcome.outcome === 'rejected' && this.passedEvidence(input.outcome.runId)) {
+        throw new Error(
+          'steward_outcome_transition: the automatic path cannot reject evidence it passed'
+        )
+      }
       // The transition is decided by `OUTCOME_SUCCESSORS` alone, and asked before any write.
       this.checkOutcomeTransition(input.outcome)
       const at = Date.now()
@@ -249,6 +256,17 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
       const runId = input.runId ?? input.outcome?.runId ?? toNullableString(card.runId)
       this.checkAnswerRun(action, runId)
       if (input.outcome !== undefined) {
+        // `evidence-passed → rejected` exists for one answer only: "redo with feedback", which needs
+        // the old attempt's conclusion reversed to say why a new one is being dispatched.
+        if (
+          input.outcome.outcome === 'rejected' &&
+          action !== 'redo-output' &&
+          this.passedEvidence(input.outcome.runId)
+        ) {
+          throw new Error(
+            `steward_outcome_transition: only redo-output rejects evidence that passed, not ${action}`
+          )
+        }
         this.checkOutcomeTransition(input.outcome)
       }
       const at = Date.now()
@@ -277,6 +295,11 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
         this.advanceOutcome(input.outcome, at)
       }
     })
+  }
+
+  /** Whether the run's stored conclusion is `evidence-passed` — the state only a person may leave. */
+  private passedEvidence(runId: string): boolean {
+    return this.getOutcome(runId)?.outcome === 'evidence-passed'
   }
 
   /**

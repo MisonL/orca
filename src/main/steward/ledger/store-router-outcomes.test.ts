@@ -69,13 +69,28 @@ describe('settleAcceptance', () => {
     expect(s.getOutcome('r1')?.outcome).toBe('accepted')
   })
 
-  it('refuses to downgrade a passed report to rejected: the card is already waiting', () => {
+  it('refuses to reject evidence the automatic path just passed', () => {
     const s = makeStore()
     const { id } = claim(s)
     s.settleAcceptance({ decisionId: id, outcome: OUTCOME('evidence-passed') })
 
+    // `evidence-passed → rejected` is the human redo path's move; the automatic path may not take it.
     expect(() => s.settleAcceptance({ decisionId: id, outcome: OUTCOME('rejected') })).toThrow(
-      /terminal/
+      /steward_outcome_transition: the automatic path cannot reject evidence it passed/
+    )
+    expect(s.getOutcome('r1')?.outcome).toBe('evidence-passed')
+  })
+
+  it('refuses to mark passed evidence failed or not-verified: no automatic downgrade', () => {
+    const s = makeStore()
+    const { id } = claim(s)
+    s.settleAcceptance({ decisionId: id, outcome: OUTCOME('evidence-passed') })
+
+    expect(() => s.settleAcceptance({ decisionId: id, outcome: OUTCOME('failed') })).toThrow(
+      /steward_outcome_transition: outcome for run r1 is terminal: evidence-passed cannot become failed/
+    )
+    expect(() => s.settleAcceptance({ decisionId: id, outcome: OUTCOME('not-verified') })).toThrow(
+      /evidence-passed cannot become not-verified/
     )
     expect(s.getOutcome('r1')?.outcome).toBe('evidence-passed')
   })
