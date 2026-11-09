@@ -3,6 +3,14 @@ import type { LinearCustomViewModel } from './linear/project-types'
 
 export type TaskViewPresetId = 'all' | 'issues' | 'review' | 'my-issues' | 'my-prs' | 'prs'
 
+/**
+ * Why the shell is opening the steward. A notification click means "show me the queue" (§6.5); the
+ * shortcut means "show me the view", which keeps its own tab rule (§7.1).
+ */
+export type StewardOpenRequest = {
+  focusDecisions?: boolean
+}
+
 export type OpenInApplication = {
   id: string
   label: string
@@ -12,10 +20,15 @@ export type OpenInApplication = {
 export type SourceControlViewMode = 'list' | 'tree'
 export type SourceControlGroupOrder = 'changes-first' | 'staged-first' | 'untracked-first'
 
+// Why 'match-terminal' stays: it mirrors the app theme slots for older Orca (syncLegacyMatchTerminalSidebar);
+// this version's sidebar treats it as 'default'.
 export type LeftSidebarAppearanceMode = 'default' | 'match-terminal' | 'tinted'
 
 /** Strategy for the prefix prepended to worktree branch names. */
 export type BranchPrefixStrategy = 'git-username' | 'custom' | 'none'
+
+/** Casing of the Jira issue key inside generated Jira-linked workspace and branch names. */
+export type JiraIssueKeyCasing = 'lowercase' | 'preserve'
 
 export type FloatingTerminalCwdRequest = {
   path?: string
@@ -44,13 +57,14 @@ export type WorktreeCardProperty =
   | 'ports'
   // Inline agent-activity list rendered in each workspace card; on by default (see DEFAULT_WORKTREE_CARD_PROPERTIES in shared/constants.ts).
   | 'inline-agents'
+  // Execution-host pill, shown only when the visible workspaces span more than one host; on by default.
+  | 'host'
 
 export type WorktreeCardMode = 'Default' | 'Compact'
 
 export type AgentActivityDisplayMode = 'compact' | 'full'
 
-// Re-exported so existing importers keep one home for UI chrome types; the
-// value domain lives with the normalizers that police it.
+// Keep existing chrome imports compatible; normalizers own these value domains.
 export type { ActivityGroupBy, ThreadReadFilter } from './agents-view-thread-filters'
 
 export type StatusBarItem =
@@ -62,6 +76,8 @@ export type StatusBarItem =
   | 'kimi'
   | 'minimax'
   | 'grok'
+  | 'cursor'
+  | 'zcode'
   | 'ssh'
   | 'resource-usage'
   | 'ports'
@@ -94,8 +110,7 @@ export type RightSidebarTab =
   | 'source-control'
   | 'checks'
   | 'ports'
-  // Plugin-contributed panels are keyed `plugin:<pluginId>/<panelId>` so the
-  // static union stays closed while plugin tabs remain type-representable.
+  // Plugin IDs encode their dynamic panel namespace without opening the static tab union.
   | `plugin:${string}`
 export type ActiveRightSidebarTab = Exclude<RightSidebarTab, 'search'>
 export type RightSidebarExplorerView = 'files' | 'search'
@@ -114,6 +129,7 @@ export type TopLevelView =
   | 'terminal'
   | 'settings'
   | 'tasks'
+  | 'steward'
   | 'activity'
   | 'automations'
   | 'space'

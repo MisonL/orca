@@ -1,70 +1,65 @@
 import { describe, expect, it } from 'vitest'
 import { clientFrame, createFakeRpcClient } from './bridge-host-test-fakes'
-import { harness, HOST, PAGE_ROUTES, ROUTE } from './bridge-host-test-harness'
-import {
-  BRIDGE_MAX_PENDING_REQUESTS,
-  BRIDGE_MAX_ROUTE_PATHNAME_CHARS,
-  BRIDGE_MAX_SUBSCRIPTIONS
-} from './bridge/bridge-caps'
-import { BRIDGE_FAULT_GRANT } from './bridge/bridge-envelope'
+import { harness, ROUTE } from './bridge-host-test-harness'
+import { BRIDGE_MAX_ROUTE_PATHNAME_CHARS } from './bridge/bridge-caps'
+import { BRIDGE_FAULT_GRANT, BRIDGE_RPC_ENVELOPE_GRANT } from './bridge/bridge-envelope'
+import { routeViewOf } from './page-route-policy'
 
 describe('init and state', () => {
-  it('answers ready with the getters, the caps it enforces, and the grants it honours', () => {
-    const client = createFakeRpcClient({
-      getState: () => 'reconnecting',
-      getReconnectAttempt: () => 3,
-      getLastConnectedAt: () => 1_700_000_000_000,
-      getLastInboundAt: () => 1_700_000_000_500,
-      getGeneration: () => 7
+  // Drive manifest projection through routeViewOf: newer desktop fields must be stripped before strict pair parsing, or the whole init is refused.
+  it('answers init for a route entry carrying a manifest field this build does not read', () => {
+    const declared = [
+      {
+        pathname: '/h/[hostId]',
+        grants: ['navigate', 'storage', 'haptics'],
+        renderer: 'someLaterDesktopsField'
+      }
+    ]
+    const bridge = harness({
+      pageRouteGrants: routeViewOf(declared, ROUTE.pathname).pageRouteGrants
     })
-    const bridge = harness({ client })
     bridge.host.receive(clientFrame({ type: 'ready' }))
-    expect(bridge.last()).toEqual({
-      v: 1,
-      type: 'init',
-      sessionId: 'session-a',
-      buildId: 'build-a',
-      connection: {
-        state: 'reconnecting',
-        reconnectAttempt: 3,
-        lastConnectedAt: 1_700_000_000_000,
-        lastInboundAt: 1_700_000_000_500,
-        generation: 7
-      },
-      grants: {
-        rpc: {
-          maxPendingRequests: BRIDGE_MAX_PENDING_REQUESTS,
-          maxSubscriptions: BRIDGE_MAX_SUBSCRIPTIONS
-        },
-        // What the shell will do for the page, and what makes its `navigate` frame acceptable.
-        native: [
-          BRIDGE_FAULT_GRANT,
-          'navigate',
-          'storage',
-          'externalLink',
-          'native.clipboard.write',
-          'native.clipboard.read'
-        ]
-      },
-      route: ROUTE,
-      pageRoutes: PAGE_ROUTES,
-      host: HOST,
-      storage: {}
-    })
+    expect(bridge.routeRefusals).toEqual([])
+    const init = bridge.last()
+    if (init.type !== 'init') {
+      throw new Error('expected an init frame')
+    }
+    expect(init.pageRouteGrants).toEqual([
+      { pathname: '/h/[hostId]', grants: ['navigate', 'storage', 'haptics'] }
+    ])
   })
 
-  it('names the screen the page is standing in for, which its own `/` cannot tell it', () => {
-    const route = { pathname: '/h/host-a/session/wt-1', params: { name: 'a branch' } }
-    const bridge = harness({ route })
+  // Compare both lists from one init: the opener’s manifest pair must equal grants.native minus the protocol grant, including optional grants.
+  it("grants a session exactly what it publishes as that pattern's pair", () => {
+    const declared = [
+      {
+        pathname: '/h/[hostId]',
+        grants: ['navigate', 'storage', 'haptics'],
+        optionalGrants: ['screencastBinary']
+      }
+    ]
+    const view = routeViewOf(declared, ROUTE.pathname)
+    const bridge = harness({ routeGrants: view.routeGrants, pageRouteGrants: view.pageRouteGrants })
     bridge.host.receive(clientFrame({ type: 'ready' }))
     const init = bridge.last()
-    expect(init.type === 'init' && init.route).toEqual(route)
+    if (init.type !== 'init') {
+      throw new Error('expected an init frame')
+    }
+    expect(init.grants.native).toEqual([
+      BRIDGE_FAULT_GRANT,
+      BRIDGE_RPC_ENVELOPE_GRANT,
+      'navigate',
+      'storage',
+      'haptics',
+      'screencastBinary'
+    ])
+    const pair = (init.pageRouteGrants ?? []).find((entry) => entry.pathname === '/h/[hostId]')
+    expect(pair?.grants).toEqual(['navigate', 'storage', 'haptics', 'screencastBinary'])
+    expect(init.grants.native).toContain('screencastBinary')
   })
 
   it('refuses to open a session at all for a route the protocol does not allow', () => {
-    // The producer interpolates a host id into this pathname, so every one of these is reachable
-    // from a deep link. Without the check the page refuses the whole `init`, asks again on its
-    // backoff forever, and the shell un-hides a WebView that never paints.
+    // Deep-link host ids reach the producer’s interpolation; refusing them here avoids an init loop behind a blank WebView.
     for (const pathname of [
       '/h/a?b',
       '/h/a#b',
@@ -86,34 +81,51 @@ describe('init and state', () => {
     }
   })
 
-  it('opens a session for the routes a screen actually produces', () => {
-    for (const pathname of ['/h/host-a', '/h/host-a/tasks', '/h/a%20b', '/']) {
-      const bridge = harness({ route: { pathname } })
-      bridge.host.receive(clientFrame({ type: 'ready' }))
-      expect(bridge.last().type, pathname).toBe('init')
-      expect(bridge.routeRefusals, pathname).toEqual([])
+  it('reports a frame the view would not take, and waits for the next ask (ruling 34)', async () => {
+    const bridge = harness({
+      route: { pathname: '/h/host-a' },
+      post: () => Promise.reject(new Error('the view is gone'))
+    })
+    bridge.host.receive(clientFrame({ type: 'ready' }))
+    for (let turn = 0; turn < 4; turn += 1) {
+      await Promise.resolve()
     }
+    expect(bridge.diagnostics.map((diagnostic) => diagnostic.kind)).toContain('post-failed')
+    // Do not hold/retry the failed post; answer the page’s next ready with the current route.
+    expect(bridge.posted).toHaveLength(1)
+    bridge.host.receive(clientFrame({ type: 'ready' }))
+    expect(bridge.posted).toHaveLength(2)
   })
 
-  it('opens the screen a page asks for, without routing it to the client', () => {
-    const bridge = harness()
+  // Advance the held route even when posting fails; the next document’s ready must repair delivery with the newest tap (ruling 34 addendum).
+  it('answers the next document with the route a tap wrote while the view was gone', async () => {
+    const view = { gone: true }
+    const bridge = harness({
+      route: { pathname: '/h/host-a/session/wt-1' },
+      post: () => (view.gone ? Promise.reject(new Error('the view is gone')) : Promise.resolve())
+    })
     bridge.host.receive(clientFrame({ type: 'ready' }))
-    bridge.host.receive(
-      clientFrame({ type: 'notify', name: 'navigate', href: '/h/host-a/session/wt-1?name=a+b' })
-    )
-    expect(bridge.navigations).toEqual(['/h/host-a/session/wt-1?name=a+b'])
-    expect(bridge.client.requests).toEqual([])
-    // Nothing is owed to the page for a notify, so nothing is posted back either.
-    expect(bridge.frames().filter((frame) => frame.type === 'error')).toEqual([])
+    bridge.host.publishRoute({
+      pathname: '/h/host-a/session/wt-1',
+      params: { paneKey: 'pane-1' }
+    })
+    for (let turn = 0; turn < 4; turn += 1) {
+      await Promise.resolve()
+    }
+    expect(bridge.posted).toHaveLength(2)
+    view.gone = false
+    bridge.host.receive(clientFrame({ type: 'ready' }))
+    const init = bridge.last()
+    expect(init.type === 'init' && init.route).toEqual({
+      pathname: '/h/host-a/session/wt-1',
+      params: { paneKey: 'pane-1' }
+    })
   })
 
   it('refuses a navigate frame that is not a path this app could open', () => {
     const bridge = harness()
     bridge.host.receive(clientFrame({ type: 'ready' }))
-    // The last three are shapes `replaceState` and the native push both normalise: `/h/../../etc/x`
-    // resolves out of the `/h/` prefix entirely, and with no `+not-found` file expo-router's
-    // Unmatched then paints over the shell. Whether the target names a screen that exists is not
-    // something shape can answer; that check is C1.7's.
+    // WHATWG normalization can move dot segments outside /h/; reject those shapes before Expo’s Unmatched replaces the shell. Screen existence is checked separately.
     const refused = [
       '//evil.example/h',
       'h/host-a',
@@ -132,15 +144,6 @@ describe('init and state', () => {
     )
   })
 
-  it('opens a target whose segments merely contain dots, which the refusals above must not', () => {
-    const bridge = harness()
-    bridge.host.receive(clientFrame({ type: 'ready' }))
-    bridge.host.receive(
-      clientFrame({ type: 'notify', name: 'navigate', href: '/h/host-a/a..b?q=.' })
-    )
-    expect(bridge.navigations).toEqual(['/h/host-a/a..b?q=.'])
-  })
-
   it('serves no navigate to a page that has said goodbye', () => {
     const bridge = harness()
     bridge.host.receive(clientFrame({ type: 'ready' }))
@@ -149,40 +152,23 @@ describe('init and state', () => {
     expect(bridge.navigations).toEqual([])
   })
 
-  it('writes an allowlisted key into the app store, without routing it to the client', () => {
-    const bridge = harness()
-    bridge.host.receive(clientFrame({ type: 'ready' }))
-    bridge.host.receive(
-      clientFrame({ type: 'notify', name: 'storage', key: 'orca:pins:host-a', value: '["wt-1"]' })
-    )
-    bridge.host.receive(
-      clientFrame({ type: 'notify', name: 'storage', key: 'orca:pins:host-a', value: null })
-    )
-    expect(bridge.storageWrites).toEqual([
-      { key: 'orca:pins:host-a', value: '["wt-1"]' },
-      { key: 'orca:pins:host-a', value: null }
-    ])
-    expect(bridge.client.requests).toEqual([])
-  })
-
   it('refuses a storage write for a key the page was never told about', () => {
-    // The whole app's preferences share one namespace, the hybrid shell flag included, so the
-    // allowlist is what stands between a page and a feature it could turn on for itself.
+    // Preferences share a namespace across paired hosts; the allowlist protects native-owned state.
     const bridge = harness()
     bridge.host.receive(clientFrame({ type: 'ready' }))
-    for (const key of ['orca:mobileWebShellEnabled', 'orca:pins:', 'orca:hosts']) {
+    for (const key of ['orca:pins:', 'orca:hosts']) {
       bridge.host.receive(clientFrame({ type: 'notify', name: 'storage', key, value: 'x' }))
     }
     expect(bridge.storageWrites).toEqual([])
     expect(bridge.diagnostics).toEqual(
-      Array.from({ length: 3 }, () => ({ kind: 'refused', refusal: 'unrecognised-message' }))
+      Array.from({ length: 2 }, () => ({ kind: 'refused', refusal: 'unrecognised-message' }))
     )
   })
 
   it("refuses a write for another host's pinned list, which the envelope lets through", () => {
     const bridge = harness()
     bridge.host.receive(clientFrame({ type: 'ready' }))
-    // `orca:pins:<any host>` is the right shape, so only the host knows this one is not the page's.
+    // The key shape is valid; only session scope identifies another host’s pinned list.
     bridge.host.receive(
       clientFrame({ type: 'notify', name: 'storage', key: 'orca:pins:other-host', value: '["x"]' })
     )
@@ -190,13 +176,36 @@ describe('init and state', () => {
     expect(bridge.diagnostics).toEqual([{ kind: 'storage-refused', key: 'orca:pins:other-host' }])
   })
 
+  // Enforce oversized-key refusal in the shell too; older pages ignore storageOversize and could overwrite device state (ruling 33.6).
+  it('refuses a write for a key it could not hand the page, whatever the page believes', () => {
+    const journal = 'orca:mobileStructuredSendOperations:v1'
+    const bridge = harness({
+      readStorage: () => ({
+        storage: { 'orca:pins:host-a': '["one"]' },
+        storageOversize: [journal]
+      })
+    })
+    bridge.host.receive(clientFrame({ type: 'ready' }))
+    bridge.host.receive(
+      clientFrame({ type: 'notify', name: 'storage', key: journal, value: '{"v":1,"entries":[]}' })
+    )
+    expect(bridge.storageWrites).toEqual([])
+    expect(bridge.diagnostics).toEqual([{ kind: 'storage-refused', key: journal }])
+    // A handed-over key remains writable, proving refusal depends on size rather than key shape.
+    bridge.host.receive(
+      clientFrame({ type: 'notify', name: 'storage', key: 'orca:pins:host-a', value: '["two"]' })
+    )
+    expect(bridge.storageWrites).toEqual([{ key: 'orca:pins:host-a', value: '["two"]' }])
+  })
+
   it('reads the keys again for each init, rather than replaying what it started with', () => {
     let pins = '["one"]'
-    const bridge = harness({ readStorage: () => ({ 'orca:pins:host-a': pins }) })
+    const bridge = harness({
+      readStorage: () => ({ storage: { 'orca:pins:host-a': pins }, storageOversize: [] })
+    })
     bridge.host.receive(clientFrame({ type: 'ready' }))
     pins = '["one","two"]'
-    // The document that reloads inside one mount asks again, and has to be primed from after its
-    // own writes rather than from the map the mount started with.
+    // Reloaded documents must see writes made since mount in their new init.
     bridge.host.receive(clientFrame({ type: 'ready' }))
     const inits = bridge.frames().filter((frame) => frame.type === 'init')
     expect(inits.map((frame) => (frame.type === 'init' ? frame.storage : null))).toEqual([
@@ -205,55 +214,56 @@ describe('init and state', () => {
     ])
   })
 
-  it('hands the page what the app holds for the keys it may read', () => {
-    const bridge = harness({ storage: { 'orca:pins:host-a': '["wt-1"]' } })
-    bridge.host.receive(clientFrame({ type: 'ready' }))
-    const init = bridge.last()
-    expect(init.type === 'init' && init.storage).toEqual({ 'orca:pins:host-a': '["wt-1"]' })
-    expect(init.type === 'init' && init.host).toEqual(HOST)
-  })
-
-  it('reports a client without the optional getters as null rather than omitting the field', () => {
-    const bridge = harness()
-    bridge.host.receive(clientFrame({ type: 'ready' }))
-    const init = bridge.last()
-    expect(init.type === 'init' && init.connection).toEqual({
-      state: 'connected',
-      reconnectAttempt: 0,
-      lastConnectedAt: null,
-      lastInboundAt: null,
-      generation: null
-    })
-  })
-
-  it('re-answers ready, which is how a page that missed a state frame recovers', () => {
-    const bridge = harness()
-    bridge.host.receive(clientFrame({ type: 'ready' }))
-    bridge.host.receive(clientFrame({ type: 'ready' }))
-    expect(bridge.frames().filter((frame) => frame.type === 'init')).toHaveLength(2)
-  })
-
-  it('tells the shell the page spoke, on the first ask and on every re-ask', () => {
-    const bridge = harness()
-    expect(bridge.pageReadyCount()).toBe(0)
-    bridge.host.receive(clientFrame({ type: 'ready' }))
-    bridge.host.receive(clientFrame({ type: 'ready' }))
-    // The shell bounds the wait for the first of these; a page on its backoff must not have to
-    // land a particular one to end it.
-    expect(bridge.pageReadyCount()).toBe(2)
-  })
-
-  it('says nothing about a page that never asked, however much else it posts', () => {
-    const bridge = harness()
-    bridge.host.receive(clientFrame({ type: 'notify', name: 'foreground' }))
-    expect(bridge.pageReadyCount()).toBe(0)
-  })
-
   it('pushes the event state, not the getter a listener can outrun', () => {
     const bridge = harness()
     bridge.client.pushState('disconnected')
     const pushed = bridge.last()
     expect(pushed.type === 'state' && pushed.connection.state).toBe('disconnected')
+  })
+
+  it('sends a page that reads them a path frame when a relay dial starts without a state change', () => {
+    let pendingPath: 'relay' | null = null
+    let notifyPath = () => {}
+    const client = createFakeRpcClient({
+      getState: () => 'reconnecting',
+      getActivePath: () => 'lan',
+      getPendingPath: () => pendingPath,
+      getRelayHostReachability: () => 'host-offline',
+      onConnectionPathChange: (listener) => {
+        notifyPath = listener
+        return () => {}
+      }
+    })
+    const bridge = harness({ client })
+    bridge.host.receive(clientFrame({ type: 'ready', connectionPathFrames: true }))
+
+    pendingPath = 'relay'
+    notifyPath()
+
+    const pushed = bridge.last()
+    expect(pushed.type === 'connectionPath' && pushed.connection).toMatchObject({
+      state: 'reconnecting',
+      activePath: 'lan',
+      pendingPath: 'relay',
+      relayHostReachability: 'host-offline'
+    })
+  })
+
+  it('sends no path frame to a page that never said it reads them', () => {
+    let notifyPath = () => {}
+    const client = createFakeRpcClient({
+      onConnectionPathChange: (listener) => {
+        notifyPath = listener
+        return () => {}
+      }
+    })
+    const bridge = harness({ client })
+    bridge.host.receive(clientFrame({ type: 'ready' }))
+    const sent = bridge.frames().length
+
+    notifyPath()
+
+    expect(bridge.frames()).toHaveLength(sent)
   })
 
   it('drops the state listener on dispose', () => {

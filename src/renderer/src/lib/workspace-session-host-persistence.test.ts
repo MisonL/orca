@@ -1,19 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { getDefaultWorkspaceSession } from '../../../shared/constants'
-import type { WorkspaceSessionState } from '../../../shared/workspace-session-state-types'
-import { folderWorkspaceKey, worktreeWorkspaceKey } from '../../../shared/workspace-scope'
+import type { TerminalLayoutSnapshot } from '../../../shared/workspace-layout/terminal-tab-types'
+import type { WorkspaceSessionState } from '../../../shared/workspace-session/workspace-session-state-types'
+import { folderWorkspaceKey } from '../../../shared/workspace-scope'
 import {
-  buildHostIdByWorktreeId,
-  buildWorkspaceSessionHostSnapshots,
   patchWorkspaceSessionByHost,
-  persistWorkspaceSessionByHost,
-  persistWorkspaceSessionByHostSync,
   type HostPersistenceState
 } from './workspace-session-host-persistence'
-import {
-  fetchWorkspaceSessionFromHosts,
-  fetchWorkspaceSessionWithRuntimeHostOwners
-} from './workspace-session-host-hydration'
+import { fetchWorkspaceSessionFromHosts } from './workspace-session-host-hydration'
 
 describe('fetchWorkspaceSessionFromHosts', () => {
   it('reads saved runtime host partitions before runtime repos are loaded', async () => {
@@ -51,146 +45,12 @@ describe('fetchWorkspaceSessionFromHosts', () => {
     expect(session.tabsByWorktree[worktreeId]).toEqual(remoteSession.tabsByWorktree[worktreeId])
   })
 
-  it('returns runtime owners for worktrees loaded from runtime host partitions', async () => {
-    const worktreeId = 'remote-repo::/srv/remote-wt'
-    const get = vi.fn(async (hostId?: string): Promise<WorkspaceSessionState> => {
-      if (hostId === 'runtime:env-1') {
-        return {
-          ...getDefaultWorkspaceSession(),
-          tabsByWorktree: {
-            [worktreeId]: [
-              {
-                id: 'remote-tab',
-                ptyId: null,
-                worktreeId,
-                title: 'Remote',
-                customTitle: null,
-                color: null,
-                sortOrder: 0,
-                createdAt: 1
-              }
-            ]
-          }
-        }
-      }
-      return getDefaultWorkspaceSession()
-    })
-
-    const read = await fetchWorkspaceSessionWithRuntimeHostOwners({ get }, [], ['runtime:env-1'])
-
-    expect(read.session.tabsByWorktree[worktreeId]).toHaveLength(1)
-    expect(read.runtimeHostIdByWorkspaceSessionKey).toEqual({
-      [worktreeId]: 'runtime:env-1'
-    })
-  })
-
-  it('normalizes canonical worktree session keys in runtime owner maps', async () => {
-    const worktreeId = 'remote-repo::/srv/remote-wt'
-    const workspaceKey = worktreeWorkspaceKey(worktreeId)
-    const get = vi.fn(async (hostId?: string): Promise<WorkspaceSessionState> => {
-      if (hostId === 'runtime:env-1') {
-        return {
-          ...getDefaultWorkspaceSession(),
-          tabsByWorktree: {
-            [workspaceKey]: [
-              {
-                id: 'remote-tab',
-                ptyId: null,
-                worktreeId,
-                title: 'Remote',
-                customTitle: null,
-                color: null,
-                sortOrder: 0,
-                createdAt: 1
-              }
-            ]
-          }
-        }
-      }
-      return getDefaultWorkspaceSession()
-    })
-
-    const read = await fetchWorkspaceSessionWithRuntimeHostOwners({ get }, [], ['runtime:env-1'])
-
-    expect(read.runtimeHostIdByWorkspaceSessionKey).toEqual({
-      [worktreeId]: 'runtime:env-1'
-    })
-  })
-
-  it('returns runtime owners for folder workspace session keys', async () => {
-    const folderKey = folderWorkspaceKey('folder-1')
-    const get = vi.fn(async (hostId?: string): Promise<WorkspaceSessionState> => {
-      if (hostId === 'runtime:env-1') {
-        return {
-          ...getDefaultWorkspaceSession(),
-          activeWorkspaceKey: folderKey,
-          tabsByWorktree: {
-            [folderKey]: [
-              {
-                id: 'remote-folder-tab',
-                ptyId: null,
-                worktreeId: folderKey,
-                title: 'Remote folder',
-                customTitle: null,
-                color: null,
-                sortOrder: 0,
-                createdAt: 1
-              }
-            ]
-          }
-        }
-      }
-      return getDefaultWorkspaceSession()
-    })
-
-    const read = await fetchWorkspaceSessionWithRuntimeHostOwners({ get }, [], ['runtime:env-1'])
-
-    expect(read.session.tabsByWorktree[folderKey]).toHaveLength(1)
-    expect(read.runtimeHostIdByWorkspaceSessionKey).toEqual({
-      [folderKey]: 'runtime:env-1'
-    })
-  })
-
-  it('returns runtime owners for sleeping-agent-only runtime worktrees', async () => {
-    const worktreeId = 'remote-repo::/srv/sleeping-wt'
-    const get = vi.fn(async (hostId?: string): Promise<WorkspaceSessionState> => {
-      if (hostId === 'runtime:env-1') {
-        return {
-          ...getDefaultWorkspaceSession(),
-          sleepingAgentSessionsByPaneKey: {
-            'remote-tab:leaf-1': {
-              paneKey: 'remote-tab:leaf-1',
-              tabId: 'remote-tab',
-              worktreeId,
-              agent: 'codex',
-              providerSession: { key: 'session_id', id: 'codex-session-1' },
-              prompt: 'finish the task',
-              state: 'working',
-              capturedAt: 1,
-              updatedAt: 1
-            }
-          }
-        }
-      }
-      return getDefaultWorkspaceSession()
-    })
-
-    const read = await fetchWorkspaceSessionWithRuntimeHostOwners({ get }, [], ['runtime:env-1'])
-
-    expect(read.session.sleepingAgentSessionsByPaneKey?.['remote-tab:leaf-1']?.worktreeId).toBe(
-      worktreeId
-    )
-    expect(read.runtimeHostIdByWorkspaceSessionKey).toEqual({
-      [worktreeId]: 'runtime:env-1'
-    })
-  })
-
   it('routes restored runtime folder workspace patches back to the runtime host', async () => {
     const folderKey = folderWorkspaceKey('folder-1')
     const patch = vi.fn().mockResolvedValue(undefined)
 
     await patchWorkspaceSessionByHost(
-      { get: vi.fn(), patch, setSync: vi.fn() },
+      { get: vi.fn(), patch },
       {
         tabsByWorktree: {
           [folderKey]: [
@@ -214,7 +74,7 @@ describe('fetchWorkspaceSessionFromHosts', () => {
           [folderKey]: 'runtime:env-1'
         }
       }
-    )
+    ).written
 
     expect(patch).toHaveBeenCalledWith(expect.objectContaining({ tabsByWorktree: {} }))
     expect(patch).toHaveBeenCalledWith(
@@ -232,7 +92,7 @@ describe('fetchWorkspaceSessionFromHosts', () => {
     const patch = vi.fn().mockResolvedValue(undefined)
 
     await patchWorkspaceSessionByHost(
-      { get: vi.fn(), patch, setSync: vi.fn() },
+      { get: vi.fn(), patch },
       {
         tabsByWorktree: {
           [folderKey]: [
@@ -258,7 +118,7 @@ describe('fetchWorkspaceSessionFromHosts', () => {
           [folderKey]: 'runtime:stale-env'
         }
       }
-    )
+    ).written
 
     expect(patch).toHaveBeenCalledTimes(1)
     expect(patch.mock.calls[0][0]).toEqual(
@@ -276,7 +136,7 @@ describe('fetchWorkspaceSessionFromHosts', () => {
     const patch = vi.fn().mockResolvedValue(undefined)
 
     await patchWorkspaceSessionByHost(
-      { get: vi.fn(), patch, setSync: vi.fn() },
+      { get: vi.fn(), patch },
       {
         tabsByWorktree: {
           [worktreeId]: [
@@ -305,7 +165,7 @@ describe('fetchWorkspaceSessionFromHosts', () => {
           'remote-repo': [{ id: worktreeId, repoId: 'remote-repo' }]
         }
       }
-    )
+    ).written
 
     expect(patch).toHaveBeenCalledWith(expect.objectContaining({ tabsByWorktree: {} }))
     expect(patch).toHaveBeenCalledWith(
@@ -324,7 +184,7 @@ describe('fetchWorkspaceSessionFromHosts', () => {
     const patch = vi.fn().mockResolvedValue(undefined)
 
     await patchWorkspaceSessionByHost(
-      { get: vi.fn(), patch, setSync: vi.fn() },
+      { get: vi.fn(), patch },
       {
         tabsByWorktree: {
           [localWorktreeId]: [
@@ -373,7 +233,7 @@ describe('fetchWorkspaceSessionFromHosts', () => {
           ]
         }
       }
-    )
+    ).written
 
     expect(patch).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -391,198 +251,130 @@ describe('fetchWorkspaceSessionFromHosts', () => {
       'runtime:env-1'
     )
   })
-
-  it('defaults duplicate repo ids to local when the worktree has no host metadata', () => {
-    const owner = buildHostIdByWorktreeId({
-      repos: [
-        { id: 'same-repo', connectionId: null, executionHostId: 'local' },
-        {
-          id: 'same-repo',
-          connectionId: null,
-          executionHostId: 'runtime:env-1'
-        }
-      ],
-      worktreesByRepo: {
-        'same-repo': [{ id: 'same-repo::/local-only', repoId: 'same-repo' }]
-      }
-    })
-
-    expect(owner('same-repo::/local-only')).toBe('local')
-  })
-
-  it('routes canonical worktree keys using their raw worktree owner', () => {
-    const worktreeId = 'remote-repo::/srv/remote-wt'
-    const owner = buildHostIdByWorktreeId({
-      repos: [],
-      worktreesByRepo: {
-        'remote-repo': [{ id: worktreeId, repoId: 'remote-repo', hostId: 'runtime:env-1' }]
-      }
-    })
-
-    expect(owner(worktreeWorkspaceKey(worktreeId))).toBe('runtime:env-1')
-  })
-
-  it('builds local-first host snapshots reused by synchronous persistence', () => {
-    const localWorktreeId = 'local-repo::C:\\src\\local'
-    const remoteWorktreeId = 'remote-repo::/srv/remote'
-    const makeTab = (id: string, worktreeId: string) => ({
-      id,
-      ptyId: null,
-      worktreeId,
-      title: id,
-      customTitle: null,
-      color: null,
-      sortOrder: 0,
-      createdAt: 1
-    })
-    const payload: WorkspaceSessionState = {
-      ...getDefaultWorkspaceSession(),
-      tabsByWorktree: {
-        [localWorktreeId]: [makeTab('local-tab', localWorktreeId)],
-        [remoteWorktreeId]: [makeTab('remote-tab', remoteWorktreeId)]
-      }
-    }
-    const state = {
-      repos: [
-        { id: 'local-repo', connectionId: null, executionHostId: 'local' },
-        {
-          id: 'remote-repo',
-          connectionId: null,
-          executionHostId: 'runtime:env-1'
-        }
-      ],
-      worktreesByRepo: {
-        'local-repo': [{ id: localWorktreeId, repoId: 'local-repo' }],
-        'remote-repo': [
-          {
-            id: remoteWorktreeId,
-            repoId: 'remote-repo',
-            hostId: 'runtime:env-1'
-          }
-        ]
-      }
-    } satisfies HostPersistenceState
-
-    const snapshots = buildWorkspaceSessionHostSnapshots(payload, state)
-
-    expect(snapshots.map((snapshot) => snapshot.hostId)).toEqual([undefined, 'runtime:env-1'])
-    expect(snapshots[0].state.tabsByWorktree).toEqual({
-      [localWorktreeId]: [expect.objectContaining({ id: 'local-tab' })]
-    })
-    expect(snapshots[1].state.tabsByWorktree).toEqual({
-      [remoteWorktreeId]: [expect.objectContaining({ id: 'remote-tab' })]
-    })
-
-    const setSync = vi.fn()
-    persistWorkspaceSessionByHostSync({ get: vi.fn(), patch: vi.fn(), setSync }, payload, state)
-
-    expect(setSync.mock.calls).toEqual(
-      snapshots.map((snapshot) => [snapshot.state, snapshot.hostId])
-    )
-  })
 })
 
-describe('buildHostIdByWorktreeId nested ownership', () => {
-  it('persists an SSH worktree in its paired HUB session partition', () => {
-    const worktreeId = 'nested-repo::/srv/remote-wt'
-    const owner = buildHostIdByWorktreeId({
-      repos: [
-        {
-          id: 'nested-repo',
-          connectionId: 'hub-private-ssh',
-          executionHostId: 'runtime:owner-hub'
-        }
-      ],
-      worktreesByRepo: {
-        'nested-repo': [
-          {
-            id: worktreeId,
-            repoId: 'nested-repo',
-            hostId: 'ssh:hub-private-ssh',
-            runtimeOwnerEnvironmentId: 'owner-hub'
-          }
-        ]
+describe('patchWorkspaceSessionByHost write outcome', () => {
+  it('rejects `written` when a host partition fails, while the local write still resolves', async () => {
+    const folderKey = folderWorkspaceKey('folder-1')
+    const patch = vi.fn(async (_slice: unknown, hostId?: string) => {
+      if (hostId) {
+        throw new Error('runtime down')
       }
     })
-
-    expect(owner(worktreeId)).toBe('runtime:owner-hub')
-  })
-})
-
-describe('persistWorkspaceSessionByHost', () => {
-  it('awaits every host write before crossing the durable flush boundary', async () => {
-    const localWorktreeId = 'local-repo::/src/local'
-    const remoteWorktreeId = 'remote-repo::/srv/remote'
-    const payload: WorkspaceSessionState = {
-      ...getDefaultWorkspaceSession(),
-      tabsByWorktree: {
-        [localWorktreeId]: [
-          {
-            id: 'local-tab',
-            ptyId: null,
-            worktreeId: localWorktreeId,
-            title: 'Local',
-            customTitle: null,
-            color: null,
-            sortOrder: 0,
-            createdAt: 1
-          }
-        ],
-        [remoteWorktreeId]: [
-          {
-            id: 'remote-tab',
-            ptyId: null,
-            worktreeId: remoteWorktreeId,
-            title: 'Remote',
-            customTitle: null,
-            color: null,
-            sortOrder: 0,
-            createdAt: 1
-          }
-        ]
-      }
-    }
-    const set = vi.fn().mockResolvedValue(undefined)
-    const flush = vi.fn().mockResolvedValue(undefined)
-
-    await persistWorkspaceSessionByHost(
-      { get: vi.fn(), set, patch: vi.fn(), flush, setSync: vi.fn() },
-      payload,
+    const result = patchWorkspaceSessionByHost(
+      { get: vi.fn(), patch },
+      { activeWorktreeId: folderKey, tabsByWorktree: { [folderKey]: [] } },
       {
-        repos: [
-          { id: 'local-repo', connectionId: null, executionHostId: 'local' },
-          {
-            id: 'remote-repo',
-            connectionId: null,
-            executionHostId: 'runtime:env-1'
-          }
-        ],
-        worktreesByRepo: {
-          'local-repo': [{ id: localWorktreeId, repoId: 'local-repo' }],
-          'remote-repo': [
-            {
-              id: remoteWorktreeId,
-              repoId: 'remote-repo',
-              hostId: 'runtime:env-1'
-            }
-          ]
-        }
+        repos: [],
+        worktreesByRepo: {},
+        restoredRuntimeHostIdByWorkspaceSessionKey: { [folderKey]: 'runtime:env-1' }
       }
     )
+    await expect(result.localWrite).resolves.toBeUndefined()
+    await expect(result.written).rejects.toThrow('runtime down')
+    expect(patch).toHaveBeenCalledWith(expect.anything(), 'runtime:env-1')
+  })
+})
 
-    expect(set).toHaveBeenCalledTimes(2)
-    expect(set).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tabsByWorktree: { [localWorktreeId]: expect.any(Array) }
-      })
-    )
-    expect(set).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tabsByWorktree: { [remoteWorktreeId]: expect.any(Array) }
-      }),
+describe('patchWorkspaceSessionByHost tab-keyed routing', () => {
+  const remoteWorktreeId = 'remote-repo::/srv/remote'
+  const localWorktreeId = 'local-repo::/home/me/local'
+  const remoteTab = {
+    id: 'remote-tab',
+    ptyId: null,
+    worktreeId: remoteWorktreeId,
+    title: 'Remote',
+    customTitle: null,
+    color: null,
+    sortOrder: 0,
+    createdAt: 1
+  }
+  const parkedLayout: TerminalLayoutSnapshot = {
+    root: { type: 'leaf', leafId: 'leaf-1' },
+    activeLeafId: 'leaf-1',
+    expandedLeafId: null,
+    buffersByLeafId: { 'leaf-1': 'scrollback captured at park' }
+  }
+  const catalog = {
+    repos: [
+      { id: 'local-repo', connectionId: null, executionHostId: 'local' },
+      { id: 'remote-repo', connectionId: null, executionHostId: 'runtime:env-1' }
+    ],
+    worktreesByRepo: {
+      'local-repo': [{ id: localWorktreeId, repoId: 'local-repo' }],
+      'remote-repo': [{ id: remoteWorktreeId, repoId: 'remote-repo', hostId: 'runtime:env-1' }]
+    }
+  } satisfies HostPersistenceState
+
+  it('routes a layouts-only patch to the partition of the tab the live catalog names', async () => {
+    // Layouts-only park patches lack tabs; payload-only routing sent them local, where main pruned unattributable remote scrollback (#21295).
+    const patch = vi.fn().mockResolvedValue(undefined)
+
+    await patchWorkspaceSessionByHost(
+      { get: vi.fn(), patch },
+      { terminalLayoutsByTabId: { 'remote-tab': parkedLayout } },
+      { ...catalog, tabsByWorktree: { [remoteWorktreeId]: [remoteTab] } }
+    ).written
+
+    expect(patch).toHaveBeenCalledWith(
+      { terminalLayoutsByTabId: { 'remote-tab': parkedLayout } },
       'runtime:env-1'
     )
-    expect(flush).toHaveBeenCalledTimes(1)
-    expect(set.mock.invocationCallOrder.at(-1)).toBeLessThan(flush.mock.invocationCallOrder[0]!)
+    expect(patch).toHaveBeenCalledWith({ terminalLayoutsByTabId: {} })
+  })
+
+  it('routes a remote-session-id-only patch the same way', async () => {
+    const patch = vi.fn().mockResolvedValue(undefined)
+
+    await patchWorkspaceSessionByHost(
+      { get: vi.fn(), patch },
+      { remoteSessionIdsByTabId: { 'remote-tab': 'sess-1' } },
+      { ...catalog, tabsByWorktree: { [remoteWorktreeId]: [remoteTab] } }
+    ).written
+
+    expect(patch).toHaveBeenCalledWith(
+      { remoteSessionIdsByTabId: { 'remote-tab': 'sess-1' } },
+      'runtime:env-1'
+    )
+    expect(patch).toHaveBeenCalledWith({ remoteSessionIdsByTabId: {} })
+  })
+
+  it('resolves a tab only the unified catalog lists', async () => {
+    const patch = vi.fn().mockResolvedValue(undefined)
+
+    await patchWorkspaceSessionByHost(
+      { get: vi.fn(), patch },
+      { terminalLayoutsByTabId: { 'remote-tab': parkedLayout } },
+      {
+        ...catalog,
+        unifiedTabsByWorktree: {
+          [remoteWorktreeId]: [{ id: 'remote-tab', worktreeId: remoteWorktreeId }]
+        }
+      }
+    ).written
+
+    expect(patch).toHaveBeenCalledWith(
+      { terminalLayoutsByTabId: { 'remote-tab': parkedLayout } },
+      'runtime:env-1'
+    )
+  })
+
+  it("lets the payload's own tab row outrank the live catalog", async () => {
+    // Payload tabs are merged into their target partition; layouts must follow those rows even if live store routing changed.
+    const patch = vi.fn().mockResolvedValue(undefined)
+
+    await patchWorkspaceSessionByHost(
+      { get: vi.fn(), patch },
+      {
+        tabsByWorktree: { [localWorktreeId]: [{ ...remoteTab, worktreeId: localWorktreeId }] },
+        terminalLayoutsByTabId: { 'remote-tab': parkedLayout }
+      },
+      { ...catalog, tabsByWorktree: { [remoteWorktreeId]: [remoteTab] } }
+    ).written
+
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith(
+      expect.objectContaining({ terminalLayoutsByTabId: { 'remote-tab': parkedLayout } })
+    )
   })
 })

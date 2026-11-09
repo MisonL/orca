@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { runWslProcessMock } = vi.hoisted(() => ({ runWslProcessMock: vi.fn() }))
 
-vi.mock('../wsl/wsl-runner', () => ({
+vi.mock('../wsl/execution/wsl-runner', () => ({
   runWslProcess: runWslProcessMock
 }))
 
@@ -303,5 +303,21 @@ describe('legacy WSL runtime auth drain', () => {
         timeoutMs: 5_000
       })
     )
+  })
+
+  it('bounds completed distro state during distro churn', async () => {
+    runWslProcessMock.mockResolvedValue(result(20))
+    for (let index = 0; index < 132; index += 1) {
+      await startLegacyWslRuntimeAuthDrain({
+        distro: `Distro-${index}`,
+        guestHomeLinuxPath: '/home/alice',
+        legacyPanePresent: false,
+        resolveDestination: () => null
+      })
+    }
+    expect(_internals.drainDistroStateCountsForTests()).toEqual({
+      completed: 128,
+      pendingRoutes: 0
+    })
   })
 })

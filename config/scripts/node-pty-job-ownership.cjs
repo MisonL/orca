@@ -4,40 +4,58 @@ const { existsSync, readFileSync } = require('node:fs')
 const { dirname, join, resolve } = require('node:path')
 const { PE_MACHINE, describePeMachine, readPeMachine } = require('./windows-pe-machine.cjs')
 
-const NODE_PTY_JOB_EXPORTS = ['listJobProcessIds', 'terminateJob', 'assignCurrentProcessToJob']
+const NODE_PTY_JOB_EXPORTS = [
+  'listJobProcessIds',
+  'terminateJob',
+  'assignCurrentProcessToJob',
+  'assignCurrentProcessToStrictJob'
+]
+const NATIVE_HOST_JOB_MARKER_TEXT = 'assignCurrentProcessToStrictJob'
+const NATIVE_HOST_JOB_MARKER = Buffer.from(NATIVE_HOST_JOB_MARKER_TEXT)
 
-/**
- * The wide literal `usesCygwinRuntime` probes for in conpty.cc, as it sits in
- * the compiled addon.
- *
- * Why sniff the binary rather than trust the exports: all three job exports
- * predate the Cygwin/MSYS breakaway denial, so symbol presence cannot tell a
- * current build from one whose per-PTY job still carries
- * JOB_OBJECT_LIMIT_BREAKAWAY_OK. Measured on Windows 11: such a build passes
- * every export check, reports isPtyJobOwnershipAvailable() true, and passes
- * windows-pty-job.win32.test.ts 6/6, while every child of a Git Bash pane is
- * created outside the pane's job and survives terminatePtyJob. See
- * docs/reference/windows-msys-job-breakaway.md.
- *
- * Same shape as stagedRelayAddonIsUnpatched() in
- * src/main/windows/windows-process-table.ts, which already tells a patched
- * addon from a published one by a binary import name.
- */
+// Inspect usesCygwinRuntime’s UTF-16 marker: job exports predate MSYS breakaway denial and pass on builds that leak Git Bash children.
+// See docs/reference/windows-msys-job-breakaway.md; windows-process-table.ts uses the same binary-marker strategy.
 const CYGWIN_BREAKAWAY_MARKER_TEXT = 'msys-2.0.dll'
 const CYGWIN_BREAKAWAY_MARKER = Buffer.from(CYGWIN_BREAKAWAY_MARKER_TEXT, 'utf16le')
 
-/** True when the addon carries the denial. Read errors propagate: callers that cannot read it must not pass. */
+// Propagate read failures: an unreadable addon must never pass the denial check.
 function conptyDeniesCygwinBreakaway(addonPath) {
   return readFileSync(addonPath).includes(CYGWIN_BREAKAWAY_MARKER)
 }
 
-/**
- * Why here and not only at packaging: a rebuild that did not honour `--arch`
- * leaves a binary the target cannot load, the app falls back to the published
- * prebuild, and the packaged gate then reports it two steps from the command
- * that could fix it. `PE_MACHINE` covers the Windows arches Orca ships; anything
- * else this cannot judge, so it does not pretend to.
- */
+const NODE_PTY_CONPTY_SOURCE = join('src', 'win', 'conpty.cc')
+
+// Reject stale source before compiling: rebuilding an old install cannot add the denial; pnpm install must apply the current patch.
+// Missing source is left to the post-build binary check.
+function assertNodePtySourceDeniesMsysBreakaway({ nodePtyDir }) {
+  const sourcePath = join(nodePtyDir, NODE_PTY_CONPTY_SOURCE)
+  if (!existsSync(sourcePath)) {
+    return
+  }
+  const source = readFileSync(sourcePath, 'utf8')
+  if (source.includes(`L"${CYGWIN_BREAKAWAY_MARKER_TEXT}"`)) {
+    if (!source.includes(`"${NATIVE_HOST_JOB_MARKER_TEXT}"`)) {
+      throw new Error(
+        `node-pty's source at ${sourcePath} lacks strict native-host process ownership; ` +
+          'run `pnpm install` to apply the current patch before rebuilding.'
+      )
+    }
+    return
+  }
+  throw new Error(
+    [
+      `node-pty's source at ${sourcePath} does not carry the Cygwin/MSYS job-breakaway denial,`,
+      'so no rebuild of it can produce an addon that does; the compile was not started.',
+      'pnpm applies config/patches/node-pty@1.1.0.patch when it installs node-pty, so run',
+      '`pnpm install` to re-materialize it with the current patch, then rerun this command.',
+      `If that patch does not itself add L"${CYGWIN_BREAKAWAY_MARKER_TEXT}" to ${NODE_PTY_CONPTY_SOURCE},`,
+      'this checkout predates the denial and no reinstall can supply it.',
+      'See docs/reference/windows-msys-job-breakaway.md.'
+    ].join(' ')
+  )
+}
+
+// Check target PE architecture immediately: wrong-arch addons fall back to an unpatched prebuild; unknown architectures remain unjudged.
 function assertRebuiltConptyMatchesArch(addonPath, rebuildArch) {
   const expected = PE_MACHINE[rebuildArch]
   if (expected === undefined) {
@@ -61,20 +79,7 @@ function assertRebuiltConptyMatchesArch(addonPath, rebuildArch) {
   )
 }
 
-/**
- * The verdict on the addon a Windows rebuild just claimed to produce.
- *
- * Takes the host as arguments rather than reading `process`, because the branch
- * that matters -- a rebuild for the very host running it -- is otherwise
- * reachable only from Windows, and a gate nobody can run is a gate nobody
- * checks.
- *
- * Absent is fatal on that host: `loadNativeModule` falls through to
- * prebuilds/win32-<arch>, and the published prebuild predates the denial, so
- * the app would load it with nothing said. A cross-host rebuild need not leave
- * a win32 addon on this disk, and node-pty may not be installed at all --
- * neither is evidence of a bad build.
- */
+// Inject host state to test same-host behavior on any OS. Missing same-host output is fatal because loader falls back to unsafe upstream prebuild; cross-host or absent package only warns.
 function assertRebuiltConptyDeniesMsysBreakaway({
   nodePtyDir,
   rebuildArch,
@@ -85,6 +90,7 @@ function assertRebuiltConptyDeniesMsysBreakaway({
   if (existsSync(addonPath)) {
     assertRebuiltConptyMatchesArch(addonPath, rebuildArch)
     assertCygwinBreakawayDenied(addonPath, { dir: addonPath })
+    assertNativeHostJobOwnership(addonPath)
     return
   }
   if (crossHost || !existsSync(nodePtyDir)) {
@@ -101,13 +107,7 @@ function assertRebuiltConptyDeniesMsysBreakaway({
   )
 }
 
-/**
- * Absolute path of the addon `loadNativeModule` just resolved.
- *
- * `native.dir` is relative to node-pty's own `lib/`, which is the only base
- * every caller shares -- the project install, a staged rebuild and the packaged
- * resources tree all reach the addon through a different root.
- */
+// Resolve native.dir against node-pty’s lib/, the common base across installed, staged and packaged roots.
 function nodePtyAddonPath(nodePtyUtilsPath, native, nativeName) {
   return resolve(dirname(nodePtyUtilsPath), native.dir, `${nativeName}.node`)
 }
@@ -130,15 +130,21 @@ function assertNodePtyJobOwnership({ nativeName, native, addonPath, platform = p
     )
   }
   assertCygwinBreakawayDenied(addonPath, native)
+  assertNativeHostJobOwnership(addonPath)
 }
 
-/**
- * Why this refuses instead of skipping when the addon cannot be read: an
- * unreadable binary is exactly the state that used to pass. `loadNativeModule`
- * has already required this file, so "cannot read it" means the caller did not
- * say which file it loaded, and a gate that cannot see its subject is not a
- * gate.
- */
+/** The export name is embedded by N-API and can be checked across target architectures. */
+function assertNativeHostJobOwnership(addonPath) {
+  if (readFileSync(addonPath).includes(NATIVE_HOST_JOB_MARKER)) {
+    return
+  }
+  throw new Error(
+    `node-pty's conpty native at ${addonPath} lacks strict native-host process ownership; ` +
+      'reinstall the current node-pty patch and rebuild before packaging.'
+  )
+}
+
+// Fail closed on unreadable addon: loadNativeModule already loaded it, so a missing path means the gate cannot inspect its subject.
 function assertCygwinBreakawayDenied(addonPath, native) {
   let binary
   try {
@@ -159,7 +165,6 @@ function assertCygwinBreakawayDenied(addonPath, native) {
   throw staleConptySourceBuildError(addonPath)
 }
 
-/** The verdict on a source build that is simply out of date: rebuild it here. */
 function staleConptySourceBuildError(addonPath) {
   return new Error(
     [
@@ -179,8 +184,13 @@ function staleConptySourceBuildError(addonPath) {
 module.exports = {
   CYGWIN_BREAKAWAY_MARKER,
   CYGWIN_BREAKAWAY_MARKER_TEXT,
+  NATIVE_HOST_JOB_MARKER,
+  NATIVE_HOST_JOB_MARKER_TEXT,
+  assertNativeHostJobOwnership,
   assertNodePtyJobOwnership,
   assertCygwinBreakawayDenied,
+  assertNodePtySourceDeniesMsysBreakaway,
+  assertRebuiltConptyMatchesArch,
   assertRebuiltConptyDeniesMsysBreakaway,
   conptyDeniesCygwinBreakaway,
   nodePtyAddonPath,

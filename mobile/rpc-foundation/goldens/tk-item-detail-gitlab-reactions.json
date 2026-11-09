@@ -1,24 +1,17 @@
 {
+  "goldenFormatVersion": 6,
   "operation": "tasks.item-detail-gitlab",
   "family": "tasks.item-detail-gitlab",
   "namedDeltas": [],
-  "runnerVersion": 1,
-  "baseline": "889c2b562f15b9c98604b28267d8a0aaf1aa361a",
-  "lockfileSha256": "4568633356187895ccda8e2ff83245c37d5621832c69e268733733b6947971e3",
-  "recorderSha256": "f67c2f5b753d2a4f572599f6861fae8e6e917fe89ac75b58288f8e84be609d86",
-  "adapterSha256": "c0ef16b959002e4a3c5347114a0844b95670e274ef010d910b6671ac5f49e783",
-  "scenarioSha256": "c49d2df6c31f37c488ce9d29a801dd8ad0aa668ae380fc60b1f790ef508281d8",
-  "platform": "darwin",
-  "scenarioVersion": 1,
-  "projectionVersion": 2,
-  "goldenFormatVersion": 5,
   "values": {
-    "04f934425ed7": {
+    "12958fc227ba": {
       "error": "",
       "item": {
+        "key": "gitlab:repo-1:issue:4",
         "provider": "gitlab",
         "source": {
           "checksSummary": {
+            "cancelled": 0,
             "failed": 0,
             "neutral": 0,
             "passed": 0,
@@ -30,20 +23,26 @@
           "labels": ["bug"],
           "mergeable": "MERGEABLE",
           "number": 4,
-          "projectRef": "group/project",
+          "projectRef": {
+            "host": "gitlab.com",
+            "path": "group/project"
+          },
           "repoId": "repo-1",
           "reviewDecision": "approved",
           "reviewerCount": 0,
           "state": "opened",
-          "type": "issue"
+          "type": "issue",
+          "url": "https://gitlab.com/group/project/-/issues/4"
         },
         "title": "A GitLab issue"
       },
       "items": [
         {
+          "key": "gitlab:repo-1:issue:4",
           "provider": "gitlab",
           "source": {
             "checksSummary": {
+              "cancelled": 0,
               "failed": 0,
               "neutral": 0,
               "passed": 0,
@@ -55,12 +54,16 @@
             "labels": ["bug"],
             "mergeable": "MERGEABLE",
             "number": 4,
-            "projectRef": "group/project",
+            "projectRef": {
+              "host": "gitlab.com",
+              "path": "group/project"
+            },
             "repoId": "repo-1",
             "reviewDecision": "approved",
             "reviewerCount": 0,
             "state": "opened",
-            "type": "issue"
+            "type": "issue",
+            "url": "https://gitlab.com/group/project/-/issues/4"
           },
           "title": "A GitLab issue"
         }
@@ -90,26 +93,92 @@
         "provider": "gitlab"
       }
     },
-    "1dc35b955ad0": {
-      "name": "gitlab.workItemDetails#1",
-      "ordinal": 5,
-      "json": "{\"id\":\"frame-1\",\"deviceToken\":\"recording-device\",\"method\":\"gitlab.workItemDetails\",\"params\":{\"repo\":\"id:repo-1\",\"iid\":4,\"type\":\"issue\",\"projectRef\":\"group/project\"}}"
-    },
-    "264010756b38": {
+    "16125975286b": {
       "name": "detailLoading",
       "ordinal": 3,
+      "value": false
+    },
+    "185dd46f0a38": {
+      "name": "detailLoading",
+      "ordinal": 8,
       "value": true
     },
-    "33614c90b6eb": {
+    "20f8d00e8abe": {
+      "name": "detailLoading",
+      "ordinal": 12,
+      "value": false
+    },
+    "274b8ecb4f73": {
+      "name": "actionItem",
+      "ordinal": 6,
+      "value": {
+        "key": "gitlab:repo-1:issue:4",
+        "provider": "gitlab",
+        "source": {
+          "id": "gitlab:issue:4",
+          "labels": ["bug"],
+          "number": 4,
+          "projectRef": {
+            "host": "gitlab.com",
+            "path": "group/project"
+          },
+          "repoId": "repo-1",
+          "state": "opened",
+          "type": "issue",
+          "url": "https://gitlab.com/group/project/-/issues/4"
+        },
+        "title": "A GitLab issue"
+      }
+    },
+    "5c69a0ab4415": {
+      "name": "actionItem",
+      "ordinal": 11,
+      "value": {
+        "key": "gitlab:repo-1:issue:4",
+        "provider": "gitlab",
+        "source": {
+          "checksSummary": {
+            "cancelled": 0,
+            "failed": 0,
+            "neutral": 0,
+            "passed": 0,
+            "pending": 0,
+            "state": "none",
+            "total": 0
+          },
+          "id": "gitlab:issue:4",
+          "labels": ["bug"],
+          "mergeable": "MERGEABLE",
+          "number": 4,
+          "projectRef": {
+            "host": "gitlab.com",
+            "path": "group/project"
+          },
+          "repoId": "repo-1",
+          "reviewDecision": "approved",
+          "reviewerCount": 0,
+          "state": "opened",
+          "type": "issue",
+          "url": "https://gitlab.com/group/project/-/issues/4"
+        },
+        "title": "A GitLab issue"
+      }
+    },
+    "72c0fc81a418": {
       "name": "detailPayload",
-      "ordinal": 1,
+      "ordinal": 4,
       "value": {
         "$rpc": "null"
       }
     },
-    "5737a5c49d39": {
+    "8ac545c58ec2": {
       "name": "gitlab.workItemDetails#1",
-      "ordinal": 4,
+      "ordinal": 9,
+      "json": "{\"id\":\"frame-1\",\"deviceToken\":\"recording-device\",\"method\":\"gitlab.workItemDetails\",\"params\":{\"repo\":\"id:repo-1\",\"iid\":4,\"type\":\"issue\",\"projectRef\":{\"host\":\"gitlab.com\",\"path\":\"group/project\"}}}"
+    },
+    "90e2c30bae69": {
+      "name": "gitlab.workItemDetails#1",
+      "ordinal": 7,
       "args": [
         {
           "name": "method",
@@ -119,7 +188,10 @@
           "name": "params",
           "value": {
             "iid": 4,
-            "projectRef": "group/project",
+            "projectRef": {
+              "host": "gitlab.com",
+              "path": "group/project"
+            },
             "repo": "id:repo-1",
             "type": "issue"
           }
@@ -171,55 +243,19 @@
         }
       }
     },
-    "5a29c0f1892b": {
-      "name": "actionItem",
-      "ordinal": 7,
-      "value": {
-        "provider": "gitlab",
-        "source": {
-          "checksSummary": {
-            "failed": 0,
-            "neutral": 0,
-            "passed": 0,
-            "pending": 0,
-            "state": "none",
-            "total": 0
-          },
-          "id": "gitlab:issue:4",
-          "labels": ["bug"],
-          "mergeable": "MERGEABLE",
-          "number": 4,
-          "projectRef": "group/project",
-          "repoId": "repo-1",
-          "reviewDecision": "approved",
-          "reviewerCount": 0,
-          "state": "opened",
-          "type": "issue"
-        },
-        "title": "A GitLab issue"
-      }
-    },
-    "8ccd4fa759a5": {
-      "name": "detailLoading",
-      "ordinal": 9,
-      "value": false
+    "988fd3d6f1c4": {
+      "name": "detailRefreshSeq",
+      "ordinal": 5,
+      "value": 0
     },
     "a4f1a8696a24": {
       "name": "detailError",
       "ordinal": 2,
       "value": ""
     },
-    "eb79a9b3682a": {
-      "status": "fulfilled",
-      "startedAt": 0,
-      "settledAt": 0,
-      "value": {
-        "$rpc": "undefined"
-      }
-    },
-    "f960b61daf75": {
+    "b4d8ed508667": {
       "name": "detailPayload",
-      "ordinal": 6,
+      "ordinal": 13,
       "value": {
         "assignees": [],
         "body": "body",
@@ -244,14 +280,31 @@
         "provider": "gitlab"
       }
     },
-    "fa9ae39d069e": {
+    "cc2ece9478f0": {
+      "name": "actionItem",
+      "ordinal": 1,
+      "value": {
+        "$rpc": "null"
+      }
+    },
+    "eb79a9b3682a": {
+      "status": "fulfilled",
+      "startedAt": 0,
+      "settledAt": 0,
+      "value": {
+        "$rpc": "undefined"
+      }
+    },
+    "f9f4fedb976a": {
       "name": "items",
-      "ordinal": 8,
+      "ordinal": 10,
       "value": [
         {
+          "key": "gitlab:repo-1:issue:4",
           "provider": "gitlab",
           "source": {
             "checksSummary": {
+              "cancelled": 0,
               "failed": 0,
               "neutral": 0,
               "passed": 0,
@@ -263,12 +316,16 @@
             "labels": ["bug"],
             "mergeable": "MERGEABLE",
             "number": 4,
-            "projectRef": "group/project",
+            "projectRef": {
+              "host": "gitlab.com",
+              "path": "group/project"
+            },
             "repoId": "repo-1",
             "reviewDecision": "approved",
             "reviewerCount": 0,
             "state": "opened",
-            "type": "issue"
+            "type": "issue",
+            "url": "https://gitlab.com/group/project/-/issues/4"
           },
           "title": "A GitLab issue"
         }
@@ -281,20 +338,24 @@
       {
         "id": "mounted",
         "observation": {
-          "sender": ["5737a5c49d39"],
-          "payloads": ["1dc35b955ad0"],
+          "sender": ["90e2c30bae69"],
+          "payloads": ["8ac545c58ec2"],
           "settlements": {
             "mount": "eb79a9b3682a"
           },
-          "state": "04f934425ed7",
+          "state": "12958fc227ba",
           "effects": [
-            "33614c90b6eb",
+            "cc2ece9478f0",
             "a4f1a8696a24",
-            "264010756b38",
-            "f960b61daf75",
-            "5a29c0f1892b",
-            "fa9ae39d069e",
-            "8ccd4fa759a5"
+            "16125975286b",
+            "72c0fc81a418",
+            "988fd3d6f1c4",
+            "274b8ecb4f73",
+            "185dd46f0a38",
+            "f9f4fedb976a",
+            "5c69a0ab4415",
+            "20f8d00e8abe",
+            "b4d8ed508667"
           ]
         }
       }

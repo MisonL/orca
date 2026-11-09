@@ -1,16 +1,10 @@
 import type { RpcClient } from '../../transport/rpc-client'
-import { createBridgeHost, type BridgeHost, type BridgeHostDiagnostic } from '../bridge-host'
+import { createBridgeHost, type BridgeHostDiagnostic } from '../bridge-host'
 import type { BridgeNavigateBackOutcome } from '../bridge-host-contract'
-import type { BridgeNativeVerb } from './bridge-native-verbs'
+import { BRIDGE_MAX_PENDING_REQUESTS } from './bridge-caps'
+import type { BridgeHapticsKind } from './bridge-haptics-notify'
 import { MOBILE_WEB_SHELL_GRANTS } from '../page-route-policy'
-import { createFakeRpcClient, type FakeRpcClient } from '../bridge-host-test-fakes'
-import {
-  readBridgeClientMessage,
-  readBridgeHostMessage,
-  type BridgeClientMessage,
-  type BridgeHostMessage,
-  type BridgeInitRoute
-} from './bridge-envelope'
+import { readBridgeClientMessage, readBridgeHostMessage } from './bridge-envelope'
 import type { BridgeErrorCapture } from './bridge-error-capture'
 import {
   createBridgeRpcClient,
@@ -18,139 +12,20 @@ import {
   type BridgeRpcClientDiagnostic
 } from './bridge-rpc-client'
 
-/**
- * The page and the shell wired to each other through the weakest transport that is still a
- * transport, so a test of either one is a test of the pair.
- *
- * Two properties are the whole point. One FIFO per direction, because the payloads a shell client
- * publishes are published in delivery order, so a lane that let a `subscribe` pass a `sendRequest`
- * would move the recorder's shared ordinal and manufacture the reorder `write-ordinal.ts` exists to
- * catch. And delivery on a microtask, the weakest async the golden runner's zero-time drains flush
- * and the only one that moves no virtual millisecond.
- *
- * The shell client is a type parameter because the golden recorder puts its own scripted client
- * behind this pair; `createFakeBridgePortPair` is the shape every other test wants.
- */
-export type BridgePortPair<TRpc extends RpcClient = FakeRpcClient> = {
-  client: BridgeRpcClient
-  host: BridgeHost
-  rpc: TRpc
-  /** Everything each side posted, in the order it was posted, raw. */
-  toShell: string[]
-  toPage: string[]
-  diagnostics: BridgeRpcClientDiagnostic[]
-  hostDiagnostics: BridgeHostDiagnostic[]
-  /** Every screen the page asked the shell to open, in order. */
-  navigations: string[]
-  /** Every URL the page asked the shell to open outside the app, in order. */
-  externalLinks: string[]
-  /** One entry per stack pop the page asked for, with what the shell did about it. */
-  backPops: BridgeNavigateBackOutcome[]
-  /** Every allowlisted key the page wrote through the shell, in order. */
-  storageWrites: { key: string; value: string | null }[]
-  /** Every fault the page reported, in order, as the shell received it. */
-  pageFaults: BridgeErrorCapture[]
-  /** How many times the page asked for a session; it re-asks on a backoff until one lands. */
-  readonly pageReadyCount: () => number
-  /** Why the host refused to open a session at all, if it did. */
-  readonly routeRefusals: string[]
-  /** Runs both lanes until a full round moves nothing. */
-  flush: () => Promise<void>
-  /**
-   * Delivers what is queued right now, in place, and returns how many frames moved.
-   *
-   * For the one exchange a caller cannot await: a page refuses every member until `init` lands, and
-   * a recorder that mounted a screen before then would record a different first render. Nothing
-   * else may use it — delivering in place is what the lanes exist not to do.
-   */
-  drainNow: () => number
-  /** Read back through the reader on the receiving side, so a frame this returns is one that lands. */
-  readToShell: () => BridgeClientMessage[]
-  readToPage: () => BridgeHostMessage[]
-}
+// Use one FIFO per direction so subscribe/request ordering preserves recorder ordinals; deliver on microtasks so zero-time golden drains advance no virtual milliseconds.
+// Accept the recorder’s scripted client as well as the ordinary fake client.
+import type { BridgePortPair, BridgePortPairOptions } from './bridge-port-pair-contract'
+export type {
+  BridgePortPair,
+  BridgePortPairOptions,
+  BridgeQueuedObservation,
+  BridgeFixturePost,
+  BridgePortObservation
+} from './bridge-port-pair-contract'
+import { createLane, readAll, defaultVerbAnswer, neutralObservation } from './bridge-port-lane'
+export { createFakeBridgePortPair, disposeBridgePortPair } from './bridge-port-pair-lifecycle'
 
-export type BridgePortPairOptions<TRpc extends RpcClient> = {
-  rpc: TRpc
-  sessionId?: string
-  buildId?: string
-  route?: BridgeInitRoute
-  pageRoutes?: readonly string[]
-  storage?: Readonly<Record<string, string>>
-  /**
-   * Rewrites each frame on its way to the page, for asking the page a counterfactual it cannot be
-   * asked any other way: would this run have gone differently had the shell sent one more field?
-   * The golden recorder's bridged replay uses it to separate what a narrow reader costs from what
-   * the payload itself does. Nothing in the product rewrites a frame in flight.
-   */
-  rewriteToPage?: (json: string) => string
-  /** What the mounted route declared; everything this shell implements unless a case narrows it. */
-  routeGrants?: readonly string[]
-  /** Stands for a host rebuilt under a page whose session already handshook. */
-  sessionEstablished?: boolean
-  /** Replaces the verb handler, for the arms where the shell refuses rather than answers. */
-  serveNativeVerb?: (verb: BridgeNativeVerb, params: unknown) => Promise<unknown>
-}
-
-type Lane = {
-  sent: string[]
-  push: (json: string) => void
-  drainNow: () => number
-  readonly depth: number
-}
-
-function createLane(deliver: (json: string) => void): Lane {
-  const sent: string[] = []
-  const queue: string[] = []
-  let scheduled = false
-  function drain(): void {
-    scheduled = false
-    const next = queue.shift()
-    if (next === undefined) {
-      return
-    }
-    deliver(next)
-    schedule()
-  }
-  function schedule(): void {
-    if (scheduled || queue.length === 0) {
-      return
-    }
-    scheduled = true
-    void Promise.resolve().then(drain)
-  }
-  return {
-    sent,
-    push(json: string): void {
-      sent.push(json)
-      queue.push(json)
-      schedule()
-    },
-    drainNow(): number {
-      let moved = 0
-      for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-        deliver(next)
-        moved += 1
-      }
-      return moved
-    },
-    get depth(): number {
-      return queue.length
-    }
-  }
-}
-
-function readAll<TMessage>(
-  frames: readonly string[],
-  read: (json: string) => { ok: true; message: TMessage } | { ok: false; refusal: string }
-): TMessage[] {
-  return frames.map((json) => {
-    const parsed = read(json)
-    if (!parsed.ok) {
-      throw new Error(`the other side would have refused this frame: ${parsed.refusal}`)
-    }
-    return parsed.message
-  })
-}
+export const PORT_PAIR_CLIENT_IDENTITY = 'device-token-a'
 
 export function createBridgePortPair<TRpc extends RpcClient>(
   options: BridgePortPairOptions<TRpc>
@@ -160,17 +35,33 @@ export function createBridgePortPair<TRpc extends RpcClient>(
   const hostDiagnostics: BridgeHostDiagnostic[] = []
   const navigations: string[] = []
   const externalLinks: string[] = []
+  const haptics: BridgeHapticsKind[] = []
   const backPops: BridgeNavigateBackOutcome[] = []
   const storageWrites: { key: string; value: string | null }[] = []
   const pageFaults: BridgeErrorCapture[] = []
+  const backClaims: boolean[] = []
+  const terminalKeyRailClaims: boolean[] = []
   let pageReadies = 0
+  let pagePaints = 0
+  const routeParamClears: { param: string; value: string }[] = []
   const routeRefusals: string[] = []
   let receiveOnPage: ((json: string) => void) | null = null
+  let releasePagePort: (() => void) | undefined
 
   const rewrite = options.rewriteToPage ?? ((json: string) => json)
-  const toPage = createLane((json) => {
-    receiveOnPage?.(rewrite(json))
-  })
+  const deliverToPage = (json: string) => {
+    const delivered = rewrite(json)
+    options.observation?.receivePage(json, delivered)
+    receiveOnPage?.(delivered)
+  }
+  const toPage = createLane(
+    (json) => {
+      if (!options.holdToPage?.(json)) {
+        deliverToPage(json)
+      }
+    },
+    (json) => options.observation?.capturePost(json, 'page') ?? neutralObservation()
+  )
   const host = createBridgeHost({
     client: rpc,
     post: (json) => {
@@ -180,62 +71,112 @@ export function createBridgePortPair<TRpc extends RpcClient>(
     buildId: options.buildId ?? 'build-a',
     sessionId: options.sessionId ?? 'session-a',
     route: options.route ?? { pathname: '/h/host-a' },
+    ...(options.safeAreaInsets === undefined ? {} : { safeAreaInsets: options.safeAreaInsets }),
+    ...(options.keyboardInset === undefined ? {} : { keyboardInset: options.keyboardInset }),
+    ...(options.foldDivision === undefined ? {} : { foldDivision: options.foldDivision }),
+    ...(options.terminalKeyRail === undefined ? {} : { terminalKeyRail: options.terminalKeyRail }),
+    readClientIdentity: () =>
+      options.clientIdentity === undefined ? PORT_PAIR_CLIENT_IDENTITY : options.clientIdentity,
     pageRoutes: options.pageRoutes ?? ['/h/[hostId]'],
     routeGrants: options.routeGrants ?? MOBILE_WEB_SHELL_GRANTS,
+    ...(options.ownsHostArea === undefined ? {} : { ownsHostArea: options.ownsHostArea }),
     sessionEstablished: options.sessionEstablished ?? false,
     onNavigate: (href) => navigations.push(href),
     onExternalLink: (url) => externalLinks.push(url),
-    // The pair has no device: what a test reads here is that the host answered without forwarding.
-    serveNativeVerb: (verb, params) =>
-      options.serveNativeVerb?.(verb, params) ??
-      Promise.resolve(
-        verb === 'native.clipboard.write' ? { written: true } : { value: 'pasteboard' }
-      ),
+    onHaptic: (kind) => haptics.push(kind),
+    // No device exists in this pair; answer each native verb with its declared shape and prove it was not forwarded.
+    serveNativeVerb: (verb, params) => {
+      return options.serveNativeVerb?.(verb, params) ?? Promise.resolve(defaultVerbAnswer(verb))
+    },
     onNavigateBack: () => {
-      // A pair has no stack, so the pop always lands: what a test reads here is that the host acted.
       backPops.push('popped')
       return 'popped'
     },
     host: { id: 'host-a', name: 'Host A', endpoint: 'ws://host-a', lastConnected: 0 },
-    readStorage: () => options.storage ?? {},
-    onStorageWrite: (key, value) => storageWrites.push({ key, value }),
+    readStorage: () => ({
+      storage: options.storage ?? {},
+      storageOversize: options.storageOversize ?? []
+    }),
+    onStorageWrite: (key, value) => {
+      storageWrites.push({ key, value })
+      options.onStorageWrite?.(key, value)
+    },
     onPageFault: (error) => pageFaults.push(error),
     onPageReady: () => {
       pageReadies += 1
     },
+    onPagePainted: () => {
+      pagePaints += 1
+    },
+    onPageBackClaim: (claimed) => backClaims.push(claimed),
+    onPageLocation: () => {},
+    onTerminalKeyRailClaim: (claimed) => terminalKeyRailClaims.push(claimed),
+    onRouteParamClear: (param, value) => routeParamClears.push({ param, value }),
     onRouteRefused: (issue) => routeRefusals.push(issue),
     onDiagnostic: (diagnostic) => hostDiagnostics.push(diagnostic)
   })
-  const toShell = createLane((json) => {
-    host.receive(json)
-  })
-  const client = createBridgeRpcClient({
-    send: (json) => {
-      toShell.push(json)
+  const toShell = createLane(
+    (json) => {
+      host.receive(json)
     },
-    onMessage: (handler) => {
-      receiveOnPage = handler
-      return () => {
-        receiveOnPage = null
+    (json) => options.observation?.capturePost(json, 'shell') ?? neutralObservation()
+  )
+  let actualClient: BridgeRpcClient
+  try {
+    actualClient = createBridgeRpcClient({
+      send: (json) => {
+        toShell.push(json)
+      },
+      onMessage: (handler) => {
+        receiveOnPage = handler
+        releasePagePort = () => {
+          receiveOnPage = null
+        }
+        return releasePagePort
+      },
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic)
+    })
+  } catch (error) {
+    const errors = [error]
+    for (const rollback of [() => host.dispose(), () => releasePagePort?.()]) {
+      try {
+        rollback()
+      } catch (rollbackError) {
+        errors.push(rollbackError)
       }
-    },
-    onDiagnostic: (diagnostic) => diagnostics.push(diagnostic)
-  })
-
+    }
+    if (errors.length === 1) {
+      throw error
+    }
+    throw new AggregateError(errors, 'Port pair setup and rollback failed')
+  }
+  const client: BridgeRpcClient = options.observation?.invokePage
+    ? {
+        ...actualClient,
+        sendRequest: (...args) =>
+          options.observation!.invokePage!(args, () => actualClient.sendRequest(...args))
+      }
+    : actualClient
   return {
     client,
     host,
     rpc,
     toShell: toShell.sent,
+    toShellPosts: toShell.posts,
     toPage: toPage.sent,
     diagnostics,
     hostDiagnostics,
     navigations,
     externalLinks,
+    haptics,
     backPops,
     storageWrites,
     pageFaults,
     pageReadyCount: () => pageReadies,
+    pagePaintCount: () => pagePaints,
+    backClaims,
+    terminalKeyRailClaims,
+    routeParamClears: () => routeParamClears,
     routeRefusals,
     async flush(): Promise<void> {
       for (let round = 0; round < 64; round += 1) {
@@ -254,14 +195,25 @@ export function createBridgePortPair<TRpc extends RpcClient>(
       throw new Error('the port pair never went quiet')
     },
     drainNow: () => toShell.drainNow() + toPage.drainNow(),
+    receiveFromShell: (json) => toPage.push(json),
+    deliverToPage,
     readToShell: () => readAll(toShell.sent, readBridgeClientMessage),
     readToPage: () => readAll(toPage.sent, readBridgeHostMessage)
   }
 }
 
-/** The pair every test that is not the golden recorder wants: a shell client that records calls. */
-export function createFakeBridgePortPair(
-  options: Omit<BridgePortPairOptions<FakeRpcClient>, 'rpc'> & { rpc?: FakeRpcClient } = {}
-): BridgePortPair<FakeRpcClient> {
-  return createBridgePortPair({ ...options, rpc: options.rpc ?? createFakeRpcClient() })
+// Send desktop calls until one is refused, by whichever side refuses first; resolves to how many were admitted.
+export async function fillFreeDesktopSlots(pair: BridgePortPair): Promise<number> {
+  for (let admitted = 0; admitted <= BRIDGE_MAX_PENDING_REQUESTS; admitted += 1) {
+    let refused = false
+    const pending = pair.client.sendRequest('worktree.list').catch(() => {
+      refused = true
+    })
+    await pair.flush()
+    if (refused) {
+      await pending
+      return admitted
+    }
+  }
+  return BRIDGE_MAX_PENDING_REQUESTS + 1
 }

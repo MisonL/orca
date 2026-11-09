@@ -4,6 +4,7 @@ export function shouldShowWorktreeHistoryControls(activeView: UISlice['activeVie
   return (
     activeView === 'terminal' ||
     activeView === 'tasks' ||
+    activeView === 'steward' ||
     activeView === 'automations' ||
     activeView === 'artifacts' ||
     activeView === 'skills'

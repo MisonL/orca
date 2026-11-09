@@ -1,304 +1,394 @@
-// Append-only journal store for one agent session.
-
+import { journalInputSourceBody } from './journal-input-source'
+import { journalInputOrder } from './journal-input-order'
+import { JournalWriteProjection } from './journal-write-projection'
+import type { AgentJournalDispatchRejection } from '../../../shared/agent-session/failures/agent-session-failure-words'
 import { randomUUID } from 'node:crypto'
+import { retireCoveredJournalFloor } from './journal-commit'
+import { createJournalPublicReader, renderJournalStatus } from './journal-public-read'
 import type {
   AgentJournalAcceptanceReceipt,
-  AgentJournalCursor,
   AgentJournalItemBody,
-  AgentJournalItemIdentity,
-  AgentJournalSnapshot,
+  AgentJournalMessageItem,
+  AgentJournalRenderItem,
   AgentJournalSubmission,
+  AgentJournalTurnLifecycle
+} from '../../../shared/agent-session/journal/agent-session-journal-types'
+import type {
+  AgentJournalItemIdentity,
+  AgentJournalCursor,
   AgentSessionJournalIdentity
-} from '../../../shared/agent-session-journal-types'
-import { agentJournalItemKey } from '../../../shared/agent-session-journal-item-key'
-import { activeStructuredAgentSessionTurnIdBySequence } from '../../../shared/structured-agent-session-live-turn'
-import { agentSessionJournalCloseRetries } from './journal-close-retry'
-import { openJournalDatabase, type OpenJournalDatabase } from './journal-database'
-import type { JournalReplacementItem } from './journal-epoch-replacement'
-import { readJournalSince } from './journal-cursor'
-import { readJournalRowsAfterCursor, type JournalLoad } from './journal-open'
-import { journalDatabaseFile } from './journal-paths'
-import { markJournalPendingSubmissionsUnknown } from './journal-pending-submission-recovery'
+} from '../../../shared/agent-session/journal/agent-session-journal-identity'
+import { agentJournalItemKey } from '../../../shared/agent-session/journal/agent-session-journal-item-key'
+import type { AgentSessionContextUsage } from '../../../shared/agent-session/agent-session-context-usage'
+import { latestStructuredAgentContextFacts } from '../../../shared/agent-session/structured-agent-session-context-usage'
+import { runningStructuredAgentSessionTurnItemBySequence } from '../../../shared/agent-session/view/structured-agent-session-live-turn'
+import { readAgentJournalTurn } from '../../../shared/agent-session/lifecycle/agent-session-turn-record'
+import { journalWroteBeforeOpen } from './journal-cursor'
+import type { JournalHostDatabase } from './journal-host-database'
 import {
-  applyJournalRow,
+  markJournalPendingSubmissionsUnknown,
+  rejectJournalPendingSubmissions,
+  rejectJournalQueuedSubmissions
+} from './journal-pending-submission-recovery'
+import {
   createJournalReducerState,
-  renderJournalState,
   resolveJournalItemId,
   type JournalReducerState
 } from './journal-reducer'
-import {
-  journalDispatchRowBuilder,
-  journalSubmissionRowBuilder,
-  journalTombstoneRowBuilder
-} from './journal-row-builders'
+import { journalTombstoneRowBuilder } from './journal-row-builders'
 import type {
   AgentSessionJournalOptions,
-  JournalAppendResult,
-  JournalItemAppendOptions,
+  JournalItemLinkageVisitor,
   JournalLifecycleBatchInput,
-  JournalReadSince,
-  JournalSubmissionInput,
-  JournalTombstoneInput,
-  ResolveDispatchInput
+  JournalPlannedLifecycleBatchInput,
+  JournalTombstoneInput
 } from './journal-store-contracts'
-import type { AgentJournalEpochReason, JournalRow } from './journal-row-schema'
-import { AgentSessionJournalError } from './journal-write-guards'
-import type { JournalRowWriter } from './journal-row-writer'
-import type { JournalEpochController } from './journal-epoch-controller'
-import { JournalConnectionCloser, JournalWriteQueue } from './journal-store-close'
+import {
+  journalQueueResumeRowBuilder,
+  journalQueueReopenRowBuilder,
+  journalStopEventRowBuilder
+} from './journal-stop-and-resume-rows'
+import type { AgentJournalEpochReason, JournalStopEvent, JournalRow } from './journal-row-schema'
+import type { JournalOperationReceipt } from './journal-row-writer'
+import { JournalWriteQueue } from './journal-write-queue'
+import { journalItemExecutionFence, journalItemProvenance } from './journal-item-provenance'
 import { createJournalStoreCollaborators } from './journal-store-collaborators'
-import { ensureJournalDir, journalStoreLoadedFields } from './journal-store-open'
-import type { JournalItemAppender } from './journal-item-appender'
-import type { JournalLifecycleBatchAppender } from './journal-lifecycle-batch-appender'
+import { journalThreadGoalSource, type JournalThreadGoalSource } from './journal-thread-goal-source'
+// Each session owns its fold and queue; all statements use the host's shared database connection.
 
-export { AgentSessionJournalError } from './journal-write-guards'
+import * as journalInput from './journal-input-obligations'
+import * as journalContext from './journal-context-cursor'
+
+type JournalCollaborators = ReturnType<typeof createJournalStoreCollaborators>
 
 export class AgentSessionJournal {
+  private readonly goalAttachments: JournalCollaborators['goalAttachments']
   private readonly identity: AgentSessionJournalIdentity
-  private readonly journalDir: string
-  private readonly dbPath: string
-  private readonly now: () => number
-  private readonly mintEpoch: () => string
-  private readonly loaded: JournalLoad | null | undefined
+  private readonly database: JournalHostDatabase
 
   private state: JournalReducerState
-  private readOnly = false
-  private malformedRows = 0
-  private database: OpenJournalDatabase | null = null
+  private readonly readPublic = createJournalPublicReader(() => this.inputOrder)
+  private openedThrough: AgentJournalCursor = { epoch: '', sequence: 0 }
+  private reopenUnmarked: AgentJournalCursor | null = null
+  private onCommitted: Parameters<AgentSessionJournal['observeCommits']>[0] | null = null
   private readonly queue: JournalWriteQueue
-  private readonly closer: JournalConnectionCloser
-  private readonly rowWriter: JournalRowWriter
-  private readonly epochController: JournalEpochController
-  private readonly itemAppender: JournalItemAppender
-  private readonly lifecycleBatchAppender: JournalLifecycleBatchAppender
+  private readonly rowWriter: JournalCollaborators['rowWriter']
+  private readonly epochController: JournalCollaborators['epochController']
+  private readonly itemAppender: JournalCollaborators['itemAppender']
+  private readonly lifecycleBatchAppender: JournalCollaborators['lifecycleBatchAppender']
+  private readonly submissionWriter: JournalCollaborators['submissionWriter']
+  private readonly stepWriter: JournalCollaborators['stepWriter']
   private readonly restore: () => Promise<void>
+  private readonly projection: JournalWriteProjection
+  /** Queued cards never count as owed work. */
+  readonly queuedMessages: JournalCollaborators['queuedMessages']
+  readonly stopMarks: JournalCollaborators['stopMarks']
+  readonly stops: JournalCollaborators['stops']
+  readonly context: JournalCollaborators['context']
 
   constructor(options: AgentSessionJournalOptions) {
     this.identity = options.identity
-    this.journalDir = options.journalDir
-    this.dbPath = journalDatabaseFile(options.journalDir)
-    this.now = options.now ?? (() => Date.now())
-    this.mintEpoch = options.mintEpoch ?? randomUUID
-    this.loaded = options.loaded
+    this.database = options.database
     this.state = createJournalReducerState(options.identity.sessionId, '')
-    // Serializes sequence assignment with the durable write behind it.
     this.queue = new JournalWriteQueue(options.identity.sessionId)
-    this.closer = new JournalConnectionCloser({
-      connection: () => this.database?.db ?? null,
-      enqueue: (run) => this.queue.serializePastGate(run)
+    this.projection = new JournalWriteProjection({
+      ...options,
+      state: () => this.state,
+      adopt: (state) => {
+        this.state = state
+        this.reopenUnmarked = retireCoveredJournalFloor(state, this.reopenUnmarked)
+      }
     })
     const collaborators = createJournalStoreCollaborators({
       identity: this.identity,
-      journalDir: this.journalDir,
-      now: this.now,
-      mintEpoch: this.mintEpoch,
+      now: options.now ?? (() => Date.now()),
+      mintEpoch: options.mintEpoch ?? randomUUID,
       serialize: (run) => this.queue.serialize(run),
-      database: () => this.requireDatabase(),
+      database: () => this.database,
       state: () => this.state,
-      readOnly: () => this.readOnly,
-      setReadOnly: (readOnly) => {
-        this.readOnly = readOnly
-      },
+      readOnly: () => this.database.readOnly,
       cursor: this.cursor,
-      adopt: (loaded) => this.adoptLoadedJournal(loaded),
-      commit: (row) => applyJournalRow(this.state, row),
-      loaded: () => this.loaded,
-      malformedRows: () => this.malformedRows,
-      setMalformedRows: (count) => {
-        this.malformedRows = count
+      adopt: (loaded) => {
+        journalInputOrder(loaded.state).carryRecovery(journalInputOrder(this.state))
+        this.state = loaded.state
+        this.onCommitted?.()
       },
+      prepare: (db, rows, savedAt, finishFold) => {
+        this.queuedMessages.inputState()
+        return this.projection.prepare(db, rows, savedAt, finishFold)
+      },
+      commit: (rows, _savedAt, inputChanged) => {
+        this.onCommitted?.(rows, inputChanged)
+        this.projection.verify()
+      },
+      notifyCommitted: () => this.onCommitted?.([]),
       journal: () => this,
-      enqueue: (build) => this.enqueue(build)
+      enqueue: (build, receipt) => this.rowWriter.enqueue(build, receipt)
     })
     this.rowWriter = collaborators.rowWriter
     this.epochController = collaborators.epochController
+    this.goalAttachments = collaborators.goalAttachments
     this.itemAppender = collaborators.itemAppender
     this.lifecycleBatchAppender = collaborators.lifecycleBatchAppender
+    this.submissionWriter = collaborators.submissionWriter
+    this.stepWriter = collaborators.stepWriter
+    this.queuedMessages = collaborators.queuedMessages
+    this.stopMarks = collaborators.stopMarks
+    this.stops = collaborators.stops
     this.restore = collaborators.restore
-  }
-
-  get isReadOnly(): boolean {
-    return this.readOnly
+    this.context = collaborators.context
   }
 
   get epoch(): string {
-    return this.state.epoch
+    return journalContext.journalContextCursor(this.state).epoch
   }
 
-  get directory(): string {
-    return this.journalDir
+  get agent(): AgentSessionJournalIdentity['agent'] {
+    return this.identity.agent
   }
 
-  /** What the last open's repair did. */
-  get repair(): { malformedRows: number } {
-    return { malformedRows: this.malformedRows }
+  get inputOrder() {
+    return journalInputOrder(this.state)
+  }
+
+  /** Rows from a previous handle retain physical provenance through logical boundaries. */
+  wroteBeforeOpen(sequence: number | undefined): boolean {
+    return journalWroteBeforeOpen(this.state, this.openedThrough, sequence)
+  }
+
+  /** Fallback reopen boundary until its mark is written; each new handle marks again. */
+  reopenFloor(): AgentJournalCursor | null {
+    return this.reopenUnmarked
   }
 
   async open(): Promise<void> {
-    await ensureJournalDir(this.journalDir)
-    this.database = openJournalDatabase(this.dbPath)
-    try {
-      await this.restore()
-    } catch (error) {
-      // Nothing else holds a reference to this connection, so a throw here is
-      // the leak site unless the store releases it itself — and a close that
-      // REJECTS has not released it, so the store is retained for a later retry
-      // instead of being dropped with its handle open.
-      await agentSessionJournalCloseRetries.closeOrRetain(this)
-      throw error
+    await this.restore()
+    this.openedThrough = { epoch: this.state.epoch, sequence: this.state.lastSequence }
+    journalInputOrder(this.state).markOpeningRecovery()
+  }
+
+  /** Refuse future writes and drain admitted ones; the host retains database ownership. */
+  close(): Promise<void> {
+    this.queuedMessages.editLeases.dispose()
+    this.queue.markClosed()
+    return this.queue.drain()
+  }
+
+  /** One nonthrowing listener; undefined rows mean adopted history, an empty array means metadata. */
+  observeCommits(
+    listener: (rows?: readonly JournalRow[], inputChanged?: boolean) => void
+  ): () => void {
+    const registered: typeof listener = (...args) => listener(...args)
+    this.onCommitted = registered
+    return () => {
+      if (this.onCommitted === registered) {
+        this.onCommitted = null
+      }
     }
   }
 
-  /** Releases the session's SQLite handle. Idempotent on success, a real retry
-   *  after a failure, and permanently closed to writes either way (§ close). */
-  close(): Promise<void> {
-    this.queue.markClosed()
-    return this.closer.close()
-  }
+  cursor = (): AgentJournalCursor => journalContext.journalContextCursor(this.state)
 
-  cursor = (): AgentJournalCursor => ({
-    epoch: this.state.epoch,
-    sequence: this.state.lastSequence
-  })
+  snapshot = () => this.publicRead().snapshot
 
-  snapshot = (): AgentJournalSnapshot => renderJournalState(this.state)
+  itemsRead = () => this.publicRead().snapshotForItems(new Set())
 
-  /** Visits reduced items without allocating and sorting a full snapshot. */
+  currentRead = (inputIds?: readonly string[]) => this.publicRead().currentSnapshot(inputIds)
+
+  statusRead = () => renderJournalStatus(this.queuedMessages.displayState(), this.inputOrder)
+
+  publicRead = () =>
+    this.readPublic(this.state, this.queuedMessages.displayState(), this.queuedMessages.revision())
+
+  /** Visit without allocating/sorting a snapshot. */
   visitItems = (
     visit: (itemId: string, sequence: number, body: AgentJournalItemBody) => void
-  ): void => {
-    for (const item of this.state.items.values()) {
-      visit(item.itemId, item.sequence, item.body)
-    }
-  }
+  ): void => this.visitItemsWithLinkage(visit)
 
-  /** The turn this journal has published as running — the same read a client's snapshot gives,
-   *  without materialising one. */
-  activeTurnId = (): string | null =>
-    activeStructuredAgentSessionTurnIdBySequence(this.state.items.values())
+  /** One reduced item's body by its journal key, for a writer revising a row it can name. */
+  itemBody = (itemId: string): AgentJournalItemBody | null => this.item(itemId)?.body ?? null
 
-  /** Includes revisions and completion tombstones, whose timestamps disappear from render items. */
+  /** Host-only stopped-history IDs carried by each send. */
+  stoppedHistoryCarried = (): ReadonlyMap<string, readonly string[]> =>
+    this.state.stoppedHistoryCarried
+
+  submissionBody = (clientMessageId: string): AgentJournalMessageItem | null =>
+    journalInputSourceBody(this.state.inputs.sources.get(clientMessageId))
+
+  /** One reduced item with its attribution, for a writer that needs the turn a row joined. */
+  item = (itemId: string): AgentJournalRenderItem | null =>
+    journalInput.readJournalInputItem(this.state, itemId)
+
+  /** Visits reduced items with the producer that wrote each, for a producer re-deriving what an
+   *  earlier run of this session left. */
+  visitItemsWithLinkage = (visit: JournalItemLinkageVisitor): void =>
+    journalInput.visitJournalInputItems(this.state, visit)
+
+  /** Remember publication even after a rewind removes the row. */
+  hasRecordedItem = (itemId: string): boolean =>
+    this.state.items.has(itemId) || this.state.tombstones.has(itemId)
+
+  /** Read the journal's running turn without allocating a snapshot; host projection decides current work. */
+  runningTurn = (): { item: AgentJournalRenderItem; turnId: string } | null =>
+    runningStructuredAgentSessionTurnItemBySequence(this.state.items.values())
+
+  newestTurn = (): AgentJournalTurnLifecycle | null =>
+    readAgentJournalTurn(journalInputOrder(this.state).newestTurn.read()?.body)
+
+  threadGoalSource = (): JournalThreadGoalSource =>
+    journalThreadGoalSource(this.state.items.values())
+
+  /** Read across the journal, beyond any client's loaded page. */
+  threadGoal = () => this.threadGoalSource().goal
+
+  /** Read across the journal, beyond any client's loaded page. */
+  contextUsage = (): AgentSessionContextUsage =>
+    latestStructuredAgentContextFacts(this.state.items.values())
+
+  /** Includes activity from revisions/tombstones absent from rendered items. */
   lastActivityAt = (): number => this.state.lastActivityAt
+
+  /** Prefer later execution ownership for reusable children, otherwise creation provenance. */
+  itemFence = (itemId: string): number | undefined => journalItemExecutionFence(this.state, itemId)
+
+  /** Preserve both provenance fields during rebuild. */
+  itemProvenance = (itemId: string) => journalItemProvenance(this.state, itemId)
+
+  /** Excludes client actions and recovery bookkeeping. */
+  lastProviderActivityAt = (fence: number) => this.state.providerActivityAt.get(fence)
 
   submissions = (): AgentJournalSubmission[] => [...this.state.submissions.values()]
 
-  pendingSubmissions = (): AgentJournalSubmission[] =>
-    this.submissions().filter((entry) => entry.dispatchState === 'pending')
+  historyOrigin = () => this.state.historyOrigin
 
-  /** The durable answer to "did my send land?" — a reconnecting client asking
-   *  again gets this instead of re-sending. */
+  submission = (clientMessageId: string) => this.state.submissions.get(clientMessageId)
+
+  pendingSubmissions = () =>
+    this.inputOrder.unsettledSubmissions().filter((entry) => entry.dispatchState === 'pending')
+
+  /** Reconnecting clients read durable acceptance instead of resending. */
   receiptFor = (clientMessageId: string): AgentJournalAcceptanceReceipt | null =>
-    this.state.receipts.get(clientMessageId) ?? null
+    journalContext.journalContextReceipt(this.state, clientMessageId)
+
+  physicalCursor = (): AgentJournalCursor => journalContext.physicalJournalCursor(this.state)
+
+  presentationRemoved = (itemId: string): boolean =>
+    journalInput.journalInputPresentationRemoved(this.state, itemId)
 
   canonicalItemId = (itemId: string): string => resolveJournalItemId(this.state, itemId)
 
-  readSince(cursor: AgentJournalCursor, limit?: number): JournalReadSince {
-    return readJournalSince(
-      {
-        state: this.state,
-        rowsAfter: (afterSequence) =>
-          readJournalRowsAfterCursor(
-            this.requireDatabase().db,
-            this.identity.sessionId,
-            this.state.epoch,
-            afterSequence,
-            limit
-          ),
-        readOnly: this.readOnly
-      },
-      cursor,
-      () => this.cursor()
-    )
+  /** Read after all preceding writes and before later ones. */
+  readInOrder<T>(read: () => T): Promise<T> {
+    return this.queue.readInOrder(read)
   }
 
-  /** Upsert by stable identity. The revision is assigned here so a caller
-   *  cannot accidentally publish a revision the reducer will drop. */
-  appendItem(
-    identity: AgentJournalItemIdentity,
-    body: AgentJournalItemBody,
-    options: JournalItemAppendOptions = { fence: 0 }
-  ): Promise<JournalAppendResult> {
-    return this.itemAppender.append(identity, body, options)
+  readSince(cursor: AgentJournalCursor, limit?: number) {
+    const { database, state } = this
+    return journalContext.readStoredJournalContextSince(database.db, state, cursor, limit)
   }
+
+  /** Assign revisions here so callers cannot publish reducer-stale upserts. */
+  appendItem(...args: Parameters<typeof this.itemAppender.append>) {
+    return this.itemAppender.append(...args)
+  }
+
+  appendClaimingAttachments: typeof this.itemAppender.appendClaimingAttachments = (...args) =>
+    this.itemAppender.appendClaimingAttachments(...args)
+
+  /** Resolve on the write lane; null appends nothing. */
+  appendResolvedItem: typeof this.itemAppender.appendResolved = (resolve, options) =>
+    this.itemAppender.appendResolved(resolve, options)
 
   appendTombstone(
     identity: AgentJournalItemIdentity,
-    options: JournalTombstoneInput
+    { fence }: JournalTombstoneInput,
+    receipt?: JournalOperationReceipt
   ): Promise<AgentJournalCursor> {
     const itemId = agentJournalItemKey(identity)
-    return this.enqueue(journalTombstoneRowBuilder(() => this.state, itemId, options.fence)).then(
-      (row) => ({ epoch: row.epoch, sequence: row.seq })
+    return this.rowWriter.append(
+      journalTombstoneRowBuilder(() => this.state, itemId, fence),
+      receipt
     )
+  }
+
+  withdrawGoalObjective(
+    identity: AgentJournalItemIdentity,
+    options: JournalTombstoneInput
+  ): Promise<AgentJournalCursor> {
+    return this.appendTombstone(
+      identity,
+      options,
+      this.goalAttachments.withdraw(agentJournalItemKey(identity))
+    )
+  }
+
+  keepGoalAttachments(identity: AgentJournalItemIdentity): Promise<void> {
+    return this.queue.serialize(() => this.goalAttachments.keep(agentJournalItemKey(identity)))
+  }
+
+  appendStopEvent(event: Omit<JournalStopEvent, 'at'>, fence: number): Promise<AgentJournalCursor> {
+    return this.rowWriter.append(journalStopEventRowBuilder(() => this.state, event, fence))
+  }
+
+  appendQueueResume(fence: number, receipt?: JournalOperationReceipt): Promise<AgentJournalCursor> {
+    const build = journalQueueResumeRowBuilder(() => this.state, fence)
+    return this.rowWriter.append(build, receipt)
+  }
+
+  appendQueueReopen(fence: number, since?: number): Promise<AgentJournalCursor> {
+    return this.rowWriter.append(journalQueueReopenRowBuilder(() => this.state, fence, since))
+  }
+
+  /** Mark preexisting cards; failed writes retain a conservative reopenFloor and throw. */
+  async markQueueReopen(fence: number, since?: number): Promise<void> {
+    if (this.queuedMessages.awaitReopenMark()) {
+      const sequence = since ?? this.state.lastSequence + 1
+      this.reopenUnmarked = { epoch: this.state.epoch, sequence }
+      await this.appendQueueReopen(fence, since)
+    }
   }
 
   appendLifecycleBatch(input: JournalLifecycleBatchInput): Promise<AgentJournalCursor> {
     return this.lifecycleBatchAppender.append(input)
   }
 
-  /**
-   * Write-ahead submission row. It is durable before the caller dispatches
-   * anything, and it doubles as the optimistic user bubble so an accepted echo
-   * reconciles into an existing slot instead of appending a second copy.
-   */
-  appendSubmission(input: JournalSubmissionInput): Promise<AgentJournalCursor> {
-    return this.enqueue(
-      journalSubmissionRowBuilder(() => this.state, this.identity.providerHandle, input)
-    ).then((row) => ({ epoch: row.epoch, sequence: row.seq }))
+  appendPlannedLifecycleBatch = (input: JournalPlannedLifecycleBatchInput) =>
+    this.lifecycleBatchAppender.appendPlanned(input)
+
+  appendSteps: typeof this.stepWriter.append = (steps) => this.stepWriter.append(steps)
+
+  appendSubmission(...args: Parameters<typeof this.submissionWriter.append>) {
+    return this.submissionWriter.append(...args)
   }
 
-  /**
-   * Record a dispatch transition, including a proven retry returning to pending.
-   *
-   * Accepting REQUIRES the provider identity rather than a free-form id: the
-   * adopted key is what the provider's echo will upsert into, so a mismatched
-   * string here would silently give the user a second copy of their own message.
-   */
-  resolveDispatch(input: ResolveDispatchInput): Promise<AgentJournalCursor> {
-    return this.enqueue(journalDispatchRowBuilder(() => this.state, input)).then((row) => ({
-      epoch: row.epoch,
-      sequence: row.seq
-    }))
+  resolveDispatch(...args: Parameters<typeof this.submissionWriter.resolveDispatch>) {
+    return this.submissionWriter.resolveDispatch(...args)
   }
+
+  acceptLate: typeof this.submissionWriter.acceptLate = (i) => this.submissionWriter.acceptLate(i)
 
   /** Retire unanswered sends after their execution owner ended, without assuming delivery. */
   async markPendingSubmissionsUnknown(fence: number, reason?: string): Promise<string[]> {
     return markJournalPendingSubmissionsUnknown(this, fence, reason)
   }
 
-  /** The escape hatch for corruption, an unreconcilable prefix, a forked handle,
-   *  and an unreadable schema. It invalidates every cursor; clients reload. */
+  /** Failed initialization proves handed-over but unanswered sends never ran. */
+  async rejectPendingSubmissions(fence: number, rejection: AgentJournalDispatchRejection) {
+    return rejectJournalPendingSubmissions(this, fence, rejection)
+  }
+
+  rejectQueuedSubmissions = (
+    fence: number,
+    rejection: AgentJournalDispatchRejection,
+    which?: (submission: AgentJournalSubmission) => boolean
+  ): Promise<string[]> => rejectJournalQueuedSubmissions(this, fence, rejection, which)
+
+  /** Reset provider presentation and invalidate public cursors, retaining canonical input. */
   async rollEpoch(reason: AgentJournalEpochReason, fence: number): Promise<AgentJournalCursor> {
     return this.epochController.roll(reason, fence)
   }
 
-  replaceEpochItems(
-    reason: AgentJournalEpochReason,
-    fence: number,
-    items: readonly JournalReplacementItem[]
-  ): Promise<AgentJournalCursor> {
-    return this.epochController.replace(reason, fence, items)
-  }
-
-  private adoptLoadedJournal(loaded: JournalLoad): void {
-    Object.assign(this, journalStoreLoadedFields(loaded))
-  }
-
-  private requireDatabase(): OpenJournalDatabase {
-    if (!this.database) {
-      throw new AgentSessionJournalError(
-        'journal_closed',
-        `agent-session journal for ${this.identity.sessionId} is not open`
-      )
-    }
-    return this.database
-  }
-
-  /**
-   * Assign the next sequence, make the row durable, and fold it through the
-   * SAME reducer replay uses — all inside one serialized step, so concurrent
-   * callers cannot interleave and mint the same sequence.
-   */
-  private enqueue(build: (seq: number, ts: number) => JournalRow): Promise<JournalRow> {
-    return this.rowWriter.enqueue(build)
+  replaceEpochItems(...args: Parameters<typeof this.epochController.replace>) {
+    return this.epochController.replace(...args)
   }
 }

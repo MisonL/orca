@@ -6,10 +6,11 @@ import type {
 } from '../../shared/notification-settings-types'
 import { safelyRevealWindow } from '../window/focus-existing-window'
 import { isBackgroundLaunch } from '../window/foreground-activation-policy'
-import { getRepoIdFromWorktreeId } from '../../shared/worktree/id'
-import { parsePaneKey } from '../../shared/stable-pane-id'
+import type { StewardOpenRequest } from '../../shared/ui-chrome-types'
+import { resolveNotificationClickTarget } from './notification-click-target'
 import type { buildNotificationOptions } from './notification-options'
 import { getEffectiveNotificationSoundId } from './notification-sound-selection'
+import { macosNotificationIdentity } from './macos-notification-center'
 import {
   activeNotificationsById,
   logNativeNotificationFailure,
@@ -26,11 +27,11 @@ export function deliverNativeNotification(
 ): NotificationDispatchResult | Promise<NotificationDispatchResult> {
   if (getEffectiveNotificationSoundId(settings) !== 'system') {
     notificationOptions.silent = true
-  } else if (process.platform === 'darwin') {
-    // Why: macOS treats an unset sound as silent, so request Electron's default when using the OS sound.
-    notificationOptions.sound = 'default'
   }
-  const notification = new Notification(notificationOptions)
+  const notification = new Notification({
+    ...notificationOptions,
+    ...macosNotificationIdentity(args)
+  })
   if (args.notificationId) {
     const previous = activeNotificationsById.get(args.notificationId)
     if (previous) {
@@ -39,7 +40,7 @@ export function deliverNativeNotification(
     }
   }
 
-  // Why: prevent GC from collecting the notification and its click handler while it's still visible.
+  // Retain the notification and click handler through display lifetime.
   let clickHandler: (() => void) | null = null
   let failedHandler: ((_event: unknown, error?: string) => void) | null = null
   const entryForId: { notification: Notification; release: () => void } | null = args.notificationId
@@ -64,17 +65,16 @@ export function deliverNativeNotification(
   }
 
   failedHandler = (_event, error) => {
-    // Why: Electron 42's macOS backend reports unsigned/delivery failures here; release now, not after the fallback timer.
+    // Release immediately on macOS delivery/signing failure instead of waiting for retention expiry.
     logNativeNotificationFailure(args.source, error)
-    // Why: feeds the permission card's evidence.
+    // Feed permission-card fallback evidence.
     recordNotificationDeliveryOutcome('failed')
     release()
   }
   notification.on('failed', failedHandler)
 
-  // Why: worktreeId is formatted "repoId::worktreePath"; without the separator we can't extract a repoId, so skip the click-to-navigate binding.
-  if (args.worktreeId && args.worktreeId.includes('::')) {
-    const repoId = getRepoIdFromWorktreeId(args.worktreeId)
+  const target = resolveNotificationClickTarget(args)
+  if (target) {
     clickHandler = () => {
       release()
       const win = getTrustedUIRendererWindow()
@@ -85,22 +85,38 @@ export function deliverNativeNotification(
         app.focus({ steal: true })
       }
       safelyRevealWindow(win)
-      win.webContents.send('ui:activateWorktree', {
-        repoId,
-        worktreeId: args.worktreeId
-      })
-      // Why: focusTerminal targets the pane by stable leafId so split-pane notifications land on the exact pane.
-      const paneTarget = args.paneKey ? parsePaneKey(args.paneKey) : null
-      if (paneTarget) {
-        win.webContents.send('ui:focusTerminal', {
-          tabId: paneTarget.tabId,
-          worktreeId: args.worktreeId,
-          leafId: paneTarget.leafId,
-          ackPaneKeyOnSuccess: args.paneKey,
-          flashFocusedPane: true,
-          scrollToBottomIfOutputSinceLastView: true
+      if (target.kind === 'steward') {
+        // §6.5: the steward names no workspace, and the click means the decisions list.
+        const request: StewardOpenRequest = { focusDecisions: true }
+        win.webContents.send('ui:openSteward', request)
+        return
+      }
+      if (target.repoId !== null) {
+        win.webContents.send('ui:activateWorktree', {
+          repoId: target.repoId,
+          worktreeId: target.worktreeId
         })
       }
+      if (target.chatTarget) {
+        win.webContents.send('ui:focusEditorTab', {
+          tabId: target.chatTarget.tabId,
+          worktreeId: target.worktreeId,
+          userInitiated: true
+        })
+        return
+      }
+      if (!target.paneTarget) {
+        return
+      }
+      // Stable leaf IDs select the exact split pane.
+      win.webContents.send('ui:focusTerminal', {
+        tabId: target.paneTarget.tabId,
+        worktreeId: target.worktreeId,
+        leafId: target.paneTarget.leafId,
+        ackPaneKeyOnSuccess: args.paneKey,
+        flashFocusedPane: true,
+        scrollToBottomIfOutputSinceLastView: true
+      })
     }
     notification.on('click', clickHandler)
   }

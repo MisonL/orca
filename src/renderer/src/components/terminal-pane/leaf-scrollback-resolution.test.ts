@@ -1,5 +1,41 @@
 import { describe, expect, it } from 'vitest'
-import { resolveLeafScrollbackBuffers } from './leaf-scrollback-resolution'
+import { TERMINAL_SCROLLBACK_SESSION_HOMES } from '../../../../shared/workspace-session/workspace-session-terminal-buffers'
+import {
+  resolveLeafScrollbackBuffers,
+  resolveTabScrollbackBuffers,
+  type TerminalScrollbackSessionHomes
+} from './leaf-scrollback-resolution'
+
+// Enumerating the cap’s homes makes a new persistence home fail here and in the Pick type until the resolver reads it.
+describe.each(TERMINAL_SCROLLBACK_SESSION_HOMES)('resolveTabScrollbackBuffers reads %s', (home) => {
+  const sessionWithBytesOnlyIn: Record<
+    (typeof TERMINAL_SCROLLBACK_SESSION_HOMES)[number],
+    TerminalScrollbackSessionHomes
+  > = {
+    terminalLayoutsByTabId: {
+      terminalLayoutsByTabId: {
+        'tab-1': {
+          root: null,
+          activeLeafId: null,
+          expandedLeafId: null,
+          buffersByLeafId: { 'leaf-1': 'from-shared' }
+        }
+      },
+      localOnlyScrollbackByTabId: {}
+    },
+    localOnlyScrollbackByTabId: {
+      terminalLayoutsByTabId: {},
+      localOnlyScrollbackByTabId: { 'tab-1': { 'leaf-1': 'from-local-only' } }
+    }
+  }
+
+  it('returns the bytes that home holds for the tab', () => {
+    expect(resolveTabScrollbackBuffers(sessionWithBytesOnlyIn[home], 'tab-1')).toEqual({
+      'leaf-1': home === 'terminalLayoutsByTabId' ? 'from-shared' : 'from-local-only'
+    })
+    expect(resolveTabScrollbackBuffers(sessionWithBytesOnlyIn[home], 'tab-other')).toBeUndefined()
+  })
+})
 
 describe('resolveLeafScrollbackBuffers', () => {
   it('returns the shared layout buffers when nothing is held locally', () => {

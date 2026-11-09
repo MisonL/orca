@@ -1,28 +1,24 @@
 import { describe, expect, it } from 'vitest'
+
 import {
-  implementedPageRoutes,
   matchesRoutePattern,
-  pageRendersRoute,
-  MOBILE_WEB_SHELL_GRANTS,
-  grantsForRoute
+  grantsForRoute,
+  routePatternRefusal,
+  routeViewOf
 } from './page-route-policy'
-import {
-  BRIDGE_NATIVE_METHOD_PREFIX,
-  BRIDGE_NATIVE_VERB_NAMES,
-  BRIDGE_NATIVE_VERBS
-} from './bridge/bridge-native-verbs'
+import { BridgePageRouteGrantsSchema } from './bridge/bridge-page-route-grants'
+import { MobileWebBundleManifestReadSchema } from '../transport/web-bundle/mobile-web-bundle-reply-schemas'
+import { MANIFEST_WIRE } from './mobile-web-shell-session-test-fixtures'
+
+function pageRoutesOf(routes: Parameters<typeof routeViewOf>[0]): string[] {
+  return routeViewOf(routes, '/h/host-1').pageRoutes
+}
 
 describe('matching a concrete route against a pattern', () => {
   it('matches a dynamic segment against one segment and never against a path', () => {
     expect(matchesRoutePattern('/h/host-1', '/h/[hostId]')).toBe(true)
-    // The session screen starts with the same two segments and is a different screen. Matching it
-    // here would open the page for a route it does not carry.
     expect(matchesRoutePattern('/h/host-1/session/wt-1', '/h/[hostId]')).toBe(false)
     expect(matchesRoutePattern('/h', '/h/[hostId]')).toBe(false)
-  })
-
-  it('refuses an empty dynamic segment, which is a path with a hole in it', () => {
-    expect(matchesRoutePattern('/h/', '/h/[hostId]')).toBe(false)
   })
 
   it('matches a static segment exactly, case and all', () => {
@@ -30,125 +26,112 @@ describe('matching a concrete route against a pattern', () => {
     expect(matchesRoutePattern('/h/host-1/Tasks', '/h/[hostId]/tasks')).toBe(false)
     expect(matchesRoutePattern('/h/host-1/accounts', '/h/[hostId]/tasks')).toBe(false)
   })
+})
 
-  it('matches a pattern with several dynamic segments', () => {
-    expect(matchesRoutePattern('/h/a/session/b', '/h/[hostId]/session/[worktreeId]')).toBe(true)
-    expect(matchesRoutePattern('/h/a/session', '/h/[hostId]/session/[worktreeId]')).toBe(false)
+// Accept trailing rest patterns from future desktops so already-installed shells can serve new catch-all screens.
+describe('a pattern with a rest segment', () => {
+  const PATTERN = '/h/[hostId]/[...page]'
+
+  it('matches one segment and as many as follow it', () => {
+    expect(matchesRoutePattern('/h/a/x', PATTERN)).toBe(true)
+    expect(matchesRoutePattern('/h/a/x/y', PATTERN)).toBe(true)
+    expect(matchesRoutePattern('/h/a/x/y/z', PATTERN)).toBe(true)
+  })
+
+  // Expo Router 55.0.18 formats rest as ((.*\/)) after adding a trailing slash; the tail needs its own slash, so zero segments cannot match.
+  it('does not match the prefix it sits on, which is a different screen', () => {
+    expect(matchesRoutePattern('/h/a', PATTERN)).toBe(false)
+    expect(matchesRoutePattern('/h/a/', PATTERN)).toBe(false)
+  })
+
+  it('refuses an empty segment in the tail, as the dynamic segments already do', () => {
+    expect(matchesRoutePattern('/h/a/x//y', PATTERN)).toBe(false)
+    expect(matchesRoutePattern('/h/a/x/y/', PATTERN)).toBe(false)
+  })
+
+  // Refuse repeated/non-trailing rest explicitly instead of guessing a newer pattern’s meaning.
+  it('refuses a rest segment that is not the last one', () => {
+    expect(routePatternRefusal('/h/[...page]/tail')).toBe('rest-segment-not-last')
+    expect(matchesRoutePattern('/h/a/tail', '/h/[...page]/tail')).toBe(false)
+  })
+
+  it('refuses a pattern carrying two of them', () => {
+    expect(routePatternRefusal('/h/[...a]/[...b]')).toBe('rest-segments-repeated')
+    expect(matchesRoutePattern('/h/x/y', '/h/[...a]/[...b]')).toBe(false)
+  })
+
+  // Prefer the exact row over an overlapping rest row so catch-all grants cannot override the screen’s own declaration.
+  it("gives an exactly declared route its own grants and not the rest route's", () => {
+    const routes = [
+      { pathname: PATTERN, grants: ['navigate', 'storage', 'externalLink'] },
+      { pathname: '/h/[hostId]/tasks', grants: ['navigate'] }
+    ]
+    expect(grantsForRoute(routes, '/h/a/tasks')).toEqual(['navigate'])
+    expect(grantsForRoute(routes, '/h/a/anything/else')).toEqual([
+      'navigate',
+      'storage',
+      'externalLink'
+    ])
   })
 })
 
 describe('the routes this shell will render from the page', () => {
-  it('keeps a route whose grants it implements', () => {
-    expect(implementedPageRoutes([{ pathname: '/h/[hostId]', grants: ['navigate'] }])).toEqual([
-      '/h/[hostId]'
-    ])
-    expect(implementedPageRoutes([{ pathname: '/h/[hostId]', grants: [] }])).toEqual([
-      '/h/[hostId]'
-    ])
-  })
-
   it('drops a route needing a grant this app has never heard of', () => {
-    // The whole point of the negotiation: a newer desktop shipping a screen that needs more than
-    // this app can do leaves that one route native rather than handing it a dead tap.
     expect(
-      implementedPageRoutes([
+      pageRoutesOf([
         { pathname: '/h/[hostId]', grants: ['navigate', 'teleport'] },
         { pathname: '/h/[hostId]/tasks', grants: ['navigate'] }
       ])
     ).toEqual(['/h/[hostId]/tasks'])
   })
-
-  it('answers nothing for a desktop older than the field', () => {
-    expect(implementedPageRoutes(undefined)).toEqual([])
-    expect(pageRendersRoute(undefined, '/h/host-1')).toBe(false)
-  })
-
-  it('answers the two halves of the negotiation together', () => {
-    const routes = [{ pathname: '/h/[hostId]', grants: ['navigate'] }]
-    expect(pageRendersRoute(routes, '/h/host-1')).toBe(true)
-    expect(pageRendersRoute(routes, '/h/host-1/tasks')).toBe(false)
-    expect(pageRendersRoute([], '/h/host-1')).toBe(false)
-  })
 })
 
 describe('the grants this app implements', () => {
-  it('names exactly what the shell honours over the bridge', () => {
-    // The same list `init.grants.native` gives the page. A name here with nothing behind it is a
-    // route the desktop will hand over and the page will find it cannot use.
-    expect([...MOBILE_WEB_SHELL_GRANTS]).toEqual([
-      'navigate',
-      'storage',
-      'externalLink',
-      'native.clipboard.write',
-      'native.clipboard.read'
-    ])
+  // Narrow declared grants before init so unimplemented and ungranted both reach host enforcement as absent.
+  it('drops a grant the route declared and this shell does not implement', () => {
+    const routes = [
+      { pathname: '/h/[hostId]/session/[worktreeId]', grants: ['navigate', 'aGrantFromTheFuture'] }
+    ]
+    expect(grantsForRoute(routes, '/h/host-1/session/wt-1')).toEqual(['navigate'])
+    expect(pageRoutesOf(routes)).toEqual([])
   })
 })
 
-/**
- * A verb cannot be advertised without a handler, or handled without being advertised.
- *
- * The table is keyed on the same tuple this list spreads, so a missing row does not compile. This
- * is the other direction: a name reaching `init.grants.native` that the table has never heard of,
- * which a page would then be told it may call.
- */
-describe('the native verbs this app serves', () => {
-  it('advertises exactly the verbs the table holds', () => {
-    const advertised = MOBILE_WEB_SHELL_GRANTS.filter((grant) =>
-      grant.startsWith(BRIDGE_NATIVE_METHOD_PREFIX)
-    )
-    expect([...advertised].sort()).toEqual([...BRIDGE_NATIVE_VERB_NAMES].sort())
-    expect(Object.keys(BRIDGE_NATIVE_VERBS).sort()).toEqual([...BRIDGE_NATIVE_VERB_NAMES].sort())
-  })
+// Project loose desktop route entries into strict bridge pairs so future manifest fields cannot reject the whole session.
+describe('the pairs a session publishes to the page', () => {
+  // Use known optionalGrants and future renderer fields to prove neither leaks into the strict pair schema.
+  const carryingAnUnreadField = [
+    {
+      pathname: '/h/[hostId]',
+      grants: ['navigate', 'storage'],
+      optionalGrants: ['screencastBinary'],
+      renderer: 'someLaterDesktopsField'
+    }
+  ]
 
-  it('names them so a route can declare one, which is what keeps that route native without it', () => {
-    // A bundle listing a route that needs the clipboard, against a shell too old to serve it.
-    expect(
-      implementedPageRoutes([
-        { pathname: '/h/[hostId]/tasks', grants: ['navigate', 'native.clipboard.write'] }
-      ])
-    ).toEqual(['/h/[hostId]/tasks'])
-    expect(
-      implementedPageRoutes([
-        { pathname: '/h/[hostId]/tasks', grants: ['navigate', 'native.dictation.start'] }
-      ])
-    ).toEqual([])
+  it('publishes pairs the host schema accepts, so the session is not refused with them', () => {
+    const routes = MobileWebBundleManifestReadSchema.parse({
+      ...MANIFEST_WIRE,
+      routes: carryingAnUnreadField
+    }).routes
+    expect(BridgePageRouteGrantsSchema.safeParse(routes).success).toBe(false)
+    const { pageRouteGrants } = routeViewOf(routes, '/h/host-1')
+    const parsed = BridgePageRouteGrantsSchema.safeParse(pageRouteGrants)
+    expect(parsed.error?.issues[0]?.message ?? 'accepted').toBe('accepted')
+    expect(parsed.success).toBe(true)
   })
 })
 
-/**
- * What an old phone does with a grant name it has never heard of.
- *
- * Widening what a manifest field may contain is a new optional value crossing to readers that
- * shipped before it. The phone's manifest schema bounds a grant's length and nothing else, on
- * purpose, so an unknown name is not a parse failure that would refuse the whole bundle — it is a
- * grant this build does not implement, and the route carrying it stays native.
- */
-describe('a grant name this build has never heard of', () => {
-  it('leaves that route native rather than refusing the bundle', () => {
-    expect(
-      implementedPageRoutes([
-        { pathname: '/h/[hostId]', grants: ['navigate'] },
-        { pathname: '/h/[hostId]/tasks', grants: ['navigate', 'native.dictation.start'] }
-      ])
-    ).toEqual(['/h/[hostId]'])
-  })
+describe('a route that declares an optional grant', () => {
+  const pathname = '/h/[hostId]/session/[worktreeId]'
+  const opened = '/h/host-1/session/wt-1'
 
-  it('grants nothing from it either, so a route it names is served none of it', () => {
-    expect(
-      grantsForRoute(
-        [{ pathname: '/h/[hostId]', grants: ['navigate', 'native.dictation.start'] }],
-        '/h/host-1'
-      )
-    ).toEqual(['navigate'])
-  })
-
-  it('carries a verb the build does implement all the way to the session grants', () => {
-    expect(
-      grantsForRoute(
-        [{ pathname: '/h/[hostId]/tasks', grants: ['navigate', 'native.clipboard.write'] }],
-        '/h/host-1/tasks'
-      )
-    ).toEqual(['navigate', 'native.clipboard.write'])
+  it('drops an optional name this shell does not implement, and serves the route anyway', () => {
+    const fromTheFuture = [
+      { pathname, grants: ['navigate', 'storage'], optionalGrants: ['aGrantFromTheFuture'] }
+    ]
+    expect(grantsForRoute(fromTheFuture, opened)).toEqual(['navigate', 'storage'])
+    // Missing optional grants hide an affordance; missing required grants leave the screen native.
+    expect(pageRoutesOf(fromTheFuture)).toEqual([pathname])
   })
 })

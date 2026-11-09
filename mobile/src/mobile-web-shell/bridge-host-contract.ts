@@ -1,140 +1,171 @@
+import type { HostStatusReply } from '../transport/host-status-reply-schema'
+import type {
+  BridgeTerminalKeyId,
+  BridgeTerminalToolbar,
+  BridgeTerminalKeyRail
+} from './bridge/bridge-terminal-key'
+import type { BridgePageGeometry } from './bridge/bridge-page-geometry'
+import type { TerminalBacklogEnd, TerminalBacklogTimers } from './bridge-terminal-output-backlog'
 import type { RpcClient } from '../transport/rpc-client'
+import type { BridgeSessionBack } from './bridge-host-back'
 import type { BridgeRefusal } from './bridge/bridge-caps'
-import type { BridgeInitHost, BridgeInitRoute } from './bridge/bridge-envelope'
+import type {
+  BridgeColorScheme,
+  BridgeInitHost,
+  BridgeInitRoute,
+  BridgeUiLocale
+} from './bridge/bridge-envelope'
+import type { BridgeClearableRouteParam } from './bridge/bridge-route-update'
+import type { BridgeSafeAreaInsets } from './bridge/bridge-safe-area-insets'
+import type { BridgeFoldDivision } from './bridge/bridge-fold-division'
+import type { BridgeHapticsKind } from './bridge/bridge-haptics-notify'
 import type { BridgeErrorCapture } from './bridge/bridge-error-capture'
 import type { BridgeNativeVerb } from './bridge/bridge-native-verbs'
 import type { BridgeNotifyRefusal } from './bridge/bridge-notify-grants'
+import type { PageStorageForInit } from './page-storage-keys'
 
-/**
- * What the shell did with a `navigate-back`. Only `popped` moved the stack, and the other two are
- * different faults: nothing to pop is a page opened as the first screen, a pending pop is a second
- * frame arriving in the batch that queued the first.
- */
+// Only popped moves the stack; nothing-to-pop means root entry, while pop-pending means a duplicate frame before the queued pop commits.
 export type BridgeNavigateBackOutcome = 'popped' | 'nothing-to-pop' | 'pop-pending'
 
-/** What a caller owes one bridge host, and everything it will be told back.
- *  Separate from the host itself so the shape of the contract reads without the machinery. */
-
-/** Nothing here is recoverable in place; each is worth a line in a log and none of them is retried. */
 export type BridgeHostDiagnostic =
   | { kind: 'refused'; refusal: BridgeRefusal }
   | { kind: 'post-failed'; error: unknown }
-  /** A page posting into a host that has already been disposed, which its own view is the only
-   *  thing that can do. Dropping it silently is what hides a leaked view. */
+  // Only a leaked view can post after host disposal; log rather than silently hide it.
   | { kind: 'frame-after-dispose' }
-  /** A listener that threw where the bridge only forwards. Nothing is owed to the page for a
-   *  notify, so the throw is reported rather than answered. */
+  // Notify owes no reply; report forwarding-listener failures locally.
   | { kind: 'notify-failed'; error: unknown }
-  /** A frame that arrived between a page's `close` and the next document's `ready`. It belongs to
-   *  the closed document, and serving it would answer into whatever loads in next. */
+  // Refuse old-document frames between close and ready; answering could leak them into the next document.
   | { kind: 'frame-after-close' }
-  /** A write for a key this page was never handed: another host's pinned list. */
   | { kind: 'storage-refused'; key: string }
-  /** A `notify` the host will not act on: a grant-gated name it never issued, or any name from a
-   *  page that has not asked for a session yet. Nothing is owed back, so it is logged and dropped. */
+  // Log and drop notify names not granted to an established session; no reply is owed.
   | { kind: 'notify-refused'; name: string; why: BridgeNotifyRefusal }
-  /** A `navigate-back` the shell did not act on, and which of the two reasons it was. Logged
-   *  because the page is told nothing either way, so silence here is indistinguishable from a pop
-   *  that worked. */
+  // Back notify has no reply, so log why the native stack did not pop.
   | { kind: 'navigate-back-refused'; why: Exclude<BridgeNavigateBackOutcome, 'popped'> }
-  /** The shell asked this host to open a screen the protocol does not allow. The host serves no
-   *  session at all in that state: an `init` the page refuses is worse than no `init`. */
+  // Serve no session for a protocol-invalid route; sending an init the page rejects would leave it blank.
   | { kind: 'route-refused'; issue: string }
+  // Refuse invalid or different-screen route updates locally; no frame reaches the page.
+  | { kind: 'route-update-refused'; issue: string }
+  // Without the binary grant, subscriptions still carry JSON; this local diagnostic alone explains the refused binary lane.
+  | { kind: 'binary-lane-refused'; id: string }
+  // Drop oversized/window-exceeding screencast frames without ending the stream; log full event bytes and cumulative loss as the only evidence.
+  | { kind: 'binary-frame-dropped'; id: string; bytes: number; dropped: number }
+  // Report held-output metrics when a terminal retires; only this local ended distinguishes causes that both cross the wire as overflow.
+  | {
+      kind: 'terminal-backlog'
+      id: string
+      coalescedFrames: number
+      deliveredFrames: number
+      peakPendingBytes: number
+      ended: TerminalBacklogEnd | null
+    }
 
 export type BridgeHostOptions = {
   client: RpcClient
-  /**
-   * Rejects when there is nowhere to post. Resolving proves the message was handed over, never that
-   * the page received it, so nothing here treats a resolve as an acknowledgement.
-   */
+  // Resolution proves native handoff, never page receipt; reject when no view can accept it.
   post: (json: string) => Promise<void>
   buildId: string
   sessionId: string
-  /**
-   * Which screen the page should open. Required of a caller in this build and optional on the wire:
-   * an older shell sends no route at all, and the page has a state for that which nothing here can
-   * reach.
-   */
+  // Required locally but optional on the wire for older shells that send no route.
   route: BridgeInitRoute
-  /** Every route pattern the shell would render from the page, so the page knows what to keep. */
   pageRoutes: readonly string[]
-  /**
-   * What the route this session was opened for declared, narrowed to what this shell implements.
-   *
-   * This is the session's whole capability, not the app's: `init` grants exactly these plus the
-   * protocol's own `fault`, and every grant check reads the same list. A route asking for
-   * navigation does not get the clipboard because some other route needs it.
-   */
+  // Keep hops local only if this session covers the target’s manifest grants; absent entries retain the page’s older routing rule.
+  pageRouteGrants?: readonly { pathname: string; grants: readonly string[] }[]
+  // Grant only this route’s implemented capabilities plus protocol fault; another route’s clipboard grant must not widen this session.
   routeGrants: readonly string[]
-  /**
-   * Whether this session already completed a handshake before this host existed.
-   *
-   * A host is rebuilt when the client under it changes, and the page on the other side does not
-   * know: the session id is the same, so it neither re-handshakes nor hears `BridgeShellReplaced`.
-   * The pre-handshake refusal is about the session, not this object, so a rebuilt host inherits
-   * what the session already established and serves it.
-   */
+  ownsHostArea?: boolean
+  /** The status the shell's gate proved, read at each `init`; null while it has none. */
+  readHostStatus?: () => HostStatusReply | null
+  // Inherit handshake state on client-driven rebuild: the session id/page do not change, so no new ready or BridgeShellReplaced arrives.
   sessionEstablished: boolean
-  /** The host the page is showing, minus the credential the bridge already carries for it. */
+  // Inherit the live Back claim alongside handshake state; the page is never told to re-claim after client replacement.
+  sessionBack?: BridgeSessionBack
   host: BridgeInitHost
-  /**
-   * The allowlisted keys as the app holds them, asked for on every `init` rather than captured at
-   * mount: a document that reloads inside one mount has to be primed from after its own writes.
-   * Synchronous, because `init` is — see `sendInit`.
-   */
-  readStorage: () => Readonly<Record<string, string>>
-  /** One allowlisted key written, or removed when the value is null. */
+  // Default to zero; publishSafeAreaInsets moves system-bar coverage later.
+  safeAreaInsets?: BridgeSafeAreaInsets
+  // Default to zero; publishKeyboardInset moves native keyboard height later.
+  keyboardInset?: number
+  // Default to dark; publishColorScheme moves the app's resolved scheme later.
+  colorScheme?: BridgeColorScheme
+  /** The fold splitting the page on a partially folded device. None when absent; moved later with
+   *  `publishFoldDivision`. */
+  pageGeometry?: BridgePageGeometry
+  foldDivision?: BridgeFoldDivision | null
+  /** The keys the shell's rail shows beside the page. None when absent; moved later with
+   *  `publishTerminalKeyRail`. */
+  terminalKeyRail?: BridgeTerminalKeyRail
+  // Absent until the shell knows its language; publishUiLocale moves it later.
+  uiLocale?: BridgeUiLocale
+  // Read identity at forward time because this host outlives renders; replace the page placeholder as init promised or the desktop refuses spoofed sends.
+  readClientIdentity: () => string | null
+  // Read allowlisted storage synchronously for every init so document reloads include writes made since mount.
+  readStorage: () => PageStorageForInit
   onStorageWrite: (key: string, value: string | null) => void
-  /**
-   * Opens a screen the page does not render. Required, because `init` grants `navigate` on the
-   * strength of this existing: a page told it may hand a route back and then handed one back into
-   * nothing is a dead tap, which is exactly what the grant is supposed to rule out.
-   */
-  onNavigate: (href: string) => void
-  /**
-   * Serves one `native.` verb on this device. Required, because the grant list advertises the verbs
-   * and a page told it may call one that reaches nothing is the dead tap the grants rule out.
-   *
-   * Rejecting is the refusal: the host turns it into an error frame the page's request rejects
-   * with. Nothing here reaches the desktop.
-   */
+  // Required to honor navigate grants: open targets the page cannot render, replacing this screen when asked.
+  onNavigate: (href: string, replace: boolean) => void
+  // Serve native verbs only on-device; rejection becomes the page’s request error and never reaches the desktop.
   serveNativeVerb: (verb: BridgeNativeVerb, params: unknown) => Promise<unknown>
-  /**
-   * Opens a URL outside the app, which is the whole of the `externalLink` grant. Required for the
-   * reason `onNavigate` is: the grant is issued on the strength of this existing.
-   *
-   * The URL has already been held to the allowed schemes by the envelope, so a caller is handed
-   * one it may open. It must not throw — this runs on the native frame handler — and it must
-   * report a URL it could not open: nothing crosses back to the page for a notify, so an open that
-   * failed is invisible on both sides unless the caller says so.
-   */
+  // The envelope already checked URL schemes. Never throw from native frame handling; report device-open failure locally because notify has no reply.
   onExternalLink: (url: string) => void
-  /**
-   * Pops the native stack this page was pushed onto. Required for the reason `onNavigate` is: the
-   * `navigate` grant carries this verb too, and a page told it may hand its Back button over and
-   * then handed it into nothing is the dead tap the grant exists to rule out.
-   *
-   * The outcome is the shell's answer and not the page's business — nothing crosses back either
-   * way — but it is what the diagnostic names, so it has to say which refusal this was.
-   */
+  // Inject device haptics to keep react-native/expo-haptics out of the protocol module; never throw from native frame handling.
+  onHaptic: (kind: BridgeHapticsKind) => void
+  // Honor navigate’s Back on the native stack; return the refusal reason for diagnostics because the page gets no reply.
   onNavigateBack: () => BridgeNavigateBackOutcome
-  /**
-   * The page could not render the generation it was handed. Required, because the page has no
-   * recovery of its own: the generation is on disk and was hash-checked before the view loaded it,
-   * so the same bytes throw again, and the only thing left is for the shell to stop showing them.
-   */
+  // Required recovery: hash-checked disk bytes will fail again until the shell stops showing the broken generation.
   onPageFault: (error: BridgeErrorCapture) => void
-  /**
-   * The page asked for a session, which is the only proof its bundle evaluated at all. Required for
-   * the same reason as the fault: the shell bounds the wait for it, and a host built without this
-   * would leave a document that never spoke looking exactly like one still starting up.
-   */
+  // Ready is proof the bundle evaluated; the shell uses it to bound startup instead of waiting forever.
   onPageReady: () => void
+  onPagePainted: () => void
+  // Required for native interception: only a live claim owns Back. Document-ending paths publish false so callers need not infer staleness.
+  onPageBackClaim: (claimed: boolean) => void
+  // Where a host-area page from an older desktop navigated inside its own document; the native route never moves for those hops.
+  onPageLocation: (href: string) => void
+  /** The page shows a terminal with its key row, or stopped; false also arrives each time a
+   *  document starts or ends, and the page claims again on the `init` that follows. */
+  onTerminalKeyRailClaim?: (
+    claimed: boolean,
+    inputOwner?: string,
+    toolbar?: BridgeTerminalToolbar
+  ) => void
   /**
-   * The route this shell was built with is not one the protocol allows, so no honest `init` can be
-   * sent and the page will never mount. Loud on purpose: the page's own refusal is a `console.warn`
-   * inside a WebView nobody is reading, and the alternative is a blank screen that retries forever.
+   * The page applied a one-shot route param and is asking for it to be erased (ruling 34), naming
+   * the value it applied. The holder of that param compares before it clears: a tap that has moved
+   * on since leaves a newer value here, and a clear naming the older one is not for it.
    */
+  onRouteParamClear: (param: BridgeClearableRouteParam, value: string) => void
+  // Escalate invalid shell routes visibly; a page-only console warning would leave a blank document retrying forever.
   onRouteRefused: (issue: string) => void
   onDiagnostic?: (diagnostic: BridgeHostDiagnostic) => void
+  // Publish cumulative frame loss; once-per-host diagnostics cannot distinguish one dropped frame from ongoing loss.
+  onBinaryFramesDropped?: (total: number) => void
+  // Inject timers for tests so they exercise the shipped silence bound without waiting twenty seconds per case.
+  terminalTimers?: TerminalBacklogTimers
+}
+
+export type BridgeHost = {
+  publishStorage: () => void
+  receive: (json: string) => void
+  // Hold same-screen param updates even when posting fails; repair from the next ready without delivery tracking. Different pathnames require remount; the page clears consumed params (rulings 33.1/34).
+  publishRoute: (next: BridgeInitRoute) => void
+  publishSafeAreaInsets: (next: BridgeSafeAreaInsets) => void
+  publishKeyboardInset: (next: number) => void
+  /** Hands this session a moved fold over the same re-sent `init`. */
+  publishPageGeometry: (next: BridgePageGeometry) => void
+  publishFoldDivision: (next: BridgeFoldDivision | null) => void
+  /** Tells this session the shell's key rail shows or hides, over the same re-sent `init`. */
+  publishTerminalKeyRail: (next: BridgeTerminalKeyRail) => void
+  publishColorScheme: (next: BridgeColorScheme) => void
+  publishUiLocale: (next: BridgeUiLocale) => void
+  /**
+   * Hands the page one press on the key rail. False when this session was not granted the rail,
+   * which is every page older than it, or when no document holds the view.
+   */
+  sendTerminalKey: (key: BridgeTerminalKeyId, inputOwner?: string) => boolean
+  /**
+   * Hands the page one Back press. False when this document never said it takes one, which is
+   * every page older than the frame; the caller then leaves the key to the navigator.
+   */
+  sendBack: () => boolean
+  // Transfer the session’s Back state on client-driven host rebuild; the mounted page never reclaims it. Ending sessions simply discard it.
+  readSessionBack: () => BridgeSessionBack
+  dispose: () => void
 }

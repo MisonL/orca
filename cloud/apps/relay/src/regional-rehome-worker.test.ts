@@ -1,11 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { RelayAssignmentStore } from './assignment-store.js'
+import type { RelayAssignmentStore } from './assignment/assignment-store.js'
 import type { RelayConfig } from './config.js'
-import {
-  combineRegionalRehomeSafety,
-  REGIONAL_REHOME_RECONNECTS_PER_CELL_LIMIT,
-  regionalRehomeSafetyFailure
-} from './regional-rehome-safety.js'
 import { startRegionalRehomeWorker } from './regional-rehome-worker.js'
 
 describe('regional rehome worker', () => {
@@ -14,12 +9,16 @@ describe('regional rehome worker', () => {
   it('bounds empty polling to the six-second cadence and stops its timer', async () => {
     vi.useFakeTimers()
     const selectIdleRegionalRehomeCandidates = vi.fn().mockResolvedValue([])
-    const worker = startRegionalRehomeWorker(config(), {
-      selectIdleRegionalRehomeCandidates
-    } as unknown as RelayAssignmentStore, {
-      safetySnapshot: () => safety(Date.now()),
-      random: () => 0
-    })!
+    const worker = startRegionalRehomeWorker(
+      config(),
+      {
+        selectIdleRegionalRehomeCandidates
+      } as unknown as RelayAssignmentStore,
+      {
+        safetySnapshot: () => safety(Date.now()),
+        random: () => 0
+      }
+    )!
     try {
       await vi.advanceTimersByTimeAsync(0)
       expect(selectIdleRegionalRehomeCandidates).toHaveBeenCalledTimes(1)
@@ -36,77 +35,132 @@ describe('regional rehome worker', () => {
     }
   })
 
-  it('passes unsafe process telemetry to the durable claim gate', async () => {
-    let now = 0
-    let sqlFailures = 0
-    const selectIdleRegionalRehomeCandidates = vi.fn().mockResolvedValue([])
-    const assignments = {
-      selectIdleRegionalRehomeCandidates
-    } as unknown as RelayAssignmentStore
-    const worker = startRegionalRehomeWorker(config(), assignments, {
-      now: () => now,
-      safetySnapshot: () => ({ ...safety(now), sqlFailures }),
-      intervalMs: 60_000
-    })!
-    await settleWorker()
-    selectIdleRegionalRehomeCandidates.mockClear()
-    now = 100
-    sqlFailures = 1
-    await worker.run()
-    worker.stop()
+  it('stops walking the page when the source names a deferral no candidate can pass', async () => {
+    const fetchImpl = respondWith([{ outcome: 'deferred', reason: 'concurrency-limit' }])
+    const summaries = collectSummaries()
+    try {
+      await runOnePoll(fetchImpl, 3, summaries)
+    } finally {
+      summaries.restore()
+    }
 
-    expect(selectIdleRegionalRehomeCandidates).toHaveBeenCalledWith(
-      expect.objectContaining({ observedAt: 100, sqlFailures: 1 })
-    )
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(summaries.entries).toEqual([
+      {
+        event: 'orca_relay_idle_rehome_dispatch_summary',
+        candidates: 3,
+        dispatched: 1,
+        stoppedBy: 'concurrency-limit',
+        outcomes: { 'deferred:concurrency-limit': 1 }
+      }
+    ])
   })
 
-  it('starts inert on directors so durable control can enable without a restart', async () => {
-    let now = 0
-    const selectIdleRegionalRehomeCandidates = vi.fn().mockResolvedValue([])
-    const assignments = {
-      selectIdleRegionalRehomeCandidates
-    } as unknown as RelayAssignmentStore
-    const worker = startRegionalRehomeWorker(config(), assignments, {
-      now: () => now,
-      safetySnapshot: () => safety(now),
-      intervalMs: 60_000
+  it('keeps its whole-page walk when the source sends no reason at all', async () => {
+    const fetchImpl = respondWith([{ outcome: 'deferred' }])
+    const summaries = collectSummaries()
+    try {
+      await runOnePoll(fetchImpl, 3, summaries)
+    } finally {
+      summaries.restore()
+    }
+
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    expect(summaries.entries[0]).toMatchObject({
+      stoppedBy: null,
+      outcomes: { deferred: 3 }
     })
-    expect(worker).not.toBeNull()
-    await settleWorker()
-    selectIdleRegionalRehomeCandidates.mockClear()
-    now = 100
-    await worker!.run()
-    worker!.stop()
-    expect(selectIdleRegionalRehomeCandidates).toHaveBeenCalledOnce()
-
-    expect(
-      startRegionalRehomeWorker(config({ role: 'cell' }), {} as RelayAssignmentStore, {
-        safetySnapshot: () => safety(1)
-      })
-    ).toBeNull()
   })
 
-  it('treats the reconnect threshold as per-cell and excludes the director', () => {
-    const cells = 2
-    const limit = cells * REGIONAL_REHOME_RECONNECTS_PER_CELL_LIMIT
-    const processSafety = { ...safety(100), reconnects: limit * 10 }
-    const fleetSafety = { ...safety(100), reconnects: limit }
-    expect(
-      regionalRehomeSafetyFailure(
-        combineRegionalRehomeSafety(processSafety, fleetSafety),
-        100,
-        cells
-      )
-    ).toBeNull()
-    expect(
-      regionalRehomeSafetyFailure(
-        combineRegionalRehomeSafety(processSafety, { ...fleetSafety, reconnects: limit + 1 }),
-        100,
-        cells
-      )
-    ).toBe('elevated_reconnects')
+  it('walks past a deferral that only concerns the one candidate', async () => {
+    const fetchImpl = respondWith([
+      { outcome: 'deferred', reason: 'host-unsupported' },
+      { outcome: 'busy' },
+      { outcome: 'committed' }
+    ])
+    const summaries = collectSummaries()
+    try {
+      await runOnePoll(fetchImpl, 4, summaries)
+    } finally {
+      summaries.restore()
+    }
+
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    expect(summaries.entries[0]).toMatchObject({
+      dispatched: 3,
+      stoppedBy: 'committed',
+      outcomes: { 'deferred:host-unsupported': 1, busy: 1, committed: 1 }
+    })
   })
 })
+
+function respondWith(bodies: { outcome: string; reason?: string }[]) {
+  let index = 0
+  return vi.fn(async () => {
+    const body = bodies[Math.min(index++, bodies.length - 1)]!
+    return new Response(JSON.stringify({ v: 1, ...body }), {
+      headers: { 'content-type': 'application/json' }
+    })
+  })
+}
+
+function collectSummaries() {
+  const entries: Record<string, unknown>[] = []
+  let arrived: (() => void) | undefined
+  // Construction immediately polls; await first instead of waiting for a timer tick.
+  const first = new Promise<void>((resolve) => {
+    arrived = resolve
+  })
+  const original = console.warn
+  console.warn = (line: unknown, ...rest: unknown[]) => {
+    try {
+      const parsed = JSON.parse(line as string) as Record<string, unknown>
+      if (parsed.event === 'orca_relay_idle_rehome_dispatch_summary') {
+        entries.push(parsed)
+        arrived?.()
+        return
+      }
+    } catch {
+      // Not a JSON log line; fall through to the original writer.
+    }
+    original(line as string, ...rest)
+  }
+  return { entries, first, restore: () => (console.warn = original) }
+}
+
+async function runOnePoll(
+  fetchImpl: typeof fetch,
+  candidates: number,
+  summaries: { first: Promise<void> }
+): Promise<void> {
+  const assignments = {
+    selectIdleRegionalRehomeCandidates: vi.fn(async () =>
+      Array.from({ length: candidates }, (_, index) => ({
+        v: 1 as const,
+        attemptId: `00000000-0000-4000-8000-00000000000${index}`,
+        userId: `user-${index}`,
+        relayHostId: 'abcdefghijklmnop',
+        sourceCellId: 'us-c1',
+        sourceCellUrl: 'https://us-c1.relay.example.test',
+        sourceCellIncarnation: '11111111-1111-4111-8111-111111111111',
+        sourceAssignmentEpoch: 1,
+        sourceGeneration: 1,
+        targetCellId: 'asia-c1'
+      }))
+    )
+  } as unknown as RelayAssignmentStore
+  const worker = startRegionalRehomeWorker(config(), assignments, {
+    fetch: fetchImpl,
+    identityToken: async () => 'token',
+    safetySnapshot: () => safety(Date.now()),
+    intervalMs: 60_000
+  })!
+  try {
+    await summaries.first
+  } finally {
+    worker.stop()
+  }
+}
 
 function config(overrides: Partial<RelayConfig> = {}): RelayConfig {
   return {
@@ -132,9 +186,4 @@ function safety(observedAt: number) {
     databasePoolOldestWaitMs: 0,
     databasePoolWaitMsMax: 0
   }
-}
-
-async function settleWorker(): Promise<void> {
-  await Promise.resolve()
-  await Promise.resolve()
 }

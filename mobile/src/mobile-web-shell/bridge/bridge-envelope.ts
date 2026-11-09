@@ -1,7 +1,41 @@
 import { z } from 'zod'
+import { salvagedOptional } from '../../../../src/shared/zod-salvage'
+import { SUPPORTED_UI_LOCALES } from '../../../../src/shared/ui-locale'
+import { NODE_PLATFORM_NAMES } from '../../transport/mobile-runtime-host-platform'
+import { RpcEnvelopeFieldsSchema } from '../../transport/rpc-envelope-fields'
 import { isRpcResponse } from '../../transport/rpc-response-shape'
 import type { RpcResponse } from '../../transport/types'
+import { BridgeConnectionSnapshotSchema } from './bridge-connection-snapshot'
 import { BridgeErrorCaptureSchema } from './bridge-error-capture'
+import { BridgeInitRouteSchema, type BridgeInitRoute } from './bridge-init-route'
+import { BridgePageRouteGrantsSchema } from './bridge-page-route-grants'
+import { BridgeSafeAreaInsetsSchema } from './bridge-safe-area-insets'
+import { BridgeKeyboardInsetSchema } from './bridge-keyboard-inset'
+import { BridgePageGeometrySchema } from './bridge-page-geometry'
+import { BridgeFoldDivisionSchema } from './bridge-fold-division'
+import { BridgeNotifySchema } from './bridge-notify-envelope'
+import { BRIDGE_BACK_FRAME } from './bridge-page-back'
+import {
+  BRIDGE_TERMINAL_KEY_FRAME,
+  BridgeTerminalKeyIdSchema,
+  BridgeTerminalKeyRailSchema
+} from './bridge-terminal-key'
+import { BRIDGE_ID_PATTERN, idSchema, methodSchema, versionSchema } from './bridge-frame-fields'
+
+export {
+  BRIDGE_CONNECTION_STATES,
+  BridgeConnectionSnapshotSchema,
+  type BridgeConnectionSnapshot
+} from './bridge-connection-snapshot'
+export {
+  BRIDGE_EXTERNAL_LINK_GRANT,
+  BRIDGE_FAULT_GRANT,
+  BRIDGE_FOREGROUND_NUDGE_REASONS,
+  BRIDGE_ID_PATTERN,
+  BRIDGE_NAVIGATE_BACK_NOTIFY,
+  BRIDGE_PROTOCOL_VERSION,
+  BRIDGE_RPC_ENVELOPE_GRANT
+} from './bridge-frame-fields'
 import {
   isPageStorageKey,
   PAGE_STORAGE_MAX_ENTRIES,
@@ -9,87 +43,17 @@ import {
   PAGE_STORAGE_MAX_VALUE_CHARS
 } from '../page-storage-keys'
 import {
-  BRIDGE_MAX_METHOD_CHARS,
   BRIDGE_MAX_PAGE_ROUTES,
   BRIDGE_MAX_REPLY_PARTS,
-  BRIDGE_MAX_EXTERNAL_LINK_CHARS,
-  BRIDGE_MAX_ROUTE_HREF_CHARS,
-  BRIDGE_MAX_ROUTE_PARAM_CHARS,
-  BRIDGE_MAX_ROUTE_PARAMS,
   BRIDGE_MAX_ROUTE_PATHNAME_CHARS,
-  BRIDGE_MAX_VIEWPORT_COLS,
-  BRIDGE_MAX_VIEWPORT_ROWS,
   BRIDGE_MAX_HOST_FIELD_CHARS,
-  BRIDGE_ROUTE_HREF_PATTERN,
-  BRIDGE_ROUTE_PATHNAME_PATTERN,
-  isBridgeExternalLinkUrl,
   parseBridgeMessage,
   type BridgeDirection,
   type BridgeRead
 } from './bridge-caps'
 
-/**
- * Every message the page and the shell exchange, in both directions.
- *
- * `v` gates envelope shape and nothing else: capability is gated by `init.grants`, so a shell that
- * learns a new native grant never bumps it. Unknown keys are dropped rather than refused, because
- * the page bundle is served by a desktop that updates independently of the installed shell, and an
- * additive field must not take a working pair offline. The rule, in one line: `v` gates
- * incompatible shape; additive fields never bump `v`.
- *
- * A new member of a closed list is NOT an additive field. `end.reason`, `binary.format`,
- * `connection.state` and the foreground reasons are enumerated here, so a value outside the list
- * takes the whole frame down as `unrecognised-message` on the older side. Adding one is a
- * compatibility change: it has to be negotiated, the way a new opcode is, not shipped on the
- * strength of the reader dropping what it does not know.
- *
- * The two readers differ in more than their schema: the page's traffic is held to the document
- * caps, the shell's answers are not. `parseBridgeMessage` documents why.
- */
-export const BRIDGE_PROTOCOL_VERSION = 1
-
-/** Correlation ids are minted by whichever side opens the exchange; 22 chars is 128 bits of base64url. */
-export const BRIDGE_ID_PATTERN = /^[A-Za-z0-9_-]{22}$/
-
-const versionSchema = z.literal(BRIDGE_PROTOCOL_VERSION)
-const idSchema = z.string().regex(BRIDGE_ID_PATTERN)
-// Length only: the desktop's mobile-scope allowlist decides which names exist, and a charset guess
-// here would refuse a method that allowlist already permits.
-const methodSchema = z.string().min(1).max(BRIDGE_MAX_METHOD_CHARS)
-
-/** Closed against `ConnectionState`; the pin lives in this module's test. */
-export const BRIDGE_CONNECTION_STATES = [
-  'connecting',
-  'handshaking',
-  'connected',
-  'disconnected',
-  'reconnecting',
-  'auth-failed'
-] as const
-
-/** Closed against `BrowserScreencastFormat`; the pin lives in this module's test. */
 export const BRIDGE_BINARY_FORMATS = ['jpeg', 'png'] as const
 
-/** Closed against `ForegroundNudgeReason`; the pin lives in this module's test. */
-export const BRIDGE_FOREGROUND_NUDGE_REASONS = ['focus', 'app-resume', 'network-change'] as const
-
-/**
- * What the page's synchronous `RpcClient` getters read. It travels whole rather than as deltas so a
- * dropped frame cannot leave the cache half-applied, and `generation` is what lets the page notice
- * it missed one.
- */
-export const BridgeConnectionSnapshotSchema = z.object({
-  state: z.enum(BRIDGE_CONNECTION_STATES),
-  reconnectAttempt: z.number().int().nonnegative(),
-  lastConnectedAt: z.number().nullable(),
-  // Null also covers the client not implementing the optional getter at all.
-  lastInboundAt: z.number().nullable(),
-  generation: z.number().int().nonnegative().nullable()
-})
-
-export type BridgeConnectionSnapshot = z.infer<typeof BridgeConnectionSnapshotSchema>
-
-/** `native` is a list of grant names, empty in C0. Adding one is never a version bump. */
 export const BridgeGrantsSchema = z.object({
   rpc: z.object({
     maxPendingRequests: z.number().int().positive(),
@@ -100,52 +64,42 @@ export const BridgeGrantsSchema = z.object({
 
 export type BridgeGrants = z.infer<typeof BridgeGrantsSchema>
 
-/**
- * Which screen the shell opened this page for.
- *
- * Additive, and optional for that reason: a shell built before C1.2 sends no `route`, and the page
- * says so rather than painting expo-router's Unmatched screen. It has to cross, because the
- * document is served at `/` and refuses every other path, so the page's own location matches no
- * route in the tree it carries and there is nothing else to derive the screen from.
- *
- * `params` is the search half, kept out of `pathname` so neither side has to parse a URL: the page
- * builds one, once, and writes it into its history before the first render.
- */
-export const BridgeInitRouteSchema = z.object({
-  pathname: z
-    .string()
-    .min(1)
-    .max(BRIDGE_MAX_ROUTE_PATHNAME_CHARS)
-    .regex(BRIDGE_ROUTE_PATHNAME_PATTERN),
-  params: z
-    .record(
-      z.string().min(1).max(BRIDGE_MAX_ROUTE_PARAM_CHARS),
-      z.string().max(BRIDGE_MAX_ROUTE_PARAM_CHARS)
-    )
-    .refine((params) => Object.keys(params).length <= BRIDGE_MAX_ROUTE_PARAMS)
-    .optional()
-})
+export { BridgeInitRouteSchema, type BridgeInitRoute }
 
-export type BridgeInitRoute = z.infer<typeof BridgeInitRouteSchema>
-
-/**
- * The host the shell opened this page for, minus everything secret about it.
- *
- * `expo-secure-store` is `{}` on web, so the page's own `loadHosts()` answers with nothing and the
- * list paints "Host not found" over a host that is right there. What crosses is the profile the
- * screens read and not the credential they never touch: the bridge already carries the RPC, so a
- * page that held a device token would be holding one it has no use for.
- */
+// Forward only nonsecret host profile fields: web SecureStore is empty, but the bridge already owns credentials/RPC and the page needs host labels to render.
 export const BridgeInitHostSchema = z.object({
   id: z.string().min(1).max(BRIDGE_MAX_HOST_FIELD_CHARS),
   name: z.string().min(1).max(BRIDGE_MAX_HOST_FIELD_CHARS),
+  // Optional name metadata distinguishes phone overrides from desktop names; salvage unknown platform values so newer shells cannot invalidate the whole init.
+  // The outer optional keeps the key optional, rather than requiring a T|undefined property.
+  personalName: salvagedOptional(
+    'personalName',
+    z.string().min(1).max(BRIDGE_MAX_HOST_FIELD_CHARS)
+  ).optional(),
+  lastKnownMachineName: salvagedOptional(
+    'lastKnownMachineName',
+    z.string().min(1).max(BRIDGE_MAX_HOST_FIELD_CHARS)
+  ).optional(),
+  lastKnownHostPlatform: salvagedOptional(
+    'lastKnownHostPlatform',
+    z.enum(NODE_PLATFORM_NAMES)
+  ).optional(),
   endpoint: z.string().min(1).max(BRIDGE_MAX_HOST_FIELD_CHARS),
   lastConnected: z.number().finite()
 })
 
 export type BridgeInitHost = z.infer<typeof BridgeInitHostSchema>
 
-/** The allowlisted keys as the app holds them right now. Absent keys are absent, never empty. */
+// The app's resolved light/dark scheme, so the page paints the same palette as the native chrome around it.
+export const BridgeColorSchemeSchema = z.enum(['light', 'dark'])
+
+export type BridgeColorScheme = z.infer<typeof BridgeColorSchemeSchema>
+
+// The app's resolved UI language, so page chrome matches the native chrome and the in-app override.
+export const BridgeUiLocaleSchema = z.enum(SUPPORTED_UI_LOCALES)
+
+export type BridgeUiLocale = z.infer<typeof BridgeUiLocaleSchema>
+
 export const BridgeInitStorageSchema = z
   .record(
     z.string().min(1).max(PAGE_STORAGE_MAX_KEY_CHARS).refine(isPageStorageKey),
@@ -153,60 +107,16 @@ export const BridgeInitStorageSchema = z
   )
   .refine((entries) => Object.keys(entries).length <= PAGE_STORAGE_MAX_ENTRIES)
 
-/**
- * The one grant negotiated for the protocol itself rather than for a screen: the shell saying it
- * will act on a `fault` report.
- *
- * It exists because `notify` is a closed list on both sides. A page served by a newer desktop into
- * an older shell that posted an unknown name would have the whole frame refused as
- * `unrecognised-message`, so the page asks first and stays quiet when the answer is no.
- */
-export const BRIDGE_FAULT_GRANT = 'fault'
-
-/**
- * The `navigate` grant's second verb, and the first notify whose name is not its grant's.
- *
- * The page is served at `/` with one history entry written by `replaceState`, so its own Back goes
- * nowhere: the only stack to pop is the native one the shell pushed the page onto. It rides
- * `navigate` rather than a name of its own because an app that can open a screen can close one, and
- * a new grant name would leave every route that declares it native on every shell already shipped.
- */
-export const BRIDGE_NAVIGATE_BACK_NOTIFY = 'navigate-back'
-
-/**
- * The grant a page needs before the shell will open anything outside it.
- *
- * Its own name rather than a verb of `navigate`, because it is a different capability: `navigate`
- * opens a screen this app carries, and this hands a URL to whatever the device opens it with. A
- * shell that implements one and not the other is a real shell, and the route policy has to be able
- * to say so.
- */
-export const BRIDGE_EXTERNAL_LINK_GRANT = 'externalLink'
-
-/** Pinned against `SendRequestOptions` in this module's test. */
 export const BridgeSendRequestOptionsSchema = z.object({
   timeoutMs: z.number().int().positive().optional(),
   budgetSpansConnect: z.boolean().optional(),
   failWhenDisconnected: z.boolean().optional()
 })
 
-/**
- * A host `RpcFailure` is data, not a rejection: it rides in `reply` exactly as it arrived, `_meta`
- * and `error.data` included, because the page reads it and the goldens record it. Nothing is
- * stripped for the same reason — a field a newer host adds must reach the page unaltered.
- *
- * The predicate is the native client's own, imported rather than restated. A page reader narrower
- * than the transport it stands in for refuses replies the phone accepts today: `_meta` is required
- * on neither arm off the wire, and `src/shared/runtime-rpc-envelope.ts` makes it optional on a
- * failure with a nullable `runtimeId`. Widening a reader is safe in both directions; keeping a
- * second copy of one is what drifts.
- */
+// Reuse native isRpcResponse and preserve failures as data, including _meta/error.data and new fields; a narrower bridge reader would reject replies native clients and golden recorders accept.
 export const BridgeReplyPayloadSchema = z.custom<RpcResponse>(isRpcResponse)
 
-/**
- * `BrowserScreencastFrameMetadata` field for field, loose so a field a newer host adds still reaches
- * the page. Every value is a finite number there, which is what `z.number()` accepts.
- */
+// Keep screencast metadata loose for newer host fields; z.number accepts the same finite-number values as the host type.
 const screencastMetadataSchema = z.looseObject({
   offsetTop: z.number().optional(),
   pageScaleFactor: z.number().optional(),
@@ -229,16 +139,27 @@ const replyPartSchema = z.object({
 })
 
 const BridgeClientMessageSchema = z.discriminatedUnion('type', [
-  z.object({ v: versionSchema, type: z.literal('ready') }),
+  z.object({
+    v: versionSchema,
+    type: z.literal('ready'),
+    // Negotiated keys this page's `init` reader accepts. A malformed list reads as none, so the
+    // page gets the legacy keys rather than no session.
+    storageKeys: z
+      .array(z.string().min(1).max(PAGE_STORAGE_MAX_KEY_CHARS))
+      .max(PAGE_STORAGE_MAX_ENTRIES)
+      .optional()
+      .catch(undefined),
+    // Pages that read `connectionPath` frames say so; older pages never receive one.
+    connectionPathFrames: z.literal(true).optional().catch(undefined)
+  }),
   z.object({
     v: versionSchema,
     type: z.literal('request'),
     id: idSchema,
     method: methodSchema,
-    // Absent stays absent: `sendRequest(method)` and `sendRequest(method, undefined)` are different
-    // calls to the recorder, so the host replays the arity the page used.
     params: z.unknown().optional(),
-    options: BridgeSendRequestOptionsSchema.optional()
+    options: BridgeSendRequestOptionsSchema.optional(),
+    envelope: RpcEnvelopeFieldsSchema.optional()
   }),
   z.object({
     v: versionSchema,
@@ -246,7 +167,8 @@ const BridgeClientMessageSchema = z.discriminatedUnion('type', [
     id: idSchema,
     method: methodSchema,
     params: z.unknown(),
-    wantsBinary: z.boolean().optional()
+    wantsBinary: z.boolean().optional(),
+    envelope: RpcEnvelopeFieldsSchema.optional()
   }),
   z.object({
     v: versionSchema,
@@ -260,71 +182,13 @@ const BridgeClientMessageSchema = z.discriminatedUnion('type', [
     id: idSchema,
     seq: z.number().int().nonnegative()
   }),
-  z.discriminatedUnion('name', [
-    z.object({
-      v: versionSchema,
-      type: z.literal('notify'),
-      name: z.literal('foreground'),
-      reason: z.enum(BRIDGE_FOREGROUND_NUDGE_REASONS).optional()
-    }),
-    // Behind the `navigate` grant, and that is not a convention: this union is closed, so an older
-    // shell refuses the whole frame as `unrecognised-message`. The page checks `grants.native`
-    // before it posts, which is what a grant is for.
-    z.object({
-      v: versionSchema,
-      type: z.literal('notify'),
-      name: z.literal('navigate'),
-      href: z.string().min(1).max(BRIDGE_MAX_ROUTE_HREF_CHARS).regex(BRIDGE_ROUTE_HREF_PATTERN)
-    }),
-    // Behind the same `navigate` grant, and carrying no target: the shell pops what it pushed, and
-    // a page naming where to go back to would be naming a screen it cannot see.
-    z.object({
-      v: versionSchema,
-      type: z.literal('notify'),
-      name: z.literal(BRIDGE_NAVIGATE_BACK_NOTIFY)
-    }),
-    // Behind the `externalLink` grant. The URL is held to the same three schemes on both sides: the
-    // page refuses at the call site so a tap knows it went nowhere, and this refuses the frame so a
-    // page that did not check is still held to it.
-    z.object({
-      v: versionSchema,
-      type: z.literal('notify'),
-      name: z.literal(BRIDGE_EXTERNAL_LINK_GRANT),
-      url: z.string().min(1).max(BRIDGE_MAX_EXTERNAL_LINK_CHARS).refine(isBridgeExternalLinkUrl)
-    }),
-    // Behind the `storage` grant, for the same reason `navigate` is behind its own.
-    z.object({
-      v: versionSchema,
-      type: z.literal('notify'),
-      name: z.literal('storage'),
-      key: z.string().min(1).max(PAGE_STORAGE_MAX_KEY_CHARS).refine(isPageStorageKey),
-      /** Null removes it, which is what `AsyncStorage.removeItem` does. */
-      value: z.string().max(PAGE_STORAGE_MAX_VALUE_CHARS).nullable()
-    }),
-    z.object({
-      v: versionSchema,
-      type: z.literal('notify'),
-      name: z.literal('terminalViewport'),
-      terminal: z.string().min(1),
-      cols: z.number().int().min(1).max(BRIDGE_MAX_VIEWPORT_COLS),
-      rows: z.number().int().min(1).max(BRIDGE_MAX_VIEWPORT_ROWS)
-    }),
-    z.object({
-      v: versionSchema,
-      type: z.literal('notify'),
-      name: z.literal(BRIDGE_FAULT_GRANT),
-      /** The capture an `error` frame already carries, so both directions share one bound and one
-       *  reader. Nothing is owed back: the page is telling the shell, not asking it. */
-      error: BridgeErrorCaptureSchema
-    })
-  ]),
+  BridgeNotifySchema,
   z.object({ v: versionSchema, type: z.literal('close') })
 ])
 
 export type BridgeClientMessage = z.infer<typeof BridgeClientMessageSchema>
 
-// Not a discriminated union: `reply` and `event` each have two shapes under one `type`, which zod's
-// discriminator cannot express. Hot frames come first so the common case matches on the first try.
+// reply/event each have multiple shapes under type, so use a union rather than a discriminator; try hot frames first.
 const BridgeHostMessageSchema = z.union([
   z.object({
     v: versionSchema,
@@ -338,9 +202,7 @@ const BridgeHostMessageSchema = z.union([
     type: z.literal('event'),
     id: idSchema,
     seq: z.number().int().nonnegative(),
-    // A binary listener is handed a decoded `BrowserScreencastFrame`, never bytes, so every field
-    // but the image crosses beside the base64. `seq` is the bridge's backpressure counter;
-    // `frameSeq` is the screencast's own, and conflating them loses one of the two.
+    // Carry decoded-frame metadata alongside base64. Keep bridge seq separate from screencast frameSeq: only the former drives backpressure.
     binary: z.object({
       b64: z.string(),
       format: z.enum(BRIDGE_BINARY_FORMATS),
@@ -366,6 +228,21 @@ const BridgeHostMessageSchema = z.union([
     type: z.literal('state'),
     connection: BridgeConnectionSnapshotSchema
   }),
+  // The same snapshot after a path-only change; unlike `state`, it is not a connection transition.
+  z.object({
+    v: versionSchema,
+    type: z.literal('connectionPath'),
+    connection: BridgeConnectionSnapshotSchema
+  }),
+  // Back names no destination; only the native stack knows what screen lies beneath.
+  z.object({ v: versionSchema, type: z.literal(BRIDGE_BACK_FRAME) }),
+  // One press on the shell's key rail. Sent only to a page granted the rail, which knows the frame.
+  z.object({
+    v: versionSchema,
+    type: z.literal(BRIDGE_TERMINAL_KEY_FRAME),
+    key: BridgeTerminalKeyIdSchema,
+    inputOwner: z.string().min(1).max(128).optional()
+  }),
   z.object({
     v: versionSchema,
     type: z.literal('end'),
@@ -386,14 +263,48 @@ const BridgeHostMessageSchema = z.union([
     connection: BridgeConnectionSnapshotSchema,
     grants: BridgeGrantsSchema,
     route: BridgeInitRouteSchema.optional(),
+    safeAreaInsets: BridgeSafeAreaInsetsSchema.optional(),
+    keyboardInset: BridgeKeyboardInsetSchema.optional(),
+    // Older pages strip this key; salvage an unknown future scheme so it cannot invalidate the whole init.
+    colorScheme: salvagedOptional('colorScheme', BridgeColorSchemeSchema).optional(),
+    /** The fold splitting the page on a partially folded device; absent reads as none. Salvaged so a
+     *  value this page cannot read drops the field, not `init`. */
+    pageGeometry: salvagedOptional('pageGeometry', BridgePageGeometrySchema).optional(),
+    foldDivision: salvagedOptional('foldDivision', BridgeFoldDivisionSchema).optional(),
+    /** The keys the shell's rail shows beside this page, which then drops them from its own row.
+     *  Absent reads as no rail. */
+    terminalKeyRail: salvagedOptional('terminalKeyRail', BridgeTerminalKeyRailSchema).optional(),
+    // Older pages strip this key; a locale this page does not ship is salvaged rather than refusing init.
+    uiLocale: salvagedOptional('uiLocale', BridgeUiLocaleSchema).optional(),
     host: BridgeInitHostSchema.optional(),
+    // The status the shell's compatibility gate already read; older shells omit it and the page asks.
+    // Opaque here: the page's status gate validates it with the reader it already loads.
+    hostStatus: salvagedOptional('hostStatus', z.looseObject({})).optional(),
     storage: BridgeInitStorageSchema.optional(),
-    /** Every route pattern the shell would render from the page. The page keeps a navigation into
-     *  one of them and hands the rest back, which is the only thing that tells it which is which. */
+    refreshTerminalShortcuts: salvagedOptional('refreshTerminalShortcuts', z.boolean()).optional(),
+    /**
+     * The allowlisted keys the shell holds a value for that `storage` could not carry, because the
+     * app's value is over the page's own cap (ruling 33.6).
+     *
+     * Advisory, not the enforcement. The shell refuses a write to one of these on its own side
+     * too, because a page served from an older desktop bundle ignores this field entirely and
+     * would still replace what the device holds; this is the page's fast path, so a write it can
+     * refuse locally rejects without a round trip and reaches its caller as `too-large`.
+     *
+     * Optional and additive: an older shell sends none and an older page ignores it. Bounded by
+     * the same count as the storage record, since it names a subset of the same keys.
+     */
+    storageOversize: z
+      .array(z.string().min(1).max(PAGE_STORAGE_MAX_KEY_CHARS).refine(isPageStorageKey))
+      .max(PAGE_STORAGE_MAX_ENTRIES)
+      .optional(),
     pageRoutes: z
       .array(z.string().min(1).max(BRIDGE_MAX_ROUTE_PATHNAME_CHARS))
       .max(BRIDGE_MAX_PAGE_ROUTES)
-      .optional()
+      .optional(),
+    // Send manifest grant pairs so local hops cannot run targets under insufficient opener grants. Older shells omit/older pages ignore this field; absent pairs retain the older handoff rule.
+    pageRouteGrants: BridgePageRouteGrantsSchema.optional(),
+    ownsHostArea: salvagedOptional('ownsHostArea', z.boolean()).optional()
   })
 ])
 
@@ -401,20 +312,8 @@ export type BridgeHostMessage = z.infer<typeof BridgeHostMessageSchema>
 export type BridgeReplyMessage = Extract<BridgeHostMessage, { type: 'reply' }>
 export type BridgeReplyPayload = z.infer<typeof BridgeReplyPayloadSchema>
 
-/**
- * The exchange a frame the page's reader refused was answering, when it named one.
- *
- * A refused frame is dropped, and a dropped `reply` or `error` would otherwise leave the request it
- * answered pending for the life of the document. The id is salvaged through the same caps the
- * reader applies, never trusted: the caller settles only an exchange it already holds, so a frame
- * naming anything else still changes nothing.
- *
- * Two refusals are decided before an id can exist: `oversized`, on the raw string, and
- * `malformed-json`, on a parse that did not finish. Nothing is salvageable from either, so an
- * exchange one of those frames was answering is settled by `close` or by a shell replacement and by
- * nothing else. Neither arises from a host that is behaving: it chunks at the frame cap and refuses
- * a body over `BRIDGE_MAX_REPLY_BYTES` on its own side, answering with an `error` frame instead.
- */
+// Salvage a refused frame’s id through the same caps to settle only an existing exchange; silently dropping replies would strand requests.
+// Raw oversize and malformed JSON yield no id, so only close/replacement settles their exchanges; conforming hosts instead chunk or send bounded errors.
 export function readRefusedBridgeFrameId(raw: string): string | null {
   const framed = parseBridgeMessage(raw, 'shell-to-page')
   if (!framed.ok) {
@@ -428,12 +327,10 @@ export function readRefusedBridgeFrameId(raw: string): string | null {
   return typeof id === 'string' && BRIDGE_ID_PATTERN.test(id) ? id : null
 }
 
-/** What the RN host accepts from the page. */
 export function readBridgeClientMessage(raw: string): BridgeRead<BridgeClientMessage> {
   return readMessage(raw, BridgeClientMessageSchema, 'page-to-shell')
 }
 
-/** What the page accepts from the RN host. */
 export function readBridgeHostMessage(raw: string): BridgeRead<BridgeHostMessage> {
   return readMessage(raw, BridgeHostMessageSchema, 'shell-to-page')
 }

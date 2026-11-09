@@ -1,0 +1,276 @@
+import type React from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { translate } from '@/i18n/i18n'
+import { cn } from '@/lib/utils'
+import { useAppStore } from '@/store'
+import type {
+  StewardProjectEventView,
+  StewardProjectView,
+  StewardRunView
+} from '../../../../shared/steward-view-types'
+import {
+  StewardLedgerEmptyState,
+  StewardPageErrorBanner,
+  StewardPageSkeleton
+} from './steward-states'
+import { StewardBriefingPane } from './steward-briefing-pane'
+import { StewardDecisionsPane } from './steward-decisions-pane'
+import { StewardLedgerPane } from './steward-ledger-pane'
+import { mergePendingProjectEvents, mergePendingRuns, RUNS_LIMIT } from './steward-ledger-read'
+import { countPending, isStewardTab, STEWARD_TABS, type StewardTab } from './steward-view-types'
+import { useStewardLedger } from './use-steward-ledger'
+import { useStewardTabCycleKeys } from './use-steward-keyboard'
+
+function tabLabel(tab: StewardTab): string {
+  if (tab === 'briefing') {
+    return translate('auto.components.steward.StewardPage.tabBriefing', 'Briefing')
+  }
+  if (tab === 'ledger') {
+    return translate('auto.components.steward.StewardPage.tabLedger', 'Project ledger')
+  }
+  return translate('auto.components.steward.StewardPage.tabDecisions', 'Needs your call')
+}
+
+export default function StewardPage(): React.JSX.Element {
+  const ledger = useStewardLedger()
+  const {
+    projectEvents,
+    runs,
+    pendingRuns,
+    pendingProjectEvents,
+    loading,
+    refreshing,
+    error,
+    refresh,
+    hasData
+  } = ledger
+  const [tab, setTab] = useState<StewardTab>('briefing')
+  const [persistedTab, setPersistedTab] = useState<StewardTab | undefined>()
+  const [persistedRead, setPersistedRead] = useState(false)
+  const [firstReadSettled, setFirstReadSettled] = useState(false)
+  const [lastSeenAt, setLastSeenAt] = useState<number | null>(null)
+  const [lastSeenReadFailed, setLastSeenReadFailed] = useState(false)
+  const [highlightFirstDecision, setHighlightFirstDecision] = useState(false)
+  const entryDecidedRef = useRef(false)
+  // §2.1: the count and the entry rule read the uncapped pending set, never the display window — an
+  // old `needs-human` row must still open the view on 待你拍板.
+  const pendingCount = countPending(pendingRuns, pendingProjectEvents)
+  const pendingDecisionFocus = useAppStore((s) => s.pendingStewardDecisionFocus)
+  const clearPendingStewardDecisionFocus = useAppStore((s) => s.clearPendingStewardDecisionFocus)
+
+  // Why: `stewardActiveTab` is not a store field and not in the persisted-UI write baseline, so the
+  // read and the write both go straight through `window.api.ui` — the same path
+  // `setAutomationHostFilter` uses (see persisted-ui-write-baseline.ts).
+  useEffect(() => {
+    let cancelled = false
+    window.api.ui
+      .get()
+      .then((ui) => {
+        if (!cancelled) {
+          if (isStewardTab(ui?.stewardActiveTab)) {
+            setPersistedTab(ui.stewardActiveTab)
+          }
+          // §9: 0 means the view has never been left before, which the briefing words differently.
+          setLastSeenAt(ui?.lastSeenStewardAt ?? 0)
+        }
+      })
+      .catch(() => {
+        // §7.4: the briefing says it could not read the anchor rather than looking like silence.
+        if (!cancelled) {
+          setLastSeenReadFailed(true)
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setPersistedRead(true)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // §9: the anchor is written when the view is left — which is exactly when this page unmounts
+  // (`AppWorkspaceShell` renders it only for `activeView === 'steward'`). A write while still open
+  // would erase the very window the briefing is describing.
+  useEffect(() => {
+    return () => {
+      window.api.ui.set({ lastSeenStewardAt: Date.now() }).catch(() => undefined)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!loading) {
+      setFirstReadSettled(true)
+    }
+  }, [loading])
+
+  // §7.1 entry rule: what needs a human decides the landing tab, then the persisted pick, then
+  // briefing. It applies once per entry, so a later refresh never moves the user's tab.
+  useEffect(() => {
+    if (entryDecidedRef.current || !persistedRead || !firstReadSettled) {
+      return
+    }
+    entryDecidedRef.current = true
+    setTab(pendingCount > 0 ? 'decisions' : (persistedTab ?? 'briefing'))
+  }, [pendingCount, persistedRead, persistedTab, firstReadSettled])
+
+  // A notification click is an explicit "show me the queue", so it overrides the entry rule — and it
+  // must work while the view is already open, where that rule has long since fired.
+  useEffect(() => {
+    if (!pendingDecisionFocus) {
+      return
+    }
+    entryDecidedRef.current = true
+    setTab('decisions')
+    setHighlightFirstDecision(true)
+    clearPendingStewardDecisionFocus()
+  }, [pendingDecisionFocus, clearPendingStewardDecisionFocus])
+
+  const selectTab = useCallback((next: StewardTab) => {
+    entryDecidedRef.current = true
+    setHighlightFirstDecision(false)
+    setTab(next)
+    window.api.ui.set({ stewardActiveTab: next }).catch(() => undefined)
+  }, [])
+
+  // §7.3: ⌥←/→ cycle the three tabs from anywhere in the view, and the pick persists like a click.
+  const onTabCycleKeys = useStewardTabCycleKeys(tab, selectTab)
+
+  // The header only claims what a settled read showed; until then it says it is still opening.
+  const statusLine = error
+    ? translate('auto.components.steward.StewardPage.statusUnavailable', 'Ledger unavailable')
+    : !firstReadSettled
+      ? translate('auto.components.steward.StewardPage.statusOpening', 'Opening the ledger')
+      : translate(
+          'auto.components.steward.StewardPage.statusRunning',
+          'Orca is running · ledger open'
+        )
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden" onKeyDown={onTabCycleKeys}>
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-6 py-4">
+        <h1 className="text-lg font-semibold tracking-tight">
+          {translate('auto.components.steward.StewardPage.heading', 'Steward')}
+        </h1>
+        <p className="text-xs text-muted-foreground">{statusLine}</p>
+      </header>
+      {error ? (
+        <StewardPageErrorBanner code={error.code} refreshing={refreshing} onRetry={refresh} />
+      ) : null}
+      <div
+        role="tablist"
+        aria-label={translate('auto.components.steward.StewardPage.tabsLabel', 'Steward sections')}
+        className="flex shrink-0 items-end gap-1 border-b border-border px-4"
+      >
+        {STEWARD_TABS.map((id) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => selectTab(id)}
+            className={cn(
+              '-mb-px border-b-2 px-3 py-2 text-sm transition-colors',
+              tab === id
+                ? 'border-primary text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            )}
+          >
+            {tabLabel(id)}
+          </button>
+        ))}
+      </div>
+      <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col overflow-auto">
+        {loading ? (
+          <StewardPageSkeleton />
+        ) : error && !hasData ? null : (
+          <StewardBody
+            tab={tab}
+            hasData={hasData}
+            projects={ledger.projects}
+            runs={runs}
+            projectEvents={projectEvents}
+            pendingRuns={pendingRuns}
+            pendingProjectEvents={pendingProjectEvents}
+            lastSeenAt={lastSeenAt}
+            lastSeenReadFailed={lastSeenReadFailed}
+            highlightFirstDecision={highlightFirstDecision}
+            onChanged={refresh}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function StewardBody({
+  tab,
+  hasData,
+  projects,
+  runs,
+  projectEvents,
+  pendingRuns,
+  pendingProjectEvents,
+  lastSeenAt,
+  lastSeenReadFailed,
+  highlightFirstDecision,
+  onChanged
+}: {
+  tab: StewardTab
+  hasData: boolean
+  projects: readonly StewardProjectView[]
+  runs: readonly StewardRunView[]
+  projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  pendingRuns: readonly StewardRunView[]
+  pendingProjectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  lastSeenAt: number | null
+  lastSeenReadFailed: boolean
+  highlightFirstDecision: boolean
+  onChanged: () => void
+}): React.JSX.Element {
+  if (tab === 'ledger') {
+    return hasData ? (
+      <StewardLedgerPane
+        projects={projects}
+        runs={runs}
+        projectEvents={projectEvents}
+        // The pane lists "the most recent sessions", so it must say when that is not the whole
+        // ledger: the window is a display limit, and honesty about it is §5's recomputability.
+        runsTruncated={runs.length >= RUNS_LIMIT}
+        onChanged={onChanged}
+      />
+    ) : (
+      <StewardLedgerEmptyState />
+    )
+  }
+  if (tab === 'decisions') {
+    // §2.1: the decisions list is built from the uncapped pending set, with the window rows folded
+    // in so the newest copy of a row wins. Answering never depends on a display limit.
+    const decisionRuns = mergePendingRuns(runs, pendingRuns)
+    const decisionProjectEvents = mergePendingProjectEvents(projectEvents, pendingProjectEvents)
+    // The pane owns its own empty state, because "nothing needs you" and "nothing left to undo" are
+    // two different screens: the recently-handled list has to stay reachable with nothing pending.
+    return (
+      <StewardDecisionsPane
+        projects={projects}
+        runs={decisionRuns}
+        projectEvents={decisionProjectEvents}
+        highlightFirst={highlightFirstDecision}
+        onChanged={onChanged}
+      />
+    )
+  }
+  // No empty state on briefing (§7.4: health is silence): the pane renders nothing to say nothing.
+  return (
+    <StewardBriefingPane
+      runs={runs}
+      projectEvents={projectEvents}
+      // §2.1: "still waiting" is counted from the whole ledger, not from the display window.
+      pendingRuns={pendingRuns}
+      pendingProjectEvents={pendingProjectEvents}
+      lastSeenAt={lastSeenAt}
+      anchorReadFailed={lastSeenReadFailed}
+    />
+  )
+}

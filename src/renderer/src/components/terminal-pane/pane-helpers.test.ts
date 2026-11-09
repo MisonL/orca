@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PaneManager } from '@/lib/pane-manager/pane-manager'
-import { fitAndFocusPanes, isWindowsUserAgent, shellEscapePath } from './pane-helpers'
+import { fitAndFocusPanes, isWindowsUserAgent } from './pane-helpers'
+import { shellEscapePath } from '../../../../shared/shell/launch/shell-path-quoting'
 
 describe('isWindowsUserAgent', () => {
   it('detects Windows user agents', () => {
@@ -69,6 +70,8 @@ describe('fitAndFocusPanes', () => {
       )
     }
 
+    matches = vi.fn(() => false)
+
     closest: (selector: string) => Element | null
   }
 
@@ -78,10 +81,12 @@ describe('fitAndFocusPanes', () => {
 
   function makeManager(): { manager: PaneManager; terminal: { focus: ReturnType<typeof vi.fn> } } {
     const terminal = { focus: vi.fn() }
+    const pane = { terminal, container: { querySelector: () => null } }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: fitAndFocusPanes reads only these members, and the focus path reads only a pane's terminal and container.
     const manager = {
       fitAllPanes: vi.fn(),
-      getActivePane: () => ({ terminal }),
-      getPanes: () => [{ terminal }]
+      getActivePane: () => pane,
+      getPanes: () => [pane]
     } as unknown as PaneManager
     return { manager, terminal }
   }

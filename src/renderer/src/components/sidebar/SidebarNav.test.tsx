@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   openActivityPage: vi.fn(),
   openMobilePage: vi.fn(),
   openArtifactsPage: vi.fn(),
+  openStewardPage: vi.fn(),
   openModal: vi.fn(),
   updateSettings: vi.fn(),
   refreshPreflightStatus: vi.fn(),
@@ -88,11 +89,9 @@ vi.mock('@/components/ui/context-menu', () => ({
 }))
 
 import SidebarNav, {
-  getSetupGuideSidebarEntryReady,
   shouldShowAutomationsButton,
   shouldShowArtifactsButton,
-  shouldShowMobileButton,
-  shouldShowSetupGuideEntry
+  shouldShowMobileButton
 } from './SidebarNav'
 
 function gitRepo(): Repo {
@@ -133,6 +132,7 @@ function setSidebarState({
     openActivityPage: mocks.openActivityPage,
     openMobilePage: mocks.openMobilePage,
     openArtifactsPage: mocks.openArtifactsPage,
+    openStewardPage: mocks.openStewardPage,
     openModal: mocks.openModal,
     updateSettings: mocks.updateSettings,
     preflightStatus: { glab: { installed: false } },
@@ -356,10 +356,6 @@ describe('SidebarNav', () => {
     expect(shouldShowAutomationsButton({})).toBe(true)
   })
 
-  it('hides the Automations entry when the sidebar setting is off', () => {
-    expect(shouldShowAutomationsButton({ showAutomationsButton: false })).toBe(false)
-  })
-
   it('omits the Automations row when the sidebar setting is off', async () => {
     setSidebarState({
       settings: {
@@ -485,24 +481,40 @@ describe('SidebarNav', () => {
     expect(mocks.updateSettings).toHaveBeenCalledWith({ showTasksButton: false })
   })
 
-  it('shows the setup guide entry only after readiness, before completion, and before explicit hide', () => {
+  it('places Steward above Tasks', async () => {
+    const container = await renderSidebarNav()
+
+    const stewardButton = getButtonByText(container, 'Steward')
+    const tasksButton = getButtonByText(container, 'Tasks')
+
     expect(
-      shouldShowSetupGuideEntry({ ready: false, setupComplete: false, dismissed: false })
-    ).toBe(false)
-    expect(shouldShowSetupGuideEntry({ ready: true, setupComplete: false, dismissed: false })).toBe(
-      true
-    )
-    expect(shouldShowSetupGuideEntry({ ready: true, setupComplete: true, dismissed: false })).toBe(
-      false
-    )
-    expect(shouldShowSetupGuideEntry({ ready: true, setupComplete: false, dismissed: true })).toBe(
-      false
-    )
+      stewardButton.compareDocumentPosition(tasksButton) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(stewardButton.getAttribute('aria-current')).toBeNull()
   })
 
-  it('requires both persisted UI and setup progress readiness before showing setup guide entry', () => {
-    expect(getSetupGuideSidebarEntryReady(false, true)).toBe(false)
-    expect(getSetupGuideSidebarEntryReady(true, false)).toBe(false)
-    expect(getSetupGuideSidebarEntryReady(true, true)).toBe(true)
+  it('marks Steward as the current page when it is active', async () => {
+    setSidebarState()
+    mocks.state.activeView = 'steward'
+    const container = await renderSidebarNav()
+
+    expect(getButtonByText(container, 'Steward').getAttribute('aria-current')).toBe('page')
+  })
+
+  it('opens Steward from the sidebar', async () => {
+    const container = await renderSidebarNav()
+
+    await clickButton(getButtonByText(container, 'Steward'))
+
+    expect(mocks.openStewardPage).toHaveBeenCalledOnce()
+  })
+
+  it('hides Steward when its sidebar setting is off', async () => {
+    setSidebarState({
+      settings: { ...getDefaultSettings('/tmp'), showStewardButton: false }
+    })
+    const container = await renderSidebarNav()
+
+    expect(queryButtonByText(container, 'Steward')).toBeNull()
   })
 })

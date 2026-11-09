@@ -1,12 +1,6 @@
 package expo.modules.orcamobilewebshell
 
-/**
- * The headers one served asset answers with. Content-Type is not among them: `WebResourceResponse`
- * takes the mime type and the encoding as separate arguments.
- *
- * The policy header rides the document and nothing else: on a script or a stylesheet response it is
- * inert, and sending it everywhere would hide which response is the one that has to carry it.
- */
+/** CSP belongs only on the document response; it is inert on subresources. WebResourceResponse takes MIME/encoding separately. */
 internal fun mobileWebShellResponseHeaders(path: String, byteCount: Int): Map<String, String> {
   val headers = mutableMapOf(
     "Content-Length" to byteCount.toString(),
@@ -15,6 +9,9 @@ internal fun mobileWebShellResponseHeaders(path: String, byteCount: Int): Map<St
   )
   if (path == "/") {
     headers["Content-Security-Policy"] = MOBILE_WEB_SHELL_CSP
+    // HTTPS images can expose session identity: Android uses a hashed host, iOS the verbatim id.
+    // WebKit srcdoc images leaked the embedder origin despite iframe referrerPolicy; set the document header.
+    headers["Referrer-Policy"] = "no-referrer"
   }
   return headers
 }

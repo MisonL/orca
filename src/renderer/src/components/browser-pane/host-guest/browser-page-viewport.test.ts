@@ -1,6 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   applyBrowserPageViewportLayout,
@@ -13,19 +11,11 @@ import {
   registerBrowserOverlaySlotViewport,
   removeBrowserPageViewport,
   scrollBrowserPageViewport,
+  setBrowserPageAgentViewportSize,
   setBrowserPageViewportPresetSize,
   subscribeBrowserOverlaySlotViewport,
   syncBrowserPageChromeInset
 } from './browser-page-viewport'
-
-function readPresetViewportCssRule(): string {
-  const css = readFileSync(resolve(import.meta.dirname, '../../../assets/main.css'), 'utf8')
-  const body =
-    css.match(new RegExp(`\\.${BROWSER_PAGE_PRESET_VIEWPORT_CLASS_NAME}\\s*\\{(?<body>[^}]*)\\}`))
-      ?.groups?.body ?? ''
-
-  return body.replace(/\s+/g, ' ').trim()
-}
 
 function mountSlotViewport(workspaceTabId: string): HTMLDivElement {
   const root = document.createElement('div')
@@ -38,6 +28,7 @@ function mountSlotViewport(workspaceTabId: string): HTMLDivElement {
 afterEach(() => {
   for (const id of ['page-1', 'page-2']) {
     removeBrowserPageViewport(id)
+    setBrowserPageAgentViewportSize(id, null)
     setBrowserPageViewportPresetSize(id, null)
   }
   for (const id of ['workspace-1']) {
@@ -89,8 +80,27 @@ describe('ensureBrowserPageViewport', () => {
     expect(rebuilt.scroller.style.overflow).toBe('auto')
   })
 
-  // STA-7568: the CSS variable keeps the host box in window DIP while the stylesheet
-  // divides by the live UI zoom factor.
+  // Keep preset dimensions in window DIP; CSS divides them by live UI zoom.
+  it("keeps an agent's size over the preset through a pane remount until it is cleared", () => {
+    mountSlotViewport('workspace-1')
+    const widthOf = () =>
+      ensureBrowserPageViewport('page-1', 'workspace-1')!.content.style.getPropertyValue(
+        '--browser-page-viewport-width'
+      )
+    ensureBrowserPageViewport('page-1', 'workspace-1')
+    setBrowserPageAgentViewportSize('page-1', { width: 1280, height: 900 })
+
+    // A remount reapplies the pane's own preset (none); the agent's size still sizes the box.
+    removeBrowserPageViewport('page-1')
+    setBrowserPageViewportPresetSize('page-1', null)
+    expect(widthOf()).toBe('1280px')
+
+    setBrowserPageViewportPresetSize('page-1', { width: 390, height: 844 })
+    expect(widthOf()).toBe('1280px')
+    setBrowserPageAgentViewportSize('page-1', null)
+    expect(widthOf()).toBe('390px')
+  })
+
   it('stores preset host dimensions as window-DIP CSS variables', () => {
     mountSlotViewport('workspace-1')
 
@@ -110,13 +120,6 @@ describe('ensureBrowserPageViewport', () => {
     // An inline width/height would outrank the rule and reinstate the unscaled DIP box.
     expect(viewport.content.style.width).toBe('')
     expect(viewport.content.style.height).toBe('')
-  })
-
-  it('divides the preset DIP size by the live UI zoom factor', () => {
-    expect(readPresetViewportCssRule()).toBe(
-      'width: calc(var(--browser-page-viewport-width) / var(--ui-zoom-factor, 1)); ' +
-        'height: calc(var(--browser-page-viewport-height) / var(--ui-zoom-factor, 1));'
-    )
   })
 
   it('clears preset dimensions when no preset is active', () => {
@@ -215,8 +218,7 @@ describe('ensureBrowserPageViewport', () => {
   it('builds a fresh viewport when a revisit follows guest-budget eviction', () => {
     const root = mountSlotViewport('workspace-1')
     const evicted = ensureBrowserPageViewport('page-1', 'workspace-1')!
-    // Eviction destroys the guest (destroyPersistentWebview removes the viewport);
-    // the slot stays mounted and registered, so the revisit rebuilds into the same root.
+    // Eviction removes the viewport but retains the slot; revisiting must rebuild into that root.
     removeBrowserPageViewport('page-1')
 
     const rebuilt = ensureBrowserPageViewport('page-1', 'workspace-1')

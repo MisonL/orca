@@ -1,16 +1,22 @@
-import type { RecognizedAgentProcess } from '../../../../shared/agent-process-recognition'
-import { recognizeAgentProcess } from '../../../../shared/agent-process-recognition'
+import {
+  type RecognizedAgentProcess,
+  recognizeAgentProcess
+} from '../../../../shared/agent-status/process/agent-process-recognition'
 import { parseAppSshPtyId } from '../../../../shared/ssh-pty-id'
 import { admitRemoteForegroundEvidence } from '../../../../shared/remote-foreground-evidence-admission'
-import { isClientOnlyUnverifiableInspection } from '../../../../shared/terminal-process-inspection'
+import {
+  isClientOnlyUnverifiableInspection,
+  type TerminalProcessInspection as RuntimeTerminalProcessInspection
+} from '../../../../shared/terminal/pty/lifecycle/terminal-process-inspection'
 import { getRemoteRuntimeTerminalHandle } from '@/runtime/runtime-terminal-stream'
-import type { RuntimeTerminalProcessInspection } from '@/runtime/runtime-terminal-inspection'
+
 import type { AgentCompletionCoordinatorOptions } from './agent-completion-coordinator-types'
 import type {
   AgentCompletionIdentityScope,
   LastCompletionIdentity
 } from './agent-completion-identity-store'
 import type { ProcessMonitorState } from './agent-completion-process-types'
+import { POLL_TIER_INTERVAL_MS } from './agent-completion-poll-cadence'
 
 export type RemoteInspectionState = {
   authorityGeneration: string | null
@@ -25,6 +31,9 @@ type CompletionDispatch = (
   options?: { terminalIdleConfirmed?: boolean; completionIdentity?: LastCompletionIdentity | null }
 ) => boolean
 
+// Two foreground misses can span one process handoff; only sustained absence confirms exit.
+const LOCAL_PROCESS_EXIT_SETTLE_MS = POLL_TIER_INTERVAL_MS.active * 2
+
 export function handleAgentCompletionInspectionResult(args: {
   result: RuntimeTerminalProcessInspection
   requestStartedAtMonotonic: number
@@ -33,7 +42,6 @@ export function handleAgentCompletionInspectionResult(args: {
   identityScope: AgentCompletionIdentityScope
   clearAgentRunEvidence: () => void
   hasPendingHookDone: () => boolean
-  hasPendingCodexAttention: () => boolean
   scheduleNextPoll: () => void
   handleRecognizedProcess: (process: RecognizedAgentProcess) => void
   dispatchCompletion: CompletionDispatch
@@ -47,7 +55,6 @@ export function handleAgentCompletionInspectionResult(args: {
     identityScope,
     clearAgentRunEvidence,
     hasPendingHookDone,
-    hasPendingCodexAttention,
     scheduleNextPoll,
     handleRecognizedProcess,
     dispatchCompletion,
@@ -58,15 +65,14 @@ export function handleAgentCompletionInspectionResult(args: {
     isClientOnlyUnverifiableInspection(result) ||
     (!remote && result.childProcessEvidence === 'unverifiable')
   ) {
-    state.pendingProcessExitAgent = null
+    state.pendingProcessExit = null
     state.consecutiveInspectionErrors += 1
     scheduleNextPoll()
     return false
   }
   if (remote) {
     const evidence = result.foregroundProcessEvidence
-    // Remote identity is host-authoritative. Compatibility names and unverifiable observations
-    // never mutate routing state or synthesize process exit.
+    // Only authoritative remote evidence may change routing or synthesize exit; legacy names and unverifiable reads cannot.
     const expectedIncarnationId = options.getExpectedIncarnationId?.() ?? null
     const ptyId = options.getPtyId()
     const bindingKey = `${ptyId ?? ''}\0${expectedIncarnationId ?? ''}`
@@ -88,7 +94,7 @@ export function handleAgentCompletionInspectionResult(args: {
       knownAuthorityGenerations: remoteInspection.knownAuthorityGenerations
     })
     if (!admitted) {
-      state.pendingProcessExitAgent = null
+      state.pendingProcessExit = null
       state.consecutiveInspectionErrors += 1
       return false
     }
@@ -111,20 +117,23 @@ export function handleAgentCompletionInspectionResult(args: {
       }
       state.lastForegroundAgent = null
       clearAgentRunEvidence()
+      if (exited) {
+        options.onForegroundAgentExited?.(exited)
+      }
       return false
     }
     if (admitted.verdict !== 'live') {
-      state.pendingProcessExitAgent = null
+      state.pendingProcessExit = null
       return false
     }
     state.consecutiveInspectionErrors = 0
     if (admitted.processName === null) {
-      state.pendingProcessExitAgent = null
+      state.pendingProcessExit = null
       return false
     }
     const recognizedRemote = recognizeAgentProcess(admitted.processName)
     if (!recognizedRemote) {
-      state.pendingProcessExitAgent = null
+      state.pendingProcessExit = null
       return false
     }
     handleRecognizedProcess(recognizedRemote)
@@ -136,28 +145,35 @@ export function handleAgentCompletionInspectionResult(args: {
     handleRecognizedProcess(recognized)
     return true
   }
-  if (hasPendingHookDone() || hasPendingCodexAttention()) {
+  if (hasPendingHookDone()) {
     scheduleNextPoll()
     return false
   }
   if (state.lastForegroundAgent && state.hasAgentRunEvidence) {
     if (result.hasChildProcesses) {
-      state.pendingProcessExitAgent = null
+      state.pendingProcessExit = null
       scheduleNextPoll()
       return false
     }
-    const pending = state.pendingProcessExitAgent
+    const pending = state.pendingProcessExit
     if (
       !pending ||
-      pending.agent !== state.lastForegroundAgent.agent ||
-      pending.processName !== state.lastForegroundAgent.processName
+      pending.process.agent !== state.lastForegroundAgent.agent ||
+      pending.process.processName !== state.lastForegroundAgent.processName
     ) {
-      state.pendingProcessExitAgent = state.lastForegroundAgent
+      state.pendingProcessExit = {
+        process: state.lastForegroundAgent,
+        firstObservedAtMonotonic: performance.now()
+      }
+      scheduleNextPoll()
+      return false
+    }
+    if (performance.now() - pending.firstObservedAtMonotonic <= LOCAL_PROCESS_EXIT_SETTLE_MS) {
       scheduleNextPoll()
       return false
     }
     const exited = state.lastForegroundAgent
-    state.pendingProcessExitAgent = null
+    state.pendingProcessExit = null
     if (options.shouldSuppressConfirmedProcessExitCompletion?.(exited) !== true) {
       const replayIdentityBeforeExit = identityScope.getLast()
       const committed = dispatchCompletion('process-exit', exited.processName, {
@@ -179,6 +195,7 @@ export function handleAgentCompletionInspectionResult(args: {
     }
     state.lastForegroundAgent = null
     clearAgentRunEvidence()
+    options.onForegroundAgentExited?.(exited)
   } else {
     state.lastForegroundAgent = null
     clearAgentRunEvidence()

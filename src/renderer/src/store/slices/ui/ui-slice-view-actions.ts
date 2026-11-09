@@ -14,6 +14,32 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
       set((state) => ({
         activeView: state.previousViewBeforeActivity
       })),
+    openStewardPage: () => {
+      get().recordViewVisit('steward')
+      set((state) => ({
+        activeView: 'steward',
+        previousViewBeforeSteward:
+          state.activeView === 'steward' ? state.previousViewBeforeSteward : state.activeView
+      }))
+    },
+    openStewardDecisions: () => {
+      get().recordViewVisit('steward')
+      set((state) => ({
+        activeView: 'steward',
+        previousViewBeforeSteward:
+          state.activeView === 'steward' ? state.previousViewBeforeSteward : state.activeView,
+        pendingStewardDecisionFocus: true
+      }))
+    },
+    clearPendingStewardDecisionFocus: () => set({ pendingStewardDecisionFocus: false }),
+    // Published by the resident `StewardAttentionBridge`, never persisted: `null` is "no read yet".
+    stewardAttentionCount: null,
+    setStewardAttentionCount: (count) => set({ stewardAttentionCount: count }),
+    closeStewardPage: () =>
+      set((state) => ({
+        activeView: state.previousViewBeforeSteward,
+        worktreeNavHistoryIndex: rewindHistoryIndexPastView(state, 'steward')
+      })),
     selectedAutomationId: null,
     setSelectedAutomationId: (id) => set({ selectedAutomationId: id }),
     pendingAutomationRunNavigation: null,
@@ -36,6 +62,10 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
       })),
     openSpacePage: () => {
       get().recordFeatureInteraction?.('workspace-cleanup')
+      if (typeof window !== 'undefined' && window.api?.workspaceSpace?.openWindow) {
+        void window.api.workspaceSpace.openWindow()
+        return
+      }
       set((state) => ({
         activeView: 'space',
         previousViewBeforeSpace:

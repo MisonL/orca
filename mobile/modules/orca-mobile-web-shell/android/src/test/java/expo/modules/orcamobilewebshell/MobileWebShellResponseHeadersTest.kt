@@ -12,12 +12,17 @@ class MobileWebShellResponseHeadersTest {
     assertEquals("12", headers["Content-Length"])
     assertEquals("no-store", headers["Cache-Control"])
     assertEquals("nosniff", headers["X-Content-Type-Options"])
+    // HTTPS images must not receive session identity; see MobileWebShellResponseHeaders.
+    assertEquals("no-referrer", headers["Referrer-Policy"])
   }
 
   @Test
   fun `sends the policy on nothing else`() {
     for (path in listOf("/index.html", "/assets/aa.js", "/manifest.json", "/assets/bb.png")) {
-      assertNull(mobileWebShellResponseHeaders(path, 12)["Content-Security-Policy"])
+      val headers = mobileWebShellResponseHeaders(path, 12)
+      assertNull(headers["Content-Security-Policy"])
+      // Referrer policy governs requests only when set on the document.
+      assertNull(headers["Referrer-Policy"])
     }
   }
 

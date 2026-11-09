@@ -1,5 +1,5 @@
-/** The device half: what the shell actually does with a verb the host let through. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ZodError } from 'zod'
 
 const clipboard = vi.hoisted(() => ({
   setStringAsync: vi.fn(() => Promise.resolve(true)),
@@ -42,14 +42,15 @@ describe('serving a clipboard verb', () => {
     ).resolves.toEqual({ value: 'on the pasteboard' })
   })
 
-  it('refuses an image as out of scope here, not as something the platform cannot do', async () => {
-    // `expo-clipboard` implements getImageAsync and setImageAsync, so a reason blaming the platform
-    // would send whoever adds this looking for a gap that is not there.
+  it('does not take an image at all, because the media verbs stage one instead', async () => {
+    // Images use staged media handles; clipboard.read rejects their MIME before reaching the device.
     for (const verb of ['native.clipboard.write', 'native.clipboard.read'] as const) {
       const params =
         verb === 'native.clipboard.write' ? { mime: 'image', value: 'x' } : { mime: 'image' }
-      await expect(serveNativeClipboardVerb(verb, params)).rejects.toThrow(
-        /is not served by this build/
+      // Require the params refusal code so a pasteboard error cannot satisfy this assertion.
+      await expect(serveNativeClipboardVerb(verb, params)).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof ZodError && error.issues.some((issue) => issue.path[0] === 'mime')
       )
     }
     expect(clipboard.setStringAsync).not.toHaveBeenCalled()

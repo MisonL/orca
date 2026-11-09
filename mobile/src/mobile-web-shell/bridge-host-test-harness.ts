@@ -1,5 +1,6 @@
-/** One bridge host wired to a fake client, read back through the page's own reader.
- *  Shared because the suites that exercise it are split by concern, not by fixture. */
+// Parse fake-client host frames with the page’s real reader so both halves meet in these tests.
+import type { HostStatusReply } from '../transport/host-status-reply-schema'
+import { afterEach } from 'vitest'
 import {
   bridgeId,
   clientFrame,
@@ -7,7 +8,9 @@ import {
   type FakeRpcClient
 } from './bridge-host-test-fakes'
 import { createBridgeHost, type BridgeHost, type BridgeHostDiagnostic } from './bridge-host'
+import type { BridgeSessionBack } from './bridge-host-back'
 import type { BridgeNavigateBackOutcome } from './bridge-host-contract'
+import type { BridgeHapticsKind } from './bridge/bridge-haptics-notify'
 import { MOBILE_WEB_SHELL_GRANTS } from './page-route-policy'
 import {
   BRIDGE_NATIVE_VERBS,
@@ -19,7 +22,17 @@ import {
   type BridgeHostMessage,
   type BridgeInitRoute
 } from './bridge/bridge-envelope'
+import type { TerminalBacklogTimers } from './bridge-terminal-output-backlog'
 import type { BridgeErrorCapture } from './bridge/bridge-error-capture'
+import type { PageStorageForInit } from './page-storage-keys'
+
+const hosts = new Set<BridgeHost>()
+afterEach(() => {
+  for (const host of hosts) {
+    host.dispose()
+  }
+  hosts.clear()
+})
 
 export const ID = bridgeId(1)
 export const OTHER = bridgeId(2)
@@ -29,23 +42,31 @@ export type Harness = {
   client: FakeRpcClient
   posted: string[]
   diagnostics: BridgeHostDiagnostic[]
+  droppedBinaryFrames: number[]
   navigations: string[]
-  /** Every URL the page asked the shell to open outside the app, in order. */
   externalLinks: string[]
-  /** Every text the page wrote to the pasteboard through a native verb, in order. */
+  haptics: BridgeHapticsKind[]
+  nativeCalls: { verb: BridgeNativeVerb; params: unknown }[]
   clipboardWrites: string[]
-  /** One entry per `navigate-back` the host answered, in order, with what the shell did. */
   backPops: BridgeNavigateBackOutcome[]
   storageWrites: { key: string; value: string | null }[]
   pageReadyCount: () => number
+  pagePaintCount: () => number
+  backClaims: boolean[]
+  /** Every clear the page asked for, in order. */
+  routeParamClears: () => readonly { param: string; value: string }[]
   routeRefusals: string[]
   pageFaults: BridgeErrorCapture[]
   frames: () => BridgeHostMessage[]
   last: () => BridgeHostMessage
 }
 
+export const HARNESS_CLIENT_IDENTITY = 'device-token-a'
 export const ROUTE = { pathname: '/h/host-a' }
 export const PAGE_ROUTES = ['/h/[hostId]']
+export const PAGE_ROUTE_GRANTS = [
+  { pathname: '/h/[hostId]', grants: ['navigate', 'storage', 'haptics'] }
+]
 export const HOST = { id: 'host-a', name: 'Host A', endpoint: 'ws://host-a', lastConnected: 5 }
 
 export function harness(
@@ -53,26 +74,23 @@ export function harness(
     client?: FakeRpcClient
     post?: (json: string) => Promise<void>
     route?: BridgeInitRoute
-    onNavigate?: (href: string) => void
+    onNavigate?: (href: string, replace: boolean) => void
     onNavigateBack?: () => BridgeNavigateBackOutcome
     storage?: Readonly<Record<string, string>>
-    /** For the suites that need the map to change between two `init` answers. */
-    readStorage?: () => Readonly<Record<string, string>>
+    readStorage?: () => PageStorageForInit
+    readHostStatus?: () => HostStatusReply | null
     onPageFault?: (error: BridgeErrorCapture) => void
-    /**
-     * Whether to answer a `ready` before the case runs, which is what a real page does first: the
-     * host serves no request until it has issued an `init`. Off by default so a case about the
-     * pre-ready refusals can still be written.
-     */
     /** What the mounted route declared; everything this shell implements unless a case narrows it. */
     routeGrants?: readonly string[]
-    /** Stands for a host rebuilt under a page whose session already handshook. */
+    pageRouteGrants?: readonly { pathname: string; grants: readonly string[] }[]
     sessionEstablished?: boolean
+    clientIdentity?: string | null
+    // Off by default for pre-ready refusal cases; real pages ask ready before opening requests.
     ready?: boolean
-    /** What the pasteboard answers a read with. */
     clipboardText?: string
-    /** Replaces the whole verb handler, for the arm where a device call fails. */
     serveNativeVerb?: (verb: BridgeNativeVerb, params: unknown) => Promise<unknown>
+    terminalTimers?: TerminalBacklogTimers
+    sessionBack?: BridgeSessionBack
   } = {}
 ): Harness {
   const client = options.client ?? createFakeRpcClient()
@@ -80,12 +98,18 @@ export function harness(
   const diagnostics: BridgeHostDiagnostic[] = []
   const navigations: string[] = []
   const externalLinks: string[] = []
+  const haptics: BridgeHapticsKind[] = []
+  const nativeCalls: { verb: BridgeNativeVerb; params: unknown }[] = []
   const clipboardWrites: string[] = []
   const backPops: BridgeNavigateBackOutcome[] = []
   const storageWrites: { key: string; value: string | null }[] = []
+  const backClaims: boolean[] = []
   let pageReadies = 0
+  let pagePaints = 0
+  const routeParamClears: { param: string; value: string }[] = []
   const routeRefusals: string[] = []
   const pageFaults: BridgeErrorCapture[] = []
+  const droppedBinaryFrames: number[] = []
   const host = createBridgeHost({
     client,
     post: (json) => {
@@ -96,18 +120,32 @@ export function harness(
     sessionId: 'session-a',
     route: options.route ?? ROUTE,
     pageRoutes: PAGE_ROUTES,
+    pageRouteGrants: options.pageRouteGrants ?? PAGE_ROUTE_GRANTS,
     routeGrants: options.routeGrants ?? MOBILE_WEB_SHELL_GRANTS,
     sessionEstablished: options.sessionEstablished ?? false,
+    ...(options.sessionBack === undefined ? {} : { sessionBack: options.sessionBack }),
+    readClientIdentity: () =>
+      options.clientIdentity === undefined ? HARNESS_CLIENT_IDENTITY : options.clientIdentity,
     host: HOST,
-    readStorage: options.readStorage ?? (() => options.storage ?? {}),
+    readStorage:
+      options.readStorage ?? (() => ({ storage: options.storage ?? {}, storageOversize: [] })),
+    ...(options.readHostStatus === undefined ? {} : { readHostStatus: options.readHostStatus }),
     onStorageWrite: (key, value) => storageWrites.push({ key, value }),
     onPageReady: () => {
       pageReadies += 1
     },
+    onPageBackClaim: (claimed) => backClaims.push(claimed),
+    onPageLocation: () => {},
+    onPagePainted: () => {
+      pagePaints += 1
+    },
+    onRouteParamClear: (param, value) => routeParamClears.push({ param, value }),
     onRouteRefused: (issue) => routeRefusals.push(issue),
     onNavigate: options.onNavigate ?? ((href) => navigations.push(href)),
     onExternalLink: (url) => externalLinks.push(url),
+    onHaptic: (kind) => haptics.push(kind),
     serveNativeVerb: (verb, params) => {
+      nativeCalls.push({ verb, params })
       if (options.serveNativeVerb !== undefined) {
         return options.serveNativeVerb(verb, params)
       }
@@ -128,13 +166,15 @@ export function harness(
       pageFaults.push(error)
       options.onPageFault?.(error)
     },
-    onDiagnostic: (diagnostic) => diagnostics.push(diagnostic)
+    onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    onBinaryFramesDropped: (total) => droppedBinaryFrames.push(total),
+    terminalTimers: options.terminalTimers
   })
+  hosts.add(host)
   if (options.ready === true) {
     host.receive(clientFrame({ type: 'ready' }))
   }
-  // Read back through the page's own reader: a frame the host sends that the page would refuse is
-  // a frame that never arrives, and this is the only place both halves meet in one test.
+  // Use the page’s reader: a host frame it refuses must fail the harness, not pass as a hand-built expected shape.
   const frames = (): BridgeHostMessage[] =>
     posted.map((json) => {
       const read = readBridgeHostMessage(json)
@@ -148,12 +188,18 @@ export function harness(
     client,
     posted,
     diagnostics,
+    droppedBinaryFrames,
     navigations,
     externalLinks,
+    haptics,
+    nativeCalls,
     clipboardWrites,
     backPops,
     storageWrites,
     pageReadyCount: () => pageReadies,
+    pagePaintCount: () => pagePaints,
+    backClaims,
+    routeParamClears: () => routeParamClears,
     routeRefusals,
     pageFaults,
     frames,

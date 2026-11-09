@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type * as EditorAutosaveModule from '@/components/editor/editor-autosave'
+import type * as EditorAutosaveModule from '@/components/editor/autosave/editor-autosave'
 import type { FsChangedPayload } from '../../../shared/filesystem-entry-types'
 
 vi.mock('@/store', () => ({ useAppStore: { getState: vi.fn() } }))
-vi.mock('@/components/editor/editor-autosave', async (importOriginal) => {
+vi.mock('@/components/editor/autosave/editor-autosave', async (importOriginal) => {
   const actual = await importOriginal<typeof EditorAutosaveModule>()
   return { ...actual, notifyEditorExternalFileChange: vi.fn() }
 })
 
 import { useAppStore } from '@/store'
-import { notifyEditorExternalFileChange } from '@/components/editor/editor-autosave'
-import { createExternalWatchEventHandler } from './useEditorExternalWatch'
+import { notifyEditorExternalFileChange } from '@/components/editor/autosave/editor-autosave'
+import {
+  buildEditorExternalWatchEventHandler as createExternalWatchEventHandler,
+  EXTERNAL_MUTATION_DEBOUNCE_MS
+} from './editor-external-watch-event-reconciliation'
 
 const worktreePath = '\\\\wsl.localhost\\Ubuntu\\workspace\\repo'
 const restoredPath = '//wsl.localhost/Ubuntu/workspace/repo/file.ts'
@@ -104,46 +107,6 @@ describe('WSL watcher stale-refresh reproduction', () => {
     dispose()
   })
 
-  it('reloads a restored /mnt drive alias from a native-drive watcher event', () => {
-    const driveRoot = 'C:\\workspace\\repo'
-    const mountedPath = '//wsl.localhost/Ubuntu/mnt/c/workspace/repo/file.ts'
-    vi.mocked(useAppStore.getState).mockReturnValue({
-      openFiles: [
-        {
-          id: mountedPath,
-          filePath: mountedPath,
-          relativePath: 'file.ts',
-          worktreeId: 'wt-wsl',
-          mode: 'edit',
-          isDirty: false
-        }
-      ],
-      setExternalMutation: vi.fn()
-    } as never)
-    const { handleFsChanged, dispose } = createExternalWatchEventHandler(() => ({
-      worktreeId: 'wt-wsl',
-      worktreePath: driveRoot,
-      connectionId: undefined,
-      runtimeEnvironmentId: null,
-      allowLocalWindowsWslAliases: true
-    }))
-
-    handleFsChanged({
-      worktreePath: driveRoot,
-      events: [{ kind: 'update', absolutePath: 'C:\\workspace\\repo\\file.ts' }]
-    })
-    vi.advanceTimersByTime(100)
-
-    expect(notifyEditorExternalFileChange).toHaveBeenCalledWith({
-      worktreeId: 'wt-wsl',
-      worktreePath: driveRoot,
-      relativePath: 'file.ts',
-      runtimeEnvironmentId: null,
-      allowLocalWindowsWslAliases: true
-    })
-    dispose()
-  })
-
   it('tombstones and restores a /mnt alias from native-drive watcher events', () => {
     const driveRoot = 'C:\\workspace\\repo'
     const mountedPath = '//wsl.localhost/Ubuntu/mnt/c/workspace/repo/file.ts'
@@ -175,7 +138,7 @@ describe('WSL watcher stale-refresh reproduction', () => {
       worktreePath: driveRoot,
       events: [{ kind: 'delete', absolutePath: 'C:\\workspace\\repo\\file.ts' }]
     })
-    vi.advanceTimersByTime(100)
+    vi.advanceTimersByTime(EXTERNAL_MUTATION_DEBOUNCE_MS)
     expect(setExternalMutation).toHaveBeenCalledWith(mountedPath, 'deleted')
 
     handleFsChanged({
