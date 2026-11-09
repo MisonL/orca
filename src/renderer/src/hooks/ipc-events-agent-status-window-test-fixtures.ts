@@ -42,6 +42,7 @@ export function buildWindowApi(args: {
         onToggleQuickCommandsMenu: () => () => {},
         onOpenNewWorkspace: () => () => {},
         onOpenTasks: () => () => {},
+        onOpenSteward: () => () => {},
         onJumpToWorktreeIndex: () => () => {},
         onJumpToTabIndex: () => () => {},
         onWorktreeHistoryNavigate: () => () => {},

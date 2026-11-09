@@ -173,6 +173,7 @@ export async function useIpcEventsForCloseRouting({
         onToggleQuickCommandsMenu: () => () => {},
         onOpenNewWorkspace: () => () => {},
         onOpenTasks: () => () => {},
+        onOpenSteward: () => () => {},
         onJumpToWorktreeIndex: () => () => {},
         onJumpToTabIndex: () => () => {},
         onWorktreeHistoryNavigate: () => () => {},

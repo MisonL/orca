@@ -144,6 +144,7 @@ describe('useIpcEvents updater integration', () => {
           onToggleQuickCommandsMenu: () => () => {},
           onOpenNewWorkspace: () => () => {},
           onOpenTasks: () => () => {},
+          onOpenSteward: () => () => {},
           onJumpToWorktreeIndex: () => () => {},
           onJumpToTabIndex: () => () => {},
           onWorktreeHistoryNavigate: () => () => {},

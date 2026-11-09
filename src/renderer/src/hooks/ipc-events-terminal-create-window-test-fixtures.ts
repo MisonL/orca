@@ -42,6 +42,7 @@ export function buildTerminalCreateWindow(args: {
         onToggleQuickCommandsMenu: () => () => {},
         onOpenNewWorkspace: () => () => {},
         onOpenTasks: () => () => {},
+        onOpenSteward: () => () => {},
         onJumpToWorktreeIndex: () => () => {},
         onJumpToTabIndex: () => () => {},
         onActivateWorktree: () => () => {},
