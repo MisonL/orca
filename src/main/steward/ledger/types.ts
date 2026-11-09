@@ -27,6 +27,14 @@ export type StewardTask = {
   acceptance: string
   state: RunState
   createdAt: number
+  /** Schema v8: how many attempts this task has spent. A run count, never a memory-only retry counter. */
+  attemptCount: number
+  /** Schema v8: `{criteria, readonly}` as the dispatcher declared it; `NULL` for tasks that predate v8. */
+  acceptanceJson: string | null
+  /** Schema v8: reserved for multi-step tasks, which M3 does not do. Never written yet. */
+  parentTaskId: string | null
+  /** Schema v8: reserved (schema §3 keeps M3's pending set on run and project-event rows). Never written yet. */
+  handledAt: number | null
 }
 
 export type StewardRun = {
@@ -56,6 +64,10 @@ export type StewardRun = {
   state: RunState
   startedAt: number
   endedAt: number | null
+  /** Schema v8: the rejected run this attempt replaces; `NULL` for a task's first attempt. */
+  attemptOf: string | null
+  /** Schema v8: `git rev-parse HEAD` at dispatch, the base a run's change set is judged against. */
+  baseSha: string | null
 }
 
 /**
@@ -87,6 +99,10 @@ export type StewardEvent = {
     | 'archived'
     /** A person answered a blocked run (or took that answer back); the payload names the action. */
     | 'human-action'
+    /** Schema v8: one acceptance command the run executed through `orca steward verify`, with its real exit code. */
+    | 'command'
+    /** Schema v8: a `Bash` call that did not go through `steward verify`; the run is downgraded to `not-verified`. */
+    | 'evidence-bypass'
   /** JSON string. */
   payload: string
   at: number
@@ -94,21 +110,46 @@ export type StewardEvent = {
 
 /**
  * Something the ledger recorded about a project as a whole rather than about one run: a permission
- * level change, a note left for the project, or a launch that failed before it could become a run.
+ * level change, a note left for the project, a launch that failed before it could become a run, or
+ * (v8) one of the escalations that asks a person to act.
  * These cannot live in `steward_events` — its `runId` is NOT NULL and none of them has a run — so
  * they have their own table since schema v6.
  */
 export type StewardProjectEvent = {
   id: number
   projectId: string
-  kind: 'permission-changed' | 'note' | 'launch-failed'
+  kind:
+    | 'permission-changed'
+    | 'note'
+    | 'launch-failed'
+    /**
+     * Schema v8, the six visible kinds: one per escalation class (design §2.4), never a state change
+     * on a run. `runId`/`taskId`/`dedupeKey` on the row are what makes one card per thing.
+     */
+    | 'decision-pending'
+    | 'evidence-passed'
+    | 'budget-stop'
+    | 'stalled'
+    | 'router-error'
+    | 'interrupted'
+    /** Schema v8: deferred at admission. Silent by design — it is not a pending decision. */
+    | 'admission-deferred'
   /** JSON string, the same convention `StewardEvent.payload` follows. */
   payload: string
   at: number
   /**
-   * Schema v7: whether a person has answered this event (a launch that failed before it became a
-   * run is the kind a decision is about). Written by `setProjectEventHandled`; no extra event is
-   * logged, because a fourth project-event kind would break the payload-by-construction argument.
+   * Schema v7: whether a person has answered this event. Written by `setProjectEventHandled`; no
+   * extra event is logged, because a project-event kind that recorded the answer would be a payload
+   * shape nobody declared. Schema v8 keeps the same marker for every pending kind.
    */
   handled: boolean
+  /** Schema v8: the run this event is about, when it is about one; `NULL` for project-wide events. */
+  runId: string | null
+  /** Schema v8: the task this event is about, when it is about one. */
+  taskId: string | null
+  /**
+   * Schema v8: at most one event row per (projectId, dedupeKey) among non-NULL keys, enforced by the
+   * partial unique index `steward_project_events_dedupe`. One card per thing, however often it is written.
+   */
+  dedupeKey: string | null
 }

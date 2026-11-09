@@ -4,20 +4,19 @@ import { hardenSqliteDatabaseFiles } from '../../sqlite/harden-database-files'
 import { isSqliteCorruption } from '../../sqlite/sqlite-read-failure'
 import SyncDatabase from '../../sqlite/sync-database'
 import { STEWARD_LEDGER_UNREADABLE } from './errors'
+import { columnDefinitionSql } from './migrate-v7-to-v8'
+import { MIGRATION_STEPS, type UpgradeSource } from './migration-steps'
 import {
   CREATE_LEDGER_SQL,
   LEDGER_SCHEMA_VERSION,
+  introducedIn,
   LEDGER_TABLE_COLUMNS,
   LEDGER_TABLES,
-  LEDGER_TABLES_ADDED_IN_V6,
-  MIGRATE_V1_TO_V2_SQL,
-  MIGRATE_V2_TO_V3_SQL,
-  MIGRATE_V3_TO_V4_SQL,
-  MIGRATE_V4_TO_V5_SQL,
-  MIGRATE_V5_TO_V6_SQL,
-  MIGRATE_V6_TO_V7_COLUMNS,
-  MIGRATE_V6_TO_V7_SQL
+  type LedgerColumn
 } from './schema'
+
+/** What the probe found; `migrate` carries the version the ledger was stamped with. */
+type LedgerInspection = { kind: 'create' | 'ready' } | { kind: 'migrate'; from: UpgradeSource }
 
 /**
  * Open (and if needed create or migrate) the ledger file. Returns the open connection; the caller
@@ -66,7 +65,7 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
     }
     if (!inMemory) {
       // journal_mode rewrites the file header: only after the probe proved this is our ledger.
-      db.pragma('journal_mode = WAL')
+      switchToWal(db)
     }
     if (inspection.kind === 'create') {
       createLedgerSchema(db)
@@ -80,35 +79,6 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
     db.close()
     throw asUnreadable(error)
   }
-}
-
-/** What the probe found; `migrate` carries the version the ledger was stamped with. */
-type LedgerInspection = { kind: 'create' | 'ready' } | { kind: 'migrate'; from: LedgerVersion }
-
-/** Every ledger shape this build can upgrade from, oldest first. */
-type LedgerVersion = 1 | 2 | 3 | 4 | 5 | 6
-
-/** The upgrade SQL for one step, applied in order. */
-const MIGRATION_STEPS: Record<LedgerVersion, readonly string[]> = {
-  1: [
-    MIGRATE_V1_TO_V2_SQL,
-    MIGRATE_V2_TO_V3_SQL,
-    MIGRATE_V3_TO_V4_SQL,
-    MIGRATE_V4_TO_V5_SQL,
-    MIGRATE_V5_TO_V6_SQL,
-    MIGRATE_V6_TO_V7_SQL
-  ],
-  2: [
-    MIGRATE_V2_TO_V3_SQL,
-    MIGRATE_V3_TO_V4_SQL,
-    MIGRATE_V4_TO_V5_SQL,
-    MIGRATE_V5_TO_V6_SQL,
-    MIGRATE_V6_TO_V7_SQL
-  ],
-  3: [MIGRATE_V3_TO_V4_SQL, MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL, MIGRATE_V6_TO_V7_SQL],
-  4: [MIGRATE_V4_TO_V5_SQL, MIGRATE_V5_TO_V6_SQL, MIGRATE_V6_TO_V7_SQL],
-  5: [MIGRATE_V5_TO_V6_SQL, MIGRATE_V6_TO_V7_SQL],
-  6: [MIGRATE_V6_TO_V7_SQL]
 }
 
 /** Decide whether the file is new, an older ledger to upgrade in place, or this build's schema. */
@@ -132,16 +102,9 @@ function inspectLedger(db: SyncDatabase): LedgerInspection {
   if (version === 0 && tableCount === 0) {
     return { kind: 'create' }
   }
-  // Any other stamp (foreign database, newer build) is reported instead of written over.
-  if (
-    version !== 1 &&
-    version !== 2 &&
-    version !== 3 &&
-    version !== 4 &&
-    version !== 5 &&
-    version !== 6 &&
-    version !== LEDGER_SCHEMA_VERSION
-  ) {
+  // Any other stamp (foreign database, newer build) is reported instead of written over. The one
+  // whitelist: every version with a path to the current shape, plus the current one itself.
+  if (version !== LEDGER_SCHEMA_VERSION && !(version in MIGRATION_STEPS)) {
     throw new Error(STEWARD_LEDGER_UNREADABLE)
   }
 
@@ -151,19 +114,17 @@ function inspectLedger(db: SyncDatabase): LedgerInspection {
       .all()
       .map((row) => String(row.name))
   )
-  // v6 adds a table, and an older ledger is upgraded to gain it: requiring it before the migration
-  // runs would report every pre-v6 ledger as unreadable. Every table the older shape should already
-  // have is still required, so a genuinely broken file is still reported.
-  const addedLater = new Set<string>(LEDGER_TABLES_ADDED_IN_V6)
-  const requiredTables =
-    version === LEDGER_SCHEMA_VERSION
-      ? LEDGER_TABLES
-      : LEDGER_TABLES.filter((table) => !addedLater.has(table))
+  // Some versions add a table, and an older ledger is upgraded to gain it: requiring it before the
+  // migration runs would report every pre-v6 ledger as unreadable. Every table the older shape should
+  // already have is still required, so a genuinely broken file is still reported. The facts come from
+  // `LEDGER_TABLES_ADDED_IN` alone, and `LEDGER_TABLES` is built from that same object, so a new table
+  // cannot be registered on one side only.
+  const requiredTables = LEDGER_TABLES.filter((table) => introducedIn(table) <= version)
   if (requiredTables.some((table) => !present.has(table))) {
     throw new Error(STEWARD_LEDGER_UNREADABLE)
   }
   if (version !== LEDGER_SCHEMA_VERSION) {
-    return { kind: 'migrate', from: version }
+    return { kind: 'migrate', from: version as UpgradeSource }
   }
   // The stamp alone does not make a ledger ours: a file that says v5 but lacks a column would read
   // as ready and then fail on the first query naming it, one statement at a time, at run time. A
@@ -224,6 +185,43 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** How many times, and how far apart, the journal-mode switch retries while the file is busy. */
+const WAL_SWITCH_ATTEMPTS = 3
+const WAL_SWITCH_DELAY_MS = 25
+
+/**
+ * Switch the file to WAL, tolerating a file another process is still working on. WAL is a concurrency
+ * setting, not part of the schema: `PRAGMA journal_mode = WAL` needs an exclusive lock and SQLite
+ * answers SQLITE_BUSY *immediately* — it does not honour `busy_timeout` — so a second process that is
+ * migrating right now makes the switch fail at once. Staying in rollback-journal mode is still
+ * correct, only less concurrent, and the next opener of an idle file completes the switch; a build
+ * that is merely busy must not be reported as an unreadable ledger.
+ */
+function switchToWal(db: SyncDatabase): void {
+  for (let attempt = 0; attempt <= WAL_SWITCH_ATTEMPTS; attempt += 1) {
+    try {
+      db.pragma('journal_mode = WAL')
+      return
+    } catch (error) {
+      if (!isDatabaseBusy(error)) {
+        throw error
+      }
+      if (attempt === WAL_SWITCH_ATTEMPTS) {
+        return
+      }
+      // Synchronous on purpose: opening a ledger is synchronous and the caller owns the connection.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, WAL_SWITCH_DELAY_MS)
+    }
+  }
+}
+
+function isDatabaseBusy(error: unknown): boolean {
+  const errcode = error instanceof Error && 'errcode' in error ? error.errcode : undefined
+  const code = typeof errcode === 'number' ? errcode & 0xff : undefined
+  // SQLITE_BUSY (5) and SQLITE_LOCKED (6): another connection holds the file, which is not a verdict.
+  return code === 5 || code === 6
+}
+
 function configurePragmas(db: SyncDatabase): void {
   // Connection-level settings: none of these rewrite the file, so a file that is not a ledger stays
   // byte-for-byte untouched. busy_timeout goes first so a locked file waits rather than reporting
@@ -258,41 +256,42 @@ function createLedgerSchema(db: SyncDatabase): void {
 }
 
 /** Upgrade an older ledger in place, one step at a time. A failure rolls back and propagates unchanged: the ledger is never rebuilt. */
-function migrateLedgerSchema(db: SyncDatabase, from: LedgerVersion): void {
+function migrateLedgerSchema(db: SyncDatabase, from: UpgradeSource): void {
   runTransaction(db, () => {
     for (const step of MIGRATION_STEPS[from]) {
-      // The v7 step is the one a concurrent opener can race on: two processes upgrading the same v6
-      // file both run it, and only the `PRAGMA table_info` probe keeps the loser's ALTER from failing
-      // on a column the winner had just added. Everything before it was idempotent SQL.
-      if (step === MIGRATE_V6_TO_V7_SQL) {
-        addMissingColumns(db, MIGRATE_V6_TO_V7_COLUMNS)
-        continue
+      // Columns are data, applied by a probe: the steps a concurrent opener can race on are exactly
+      // the `ADD COLUMN` ones, and the loser must find each column already there and move on. The SQL
+      // of such a step, when it has any, runs first (idempotent by construction).
+      if (step.sql.trim() !== '') {
+        db.exec(step.sql)
       }
-      db.exec(step)
+      if (step.columns) {
+        addMissingColumns(db, step.columns)
+      }
     }
+    // The stamp is the last write of the transaction: a file never claims v8 before it has v8's shape.
     db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION}`)
   })
 }
 
 /**
- * Run one `ALTER TABLE ... ADD COLUMN` per column the ledger does not have yet. The probe happens
- * inside the caller's transaction, so after a concurrent winner's COMMIT the loser sees the column
- * and skips its ALTER instead of reporting a duplicate column name.
+ * Run one `ALTER TABLE ... ADD COLUMN` per column the ledger does not have yet, exactly as declared
+ * (type, NOT NULL, default). The probe happens inside the caller's transaction, so after a concurrent
+ * winner's COMMIT the loser sees the column and skips its ALTER instead of reporting a duplicate
+ * column name.
  */
-function addMissingColumns(
-  db: SyncDatabase,
-  columns: readonly { table: string; column: string }[]
-): void {
-  for (const { table, column } of columns) {
-    const present = new Set(
-      db
-        .prepare(`PRAGMA table_info(${table})`)
-        .all()
-        .map((row) => String(row.name))
-    )
-    if (present.has(column)) {
+function addMissingColumns(db: SyncDatabase, columns: readonly LedgerColumn[]): void {
+  for (const column of columns) {
+    if (hasColumn(db, column.table, column.column)) {
       continue
     }
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER`)
+    db.exec(`ALTER TABLE ${column.table} ADD COLUMN ${columnDefinitionSql(column)}`)
   }
+}
+
+function hasColumn(db: SyncDatabase, table: string, column: string): boolean {
+  return db
+    .prepare(`PRAGMA table_info(${table})`)
+    .all()
+    .some((row) => String(row.name) === column)
 }

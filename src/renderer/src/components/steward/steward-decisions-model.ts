@@ -186,5 +186,15 @@ export function runEventKindLabel(kind: StewardEventKind): string {
         'auto.components.steward.steward.decisions.model.eventHumanAction',
         'Answered by a person'
       )
+    case 'command':
+      return translate(
+        'auto.components.steward.steward.decisions.model.eventCommand',
+        'Acceptance command ran'
+      )
+    case 'evidence-bypass':
+      return translate(
+        'auto.components.steward.steward.decisions.model.eventEvidenceBypass',
+        'Acceptance command bypassed'
+      )
   }
 }

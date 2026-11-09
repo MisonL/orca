@@ -32,8 +32,26 @@ export type StewardEventKind =
   | 'recovery'
   | 'archived'
   | 'human-action'
+  /** Schema v8: one acceptance command run through `orca steward verify`, with its real exit code. */
+  | 'command'
+  /** Schema v8: a `Bash` call that skipped `steward verify`; the run becomes `not-verified`. */
+  | 'evidence-bypass'
 
-export type StewardProjectEventKind = 'permission-changed' | 'note' | 'launch-failed'
+/**
+ * Schema v8. The six escalation kinds each own one pending-decision card (design §2.4);
+ * `admission-deferred` is written but silent, so it is never a pending decision.
+ */
+export type StewardProjectEventKind =
+  | 'permission-changed'
+  | 'note'
+  | 'launch-failed'
+  | 'decision-pending'
+  | 'evidence-passed'
+  | 'budget-stop'
+  | 'stalled'
+  | 'router-error'
+  | 'interrupted'
+  | 'admission-deferred'
 export type StewardProjectKind = 'git' | 'folder'
 export type StewardPermissionLevel = 'restricted' | 'standard' | 'full'
 
@@ -187,9 +205,24 @@ export function isPendingRunState(state: StewardRunState): boolean {
   return state === 'needs-human'
 }
 
-/** The one kind a decision is ever about: a launch that failed before it became a run. */
+/**
+ * The kinds a person is owed an answer on: a launch that failed before it became a run, and the six
+ * schema-v8 escalations. `admission-deferred` is deliberately absent — it is a queue position, not a
+ * question, so it never reaches the badge or a card.
+ */
+const PENDING_PROJECT_EVENT_KINDS: ReadonlySet<StewardProjectEventKind> =
+  new Set<StewardProjectEventKind>([
+    'launch-failed',
+    'decision-pending',
+    'evidence-passed',
+    'budget-stop',
+    'stalled',
+    'router-error',
+    'interrupted'
+  ])
+
 export function isPendingProjectEventKind(kind: StewardProjectEventKind): boolean {
-  return kind === 'launch-failed'
+  return PENDING_PROJECT_EVENT_KINDS.has(kind)
 }
 
 export function isPendingRunView(run: Pick<StewardRunView, 'state' | 'handled'>): boolean {

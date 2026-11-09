@@ -55,6 +55,8 @@ function runSummary(overrides: Partial<StewardRunSummary> = {}): StewardRunSumma
     projectId: 'project-1',
     updatedAt: 2_000,
     handled: false,
+    attemptOf: null,
+    baseSha: null,
     ...overrides
   }
 }
@@ -89,6 +91,9 @@ function projectEvent(overrides: Partial<StewardProjectEvent> = {}): StewardProj
     payload: '{"text":"remember the migration"}',
     at: 1_200,
     handled: false,
+    runId: null,
+    taskId: null,
+    dedupeKey: null,
     ...overrides
   }
 }

@@ -5,6 +5,7 @@ import {
   toStewardProject,
   toStewardProjectEvent
 } from './rows'
+import type { ProjectEventInsert } from './store-inputs'
 import { SerializedRunWriter } from './store-run-writes'
 import type { StewardProject, StewardProjectEvent } from './types'
 
@@ -109,12 +110,25 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
     })
   }
 
-  /** A row nobody has answered yet: the marker is set by `setProjectEventHandled`, never at insert. */
-  protected insertProjectEvent(input: Omit<StewardProjectEvent, 'id' | 'handled'>): void {
+  /**
+   * A row nobody has answered yet: the marker is set by `setProjectEventHandled`, never at insert.
+   * The v8 columns (`runId`, `taskId`, `dedupeKey`) are written here and nowhere else, so the
+   * dedupe key that makes one card per thing has a single write path.
+   */
+  protected insertProjectEvent(input: ProjectEventInsert): void {
     this.db
       .prepare(
-        'INSERT INTO steward_project_events (projectId, kind, payload, at) VALUES (?, ?, ?, ?)'
+        `INSERT INTO steward_project_events (projectId, kind, payload, at, runId, taskId, dedupeKey)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(input.projectId, input.kind, input.payload, input.at)
+      .run(
+        input.projectId,
+        input.kind,
+        input.payload,
+        input.at,
+        input.runId ?? null,
+        input.taskId ?? null,
+        input.dedupeKey ?? null
+      )
   }
 }

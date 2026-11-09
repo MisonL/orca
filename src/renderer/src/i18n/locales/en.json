@@ -19344,7 +19344,14 @@
               "eventNote": "Note",
               "eventLaunchFailed": "Launch failed",
               "runEnded": "Session ended",
-              "runStarted": "Session started"
+              "runStarted": "Session started",
+              "eventDecisionPending": "Needs your call",
+              "eventEvidencePassed": "Evidence passed",
+              "eventBudgetStop": "Budget used up",
+              "eventStalled": "No progress",
+              "eventRouterError": "Run failed",
+              "eventInterrupted": "Interrupted",
+              "eventAdmissionDeferred": "Queued"
             }
           },
           "decisions": {
@@ -19358,7 +19365,9 @@
               "eventFailed": "Session failed",
               "eventRecovery": "Recovery",
               "eventArchived": "Session archived",
-              "eventHumanAction": "Answered by a person"
+              "eventHumanAction": "Answered by a person",
+              "eventCommand": "Acceptance command ran",
+              "eventEvidenceBypass": "Acceptance command bypassed"
             },
             "pane": {
               "ledgerClosed": "The ledger is not open on this machine, so nothing was recorded.",

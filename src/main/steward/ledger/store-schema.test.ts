@@ -12,12 +12,16 @@ import { openLedger, type LedgerStore } from './store'
  * with its DDL must not be able to keep these tests green.
  */
 const LEDGER_TABLE_NAMES = [
+  'steward_decisions',
   'steward_events',
   'steward_project_events',
   'steward_projects',
+  'steward_router_overrides',
+  'steward_run_outcomes',
   'steward_runs',
   'steward_tasks'
 ]
+// The v6 project-event shape. v7 adds the marker and v8 the dedupe columns; listings are written out.
 const PROJECT_EVENT_COLUMN_NAMES = ['id', 'projectId', 'kind', 'payload', 'at']
 const V3_RUN_COLUMN_NAMES = [
   'id',
@@ -38,8 +42,14 @@ const V4_RUN_COLUMN_NAMES = [...V3_RUN_COLUMN_NAMES, 'pty_id']
 const V5_RUN_COLUMN_NAMES = [...V4_RUN_COLUMN_NAMES, 'worktree_id']
 const V5_RUN_COLUMNS_SQL = `${V3_RUN_COLUMN_NAMES.join(', ')}, pty_id, worktree_id`
 /** v7 adds the decision marker to both tables; the new-shape listings are written out for the same reason. */
-const V7_RUN_COLUMN_NAMES = [...V5_RUN_COLUMN_NAMES, 'handledAt']
-const V7_PROJECT_EVENT_COLUMN_NAMES = [...PROJECT_EVENT_COLUMN_NAMES, 'handledAt']
+const V8_RUN_COLUMN_NAMES = [...V5_RUN_COLUMN_NAMES, 'handledAt', 'attemptOf', 'baseSha']
+const V8_PROJECT_EVENT_COLUMN_NAMES = [
+  ...PROJECT_EVENT_COLUMN_NAMES,
+  'handledAt',
+  'runId',
+  'taskId',
+  'dedupeKey'
+]
 
 // Schema version 1 as Task 2 shipped it. Written out literally so the migration is tested
 // against the real old shape, not against a shape derived from today's constants.
@@ -231,13 +241,18 @@ CREATE INDEX IF NOT EXISTS steward_project_events_project ON steward_project_eve
  * and stamped at the *current* version so the probe is what has to catch it: an older stamp would
  * simply be upgraded first and only then reported.
  */
-function createV7StampOverV4RunTable(path: string): void {
+function createV8StampOverV4RunTable(path: string): void {
   createV4Ledger(path)
   raw(path, (db) => {
     db.exec(PROJECT_EVENTS_DDL)
     db.exec('ALTER TABLE steward_project_events ADD COLUMN handledAt INTEGER')
     db.exec('ALTER TABLE steward_runs ADD COLUMN handledAt INTEGER')
-    db.exec('PRAGMA user_version = 7')
+    // The three v8 tables are present, so the stamp is refused for the missing *column*, not for a
+    // missing table: that is the probe this fixture exists to exercise.
+    for (const table of ['steward_decisions', 'steward_router_overrides', 'steward_run_outcomes']) {
+      db.exec(`CREATE TABLE ${table} (id TEXT PRIMARY KEY)`)
+    }
+    db.exec('PRAGMA user_version = 8')
   })
 }
 
@@ -274,7 +289,7 @@ describe('schema v7', () => {
     const path = temporaryLedgerPath()
     openAt(path).close()
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(7)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
       const tables = db
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -286,12 +301,12 @@ describe('schema v7', () => {
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
         .map((row) => String(row.name))
-      expect(columns).toEqual(V7_RUN_COLUMN_NAMES)
+      expect(columns).toEqual(V8_RUN_COLUMN_NAMES)
       const projectEventColumns = db
         .prepare('PRAGMA table_info(steward_project_events)')
         .all()
         .map((row) => String(row.name))
-      expect(projectEventColumns).toEqual(V7_PROJECT_EVENT_COLUMN_NAMES)
+      expect(projectEventColumns).toEqual(V8_PROJECT_EVENT_COLUMN_NAMES)
       const indexes = db
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('steward_runs', 'steward_events', 'steward_project_events')"
@@ -312,7 +327,7 @@ describe('schema v7', () => {
     const path = temporaryLedgerPath()
     createV1Ledger(path)
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(7)
+    expect(store.getSchemaVersion()).toBe(8)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -330,7 +345,7 @@ describe('schema v7', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(7)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
       const columns = db
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
@@ -362,7 +377,7 @@ describe('schema v7', () => {
     })
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(7)
+    expect(store.getSchemaVersion()).toBe(8)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -380,7 +395,7 @@ describe('schema v7', () => {
     createV3Ledger(path)
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(7)
+    expect(store.getSchemaVersion()).toBe(8)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -400,7 +415,7 @@ describe('schema v7', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(7)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
       const row = db
@@ -417,7 +432,7 @@ describe('schema v7', () => {
     createV4Ledger(path)
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(7)
+    expect(store.getSchemaVersion()).toBe(8)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -436,7 +451,7 @@ describe('schema v7', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(7)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
       const row = db
@@ -452,7 +467,7 @@ describe('schema v7', () => {
     createV5Ledger(path)
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(7)
+    expect(store.getSchemaVersion()).toBe(8)
     // Reads through the store still work, and the new table is usable through the new API.
     expect(store.listProjects().map((project) => project.id)).toEqual(['p1'])
     const open = store.listOpenRuns()
@@ -471,7 +486,7 @@ describe('schema v7', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(7)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_projects').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_tasks').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
@@ -521,7 +536,7 @@ describe('schema v7', () => {
   it('rejects a ledger stamped with this build version that is missing a column', () => {
     const path = temporaryLedgerPath()
     // Every current table is there, one v5 column is not: the stamp alone must not make this readable.
-    createV7StampOverV4RunTable(path)
+    createV8StampOverV4RunTable(path)
 
     const error = thrownBy(() => openLedger(path))
     // Report, never repair: the ledger is the record and this build must not guess at its shape.
@@ -529,7 +544,7 @@ describe('schema v7', () => {
     const cause = error.cause instanceof Error ? error.cause.message : ''
     expect(cause).toContain('steward_runs.worktree_id')
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(7)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
       const columns = db
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
@@ -572,7 +587,7 @@ describe('schema v7', () => {
 
     it('does not read a column-less ledger as current, even at the right version', () => {
       const path = temporaryLedgerPath()
-      createV7StampOverV4RunTable(path)
+      createV8StampOverV4RunTable(path)
       raw(path, (db) => {
         expect(isAtCurrentSchema(db)).toBe(false)
       })
@@ -591,9 +606,9 @@ describe('schema v7', () => {
       const path = temporaryLedgerPath()
       openAt(path).close()
       raw(path, (db) => {
-        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(7)
-        expect(tableColumns(db, 'steward_runs')).toEqual(V7_RUN_COLUMN_NAMES)
-        expect(tableColumns(db, 'steward_project_events')).toEqual(V7_PROJECT_EVENT_COLUMN_NAMES)
+        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+        expect(tableColumns(db, 'steward_runs')).toEqual(V8_RUN_COLUMN_NAMES)
+        expect(tableColumns(db, 'steward_project_events')).toEqual(V8_PROJECT_EVENT_COLUMN_NAMES)
       })
     })
 
@@ -602,7 +617,7 @@ describe('schema v7', () => {
       createV6Ledger(path)
 
       const store = openAt(path)
-      expect(store.getSchemaVersion()).toBe(7)
+      expect(store.getSchemaVersion()).toBe(8)
       const [run] = store.listRuns()
       expect(run).toMatchObject({ id: 'run-1', ptyId: 'pty-4', worktreeId: 'repo::/tmp/a' })
       expect(run?.handled).toBe(false)
@@ -612,7 +627,7 @@ describe('schema v7', () => {
       store.close()
 
       raw(path, (db) => {
-        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(7)
+        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
         expect(Number(db.prepare('SELECT count(*) AS c FROM steward_projects').get()?.c)).toBe(1)
         expect(Number(db.prepare('SELECT count(*) AS c FROM steward_tasks').get()?.c)).toBe(1)
         expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
@@ -636,11 +651,11 @@ describe('schema v7', () => {
       createV1Ledger(path)
 
       const store = openAt(path)
-      expect(store.getSchemaVersion()).toBe(7)
+      expect(store.getSchemaVersion()).toBe(8)
       expect(store.listOpenRuns()).toHaveLength(1)
       store.close()
       raw(path, (db) => {
-        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(7)
+        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
         expect(tableColumns(db, 'steward_runs')).toContain('handledAt')
       })
     })
@@ -655,14 +670,17 @@ describe('schema v7', () => {
       })
 
       const store = openAt(path)
-      expect(store.getSchemaVersion()).toBe(7)
+      expect(store.getSchemaVersion()).toBe(8)
       expect(store.listRuns()[0]?.handled).toBe(false)
     })
 
-    it('rejects a ledger stamped v7 with only one marker column added, and writes nothing', () => {
+    it('rejects a v7-marked ledger whose v7 column is missing, instead of opening it', () => {
       const path = temporaryLedgerPath()
       createV6Ledger(path)
       raw(path, (db) => {
+        // v7 is an upgrade source now, so this file is migrated and then rejected by the probe after
+        // the upgrade: no step adds a v7 column to a v7-marked ledger, so the shape stays wrong. The
+        // migration must not invent the column either.
         db.exec('ALTER TABLE steward_runs ADD COLUMN handledAt INTEGER')
         db.exec('PRAGMA user_version = 7')
       })

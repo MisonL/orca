@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { IN_FLIGHT_RUN_STATES, IN_FLIGHT_RUN_STATES_SQL, TERMINAL_RUN_STATES } from './run-states'
-import { RUN_COLUMNS, requireRow, toStewardRun, toRunState } from './rows'
+import { RUN_COLUMNS, RUN_SELECT_COLUMNS, requireRow, toStewardRun, toRunState } from './rows'
 import { SerializedLedgerWriter } from './serialized-writer'
 import type { StartRunInput } from './store'
 import type { RunState, StewardEvent, StewardRun } from './types'
@@ -22,7 +22,7 @@ export abstract class SerializedRunWriter extends SerializedLedgerWriter {
       if (input.providerSessionId !== null) {
         const existing = this.db
           .prepare(
-            `SELECT ${RUN_COLUMNS}
+            `SELECT ${RUN_SELECT_COLUMNS}
                FROM steward_runs
               WHERE taskId = ? AND providerSessionId IS ? AND environmentId = ?
                 AND state IN ${IN_FLIGHT_RUN_STATES_SQL}
@@ -48,13 +48,17 @@ export abstract class SerializedRunWriter extends SerializedLedgerWriter {
         environmentId: input.environmentId,
         worktreeId: input.worktreeId ?? '',
         ptyId: input.ptyId ?? '',
-        state: 'running',
+        // A dispatch records the run before it spawns (`launching`); everything else is live already.
+        state: input.state ?? 'running',
         startedAt: Date.now(),
-        endedAt: null
+        endedAt: null,
+        attemptOf: input.attemptOf ?? null,
+        baseSha: input.baseSha ?? null
       }
+      // The 15 `RUN_COLUMNS` placeholders stay as they were; the v8 columns each add their own `?`.
       this.db
         .prepare(
-          `INSERT INTO steward_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO steward_runs (${RUN_COLUMNS}, attemptOf, baseSha) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           run.id,
@@ -71,7 +75,9 @@ export abstract class SerializedRunWriter extends SerializedLedgerWriter {
           run.startedAt,
           run.endedAt,
           run.ptyId,
-          run.worktreeId
+          run.worktreeId,
+          run.attemptOf,
+          run.baseSha
         )
       return { run, created: true }
     })

@@ -663,7 +663,7 @@ describe('opening and hardening', () => {
     const store = openAt(':memory:')
     const calls = spy.mock.calls.map(([sql]) => String(sql))
     expect(calls).not.toContain('journal_mode = WAL')
-    expect(store.getSchemaVersion()).toBe(7)
+    expect(store.getSchemaVersion()).toBe(8)
 
     const project = store.upsertProject({
       id: 'p1',

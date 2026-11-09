@@ -109,6 +109,38 @@ function projectEventKindLabel(kind: StewardProjectEventKind): string {
         'auto.components.steward.steward.history.copy.eventLaunchFailed',
         'Launch failed'
       )
+    case 'decision-pending':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventDecisionPending',
+        'Needs your call'
+      )
+    case 'evidence-passed':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventEvidencePassed',
+        'Evidence passed'
+      )
+    case 'budget-stop':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventBudgetStop',
+        'Budget used up'
+      )
+    case 'stalled':
+      return translate('auto.components.steward.steward.history.copy.eventStalled', 'No progress')
+    case 'router-error':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventRouterError',
+        'Run failed'
+      )
+    case 'interrupted':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventInterrupted',
+        'Interrupted'
+      )
+    case 'admission-deferred':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventAdmissionDeferred',
+        'Queued'
+      )
   }
 }
 

@@ -32,6 +32,8 @@ function run(over: Partial<StewardRun>): StewardRun {
     // Pre-v5 shape: no workspace was recorded either.
     worktreeId: '',
     state: 'running',
+    attemptOf: null,
+    baseSha: null,
     startedAt: 1,
     endedAt: null,
     ...over

@@ -10,9 +10,12 @@ import type { StewardRun } from './types'
 // Spelled out literally rather than imported from the implementation: a constant renamed together
 // with its DDL would otherwise keep these tests green.
 const LEDGER_TABLE_NAMES = [
+  'steward_decisions',
   'steward_events',
   'steward_project_events',
   'steward_projects',
+  'steward_router_overrides',
+  'steward_run_outcomes',
   'steward_runs',
   'steward_tasks'
 ]
@@ -34,8 +37,8 @@ const RUN_COLUMN_NAMES = [
   'worktree_id'
 ]
 const RUN_COLUMNS = RUN_COLUMN_NAMES.join(', ')
-/** v7 adds the decision marker to the run table; it is nullable, so seeding keeps the 15 writable ones. */
-const V7_RUN_COLUMN_NAMES = [...RUN_COLUMN_NAMES, 'handledAt']
+/** v7 adds the decision marker and v8 two attempt columns to the run table; the seeding INSERT keeps the 15 writable ones. */
+const V8_RUN_COLUMN_NAMES = [...RUN_COLUMN_NAMES, 'handledAt', 'attemptOf', 'baseSha']
 
 const temporaryDirectories: string[] = []
 const openStores: { close(): void }[] = []
@@ -71,6 +74,8 @@ function run(overrides: Partial<StewardRun> & Pick<StewardRun, 'id' | 'startedAt
     endedAt: null,
     ptyId: '',
     worktreeId: '',
+    attemptOf: null,
+    baseSha: null,
     ...overrides
   }
 }
@@ -151,23 +156,41 @@ afterEach(() => {
 describe('openLedger', () => {
   it('creates the schema on a fresh file and reports its version', () => {
     const store = open(temporaryLedgerPath())
-    expect(store.getSchemaVersion()).toBe(7)
+    expect(store.getSchemaVersion()).toBe(8)
     expect(store.listOpenRuns()).toEqual([])
   })
 
-  it('creates all five ledger tables and the run columns recovery depends on', () => {
+  it('creates all eight ledger tables and the run columns recovery depends on', () => {
     const path = temporaryLedgerPath()
     const store = open(path)
     store.close()
     expect(ledgerTableNames(path)).toEqual(LEDGER_TABLE_NAMES)
-    expect(ledgerColumnNames(path, 'steward_runs')).toEqual(V7_RUN_COLUMN_NAMES)
+    expect(ledgerColumnNames(path, 'steward_runs')).toEqual(V8_RUN_COLUMN_NAMES)
+  })
+
+  it('opens a rollback-journal ledger another connection is writing instead of reporting it unreadable', () => {
+    const path = temporaryLedgerPath()
+    open(path).close()
+    const other = new SyncDatabase(path)
+    // Back to a rollback journal: the switch to WAL then needs an exclusive lock, and SQLite answers
+    // SQLITE_BUSY immediately instead of honouring busy_timeout — a concurrent migration holds it.
+    other.pragma('journal_mode = DELETE')
+    other.exec('BEGIN IMMEDIATE')
+    try {
+      const store = open(path)
+      expect(store.getSchemaVersion()).toBe(8)
+      expect(store.listRuns()).toEqual([])
+    } finally {
+      other.exec('ROLLBACK')
+      other.close()
+    }
   })
 
   it('treats a zero-byte file as a fresh ledger', () => {
     const path = temporaryLedgerPath()
     writeFileSync(path, '')
     const store = open(path)
-    expect(store.getSchemaVersion()).toBe(7)
+    expect(store.getSchemaVersion()).toBe(8)
   })
 
   it('refuses to open a file that is not a ledger database and leaves it untouched', () => {
@@ -197,7 +220,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     open(path).close()
     const newer = new SyncDatabase(path)
-    newer.exec('PRAGMA user_version = 8')
+    newer.exec('PRAGMA user_version = 9')
     newer.close()
 
     expect(() => openLedger(path)).toThrow(/steward_ledger_unreadable/)
@@ -205,7 +228,7 @@ describe('openLedger', () => {
 
   it('supports an in-memory ledger', () => {
     const store = open(':memory:')
-    expect(store.getSchemaVersion()).toBe(7)
+    expect(store.getSchemaVersion()).toBe(8)
     expect(store.listOpenRuns()).toEqual([])
   })
 })

@@ -10,12 +10,22 @@ import type {
   StewardTask
 } from './types'
 
-/** Every run column in the order the store binds and reads them. */
+/**
+ * The run columns `startRun` inserts, in the order it binds them. This is also the INSERT column list
+ * and nothing else: a SELECT needs the v8 columns too, and adding those here would break the fixed
+ * placeholder list. Reads use `RUN_SELECT_COLUMNS`.
+ */
 export const RUN_COLUMNS =
   'id, taskId, agent, agent_command, providerSessionId, launchCommand, cwd, environmentId, agent_args, agent_env, state, startedAt, endedAt, pty_id, worktree_id'
 
-/** `RUN_COLUMNS` addressed through the run table's `r` alias, for queries that join another ledger table. */
-export const RUN_COLUMNS_JOINED = RUN_COLUMNS.split(', ')
+/** The v8 columns every run read must carry alongside `RUN_COLUMNS`. */
+export const RUN_V8_COLUMNS = ['attemptOf', 'baseSha'] as const
+
+/** Every run column the store reads, in schema order (pre-v8 columns first, then `RUN_V8_COLUMNS`). */
+export const RUN_SELECT_COLUMNS = [RUN_COLUMNS, ...RUN_V8_COLUMNS].join(', ')
+
+/** `RUN_SELECT_COLUMNS` addressed through the run table's `r` alias, for queries that join another ledger table. */
+export const RUN_COLUMNS_JOINED = RUN_SELECT_COLUMNS.split(', ')
   .map((column) => `r.${column}`)
   .join(', ')
 
@@ -23,7 +33,38 @@ export const RUN_COLUMNS_JOINED = RUN_COLUMNS.split(', ')
 export const EVENT_COLUMNS = 'id, runId, kind, payload, at'
 
 /** Every project-event column in the order the store reads them. */
-export const PROJECT_EVENT_COLUMNS = 'id, projectId, kind, payload, at, handledAt'
+export const PROJECT_EVENT_COLUMNS =
+  'id, projectId, kind, payload, at, handledAt, runId, taskId, dedupeKey'
+
+/** Every event kind this build can read. A new kind is admitted here, in `types.ts` and in the view types. */
+const EVENT_KINDS: ReadonlySet<string> = new Set<StewardEvent['kind']>([
+  'started',
+  'prompt',
+  'tool',
+  'report',
+  'human-input',
+  'finished',
+  'failed',
+  'recovery',
+  'archived',
+  'human-action',
+  'command',
+  'evidence-bypass'
+])
+
+/** Same for project-level events; `admission-deferred` is silent in the view, not absent from the ledger. */
+const PROJECT_EVENT_KINDS: ReadonlySet<string> = new Set<StewardProjectEvent['kind']>([
+  'permission-changed',
+  'note',
+  'launch-failed',
+  'decision-pending',
+  'evidence-passed',
+  'budget-stop',
+  'stalled',
+  'router-error',
+  'interrupted',
+  'admission-deferred'
+])
 
 /**
  * When the ledger last recorded anything about a run: its end, its start, or the newest event. Runs
@@ -59,7 +100,11 @@ export function toStewardTask(row: SqliteRow): StewardTask {
     goal: String(row.goal),
     acceptance: String(row.acceptance),
     state: toRunState(row.state),
-    createdAt: Number(row.createdAt)
+    createdAt: Number(row.createdAt),
+    attemptCount: Number(row.attemptCount ?? 0),
+    acceptanceJson: toNullableString(row.acceptanceJson),
+    parentTaskId: toNullableString(row.parentTaskId),
+    handledAt: toNullableNumber(row.handledAt)
   }
 }
 
@@ -81,7 +126,9 @@ export function toStewardRun(row: SqliteRow): StewardRun {
     ptyId: String(row.pty_id ?? ''),
     state: toRunState(row.state),
     startedAt: Number(row.startedAt),
-    endedAt: row.endedAt === null || row.endedAt === undefined ? null : Number(row.endedAt)
+    endedAt: row.endedAt === null || row.endedAt === undefined ? null : Number(row.endedAt),
+    attemptOf: toNullableString(row.attemptOf),
+    baseSha: toNullableString(row.baseSha)
   }
 }
 
@@ -112,7 +159,10 @@ export function toStewardProjectEvent(row: SqliteRow): StewardProjectEvent {
     kind: toProjectEventKind(row.kind),
     payload: String(row.payload),
     at: Number(row.at),
-    handled: isHandled(row.handledAt)
+    handled: isHandled(row.handledAt),
+    runId: toNullableString(row.runId),
+    taskId: toNullableString(row.taskId),
+    dedupeKey: toNullableString(row.dedupeKey)
   }
 }
 
@@ -147,27 +197,17 @@ export function toRunState(value: SqliteRow[string]): RunState {
   throw new Error(STEWARD_LEDGER_UNREADABLE)
 }
 
+// Unknown kinds are refused rather than coerced: one unreadable kind would make the whole ledger unreadable.
 export function toEventKind(value: SqliteRow[string]): StewardEvent['kind'] {
-  if (
-    value === 'started' ||
-    value === 'prompt' ||
-    value === 'tool' ||
-    value === 'report' ||
-    value === 'human-input' ||
-    value === 'finished' ||
-    value === 'failed' ||
-    value === 'recovery' ||
-    value === 'archived' ||
-    value === 'human-action'
-  ) {
-    return value
+  if (typeof value === 'string' && EVENT_KINDS.has(value)) {
+    return value as StewardEvent['kind']
   }
   throw new Error(STEWARD_LEDGER_UNREADABLE)
 }
 
 export function toProjectEventKind(value: SqliteRow[string]): StewardProjectEvent['kind'] {
-  if (value === 'permission-changed' || value === 'note' || value === 'launch-failed') {
-    return value
+  if (typeof value === 'string' && PROJECT_EVENT_KINDS.has(value)) {
+    return value as StewardProjectEvent['kind']
   }
   throw new Error(STEWARD_LEDGER_UNREADABLE)
 }
@@ -211,6 +251,10 @@ function parseJson(value: string): unknown {
 
 function toNullableString(value: SqliteRow[string]): string | null {
   return value === null || value === undefined ? null : String(value)
+}
+
+function toNullableNumber(value: SqliteRow[string]): number | null {
+  return value === null || value === undefined ? null : Number(value)
 }
 
 export function requireRow(row: SqliteRow | undefined, description: string): SqliteRow {

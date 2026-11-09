@@ -113,7 +113,10 @@ describe('getProjectEvent', () => {
       kind: 'launch-failed',
       payload: '{"reason":"spawn failed"}',
       at: 600,
-      handled: false
+      handled: false,
+      runId: null,
+      taskId: null,
+      dedupeKey: null
     })
     expect(store.getProjectEvent(eventId + 1)).toMatchObject({ kind: 'note', handled: false })
     expect(store.getProjectEvent(9999)).toBeNull()

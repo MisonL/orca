@@ -6,7 +6,7 @@ import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
 import { SerializedDecisionWriter } from './store-decision'
 import {
   EVENT_COLUMNS,
-  RUN_COLUMNS,
+  RUN_SELECT_COLUMNS,
   RUN_SUMMARY_SELECT_SQL,
   requireRow,
   toStewardEvent,
@@ -15,6 +15,7 @@ import {
   toStewardRunSummary,
   toStewardTask
 } from './rows'
+import type { TaskCreateInput } from './store-inputs'
 import type {
   RunState,
   StewardEvent,
@@ -39,6 +40,8 @@ export type StartRunInput = Omit<
   | 'agentEnv'
   | 'ptyId'
   | 'worktreeId'
+  | 'attemptOf'
+  | 'baseSha'
 > & {
   id?: string
   agentCommand?: string
@@ -48,6 +51,16 @@ export type StartRunInput = Omit<
   ptyId?: string
   /** The workspace this run belongs to; omitted or empty means unknown. */
   worktreeId?: string
+  /**
+   * The state the run is recorded in before anything was started. `running` is the historical
+   * default (a run recorded from an already-live session); a dispatch that must be visible before
+   * spawn passes `launching`, which is also what the takeover branch looks for.
+   */
+  state?: 'launching' | 'running'
+  /** The rejected run this attempt replaces; omitted means this is the task's first attempt. */
+  attemptOf?: string | null
+  /** `git rev-parse HEAD` at dispatch; omitted means no base was recorded. */
+  baseSha?: string | null
 }
 
 export type LedgerStore = {
@@ -96,7 +109,8 @@ export type LedgerStore = {
   upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject
   /** One project by id, or null when there is none: a read, so recovery can ask without writing. */
   getProject(id: string): StewardProject | null
-  createTask(input: Omit<StewardTask, 'createdAt' | 'state'>): StewardTask
+  /** Record a task; `attemptCount` starts at 0 and the reserved v8 fields stay at their defaults. */
+  createTask(input: TaskCreateInput): StewardTask
   /** The project's task with this exact goal, so a caller can find the one it created instead of creating another. */
   findTaskByGoal(projectId: string, goal: string): StewardTask | null
   startRun(input: StartRunInput): { run: StewardRun; created: boolean }
@@ -199,7 +213,7 @@ class SqliteLedgerStore extends SerializedDecisionWriter implements LedgerStore 
     // into the recovery queue on every boot. Same literal `listRuns` uses, from one constant.
     const rows = this.db
       .prepare(
-        `SELECT ${RUN_COLUMNS}
+        `SELECT ${RUN_SELECT_COLUMNS}
            FROM steward_runs
           WHERE state IN ${IN_FLIGHT_RUN_STATES_SQL}
           ORDER BY startedAt ASC, id ASC`
@@ -270,7 +284,7 @@ class SqliteLedgerStore extends SerializedDecisionWriter implements LedgerStore 
     return row ? toStewardProject(row) : null
   }
 
-  createTask(input: Omit<StewardTask, 'createdAt' | 'state'>): StewardTask {
+  createTask(input: TaskCreateInput): StewardTask {
     return this.runSerializedWrite(() => {
       const task: StewardTask = {
         id: input.id,
@@ -280,13 +294,31 @@ class SqliteLedgerStore extends SerializedDecisionWriter implements LedgerStore 
         // v1 task state only records "active". Terminal state is derived by aggregating the
         // task's runs, so a freshly created task starts as running and never stores finished.
         state: 'running',
-        createdAt: Date.now()
+        createdAt: Date.now(),
+        attemptCount: input.attemptCount ?? 0,
+        acceptanceJson: input.acceptanceJson ?? null,
+        parentTaskId: input.parentTaskId ?? null,
+        handledAt: input.handledAt ?? null
       }
       this.db
         .prepare(
-          'INSERT INTO steward_tasks (id, projectId, goal, acceptance, state, createdAt) VALUES (?, ?, ?, ?, ?, ?)'
+          `INSERT INTO steward_tasks
+             (id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
+              parentTaskId, handledAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(task.id, task.projectId, task.goal, task.acceptance, task.state, task.createdAt)
+        .run(
+          task.id,
+          task.projectId,
+          task.goal,
+          task.acceptance,
+          task.state,
+          task.createdAt,
+          task.attemptCount,
+          task.acceptanceJson,
+          task.parentTaskId,
+          task.handledAt
+        )
       return task
     })
   }
@@ -295,7 +327,8 @@ class SqliteLedgerStore extends SerializedDecisionWriter implements LedgerStore 
     this.assertOpen()
     const row = this.db
       .prepare(
-        `SELECT id, projectId, goal, acceptance, state, createdAt
+        `SELECT id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
+                parentTaskId, handledAt
            FROM steward_tasks
           WHERE projectId = ? AND goal = ?
           ORDER BY createdAt ASC, id ASC
