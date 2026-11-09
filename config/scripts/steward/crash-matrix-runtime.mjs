@@ -47,7 +47,12 @@ const LEDGER_FILE_NAME = 'steward-ledger.db'
 const IN_FLIGHT_STATES = new Set(['launching', 'running', 'recovering'])
 const TERMINAL_STATES = new Set(['finished', 'failed', 'needs-human', 'archived'])
 
-const START_RECORD_TIMEOUT_MS = 120_000
+/**
+ * How long `pnpm dev` may take to announce its profile. The first launch of a checkout compiles the
+ * SSR bundle and the renderer, and on a busy host that measured 4 minutes end to end — longer than
+ * the 2 minutes this used to allow, which made the matrix abort before any round existed.
+ */
+const START_RECORD_TIMEOUT_MS = 600_000
 const APP_READY_TIMEOUT_MS = 240_000
 const RECOVERING_WINDOW_TIMEOUT_MS = 180_000
 const SETTLE_TIMEOUT_MS = 240_000
