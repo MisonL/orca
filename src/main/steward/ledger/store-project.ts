@@ -114,6 +114,10 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
    * A row nobody has answered yet: the marker is set by `setProjectEventHandled`, never at insert.
    * The v8 columns (`runId`, `taskId`, `dedupeKey`) are written here and nowhere else, so the
    * dedupe key that makes one card per thing has a single write path.
+   *
+   * Deduplicated writes are not this method: Task 2 adds `appendProjectEventOnce`, whose
+   * `ON CONFLICT (projectId, dedupeKey)` must repeat `WHERE dedupeKey IS NOT NULL` verbatim —
+   * SQLite refuses an upsert whose conflict target omits the partial index's predicate.
    */
   protected insertProjectEvent(input: ProjectEventInsert): void {
     this.db

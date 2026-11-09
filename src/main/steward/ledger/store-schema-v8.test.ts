@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { isPendingProjectEventKind } from '../../../shared/steward-view-types'
 import SyncDatabase from '../../sqlite/sync-database'
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
 import { openLedgerDatabase } from './open-ledger'
@@ -245,7 +246,11 @@ function spawnOpenLedger(path: string): Promise<{ exitCode: number | null; stder
       { cwd: process.cwd() },
       (error, _stdout, stderr) => {
         if (error && error.code === undefined) {
-          throw error
+          // No exit code: the child never ran (EACCES/ENOENT/broken loader). Throwing inside this
+          // callback would only surface as an unhandled rejection and a timeout, so report it as a
+          // failed child and let the assertion print the reason.
+          resolve({ exitCode: -1, stderr: String(error) })
+          return
         }
         resolve({ exitCode: error ? Number(error.code) : 0, stderr: String(stderr) })
       }
@@ -337,14 +342,20 @@ describe('schema v8', () => {
     expect(() => openLedger(makeLedgerFileAtVersion(7))).not.toThrow()
   })
 
-  it('two processes upgrading the same v7 file both end at v8', async () => {
-    const file = makeLedgerFileAtVersion(7)
-    const [a, b] = await Promise.all([spawnOpenLedger(file), spawnOpenLedger(file)])
-    // Both must survive the race: the loser's upgrade finds the winner's work already done.
-    expect([a.exitCode, b.exitCode], a.stderr + b.stderr).toEqual([0, 0])
-    expect(rawUserVersion(file)).toBe(8)
-    expect(rawCounts(file).runs).toBe(1)
-  })
+  // Two tiers, because the loser is blocked at a different point in each: a v6 file still has to gain
+  // the project-event table and the two v7 marker columns, a v7 file only the v8 objects.
+  it.each([6, 7] as const)(
+    'two processes upgrading the same v%i file both end at v8',
+    async (version) => {
+      const file = makeLedgerFileAtVersion(version)
+      const before = rawCounts(file)
+      const [a, b] = await Promise.all([spawnOpenLedger(file), spawnOpenLedger(file)])
+      // Both must survive the race: the loser's upgrade finds the winner's work already done.
+      expect([a.exitCode, b.exitCode], a.stderr + b.stderr).toEqual([0, 0])
+      expect(rawUserVersion(file)).toBe(8)
+      expect(rawCounts(file)).toEqual(before)
+    }
+  )
 
   it('reads back every new event kind', () => {
     const s = ledgerStoreOn(openLedgerDatabase(':memory:'))
@@ -364,5 +375,9 @@ describe('schema v8', () => {
       s.appendProjectEvent('p1', kind, '{}', 1)
       expect(s.listProjectEvents('p1').at(-1)?.kind).toBe(kind)
     }
+    // Writable is not the same as visible: `admission-deferred` is a queue position, never a card.
+    expect(isPendingProjectEventKind('stalled')).toBe(true)
+    expect(isPendingProjectEventKind('interrupted')).toBe(true)
+    expect(isPendingProjectEventKind('admission-deferred')).toBe(false)
   })
 })

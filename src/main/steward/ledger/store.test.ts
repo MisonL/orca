@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getAppEnvironment } from '../../../shared/app-environment'
 import SyncDatabase from '../../sqlite/sync-database'
 import { defaultLedgerPath, openLedger } from './store'
@@ -176,11 +176,18 @@ describe('openLedger', () => {
     // SQLITE_BUSY immediately instead of honouring busy_timeout — a concurrent migration holds it.
     other.pragma('journal_mode = DELETE')
     other.exec('BEGIN IMMEDIATE')
+    // A spy that still prints, restored before the other connection is released.
+    const warn = vi.spyOn(console, 'warn')
     try {
       const store = open(path)
       expect(store.getSchemaVersion()).toBe(8)
       expect(store.listRuns()).toEqual([])
+      // The degraded mode is observable: one line naming the file, not silence.
+      expect(warn.mock.calls.map(([line]) => String(line))).toContainEqual(
+        expect.stringContaining(`[steward] ledger at ${path} is busy`)
+      )
     } finally {
+      warn.mockRestore()
       other.exec('ROLLBACK')
       other.close()
     }

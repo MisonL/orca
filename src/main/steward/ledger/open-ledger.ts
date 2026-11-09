@@ -65,7 +65,7 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
     }
     if (!inMemory) {
       // journal_mode rewrites the file header: only after the probe proved this is our ledger.
-      switchToWal(db)
+      switchToWal(db, dbPath)
     }
     if (inspection.kind === 'create') {
       createLedgerSchema(db)
@@ -197,7 +197,7 @@ const WAL_SWITCH_DELAY_MS = 25
  * correct, only less concurrent, and the next opener of an idle file completes the switch; a build
  * that is merely busy must not be reported as an unreadable ledger.
  */
-function switchToWal(db: SyncDatabase): void {
+function switchToWal(db: SyncDatabase, dbPath: string): void {
   for (let attempt = 0; attempt <= WAL_SWITCH_ATTEMPTS; attempt += 1) {
     try {
       db.pragma('journal_mode = WAL')
@@ -207,6 +207,11 @@ function switchToWal(db: SyncDatabase): void {
         throw error
       }
       if (attempt === WAL_SWITCH_ATTEMPTS) {
+        // Leaving it silent would hide a file that can stay in rollback-journal mode indefinitely,
+        // which now matters because M3 adds a second writer. One line, only on the give-up path.
+        console.warn(
+          `[steward] ledger at ${dbPath} is busy; opened it in rollback-journal mode until the next open`
+        )
         return
       }
       // Synchronous on purpose: opening a ledger is synchronous and the caller owns the connection.
