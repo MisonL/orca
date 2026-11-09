@@ -457,6 +457,15 @@ describe('takeoverLaunch', () => {
     })
   })
 
+  it('refuses a takeover that names no session', () => {
+    const s = makeStore()
+    const { runId } = begin(s)
+
+    // 空 pty 会让 run 变成「running 却没有会话可判活」，而 spawn commit 永远传守护进程分配的 id。
+    expect(() => s.takeoverLaunch(runId, { ...facts, ptyId: '' })).toThrow(/without a pty/)
+    expect(s.getRun(runId)).toMatchObject({ state: 'launching', ptyId: '' })
+  })
+
   it('appends no event of its own: the takeover records facts, not a story', () => {
     const s = makeStore()
     const { runId } = begin(s)

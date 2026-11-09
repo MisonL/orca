@@ -120,6 +120,9 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
   }
 }
 
+/** 真实 spawn commit 永远传守护进程分配的 session id（非空），替身默认也必须是真 id。 */
+const FAKE_PTY = 'pty-fake'
+
 type FakeRuntimeOptions = {
   /** 在 createTerminal 被调用的那一刻回调：用来断言「记账早于终端」。 */
   onCall?: () => void
@@ -169,7 +172,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}) {
           agentArgs: opts.launchConfig.agentArgs,
           agentEnv: opts.launchConfig.agentEnv,
           environmentId: opts.cwd,
-          ptyId: options.ptyId ?? ''
+          ptyId: options.ptyId ?? FAKE_PTY
         })
       }
       if (options.throwAfterCommit) {
@@ -185,7 +188,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}) {
       if (options.loseReturn) {
         return { handle: 'h1' }
       }
-      return { handle: 'h1', ptyId: options.ptyId ?? '' }
+      return { handle: 'h1', ptyId: options.ptyId ?? FAKE_PTY }
     }
   )
   return { createTerminal, closeTerminal: vi.fn(async () => ({ kind: 'closed' as const })) }
@@ -265,7 +268,7 @@ describe('dispatchTask: 先记账再启动', () => {
 
     // 没有 pty 就没有任何东西能记账、恢复或关掉它：不留这个会话
     expect(runtime.closeTerminal).toHaveBeenCalledWith('h1')
-    expect('ok' in r && r.ptyId).toBe('')
+    expect(r).toEqual({ failed: 'spawn' })
     // run 仍是 launching（进程是否起来无人能证），但它不再是一张卡
     expect(s.listOpenRuns()[0]).toMatchObject({ state: 'launching', ptyId: '' })
     expect(noteTexts(s)).toEqual([expect.stringContaining('named no session')])
@@ -295,6 +298,10 @@ describe('dispatchTask: 先记账再启动', () => {
     expect('ok' in r && r.ok).toBe(true)
     expect(runtime.closeTerminal).not.toHaveBeenCalled()
     expect(s.listProjectEvents('p1')).toHaveLength(0)
+    // 钉住「真的只有这一个 run」，且它真的被接管过（配方不再是哨兵）：否则「接管从未发生、
+    // 写回直接命中」时下面几个断言同样成立 —— 那是假的绿。
+    expect(s.listRuns()).toHaveLength(1)
+    expect(s.listRuns()[0].launchCommand).not.toMatch(/^steward-begin:/)
     expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'running', ptyId: 'p9' })
   })
 
@@ -466,6 +473,86 @@ describe('dispatchTask: 准入', () => {
     expect(cardKinds(s)).toEqual(['launch-failed'])
   })
 
+  it('writes no launch card when the run was stopped before the create failed', async () => {
+    // 准入期间有人停止：create 随后抛错。needs-human 的 run 自己就是那张卡，再写 launch-failed
+    // 就是同一个 run 两张卡。
+    const s = bootStore()
+    const runtime = fakeRuntime({ skipTakeover: true, throws: true })
+    const createTerminal = runtime.createTerminal
+    runtime.createTerminal = vi.fn(async (...call: Parameters<typeof createTerminal>) => {
+      s.finishRun(s.listRuns()[0].id, 'needs-human', Date.now())
+      return createTerminal(...call)
+    })
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    expect(r).toEqual({ failed: 'spawn' })
+    expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'needs-human' })
+    expect(cardKinds(s)).toHaveLength(0)
+    expect(noteTexts(s)).toEqual([expect.stringContaining('needs-human')])
+  })
+
+  it('writes no deferral event when the run was stopped before the create was deferred', async () => {
+    // 停止 + defer：run 已经是 needs-human，排队事实对它没有意义，写 admission-deferred 就是在
+    // 一个已结束的 run 上再记一笔「等重试」。
+    const s = bootStore()
+    const runtime = fakeRuntime({ skipTakeover: true, defer: 'live_cap' })
+    const createTerminal = runtime.createTerminal
+    runtime.createTerminal = vi.fn(async (...call: Parameters<typeof createTerminal>) => {
+      s.finishRun(s.listRuns()[0].id, 'needs-human', Date.now())
+      return createTerminal(...call)
+    })
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    expect(r).toEqual({ failed: 'spawn' })
+    expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'needs-human' })
+    expect(s.listProjectEvents('p1').map((e) => e.kind)).toEqual(['note'])
+    expect(noteTexts(s)).toEqual([expect.stringContaining('needs-human')])
+  })
+
+  it('writes no launch card when a takeover already retired the run', async () => {
+    // 接管两次都失败 → retire 写了 router-error 并把 run 置 failed；随后 create 在 commit 之后抛错。
+    // 同一 run 只能有一张卡：router-error 那张。
+    const s = bootStore()
+    vi.spyOn(s, 'takeoverLaunch').mockImplementation(() => {
+      throw new Error('database is locked')
+    })
+
+    const r = await dispatchTask({
+      ...base,
+      permission: 'standard',
+      runtime: fakeRuntime({ throwAfterCommit: { message: 'publish failed' } })
+    })
+
+    expect(r).toEqual({ failed: 'spawn' })
+    expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'failed' })
+    expect(cardKinds(s)).toEqual(['router-error'])
+    expect(noteTexts(s)).toEqual([expect.stringContaining('failed')])
+  })
+
+  it('reports failed when the process started but the run was stopped meanwhile', async () => {
+    // commit 成功（进程起来）之后 create 才抛错，而 run 已被停止成 needs-human：
+    // ok 要求 run 现在是 running，这里不成立。
+    const s = bootStore()
+    const runtime = fakeRuntime({ ptyId: 'p8', throwAfterCommit: { message: 'reveal failed' } })
+    const createTerminal = runtime.createTerminal
+    runtime.createTerminal = vi.fn(async (...call: Parameters<typeof createTerminal>) => {
+      void createTerminal(...call).catch(() => {})
+      // 让 commit 先落库，再把 run 停掉，最后让 create 以错误收场
+      await Promise.resolve()
+      s.finishRun(s.listRuns()[0].id, 'needs-human', Date.now())
+      throw new Error('reveal failed')
+    })
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    expect(r).toEqual({ failed: 'spawn' })
+    expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'needs-human', ptyId: 'p8' })
+    expect(cardKinds(s)).toHaveLength(0)
+    expect(noteTexts(s)).toEqual([expect.stringContaining('needs-human')])
+  })
+
   it('closes the terminal it started when the run was stopped while launching', async () => {
     const s = bootStore()
     const runtime = fakeRuntime({ ptyId: 'p7' })
@@ -482,7 +569,8 @@ describe('dispatchTask: 准入', () => {
     // 不把状态改回 running（那是人按下的停止），也不留一个无人记账的会话
     expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'needs-human', ptyId: 'p7' })
     expect(runtime.closeTerminal).toHaveBeenCalledWith('h1')
-    expect('ok' in r && r.ptyId).toBe('p7')
+    // ok 的含义是「run 现在是 running 且终端归账本」：这里都不是，所以如实报 failed
+    expect(r).toEqual({ failed: 'spawn' })
     // 一次停止只出一张卡：needs-human 的 run 自己就是那张卡，这里不能再写一张可见事件
     expect(s.listProjectEvents('p1').filter((e) => e.kind !== 'note')).toHaveLength(0)
     // 但账本里要留下它为什么被关掉，且原因说的是真实状态

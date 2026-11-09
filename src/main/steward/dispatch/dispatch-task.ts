@@ -56,14 +56,18 @@ export type DispatchPermissionFacts = {
 export type DispatchDeferral = SpawnDeferralReason | 'wait'
 
 export type DispatchResult =
+  /**
+   * The run is `running` and its terminal is the one the ledger holds. Nothing weaker is reported as
+   * ok: a launch that started but whose run was stopped, retired or replaced on the way is `failed`.
+   */
   | { ok: true; runId: string; ptyId: string; permission: DispatchPermissionFacts }
   | { deferred: DispatchDeferral; retryAt: number | null }
   | { refused: 'host_pressure' | 'unmapped_permission' }
   /**
-   * The run was recorded and nothing started: the create failed for a reason the gate did not
-   * classify. Not a contract extension for its own sake: the ledger already holds a `failed` run,
-   * and reporting this as a deferral or a refusal would state a fact about the host that is not true.
-   * That run's card is the one escalation (`launch-failed`); the router must not add a second.
+   * Nothing this dispatch started is left claimed: the run is ended and already carries exactly one
+   * escalation (its own `failed` card is `launch-failed` — or the card an earlier write made: a
+   * stopped run's `needs-human`, or a takeover's `router-error`). The router records the decision and
+   * must not add a second card for the same run.
    */
   | { failed: 'spawn' }
 
@@ -135,14 +139,23 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
   }
   const ptyId = created.ptyId ?? ''
   if (ptyId === '') {
-    // The create named no session. If the spawn commit still claimed the run, that claim is the pty;
-    // otherwise nothing can ever attach this terminal, so it is closed rather than left running
-    // untracked, and the run keeps `launching` for boot to judge (design §2.2 崩溃可见性).
-    const started = startedRun(store, runId)
-    if (started === null) {
-      await closeUnnamedTerminal(store, args, runId, created)
+    const run = store.getRun(runId)
+    if (run?.state === 'running' && run.ptyId !== '') {
+      // The spawn commit claimed the run; the create just did not hand the pty back.
+      return { ok: true, runId, ptyId: run.ptyId, permission }
     }
-    return { ok: true, runId, ptyId: started?.ptyId ?? ptyId, permission }
+    if (run?.state !== 'launching') {
+      // Someone stopped it (or a takeover retired it) while this terminal was starting: its card is
+      // already the state it records, and this terminal is not ours to keep.
+      await abandonUnclaimableLaunch(store, args, runId, created, run)
+      return { failed: 'spawn' }
+    }
+    // Nothing can ever attach this terminal, so it is closed rather than left running untracked; the
+    // run keeps `launching` for boot to judge (design §2.2 崩溃可见性). The release criterion has no
+    // answer for "the create came back and named nothing", and `failed` would claim a dead process
+    // nobody proved dead — so ok is reported only where the run already names its session.
+    await closeUnnamedTerminal(store, args, runId, created)
+    return { failed: 'spawn' }
   }
   if (store.attachLaunchPty(runId, ptyId)) {
     emitStewardChanged('run')
@@ -151,20 +164,16 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
   // The write-back missed. Normally that means the spawn commit's takeover already claimed this run
   // with this same pty; anything else means the run is no longer the one this dispatch started.
   const current = store.getRun(runId)
-  if (!(current?.state === 'running' && current.ptyId === ptyId)) {
-    await abandonUnclaimableLaunch(store, args, runId, created, current)
+  if (claimedAsRunning(current, ptyId)) {
+    return { ok: true, runId, ptyId, permission }
   }
-  return { ok: true, runId, ptyId, permission }
+  await abandonUnclaimableLaunch(store, args, runId, created, current)
+  return { failed: 'spawn' }
 }
 
-/**
- * The run a spawn commit must have claimed to prove its process started: it names a pty, or the commit
- * already moved it to `running`. `launching` with no pty proves nothing — that is the shape of an
- * attempt whose process may or may not exist.
- */
-function startedRun(store: LedgerStore, runId: string): StewardRunSummary | null {
-  const run = store.getRun(runId)
-  return run !== null && (run.state === 'running' || run.ptyId !== '') ? run : null
+/** The only shape a dispatch may report as ok: the run is `running` on the pty the host answered with. */
+function claimedAsRunning(run: StewardRunSummary | null, ptyId: string): boolean {
+  return run?.state === 'running' && run.ptyId === ptyId
 }
 
 /**
@@ -173,6 +182,9 @@ function startedRun(store: LedgerStore, runId: string): StewardRunSummary | null
  * started whatever the error says. A gate deferral/refusal is therefore only believed for a run that
  * still looks unstarted — believing it otherwise would end a live run, tell the router to forget a
  * session that exists, and leave the process with nothing that recovers it.
+ *
+ * A run whose fate someone already decided owns its card already (a stopped run is `needs-human`; a
+ * retired one has its `router-error`), so nothing visible is written for it here: one run, one card.
  */
 function settleFailedLaunch(
   store: LedgerStore,
@@ -181,18 +193,27 @@ function settleFailedLaunch(
   error: unknown,
   permission: DispatchPermissionFacts
 ): DispatchResult {
-  const started = startedRun(store, runId)
-  if (started !== null) {
-    noteRunTrouble(
-      store,
-      args,
-      runId,
-      'the terminal create reported an error after the process started; the run is kept as it is',
-      error
-    )
-    return { ok: true, runId, ptyId: started.ptyId, permission }
-  }
   const run = store.getRun(runId)
+  if (run !== null && (run.state === 'running' || run.ptyId !== '')) {
+    if (run.state === 'running') {
+      noteRunTrouble(
+        store,
+        args,
+        runId,
+        'the terminal create reported an error after the process started; the run is kept as it is',
+        error
+      )
+      return { ok: true, runId, ptyId: run.ptyId, permission }
+    }
+    // The process started, but the run was stopped while the create was still failing: the terminal
+    // went with the stop, and the run's own `needs-human` is the one card this run gets.
+    noteRunTrouble(store, args, runId, `${runFate(run)}; no launch card was written for it`, error)
+    return { failed: 'spawn' }
+  }
+  if (run === null || run.state !== 'launching') {
+    noteRunTrouble(store, args, runId, `${runFate(run)}; no launch card was written for it`, error)
+    return { failed: 'spawn' }
+  }
   const withheld = readTerminalSpawnDeferral(error)
   if (withheld !== null) {
     endUnstartedRun(store, run, { reason: 'admission-deferred', deferred: withheld })
@@ -224,6 +245,13 @@ function settleFailedLaunch(
   })
   emitStewardChanged('project', args.projectId)
   return refused ? { refused: 'host_pressure' } : { failed: 'spawn' }
+}
+
+/** Why this dispatch may not write a card for a run: the state says it, or nothing could be read. */
+function runFate(run: StewardRunSummary | null): string {
+  return run === null
+    ? 'the run could not be read back'
+    : `the run became ${run.state} instead of staying launching`
 }
 
 /** Both refusals the host uses; the cap lands here only for a caller that did not declare its intent. */
@@ -297,10 +325,7 @@ async function abandonUnclaimableLaunch(
   created: StewardCreatedTerminal,
   current: StewardRunSummary | null
 ): Promise<void> {
-  const fate =
-    current === null
-      ? 'the run could not be read back'
-      : `the run became ${current.state} before the launch could be attached`
+  const fate = runFate(current)
   try {
     await args.runtime.closeTerminal(created.handle)
   } catch (error) {

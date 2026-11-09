@@ -254,6 +254,12 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
    * here is what would land the launch in a manual session.
    */
   takeoverLaunch(runId: string, facts: TakeoverLaunchFacts): boolean {
+    if (facts.ptyId === '') {
+      // No daemon session, no launch: an empty pty would leave the run `running` with no session to
+      // judge alive, which is a shape the spawn commit never produces (it always names the session it
+      // started). Refusing it loudly beats writing a row nothing can be checked against.
+      throw new Error(`steward ledger refuses to take over run ${runId} without a pty`)
+    }
     return this.runSerializedWrite(() => {
       const { changes } = this.db
         .prepare(

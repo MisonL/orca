@@ -211,9 +211,11 @@ function claimDispatchedLaunch(ledger: LedgerStore, facts: AgentLaunchSpawnFacts
  * `steward-begin:<runId>` sentinel and the placeholder recipe.
  *
  * That shape is a live recovery target, and replaying it would run `claude` with **no permission
- * flag** — a restricted dispatch silently relaunched at the CLI's default level. A person is asked
- * instead: the run ends as `failed` and its card is the `router-error` every other dispatch failure
- * writes. A launch the ledger is not waiting for (already running, already ended) is left alone.
+ * flag** — a restricted dispatch silently relaunched at the CLI's default level. The row keeps the
+ * placeholder recipe (it is a record of what the ledger knew at the time); what this removes is its
+ * **replayability**: `planRecovery` skips terminal runs, so a `failed` row is never executed again.
+ * A person is asked instead, with the same `router-error` card every dispatch failure writes.
+ * A launch the ledger is not waiting for (already running, already ended) is left alone.
  */
 function retireUnclaimableDispatch(ledger: LedgerStore, runId: string, failure: unknown): void {
   console.error(
