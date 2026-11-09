@@ -649,9 +649,11 @@ function seedSettledDecisions(): void {
             runId: 'run-1',
             taskId,
             goal,
-            permission: 'standard',
+            agent: 'claude',
+            worktreeId: 'repo::/repo',
             acceptance: { criteria: [DECISION_CRITERION], readonly: false }
-          }
+          },
+          permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
         }),
         snapshotJson: DECISION_SNAPSHOT,
         snapshotDigest: snapshotDigestOf(DECISION_SNAPSHOT),
@@ -681,7 +683,13 @@ type PrintedDecision = {
   verdict: { kind: string; reason: string }
   input: { message: string; runIds: string[]; taskIds: string[] }
   produced: {
-    dispatch: { goal: string; acceptance: { criteria: string[]; readonly: boolean } }
+    dispatch: {
+      goal: string
+      agent?: string
+      worktreeId?: string
+      acceptance: { criteria: string[]; readonly: boolean }
+    }
+    permission?: { requested: string; effective: string; enforced: boolean }
   }
   snapshotDigest: string
 }
@@ -711,6 +719,15 @@ describe('orca steward ledger decisions', () => {
     expect(out[1]?.produced.dispatch.acceptance.criteria).toEqual([
       expect.stringContaining('已隐藏')
     ])
+    // The facts a person needs to read a dispatch (agent, worktree, permission in force) stay
+    // verbatim: masking them would hide §8-6's 「实际生效的权限」 from the only listing that shows it.
+    expect(out[1]?.produced.dispatch.agent).toBe('claude')
+    expect(out[1]?.produced.dispatch.worktreeId).toBe('repo::/repo')
+    expect(out[1]?.produced.permission).toEqual({
+      requested: 'standard',
+      effective: 'acceptEdits',
+      enforced: false
+    })
     // Ids and the digest are what a replay works from, so they are never masked.
     expect(out[1]).toMatchObject({
       id: 2,

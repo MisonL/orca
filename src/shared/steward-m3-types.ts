@@ -143,9 +143,22 @@ export type StewardRunOutcome = {
 /** What the trigger carried, copied into the decision so a replay needs no other row. */
 export type DecisionInput = { message: string; runIds: string[]; taskIds: string[] }
 
-/** What the verdict actually did, written only once the action landed. */
+/**
+ * What the verdict actually did, written only once the action landed. The facts the design says a
+ * person must be able to see (the dispatch's agent, worktree and permission — §8-6 「实际生效的权限」)
+ * are typed here so the CLI prints them verbatim instead of treating them as recorded text.
+ */
 export type ProducedJson = {
-  dispatch?: { runId: string; taskId: string; goal: string; permission: string }
+  dispatch?: {
+    runId?: string
+    taskId?: string
+    goal: string
+    agent?: string
+    worktreeId?: string
+    readonly?: boolean
+  }
+  /** The permission the dispatch asked for and the one read back from argv (design §2.2 step 5). */
+  permission?: { requested: string; effective: string; enforced: boolean }
   escalation?: { projectEventId: number; kind: string }
   outcome?: string
 }

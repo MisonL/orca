@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { snapshotDigestOf } from '../../shared/steward-m3-digest'
 import type { StewardDecision } from '../../shared/steward-m3-types'
 import {
-  ALLOWED_PRODUCED_KEYS,
+  ALLOWED_PRODUCED_PATHS,
   SENSITIVE_PLACEHOLDER,
   UNMASKED_SNAPSHOT_NOTICE,
   formatDecisionLine,
@@ -32,9 +32,11 @@ function decision(over: Partial<StewardDecision> = {}): StewardDecision {
         runId: 'run-1',
         taskId: 'task-1',
         goal: `rotate ${SECRET}`,
-        permission: 'standard',
+        agent: 'claude',
+        worktreeId: 'repo::/repo',
         acceptance: { criteria: [`no ${SECRET}`], readonly: false }
-      }
+      },
+      permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
     },
     snapshotJson: SNAPSHOT,
     snapshotDigest: snapshotDigestOf(SNAPSHOT),
@@ -121,9 +123,51 @@ describe('toDecisionView', () => {
     expect(produced.unknownField).toBe(SENSITIVE_PLACEHOLDER)
     expect((produced.dispatch as { goal: string }).goal).toBe(SENSITIVE_PLACEHOLDER)
     expect(JSON.stringify(view)).not.toContain(SECRET)
-    expect(ALLOWED_PRODUCED_KEYS).toEqual(
-      expect.arrayContaining(['runId', 'taskId', 'permission', 'readonly', 'outcome'])
+    expect(ALLOWED_PRODUCED_PATHS).toEqual(
+      expect.arrayContaining(['permission.effective', 'dispatch.agent', 'dispatch.worktreeId'])
     )
+  })
+
+  it('keeps the dispatch and permission facts visible, masking only text in the same object', () => {
+    const view = toDecisionView(
+      decision({
+        produced: {
+          dispatch: {
+            runId: 'run-1',
+            taskId: 'task-1',
+            goal: `rotate ${SECRET}`,
+            agent: 'claude',
+            worktreeId: 'repo::/repo',
+            acceptance: { criteria: [`no ${SECRET}`], readonly: true },
+            note: `remember ${SECRET}`
+          },
+          permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
+        }
+      }),
+      false
+    )
+
+    const produced = view.produced as unknown as {
+      dispatch: Record<string, unknown> & { acceptance: { criteria: string[]; readonly: boolean } }
+      permission: Record<string, unknown>
+    }
+    // §8-6: the permission actually in force and the dispatch's agent/worktree are facts.
+    expect(produced.permission).toEqual({
+      requested: 'standard',
+      effective: 'acceptEdits',
+      enforced: false
+    })
+    expect(produced.dispatch.agent).toBe('claude')
+    expect(produced.dispatch.worktreeId).toBe('repo::/repo')
+    expect(produced.dispatch.runId).toBe('run-1')
+    // Everything else in the same object is text: the goal, a criterion, and a path nobody listed.
+    expect(produced.dispatch.goal).toBe(SENSITIVE_PLACEHOLDER)
+    expect(produced.dispatch.acceptance).toEqual({
+      criteria: [SENSITIVE_PLACEHOLDER],
+      readonly: true
+    })
+    expect(produced.dispatch.note).toBe(SENSITIVE_PLACEHOLDER)
+    expect(JSON.stringify(view)).not.toContain(SECRET)
   })
 })
 

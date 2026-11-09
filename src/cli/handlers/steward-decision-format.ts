@@ -18,23 +18,26 @@ export const SENSITIVE_PLACEHOLDER = '…（含提示词，已隐藏）'
 export const UNMASKED_SNAPSHOT_NOTICE = '⚠ 以下为未脱敏快照（用于复算，请勿外传）'
 
 /**
- * The `produced` keys that are facts rather than recorded text: ids, enum values, the permission
- * level and the dispatch's `readonly` flag. Every other string leaf is masked, so a `produced` shape
- * nobody anticipated cannot leak text just because it is not listed.
+ * The `produced` paths that are facts rather than recorded text: ids, enum values, the dispatch's
+ * agent, worktree and `readonly` flag, and the permission actually in force. A path is matched
+ * exactly, so a fact under `dispatch` or `permission` is kept while a sibling string — or a path
+ * nobody anticipated — is masked. Arrays normalize to `a[]`.
  */
-export const ALLOWED_PRODUCED_KEYS: readonly string[] = [
-  'runId',
-  'taskId',
-  'permission',
-  'readonly',
-  'agent',
-  'worktreeId',
-  'kind',
+export const ALLOWED_PRODUCED_PATHS: readonly string[] = [
+  'dispatch.agent',
+  'dispatch.worktreeId',
+  'dispatch.runId',
+  'dispatch.taskId',
+  'dispatch.readonly',
+  'permission.requested',
+  'permission.effective',
+  'permission.enforced',
   'outcome',
-  'projectEventId'
+  'escalation.kind',
+  'escalation.projectEventId'
 ]
 
-const ALLOWED_PRODUCED_KEY_SET: ReadonlySet<string> = new Set(ALLOWED_PRODUCED_KEYS)
+const ALLOWED_PRODUCED_PATH_SET: ReadonlySet<string> = new Set(ALLOWED_PRODUCED_PATHS)
 
 /** One decision as the CLI prints it: the recorded facts, with the recorded text masked. */
 export type DecisionView = {
@@ -88,23 +91,25 @@ function mask(text: string): string {
 }
 
 /**
- * `value` with every string leaf masked unless the key holding it is an allowed fact. Arrays are
- * walked, so `acceptance.criteria` is masked element by element; every key is judged on its own, so
- * an allowed key elsewhere in the tree cannot shelter a sibling. Booleans and numbers (`readonly`,
- * `projectEventId`) pass through untouched: they are not text.
+ * `value` with every string leaf masked unless its full path is an allowed fact. The path is judged,
+ * not the leaf's own key: `dispatch.agent` is a fact while any other `agent` is not, and
+ * `permission.effective` is kept while `permission`'s siblings' strings are not. Arrays extend the
+ * path with `[]`, so an element of `acceptance.criteria` is `acceptance.criteria[]` — never matched,
+ * hence masked. Booleans and numbers (`readonly`, `enforced`, `projectEventId`) pass untouched:
+ * they are not text and cannot carry a prompt.
  */
-function maskStringLeaves(value: unknown, key: string): unknown {
+function maskStringLeaves(value: unknown, path: string): unknown {
   if (typeof value === 'string') {
-    return ALLOWED_PRODUCED_KEY_SET.has(key) ? value : mask(value)
+    return ALLOWED_PRODUCED_PATH_SET.has(path) ? value : mask(value)
   }
   if (Array.isArray(value)) {
-    return value.map((item) => maskStringLeaves(item, key))
+    return value.map((item) => maskStringLeaves(item, `${path}[]`))
   }
   if (typeof value === 'object' && value !== null) {
     return Object.fromEntries(
       Object.entries(value).map(([childKey, child]) => [
         childKey,
-        maskStringLeaves(child, childKey)
+        maskStringLeaves(child, path === '' ? childKey : `${path}.${childKey}`)
       ])
     )
   }

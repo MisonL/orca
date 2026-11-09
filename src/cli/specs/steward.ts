@@ -53,7 +53,8 @@ export const STEWARD_COMMAND_SPECS: CommandSpec[] = [
       'Read-only: the ledger is read from a snapshot copy, so the file on disk is never opened and nothing next to it changes. Every judgement is listed, oldest first, with its trigger, stage, rule, verdict and snapshot digest.',
       'The prompt, the verdict reason, the dispatch goal and the acceptance criteria are recorded verbatim, so they print masked as “（含提示词，已隐藏）”. --include-sensitive prints the original text.',
       '--verify <decisionId> recomputes sha256 of the decision’s stored snapshot and compares it with the digest recorded beside it, then prints the verdict (matched or mismatched) and the complete snapshot. A mismatched digest exits 1; with --json the same number is in the output as `exitCode`.',
-      'The snapshot is printed verbatim even without --include-sensitive: recomputing the digest needs the exact bytes that were digested.',
+      'The snapshot is printed verbatim even without --include-sensitive — that is, it is NOT masked. Recomputing the digest needs the exact bytes that were digested, so the report’s first line says the snapshot below is unmasked (JSON: `snapshotMasked: false`). Do not share that output.',
+      '--verify answers about one decision, so it cannot be combined with --project, --task or --include-sensitive; naming any of them is an invalid_argument rather than being ignored.',
       'A missing ledger lists nothing and is never created. `--verify` on a missing ledger, or on a decision the ledger does not hold, is an error.'
     ]
   }
