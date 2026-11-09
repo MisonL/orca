@@ -20,7 +20,7 @@ export const UNMASKED_SNAPSHOT_NOTICE = '⚠ 以下为未脱敏快照（用于�
 /**
  * The `produced` paths that are facts rather than recorded text: ids, enum values, the dispatch's
  * agent, worktree and `readonly` flag, and the permission actually in force. A path is matched
- * exactly, so a fact under `dispatch` or `permission` is kept while a sibling string — or a path
+ * exactly, so a fact under `dispatch` (its permission included) is kept while a sibling — or a path
  * nobody anticipated — is masked. Arrays normalize to `a[]`.
  */
 export const ALLOWED_PRODUCED_PATHS: readonly string[] = [
@@ -29,9 +29,9 @@ export const ALLOWED_PRODUCED_PATHS: readonly string[] = [
   'dispatch.runId',
   'dispatch.taskId',
   'dispatch.readonly',
-  'permission.requested',
-  'permission.effective',
-  'permission.enforced',
+  'dispatch.permission.requested',
+  'dispatch.permission.effective',
+  'dispatch.permission.enforced',
   'outcome',
   'escalation.kind',
   'escalation.projectEventId'
@@ -93,7 +93,7 @@ function mask(text: string): string {
 /**
  * `value` with every string leaf masked unless its full path is an allowed fact. The path is judged,
  * not the leaf's own key: `dispatch.agent` is a fact while any other `agent` is not, and
- * `permission.effective` is kept while `permission`'s siblings' strings are not. Arrays extend the
+ * `dispatch.permission.effective` is kept while its siblings' strings are not. Arrays extend the
  * path with `[]`, so an element of `acceptance.criteria` is `acceptance.criteria[]` — never matched,
  * hence masked. Booleans and numbers (`readonly`, `enforced`, `projectEventId`) pass untouched:
  * they are not text and cannot carry a prompt.

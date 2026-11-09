@@ -32,11 +32,12 @@ function decision(over: Partial<StewardDecision> = {}): StewardDecision {
         runId: 'run-1',
         taskId: 'task-1',
         goal: `rotate ${SECRET}`,
+        readonly: false,
         agent: 'claude',
         worktreeId: 'repo::/repo',
+        permission: { requested: 'standard', effective: 'acceptEdits', enforced: false },
         acceptance: { criteria: [`no ${SECRET}`], readonly: false }
-      },
-      permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
+      }
     },
     snapshotJson: SNAPSHOT,
     snapshotDigest: snapshotDigestOf(SNAPSHOT),
@@ -124,11 +125,15 @@ describe('toDecisionView', () => {
     expect((produced.dispatch as { goal: string }).goal).toBe(SENSITIVE_PLACEHOLDER)
     expect(JSON.stringify(view)).not.toContain(SECRET)
     expect(ALLOWED_PRODUCED_PATHS).toEqual(
-      expect.arrayContaining(['permission.effective', 'dispatch.agent', 'dispatch.worktreeId'])
+      expect.arrayContaining([
+        'dispatch.permission.effective',
+        'dispatch.agent',
+        'dispatch.worktreeId'
+      ])
     )
   })
 
-  it('keeps the dispatch and permission facts visible, masking only text in the same object', () => {
+  it('keeps the dispatch facts, permission included, visible and masks the text beside them', () => {
     const view = toDecisionView(
       decision({
         produced: {
@@ -136,25 +141,28 @@ describe('toDecisionView', () => {
             runId: 'run-1',
             taskId: 'task-1',
             goal: `rotate ${SECRET}`,
+            readonly: true,
             agent: 'claude',
             worktreeId: 'repo::/repo',
+            permission: { requested: 'standard', effective: 'default', enforced: false },
             acceptance: { criteria: [`no ${SECRET}`], readonly: true },
             note: `remember ${SECRET}`
-          },
-          permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
+          }
         }
       }),
       false
     )
 
     const produced = view.produced as unknown as {
-      dispatch: Record<string, unknown> & { acceptance: { criteria: string[]; readonly: boolean } }
-      permission: Record<string, unknown>
+      dispatch: Record<string, unknown> & {
+        permission: Record<string, unknown>
+        acceptance: { criteria: string[]; readonly: boolean }
+      }
     }
-    // §8-6: the permission actually in force and the dispatch's agent/worktree are facts.
-    expect(produced.permission).toEqual({
+    // §8-6: the permission actually in force is a fact, and it travels with the dispatch's own facts.
+    expect(produced.dispatch.permission).toEqual({
       requested: 'standard',
-      effective: 'acceptEdits',
+      effective: 'default',
       enforced: false
     })
     expect(produced.dispatch.agent).toBe('claude')

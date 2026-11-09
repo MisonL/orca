@@ -649,11 +649,12 @@ function seedSettledDecisions(): void {
             runId: 'run-1',
             taskId,
             goal,
+            readonly: false,
             agent: 'claude',
             worktreeId: 'repo::/repo',
+            permission: { requested: 'standard', effective: 'default', enforced: false },
             acceptance: { criteria: [DECISION_CRITERION], readonly: false }
-          },
-          permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
+          }
         }),
         snapshotJson: DECISION_SNAPSHOT,
         snapshotDigest: snapshotDigestOf(DECISION_SNAPSHOT),
@@ -687,9 +688,9 @@ type PrintedDecision = {
       goal: string
       agent?: string
       worktreeId?: string
+      permission?: { requested: string; effective: string; enforced: boolean }
       acceptance: { criteria: string[]; readonly: boolean }
     }
-    permission?: { requested: string; effective: string; enforced: boolean }
   }
   snapshotDigest: string
 }
@@ -723,11 +724,13 @@ describe('orca steward ledger decisions', () => {
     // verbatim: masking them would hide §8-6's 「实际生效的权限」 from the only listing that shows it.
     expect(out[1]?.produced.dispatch.agent).toBe('claude')
     expect(out[1]?.produced.dispatch.worktreeId).toBe('repo::/repo')
-    expect(out[1]?.produced.permission).toEqual({
+    expect(out[1]?.produced.dispatch.permission).toEqual({
       requested: 'standard',
-      effective: 'acceptEdits',
+      effective: 'default',
       enforced: false
     })
+    // The brief's §8-6 shape, spelled out: the effective mode survives the default listing.
+    expect(out[1]?.produced.dispatch.permission?.effective).toBe('default')
     // Ids and the digest are what a replay works from, so they are never masked.
     expect(out[1]).toMatchObject({
       id: 2,

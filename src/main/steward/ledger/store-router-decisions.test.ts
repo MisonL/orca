@@ -116,7 +116,10 @@ describe('settleDecision', () => {
         runId: 'r1',
         taskId: 't1',
         goal: 'g',
-        permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
+        readonly: false,
+        agent: 'claude',
+        worktreeId: 'repo::/repo',
+        permission: { requested: 'standard', effective: 'default', enforced: false }
       }
     })
 
@@ -139,7 +142,10 @@ describe('settleDecision', () => {
           runId: 'r1',
           taskId: 't1',
           goal: 'g',
-          permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
+          readonly: false,
+          agent: 'claude',
+          worktreeId: 'repo::/repo',
+          permission: { requested: 'standard', effective: 'default', enforced: false }
         }
       },
       snapshotJson: '{"now":1}',
