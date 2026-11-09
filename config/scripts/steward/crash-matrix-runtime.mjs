@@ -12,6 +12,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } 
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import process from 'node:process'
+import { evidenceVerdict } from './crash-matrix-evidence.mjs'
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..')
 const DEV_INSTANCE_RECORD_PATH = path.join(REPO_ROOT, 'out', 'dev-instance.json')
@@ -236,8 +237,11 @@ function protectedPids() {
 /**
  * Turn `runnerPid` into a list of pids this round is allowed to signal, or throw.
  *
- * The evidence rule: the process's environment must name this round's profile. A production Orca
- * process never carries that value, so it can never survive this check, whatever the tree says.
+ * The evidence rule: the process must prove it belongs to this round — either its environment names
+ * this round's profile, or it is a provider supervisor whose spec names an owner that already passed
+ * this check. A production Orca process carries neither, so it can never survive this check, whatever
+ * the tree says; the second form exists because Orca starts POSIX providers through a supervisor that
+ * is handed only the provider's environment, never its own profile variables.
  */
 function resolveVerifiedTree({ runnerPid, profileDir, record }) {
   assert(
@@ -247,10 +251,11 @@ function resolveVerifiedTree({ runnerPid, profileDir, record }) {
   const tree = descendantTree(runnerPid)
   assert(tree !== null, `runnerPid ${runnerPid} is not running; nothing to signal`)
   const forbidden = protectedPids()
-  const needles = [`ORCA_DEV_USER_DATA_PATH=${profileDir}`, `ORCA_USER_DATA_PATH=${profileDir}`]
   const verified = []
   const gone = []
-  for (const entry of tree) {
+  const verifiedPids = new Set()
+  // Parents come first, so a supervisor is judged against an owner this loop already checked.
+  for (const entry of [...tree].sort((a, b) => a.depth - b.depth || a.pid - b.pid)) {
     if (forbidden.has(entry.pid)) {
       throw new Error(
         `refusing to signal ${entry.pid}: it is this script or one of its ancestors (${entry.command})`
@@ -265,12 +270,18 @@ function resolveVerifiedTree({ runnerPid, profileDir, record }) {
       gone.push(entry)
       continue
     }
-    const hasEvidence = needles.some((needle) => environmentLine.includes(needle))
-    if (!hasEvidence) {
+    const verdict = evidenceVerdict({
+      pid: entry.pid,
+      environmentLine,
+      profileDir,
+      isVerifiedOwner: (pid) => verifiedPids.has(pid)
+    })
+    if (!verdict.trusted) {
       throw new Error(
         `pid ${entry.pid} (${entry.command}) has no evidence of belonging to this round's profile ${profileDir}; refusing to kill anything`
       )
     }
+    verifiedPids.add(entry.pid)
     verified.push({ ...entry, environmentLine })
   }
   return { verified, gone, treeSize: tree.length }
@@ -331,16 +342,21 @@ async function shutdownVerifiedTree({ label, runnerPid, profileDir, record }) {
   }
   const survivors = verified.filter((entry) => isPidRunning(entry.pid))
   // A verified pid that turned into a zombie since the resolve is already gone: drop it, never signal it.
+  // Re-read under the same rule the resolve used, so a supervisor stays eligible here too.
+  const survivorPids = new Set(verified.map((entry) => entry.pid))
   const escalated = []
   for (const entry of [...survivors].sort((a, b) => b.depth - a.depth || b.pid - a.pid)) {
     if (isPidDefunct(entry.pid)) {
       continue
     }
     const environmentLine = processEnvironmentLine(entry.pid)
-    if (
-      environmentLine === null ||
-      !environmentLine.includes(`ORCA_DEV_USER_DATA_PATH=${profileDir}`)
-    ) {
+    const verdict = evidenceVerdict({
+      pid: entry.pid,
+      environmentLine,
+      profileDir,
+      isVerifiedOwner: (pid) => survivorPids.has(pid)
+    })
+    if (!verdict.trusted) {
       throw new Error(`survivor ${entry.pid} lost its profile evidence; refusing to escalate`)
     }
     try {
