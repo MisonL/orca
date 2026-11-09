@@ -37,5 +37,24 @@ export const STEWARD_COMMAND_SPECS: CommandSpec[] = [
       'Events are the twenty most recent, oldest first. By default each carries its kind, time and payload size; --include-payload prints the stored JSON payload verbatim, which can contain prompts and credentials.',
       'The recorded command line, launch arguments and environment are printed only with --include-payload for the same reason.'
     ]
+  },
+  {
+    path: ['steward', 'ledger', 'decisions'],
+    summary: 'List the router’s judgements, or recompute one decision’s snapshot digest',
+    usage:
+      'orca steward ledger decisions [--project <id>] [--task <id>] [--verify <decisionId>] [--include-sensitive] [--json]',
+    allowedFlags: [...LOCAL_COMMAND_FLAGS, 'project', 'task', 'verify', 'include-sensitive'],
+    examples: [
+      'orca steward ledger decisions --json',
+      'orca steward ledger decisions --project project-1 --task task-1',
+      'orca steward ledger decisions --verify 12 --json'
+    ],
+    notes: [
+      'Read-only: the ledger is read from a snapshot copy, so the file on disk is never opened and nothing next to it changes. Every judgement is listed, oldest first, with its trigger, stage, rule, verdict and snapshot digest.',
+      'The prompt, the verdict reason, the dispatch goal and the acceptance criteria are recorded verbatim, so they print masked as “（含提示词，已隐藏）”. --include-sensitive prints the original text.',
+      '--verify <decisionId> recomputes sha256 of the decision’s stored snapshot and compares it with the digest recorded beside it, then prints the verdict (matched or mismatched) and the complete snapshot. A mismatched digest exits 1; with --json the same number is in the output as `exitCode`.',
+      'The snapshot is printed verbatim even without --include-sensitive: recomputing the digest needs the exact bytes that were digested.',
+      'A missing ledger lists nothing and is never created. `--verify` on a missing ledger, or on a decision the ledger does not hold, is an error.'
+    ]
   }
 ]

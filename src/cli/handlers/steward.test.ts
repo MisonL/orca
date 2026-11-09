@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,6 +20,7 @@ vi.mock('../runtime-client', async () => {
 import { main } from '../index'
 import { stewardLedgerPath } from './steward'
 import { LEDGER_FILE_NAME, openLedger } from '../../main/steward/ledger/store'
+import SyncDatabase from '../../main/sqlite/sync-database'
 
 const temporaryDirectories: string[] = []
 const previousUserDataPath = process.env.ORCA_USER_DATA_PATH
@@ -589,5 +591,287 @@ describe('orca steward ledger show', () => {
     for (const marker of [LAUNCH_MARKER, COMMAND_MARKER, ARGS_MARKER, ENV_MARKER]) {
       expect(output).toContain(marker)
     }
+  })
+})
+
+/**
+ * A router decision records the prompt, the goal and the acceptance criteria verbatim, so the CLI's
+ * default output must not echo any of them (design §5: masking happens at the output layer only, the
+ * ledger keeps the original text). `DECISION_SECRET` stands in for that text everywhere below.
+ */
+const DECISION_SECRET = 'AKIA-SECRET-1234'
+
+/** The one acceptance criterion, a second copy of the secret, so masking has to reach into a list. */
+const DECISION_CRITERION = `the key is gone and ${DECISION_SECRET} never reappears`
+
+/** The immutable snapshot the router stored; `--verify` recomputes its sha256 from this exact string. */
+const DECISION_SNAPSHOT = JSON.stringify({
+  message: `rotate the deploy key ${DECISION_SECRET}`,
+  now: 1_760_000_000_000,
+  projectId: 'project-1'
+})
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+/**
+ * One project with two tasks and one settled `dispatch-task` decision per task. The first decision's
+ * goal, message, reason and acceptance criterion all carry `DECISION_SECRET`.
+ */
+function seedSettledDecisions(): void {
+  const store = openLedger(ledgerPath())
+  try {
+    store.upsertProject({
+      id: 'project-1',
+      worktreeId: 'repo::/repo',
+      kind: 'git',
+      permissionLevel: 'standard'
+    })
+    for (const [taskId, triggerId, goal] of [
+      ['task-1', 'message:m1', `rotate the deploy key ${DECISION_SECRET}`],
+      ['task-2', 'message:m2', 'write the migration note']
+    ] as const) {
+      store.createTask({ id: taskId, projectId: 'project-1', goal, acceptance: 'tests' })
+      const { id } = store.claimTrigger({
+        projectId: 'project-1',
+        taskId,
+        runId: 'run-1',
+        triggerId,
+        inputJson: JSON.stringify({
+          message: `please ${goal}`,
+          runIds: ['run-1'],
+          taskIds: [taskId]
+        })
+      })
+      store.settleDecision(id, {
+        rule: 'dispatch-task',
+        verdictKind: 'dispatch',
+        reason: `goal says ${goal}`,
+        producedJson: JSON.stringify({
+          dispatch: {
+            runId: 'run-1',
+            taskId,
+            goal,
+            permission: 'standard',
+            acceptance: { criteria: [DECISION_CRITERION], readonly: false }
+          }
+        }),
+        snapshotJson: DECISION_SNAPSHOT,
+        snapshotDigest: sha256Hex(DECISION_SNAPSHOT),
+        ruleVersion: 1
+      })
+    }
+  } finally {
+    store.close()
+  }
+}
+
+/** Run one `orca steward ledger decisions` invocation and hand back what it printed. */
+async function runDecisionsCli(flags: string[] = []): Promise<string> {
+  await main(['steward', 'ledger', 'decisions', ...flags], '/tmp/repo')
+  return String(vi.mocked(console.log).mock.calls.at(-1)?.[0])
+}
+
+/** One printed decision, as the tests read it back: the fields a replay works from. */
+type PrintedDecision = {
+  id: number
+  projectId: string
+  taskId: string
+  triggerId: string
+  stage: string
+  rule: string
+  ruleVersion: number
+  verdict: { kind: string; reason: string }
+  input: { message: string; runIds: string[]; taskIds: string[] }
+  produced: {
+    dispatch: { goal: string; acceptance: { criteria: string[]; readonly: boolean } }
+  }
+  snapshotDigest: string
+}
+
+/** One `--verify` report, including the exit code the process really took. */
+type PrintedVerify = { id: number; digest: string; snapshot: string; exitCode: number }
+
+describe('orca steward ledger decisions', () => {
+  it('lists decisions and masks the goal by default', async () => {
+    seedSettledDecisions()
+
+    const out = JSON.parse(await runDecisionsCli(['--json'])) as PrintedDecision[]
+
+    // The brief's assertion, verbatim: the goal is masked, and the secret is nowhere in the output.
+    expect(out[0]?.produced.dispatch.goal).toContain('已隐藏')
+    expect(JSON.stringify(out)).not.toContain(DECISION_SECRET)
+    // The same masking reaches every recorded text the design names: message, reason, criteria.
+    expect(out[0]?.input.message).toContain('已隐藏')
+    expect(out[1]?.verdict.reason).toContain('已隐藏')
+    expect(out[1]?.produced.dispatch.acceptance.criteria).toEqual([
+      expect.stringContaining('已隐藏')
+    ])
+    // Ids and the digest are what a replay works from, so they are never masked.
+    expect(out[1]).toMatchObject({
+      id: 2,
+      projectId: 'project-1',
+      taskId: 'task-2',
+      triggerId: 'message:m2',
+      stage: 'applied',
+      rule: 'dispatch-task',
+      verdict: { kind: 'dispatch' },
+      input: { runIds: ['run-1'], taskIds: ['task-2'] },
+      snapshotDigest: sha256Hex(DECISION_SNAPSHOT),
+      ruleVersion: 1
+    })
+    // The snapshot copy is a `--verify` artefact: the listing carries its digest, not the text.
+    expect(out[1]).not.toHaveProperty('snapshotJson')
+    // Masking is an output concern only: the ledger still holds what the router recorded.
+    const store = openLedger(ledgerPath())
+    try {
+      expect(JSON.stringify(store.getDecision(1))).toContain(DECISION_SECRET)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('prints the original text with --include-sensitive', async () => {
+    seedSettledDecisions()
+
+    const printed = await runDecisionsCli(['--json', '--include-sensitive'])
+
+    expect(printed).toContain(DECISION_SECRET)
+    const out = JSON.parse(printed) as PrintedDecision[]
+    expect(out[0]?.produced.dispatch.goal).toBe(`rotate the deploy key ${DECISION_SECRET}`)
+    expect(out[0]?.input.message).toBe(`please rotate the deploy key ${DECISION_SECRET}`)
+    expect(out[1]?.produced.dispatch.acceptance.criteria).toEqual([DECISION_CRITERION])
+    expect(printed).not.toContain('已隐藏')
+  })
+
+  it('--verify matches the stored digest and prints the snapshot', async () => {
+    seedSettledDecisions()
+
+    const out = JSON.parse(await runDecisionsCli(['--verify', '1', '--json'])) as PrintedVerify
+
+    expect(out.digest).toBe('matched')
+    expect(out.snapshot).toBeTruthy()
+    // The complete snapshot verbatim: recomputation needs the bytes the router digested.
+    expect(out.snapshot).toBe(DECISION_SNAPSHOT)
+  })
+
+  it('--verify reports exitCode 0 on a match, so the field never falls back', async () => {
+    seedSettledDecisions()
+
+    const out = JSON.parse(await runDecisionsCli(['--verify', '1', '--json'])) as PrintedVerify
+
+    expect(out.exitCode).toBe(0)
+    expect(process.exitCode).toBeUndefined()
+  })
+
+  it('--verify reports mismatched when the snapshot was altered', async () => {
+    seedSettledDecisions()
+    // A second connection, because the CLI reads a snapshot copy of the file: this is history edited
+    // out from under the recorded digest, which is exactly what `--verify` exists to catch.
+    const db = new SyncDatabase(ledgerPath())
+    try {
+      db.prepare(
+        "UPDATE steward_decisions SET snapshotJson = snapshotJson || ' ' WHERE id = 1"
+      ).run()
+    } finally {
+      db.close()
+    }
+
+    const printed = await runDecisionsCli(['--verify', '1', '--json'])
+    const out = JSON.parse(printed) as PrintedVerify
+
+    expect(out.digest).toBe('mismatched')
+    // The CLI hands back the real exit code inside the same JSON object: a caller piping stdout
+    // must not have to guess, and a missing field is a failure rather than a `?? 1` fallback.
+    expect(out.exitCode).toBe(1)
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('does not write to the ledger', async () => {
+    seedSettledDecisions()
+    const file = ledgerPath()
+    const before = statSync(file).mtimeMs
+
+    await runDecisionsCli(['--json'])
+
+    expect(statSync(file).mtimeMs).toBe(before)
+  })
+
+  it('narrows the listing to one project and one task', async () => {
+    seedSettledDecisions()
+
+    const byTask = JSON.parse(await runDecisionsCli(['--task', 'task-2', '--json'])) as {
+      taskId: string
+    }[]
+    expect(byTask.map((decision) => decision.taskId)).toEqual(['task-2'])
+
+    const byProject = JSON.parse(await runDecisionsCli(['--project', 'project-1', '--json'])) as {
+      taskId: string
+    }[]
+    expect(byProject.map((decision) => decision.taskId)).toEqual(['task-1', 'task-2'])
+
+    expect(JSON.parse(await runDecisionsCli(['--project', 'project-9', '--json']))).toEqual([])
+  })
+
+  it('summarises a decision for a human without echoing the recorded text', async () => {
+    seedSettledDecisions()
+
+    const output = await runDecisionsCli()
+
+    expect(output).toContain('dispatch-task')
+    expect(output).toContain('applied')
+    expect(output).toContain('task task-1')
+    expect(output).toContain('message:m1')
+    expect(output).toContain('已隐藏')
+    expect(output).toContain(`ledger: ${ledgerPath()}`)
+    expect(output).not.toContain(DECISION_SECRET)
+  })
+
+  it('prints a matched verdict and the snapshot for a human', async () => {
+    seedSettledDecisions()
+
+    const output = await runDecisionsCli(['--verify', '1'])
+
+    expect(output).toContain('matched')
+    expect(output).toContain(DECISION_SNAPSHOT)
+    expect(output).toContain(`ledger: ${ledgerPath()}`)
+  })
+
+  it('prints an empty decision list for a missing ledger without creating one', async () => {
+    expect(JSON.parse(await runDecisionsCli(['--json']))).toEqual([])
+    expect(process.exitCode).toBeUndefined()
+    expect(existsSync(ledgerPath())).toBe(false)
+    expect(readdirSync(userDataPath)).toEqual([])
+  })
+
+  it('reports a decision the ledger does not have', async () => {
+    seedSettledDecisions()
+
+    const printed = await runDecisionsCli(['--verify', '99', '--json'])
+
+    expect(JSON.parse(printed)).toMatchObject({
+      ok: false,
+      error: { code: 'steward_decision_not_found', message: expect.stringContaining('99') }
+    })
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('requires a decision id after --verify', async () => {
+    seedSettledDecisions()
+
+    const printed = await runDecisionsCli(['--verify', '--json'])
+
+    expect(JSON.parse(printed)).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('reports an explicit runtime selector instead of silently ignoring it', async () => {
+    seedSettledDecisions()
+
+    await main(['steward', 'ledger', 'decisions', '--environment', 'm4air', '--json'], '/tmp/repo')
+
+    expect(printedJson()).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
+    expect(process.exitCode).toBe(1)
   })
 })

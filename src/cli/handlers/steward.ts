@@ -22,6 +22,12 @@ import {
   toProjectEventView,
   toRunView
 } from './steward-ledger-format'
+import {
+  formatDecisions,
+  formatVerifyReport,
+  toDecisionView,
+  verifySnapshot
+} from './steward-decision-format'
 
 /** How many of a run's most recent events `show` prints; the ledger keeps every one of them. */
 const RECENT_EVENT_LIMIT = 20
@@ -110,12 +116,7 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
     const runId = requireRunId(flags)
     const includePayload = flags.has('include-payload')
     const ledgerPath = stewardLedgerPath()
-    if (!ledgerFileExists(ledgerPath)) {
-      throw new RuntimeClientError(
-        'steward_ledger_missing',
-        `No steward ledger at ${ledgerPath}; the Orca app creates it when it first records a run.`
-      )
-    }
+    requireLedgerFile(ledgerPath)
     const found = readLedger(ledgerPath, (store) => {
       const run = store.getRun(runId)
       return run === null ? null : { run, events: store.listEvents(runId, RECENT_EVENT_LIMIT) }
@@ -138,7 +139,120 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
       return
     }
     console.log(formatRun(found.run, found.events, ledgerPath, includePayload))
+  },
+  'steward ledger decisions': async ({ flags, json }) => {
+    rejectRemoteSelectionFlags(flags, '`orca steward ledger decisions`')
+    const ledgerPath = stewardLedgerPath()
+    const includeSensitive = flags.has('include-sensitive')
+    const verifyId = optionalDecisionId(flags)
+    if (verifyId !== null) {
+      // `--verify` names one row, so a ledger that is not there is missing rather than empty.
+      requireLedgerFile(ledgerPath)
+      verifyDecision(ledgerPath, verifyId, json)
+      return
+    }
+    // A missing ledger is an empty listing, like `list`: nothing judged yet is not an error.
+    const decisions = ledgerFileExists(ledgerPath)
+      ? readLedger(ledgerPath, (store) => store.listDecisions(listOptions(flags)))
+      : []
+    const views = decisions.map((decision) => toDecisionView(decision, includeSensitive))
+    console.log(json ? JSON.stringify(views, null, 2) : formatDecisions(views, ledgerPath))
   }
+}
+
+/** Throw the same "no ledger" error `show` uses, so a caller can tell it from "no such row". */
+function requireLedgerFile(ledgerPath: string): void {
+  if (!ledgerFileExists(ledgerPath)) {
+    throw new RuntimeClientError(
+      'steward_ledger_missing',
+      `No steward ledger at ${ledgerPath}; the Orca app creates it when it first records a run.`
+    )
+  }
+}
+
+/** What `--project` / `--task` narrow the listing to; both omitted lists every decision. */
+function listOptions(flags: HandlerContext['flags']): { projectId?: string; taskId?: string } {
+  const projectId = optionalValue(flags, 'project')
+  const taskId = optionalValue(flags, 'task')
+  return {
+    ...(projectId === null ? {} : { projectId }),
+    ...(taskId === null ? {} : { taskId })
+  }
+}
+
+/**
+ * A filter's value, or null when the flag is absent. A flag named without a value is a usage error
+ * rather than "no filter": an unset `--project` would silently widen the listing.
+ */
+function optionalValue(flags: HandlerContext['flags'], name: 'project' | 'task'): string | null {
+  if (!flags.has(name)) {
+    return null
+  }
+  const value = flags.get(name)
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new RuntimeClientError(
+      'invalid_argument',
+      `--${name} needs a value. Usage: orca steward ledger decisions --${name} <id>`
+    )
+  }
+  return value
+}
+
+/**
+ * Recompute a decision's snapshot digest and print the verdict with the snapshot it digested.
+ * `snapshotJson` is printed verbatim, whatever the masking flags say: recomputation needs the exact
+ * bytes the router digested, and masking them would make the one command that proves a judgement
+ * unreplayable (design §8-1). The snapshot never passes through `toDecisionView` for that reason.
+ */
+function verifyDecision(ledgerPath: string, decisionId: number, json: boolean): void {
+  const decision = readLedger(ledgerPath, (store) => store.getDecision(decisionId))
+  if (decision === null) {
+    throw new RuntimeClientError(
+      'steward_decision_not_found',
+      `No steward ledger decision ${String(decisionId)}.`
+    )
+  }
+  const digest = verifySnapshot(decision)
+  // A mismatched digest exits 1, and --json carries that same number: a caller reading only stdout
+  // must not have to guess what the process did.
+  const exitCode = digest === 'matched' ? 0 : 1
+  console.log(
+    json
+      ? JSON.stringify(
+          {
+            id: decision.id,
+            projectId: decision.projectId,
+            triggerId: decision.triggerId,
+            rule: decision.rule,
+            snapshotDigest: decision.snapshotDigest,
+            digest,
+            snapshot: decision.snapshotJson,
+            exitCode
+          },
+          null,
+          2
+        )
+      : formatVerifyReport(decision, digest, ledgerPath)
+  )
+  if (exitCode !== 0) {
+    process.exitCode = exitCode
+  }
+}
+
+function optionalDecisionId(flags: HandlerContext['flags']): number | null {
+  if (!flags.has('verify')) {
+    return null
+  }
+  const value = flags.get('verify')
+  // Digits only, so a slipped flag (`--verify --json`) is refused rather than read as an id.
+  const decisionId = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : Number.NaN
+  if (!Number.isSafeInteger(decisionId)) {
+    throw new RuntimeClientError(
+      'invalid_argument',
+      `--verify needs a decision id. Usage: orca steward ledger decisions --verify <decisionId> [--json]`
+    )
+  }
+  return decisionId
 }
 
 function requireRunId(flags: HandlerContext['flags']): string {

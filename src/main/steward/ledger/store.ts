@@ -225,7 +225,8 @@ export type LedgerStore = {
  * The read half of the ledger API. A read-only consumer (the CLI) is handed exactly this, so it
  * cannot write even by accident. `listProjects`/`listProjectEvents` are here because §5 of the M2
  * design promises the view's numbers can be recomputed from the CLI, and a pending decision can be a
- * project-level `launch-failed` event (§3.1.1).
+ * project-level `launch-failed` event (§3.1.1). `listDecisions`/`getDecision` are the M3 replay
+ * surface (§5): the CLI recomputes a decision's digest and prints its snapshot, and never writes.
  */
 export type LedgerReader = Pick<
   LedgerStore,
@@ -237,6 +238,8 @@ export type LedgerReader = Pick<
   | 'listEvents'
   | 'listProjects'
   | 'listProjectEvents'
+  | 'listDecisions'
+  | 'getDecision'
 >
 
 export const LEDGER_FILE_NAME = 'steward-ledger.db'

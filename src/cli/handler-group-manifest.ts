@@ -293,7 +293,7 @@ export const HANDLER_GROUPS: readonly HandlerGroup[] = [
   },
   {
     name: 'steward',
-    keys: ['steward ledger list', 'steward ledger show'],
+    keys: ['steward ledger list', 'steward ledger show', 'steward ledger decisions'],
     load: async () => (await import('./handlers/steward.js')).STEWARD_HANDLERS
   },
   {
