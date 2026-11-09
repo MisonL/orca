@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
-import {
-  OUTCOME,
-  claim,
-  freshFileLedger,
-  makeStore,
-  seedOutcome
-} from './store-router-fixtures.test-support'
+import { OUTCOME, claim, freshFileLedger, makeStore } from './store-router-fixtures.test-support'
 
 // The M3 ledger writes: the decision claim and its settlement, overrides, run outcomes, and the
 // composite writers that must commit several rows or none. `runSerializedWrite` refuses nested
@@ -14,12 +8,25 @@ import {
 // helpers — a composite that nests fails with "overlapped another write".
 
 describe('settleAcceptance', () => {
+  // The brief's test, in its original shape: the automatic path concludes `evidence-passed` on a
+  // fresh run (design §2.3), and a person's acceptance moves it on to `accepted`.
   it('advances an outcome forward but never back, and isTaskAccepted follows it', () => {
-    const { store: s, path } = freshFileLedger()
+    const s = makeStore()
     const { id } = claim(s)
-    // The runner records `evidence-passed` before a person looks; this path may not conclude it
-    // (S1), so the state it starts from is seeded.
-    seedOutcome(path, { runId: 'r1', taskId: 't1', outcome: 'evidence-passed' })
+    s.settleAcceptance({
+      decisionId: id,
+      evidenceJson: '{}',
+      outcome: {
+        runId: 'r1',
+        taskId: 't1',
+        outcome: 'evidence-passed',
+        evidenceJson: '{}',
+        decidedBy: 'auto',
+        at: 1
+      }
+    })
+    expect(s.getOutcome('r1')?.outcome).toBe('evidence-passed')
+    expect(s.getDecision(id)).toMatchObject({ stage: 'applied', verdict: { kind: 'accept' } })
     expect(s.isTaskAccepted('t1')).toBe(false)
     s.settleAcceptance({
       decisionId: id,
@@ -50,22 +57,22 @@ describe('settleAcceptance', () => {
     ).toThrow(/terminal/)
   })
 
-  it('never concludes evidence-passed: that verdict is still waiting for a person', () => {
+  it('refuses a transition the state table does not list, through the one predicate', () => {
     const s = makeStore()
     const { id } = claim(s)
+    s.settleAcceptance({ decisionId: id, outcome: OUTCOME('accepted') })
 
+    // `accepted` is terminal: the refusal is the shared `OUTCOME_SUCCESSORS` check, not a second list.
     expect(() =>
       s.settleAcceptance({ decisionId: id, outcome: OUTCOME('evidence-passed') })
-    ).toThrow(/steward_outcome_transition/)
-
-    expect(s.getOutcome('r1')).toBeNull()
-    expect(s.getDecision(id)?.stage).toBe('pending')
+    ).toThrow(/steward_outcome_transition: .*accepted cannot become evidence-passed/)
+    expect(s.getOutcome('r1')?.outcome).toBe('accepted')
   })
 
   it('refuses to downgrade a passed report to rejected: the card is already waiting', () => {
-    const { store: s, path } = freshFileLedger()
+    const s = makeStore()
     const { id } = claim(s)
-    seedOutcome(path, { runId: 'r1', taskId: 't1', outcome: 'evidence-passed' })
+    s.settleAcceptance({ decisionId: id, outcome: OUTCOME('evidence-passed') })
 
     expect(() => s.settleAcceptance({ decisionId: id, outcome: OUTCOME('rejected') })).toThrow(
       /terminal/

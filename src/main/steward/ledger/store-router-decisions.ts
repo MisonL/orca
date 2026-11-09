@@ -81,14 +81,6 @@ const HUMAN_ACTION_VERDICT: Readonly<Partial<Record<HumanAction, RouterVerdictKi
   'reject-dispatch': 'escalate'
 }
 
-/** What the acceptance path can end in. `evidence-passed` is not one of them (see S1: it waits). */
-const ACCEPTANCE_TARGETS: ReadonlySet<StewardRunOutcome['outcome']> = new Set([
-  'accepted',
-  'rejected',
-  'failed',
-  'not-verified'
-])
-
 /** Answers that are about a run: without one there is nowhere to record the action. */
 const RUN_SCOPED_ACTIONS: ReadonlySet<HumanAction> = new Set([
   'accept-output',
@@ -169,9 +161,13 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
 
   /**
    * The automatic acceptance path: the run's outcome and the decision that produced it land in one
-   * commit. The stored conclusion is kept (`reason`, `produced`, the snapshot) and the verdict is
-   * the one this path reached — `accept-report` concluding `accept`. An outcome may only move
-   * forward; anything else is refused before a row is touched.
+   * commit. The stored conclusion is kept (`reason`, `produced`, the snapshot) and the verdict kind
+   * is set to `accept`.
+   *
+   * The outcome may be any that `OUTCOME_SUCCESSORS` allows — a passing acceptance concludes
+   * `evidence-passed` (design §2.3), and only a person's answer moves it on to `accepted`. The
+   * transition is checked first, through the same predicate the write uses, so there is one table
+   * of legal moves and not two.
    */
   settleAcceptance(input: {
     decisionId: number
@@ -179,27 +175,14 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
     /** The acceptance evidence recorded for the outcome row; defaults to the outcome's own copy. */
     evidenceJson?: string
   }): void {
-    this.checkAcceptanceTarget(input.outcome)
     this.runSerializedWrite(() => {
+      // The transition is decided by `OUTCOME_SUCCESSORS` alone, and asked before any write.
+      this.checkOutcomeTransition(input.outcome)
       const at = Date.now()
-      // The outcome first: its refusal (a terminal outcome, an unknown outcome kind) leaves the
-      // decision pending, so the two are never half-written.
+      // The outcome first: its refusal leaves the decision pending, so the two are never half-written.
       this.advanceOutcome(input.outcome, at, input.evidenceJson)
       this.applyConclusion(input.decisionId, { verdictKind: 'accept' }, at)
     })
-  }
-
-  /**
-   * What the automatic acceptance path may conclude, checked before the transaction opens: an
-   * acceptance only ever ends in `accepted`, `rejected`, `failed` or `not-verified`. Moving a run
-   * back to `evidence-passed` is not acceptance — that is a verdict still waiting for a person.
-   */
-  private checkAcceptanceTarget(outcome: StewardRunOutcome): void {
-    if (!ACCEPTANCE_TARGETS.has(outcome.outcome)) {
-      throw new Error(
-        `steward_outcome_transition: acceptance cannot conclude ${String(outcome.outcome)}`
-      )
-    }
   }
 
   /** One decision by id, or null when the ledger has none. */
@@ -266,13 +249,7 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
       const runId = input.runId ?? input.outcome?.runId ?? toNullableString(card.runId)
       this.checkAnswerRun(action, runId)
       if (input.outcome !== undefined) {
-        this.checkOutcome(input.outcome)
-        if (!this.outcomeTransitionAllowed(input.outcome.runId, input.outcome.outcome)) {
-          const current = this.getOutcome(input.outcome.runId)
-          throw new Error(
-            `steward ledger outcome for run ${input.outcome.runId} is terminal: ${String(current?.outcome)} cannot become ${input.outcome.outcome}`
-          )
-        }
+        this.checkOutcomeTransition(input.outcome)
       }
       const at = Date.now()
       if (runId !== null) {
@@ -300,6 +277,22 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
         this.advanceOutcome(input.outcome, at)
       }
     })
+  }
+
+  /**
+   * Refuse an outcome the state table does not allow, before anything is written. Reads through the
+   * same predicate the write uses (`OUTCOME_SUCCESSORS`), so a composite and a direct write cannot
+   * disagree on what is legal.
+   */
+  private checkOutcomeTransition(outcome: StewardRunOutcome): void {
+    this.checkOutcome(outcome)
+    if (this.outcomeTransitionAllowed(outcome.runId, outcome.outcome)) {
+      return
+    }
+    const current = this.getOutcome(outcome.runId)
+    throw new Error(
+      `steward_outcome_transition: outcome for run ${outcome.runId} is terminal: ${String(current?.outcome)} cannot become ${outcome.outcome}`
+    )
   }
 
   /**
