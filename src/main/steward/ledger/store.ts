@@ -4,7 +4,7 @@ import type SyncDatabase from '../../sqlite/sync-database'
 import { openLedgerDatabase } from './open-ledger'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
 import { SerializedRouterDecisionWriter } from './store-router-decisions'
-import type { BeginAttemptRunInput } from './store-router-dispatch'
+import type { BeginAttemptRunInput, TakeoverLaunchFacts } from './store-router-dispatch'
 import type { AnswerPendingInput, SettleDecisionInput } from './store-router-decisions'
 import {
   EVENT_COLUMNS,
@@ -209,6 +209,8 @@ export type LedgerStore = {
   removeOverride(id: number): void
   /** Attach a dispatch's pty and move the run to `running` in one conditional update; `false` = missed. */
   attachLaunchPty(runId: string, ptyId: string): boolean
+  /** The launch claiming the run a dispatch recorded, with what actually started; `false` = missed. */
+  takeoverLaunch(runId: string, facts: TakeoverLaunchFacts): boolean
   /** How many runs started at or after `since`, optionally only one project's: the budget's fact source. */
   countRunsSince(since: number, projectId?: string): number
   /** The run a session holds; an empty pty id names no session and never matches. */

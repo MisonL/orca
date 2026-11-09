@@ -385,6 +385,58 @@ describe('attachLaunchPty', () => {
   })
 })
 
+describe('takeoverLaunch', () => {
+  const facts = {
+    ptyId: 'pty-1',
+    worktreeId: 'w1',
+    agentCommand: "claude '--permission-mode' 'default' 'do it'",
+    agentArgs: "'--permission-mode' 'default' 'do it'",
+    agentEnv: { ORCA_STEWARD_RUN: 'it-matters-not-here' },
+    launchCommand: "claude '--permission-mode' 'default' 'do it'"
+  }
+
+  it('claims a launching run: the real recipe, the pty and running in one commit', () => {
+    const s = makeStore()
+    const { runId } = begin(s)
+
+    expect(s.takeoverLaunch(runId, facts)).toBe(true)
+
+    expect(s.getRun(runId)).toMatchObject({ state: 'running', ptyId: 'pty-1', worktreeId: 'w1' })
+    expect(s.getRun(runId)?.launchCommand).toBe(facts.launchCommand)
+    expect(s.getRun(runId)?.agentArgs).toBe(facts.agentArgs)
+    expect(s.getRun(runId)?.agentEnv).toEqual(facts.agentEnv)
+    // The steward task the dispatch recorded survives the takeover: claiming a run is not a chance
+    // to file it under a different task.
+    expect(s.getRun(runId)?.taskId).toBe('t1')
+  })
+
+  it('misses a second claim, and a run that is already finished is never overwritten', () => {
+    const s = makeStore()
+    const { runId } = begin(s)
+
+    expect(s.takeoverLaunch(runId, facts)).toBe(true)
+    expect(s.takeoverLaunch(runId, { ...facts, ptyId: 'pty-2' })).toBe(false)
+    expect(s.getRun(runId)).toMatchObject({ state: 'running', ptyId: 'pty-1' })
+
+    const ended = begin(s, 2)
+    s.finishRun(ended.runId, 'failed', 10)
+    expect(s.takeoverLaunch(ended.runId, facts)).toBe(false)
+    expect(s.getRun(ended.runId)).toMatchObject({ state: 'failed', ptyId: '' })
+    // A miss is a miss: the row keeps the sentinel the dispatch recorded, so "not taken over" stays
+    // readable instead of being overwritten by a claim that did not happen.
+    expect(s.getRun(ended.runId)?.launchCommand).toBe('claude')
+  })
+
+  it('writes no event: the takeover records facts, not a story', () => {
+    const s = makeStore()
+    const { runId } = begin(s)
+
+    s.takeoverLaunch(runId, facts)
+
+    expect(s.listEvents(runId).map((event) => event.kind)).toEqual(['started'])
+  })
+})
+
 describe('countRunsSince', () => {
   it('counts runs per project since a timestamp', () => {
     const { store: s, path } = freshFileLedger()

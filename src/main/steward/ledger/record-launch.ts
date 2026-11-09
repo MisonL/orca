@@ -13,6 +13,16 @@ import type { StewardRun } from './types'
 export const MANUAL_TASK_GOAL = '手动会话'
 
 /**
+ * The identity marker a dispatched launch carries in its environment (design §2.2 step 3). The spawn
+ * commit reads only this: no cwd match, no argv prefix, no time window — those cannot tell a
+ * dispatched launch from the user's own session in the same worktree (§0 #12).
+ */
+export const STEWARD_RUN_ENV = 'ORCA_STEWARD_RUN'
+
+/** The steward task the marked run belongs to; recorded with the run, not re-derived at the spawn. */
+export const STEWARD_TASK_ENV = 'ORCA_STEWARD_TASK'
+
+/**
  * One agent launch, as recorded in the ledger. `launchCommand` is display only; recovery rebuilds
  * argv from `agentArgs`/`agentEnv` in `cwd`, so those must be the values that actually took effect.
  */
@@ -114,6 +124,13 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
   if (!ledger) {
     return
   }
+  const dispatched = claimDispatchedLaunch(ledger, facts)
+  if (dispatched !== 'unclaimed') {
+    if (dispatched === 'claimed') {
+      emitStewardChanged('run')
+    }
+    return
+  }
   let created: StewardRun | null = null
   try {
     created = recordAgentLaunch(ledger, { ...facts, taskId: null, agent: 'claude' })
@@ -147,6 +164,44 @@ export function recordSpawnedAgentLaunch(facts: AgentLaunchSpawnFacts): void {
         )
       }
     }
+  }
+}
+
+/** What a spawn commit did about the dispatch marker: claimed its run, found nothing to claim, or failed. */
+type DispatchClaim = 'claimed' | 'unclaimed' | 'broken'
+
+/**
+ * The takeover branch (design §2.2 step 4): a launch that carries a steward run marker claims the run
+ * a dispatch recorded before spawning, instead of becoming a launch of its own. The claim is one
+ * conditional update on a run that is still `launching` with no pty, so a launch the ledger is not
+ * waiting for — a marker that names a run already running, already ended, or no run at all — falls
+ * through to the ordinary path and is recorded like any other session.
+ */
+function claimDispatchedLaunch(ledger: LedgerStore, facts: AgentLaunchSpawnFacts): DispatchClaim {
+  const runId = facts.agentEnv[STEWARD_RUN_ENV]
+  if (runId === undefined || runId === '') {
+    return 'unclaimed'
+  }
+  try {
+    const claimed = ledger.takeoverLaunch(runId, {
+      ptyId: facts.ptyId ?? '',
+      worktreeId: facts.worktreeId,
+      agentCommand: facts.agentCommand,
+      agentArgs: facts.agentArgs,
+      agentEnv: facts.agentEnv,
+      launchCommand: facts.launchCommand
+    })
+    return claimed ? 'claimed' : 'unclaimed'
+  } catch (error) {
+    // The marker is the only proof this process belongs to a run the ledger already holds. Failing over
+    // to "record it as a manual session" would put two rows on one process, so the dispatch's own row
+    // is kept and the launch is reported as unattributed for boot to judge.
+    console.error(
+      `[steward] the launch marked as run ${runId} could not be taken over; ` +
+        'it was not recorded a second time',
+      error
+    )
+    return 'broken'
   }
 }
 

@@ -40,6 +40,21 @@ export type BeginAttemptRunInput = {
 }
 
 /**
+ * What a spawn commit learns about the launch that a dispatch already recorded (design §2.2 step 4).
+ * Every field is what actually took effect, handed over verbatim.
+ */
+export type TakeoverLaunchFacts = {
+  /** The daemon session the commit just started. */
+  ptyId: string
+  worktreeId: string
+  /** The whole command line, which is also what recovery replays. */
+  agentCommand: string
+  agentArgs: string
+  agentEnv: Record<string, string>
+  launchCommand: string
+}
+
+/**
  * The dispatch half of the M3 write surface: the ledger write a dispatch makes before it spawns, the
  * pty write-back, the run lookups hook attribution needs, and the deduplicated project-event write
  * every escalation card goes through.
@@ -215,6 +230,49 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
             )
             .get(since, projectId)
     return Number(row?.count ?? 0)
+  }
+
+  /**
+   * The takeover a spawn commit makes for a dispatch's already-recorded run (design §2.2 step 4).
+   *
+   * A dispatch writes its run before it spawns, so the recipe it can record up front is the one thing
+   * it does not know yet: both the command line and the launch command carry the run id (the report
+   * path it names), and the run id is allocated by that write. The row therefore starts with the
+   * `steward-begin:<runId>` sentinel and no pty; this call is the launch itself claiming that row —
+   * the real recipe, the pty and `running`, in one conditional update. "The launch command no longer
+   * starts with `steward-begin:`" is therefore a durable fact meaning "taken over", which is what boot
+   * and the crash probes read.
+   *
+   * It moves the run to `running` in the same write, and not only because the process is live: the
+   * write-back that follows can only attach a run that is still `launching` **with no pty**, so a
+   * takeover that filled the pty and left the state behind would leave a live run that no later write
+   * could ever move to `running`.
+   *
+   * The same predicate as `attachLaunchPty` (`launching` with no pty) is the whole concurrency story:
+   * a second commit, or a run someone already ended, is a miss and never an overwrite. `taskId` is
+   * deliberately not touched — `beginAttemptRun` already recorded the steward task, and re-deriving it
+   * here is what would land the launch in a manual session.
+   */
+  takeoverLaunch(runId: string, facts: TakeoverLaunchFacts): boolean {
+    return this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare(
+          `UPDATE steward_runs
+              SET pty_id = ?, state = 'running', worktree_id = ?, agent_command = ?, agent_args = ?,
+                  agent_env = ?, launchCommand = ?
+            WHERE id = ? AND state = 'launching' AND pty_id = ''`
+        )
+        .run(
+          facts.ptyId,
+          facts.worktreeId,
+          facts.agentCommand,
+          facts.agentArgs,
+          JSON.stringify(facts.agentEnv),
+          facts.launchCommand,
+          runId
+        )
+      return Number(changes) === 1
+    })
   }
 
   /**

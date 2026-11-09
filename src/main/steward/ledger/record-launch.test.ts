@@ -5,9 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   isRecordableAgentLaunch,
   launchRecordFor,
+  MANUAL_TASK_GOAL,
   recordAgentLaunch,
   recordLaunchFailure,
-  recordSpawnedAgentLaunch
+  recordSpawnedAgentLaunch,
+  STEWARD_RUN_ENV,
+  STEWARD_TASK_ENV
 } from './record-launch'
 import { setStewardChangeNotifier } from './change-notifier'
 import { getLedger, setLedger } from './ledger-singleton'
@@ -207,6 +210,109 @@ describe('recordSpawnedAgentLaunch', () => {
     setStewardChangeNotifier(null)
     setLedger(null)
     s.close()
+  })
+
+  describe('takeover of a dispatched launch', () => {
+    const dispatched = (s: LedgerStore) =>
+      s.beginAttemptRun({
+        decisionId: 1,
+        taskId: 'task-1',
+        projectId: 'project:r::/tmp/a',
+        goal: 'fix it',
+        acceptance: { criteria: ['tests pass'], readonly: false },
+        worktreeId: 'r::/tmp/a',
+        cwd: '/tmp/a'
+      }).runId
+
+    const marked = (runId: string) => ({
+      ...facts,
+      launchCommand: "claude '--permission-mode' 'default' 'fix it'",
+      agentCommand: "claude '--permission-mode' 'default' 'fix it'",
+      agentArgs: "'--permission-mode' 'default' 'fix it'",
+      agentEnv: { [STEWARD_RUN_ENV]: runId, [STEWARD_TASK_ENV]: 'task-1' }
+    })
+
+    it('claims the run the dispatch recorded instead of creating a manual-session run', () => {
+      const s = temporaryStore()
+      setLedger(s)
+      const runId = dispatched(s)
+      expect(s.listRuns()).toHaveLength(1)
+
+      recordSpawnedAgentLaunch(marked(runId))
+
+      expect(s.listRuns()).toHaveLength(1)
+      expect(s.getRun(runId)).toMatchObject({
+        taskId: 'task-1',
+        ptyId: 'pty-1',
+        state: 'running',
+        agentArgs: "'--permission-mode' 'default' 'fix it'",
+        agentEnv: { [STEWARD_RUN_ENV]: runId, [STEWARD_TASK_ENV]: 'task-1' }
+      })
+      // The launch command the commit saw replaces the `steward-begin:` sentinel.
+      expect(s.getRun(runId)?.launchCommand).toBe("claude '--permission-mode' 'default' 'fix it'")
+      expect(s.findTaskByGoal('project:r::/tmp/a', MANUAL_TASK_GOAL)).toBeNull()
+      setLedger(null)
+      s.close()
+    })
+
+    it('records a marked launch as an ordinary one when the run is not waiting for it', () => {
+      const s = temporaryStore()
+      setLedger(s)
+      const runId = dispatched(s)
+      // Someone ended the dispatched run before the spawn committed.
+      s.finishRun(runId, 'needs-human', Date.now())
+
+      recordSpawnedAgentLaunch(marked(runId))
+
+      expect(s.getRun(runId)).toMatchObject({ state: 'needs-human', ptyId: '' })
+      // The live process still gets a row of its own: a running session must never go untracked.
+      expect(s.listRuns()).toHaveLength(2)
+      const other = s.listRuns().find((run) => run.id !== runId)
+      expect(other).toMatchObject({ ptyId: 'pty-1', state: 'running' })
+      setLedger(null)
+      s.close()
+    })
+
+    it.each([
+      [
+        'a run id no run has',
+        (runId: string) => ({ ...marked(runId), agentEnv: { [STEWARD_RUN_ENV]: 'run-unknown' } })
+      ],
+      [
+        'an empty marker',
+        (runId: string) => ({ ...marked(runId), agentEnv: { [STEWARD_RUN_ENV]: '' } })
+      ]
+    ])('falls through to the ordinary path for %s', (_label, make) => {
+      const s = temporaryStore()
+      setLedger(s)
+      const runId = dispatched(s)
+
+      recordSpawnedAgentLaunch(make(runId))
+
+      expect(s.getRun(runId)).toMatchObject({ state: 'launching', ptyId: '' })
+      expect(s.listRuns()).toHaveLength(2)
+      setLedger(null)
+      s.close()
+    })
+
+    it('never records a second run when the claim itself fails', () => {
+      const s = temporaryStore()
+      setLedger(s)
+      const runId = dispatched(s)
+      s.takeoverLaunch = () => {
+        throw new Error('disk full')
+      }
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      recordSpawnedAgentLaunch(marked(runId))
+
+      // Failing over to "record it as a manual session" would put two rows on one process.
+      expect(s.listRuns()).toHaveLength(1)
+      expect(String(error.mock.calls[0]?.[0])).toContain(runId)
+      error.mockRestore()
+      setLedger(null)
+      s.close()
+    })
   })
 })
 
