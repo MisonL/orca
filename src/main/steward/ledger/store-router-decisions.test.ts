@@ -112,7 +112,12 @@ describe('settleDecision', () => {
     const s = makeStore()
     const { id } = claim(s)
     const producedJson = JSON.stringify({
-      dispatch: { runId: 'r1', taskId: 't1', goal: 'g', permission: 'default' }
+      dispatch: {
+        runId: 'r1',
+        taskId: 't1',
+        goal: 'g',
+        permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
+      }
     })
 
     s.settleDecision(id, {
@@ -129,7 +134,14 @@ describe('settleDecision', () => {
       stage: 'applied',
       rule: 'dispatch-task',
       verdict: { kind: 'dispatch', reason: 'goal is clear' },
-      produced: { dispatch: { runId: 'r1', taskId: 't1', goal: 'g', permission: 'default' } },
+      produced: {
+        dispatch: {
+          runId: 'r1',
+          taskId: 't1',
+          goal: 'g',
+          permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
+        }
+      },
       snapshotJson: '{"now":1}',
       snapshotDigest: 'abc',
       ruleVersion: 3
