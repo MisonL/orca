@@ -1,12 +1,13 @@
-import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
+import { snapshotDigestOf } from '../../shared/steward-m3-digest'
 import type { StewardDecision } from '../../shared/steward-m3-types'
 import {
+  ALLOWED_PRODUCED_KEYS,
   SENSITIVE_PLACEHOLDER,
+  UNMASKED_SNAPSHOT_NOTICE,
   formatDecisionLine,
   formatDecisions,
   formatVerifyReport,
-  snapshotDigestOf,
   toDecisionView,
   verifySnapshot
 } from './steward-decision-format'
@@ -89,7 +90,7 @@ describe('toDecisionView', () => {
     expect(view.verdict.reason).toBe('')
   })
 
-  it('leaves a produced record without a dispatch alone', () => {
+  it('leaves a produced record without recorded text alone', () => {
     const view = toDecisionView(
       decision({ produced: { escalation: { projectEventId: 3, kind: 'router-error' } } }),
       false
@@ -98,24 +99,70 @@ describe('toDecisionView', () => {
     expect(view.produced).toEqual({ escalation: { projectEventId: 3, kind: 'router-error' } })
     expect(toDecisionView(decision({ produced: null }), false).produced).toBeNull()
   })
-})
 
-describe('snapshotDigestOf', () => {
-  it('is sha256 hex of the stored string, the same digest the router settles with', () => {
-    expect(snapshotDigestOf(SNAPSHOT)).toBe(
-      createHash('sha256').update(SNAPSHOT, 'utf8').digest('hex')
+  it('masks every string leaf outside the fact whitelist, whatever shape produced takes', () => {
+    const view = toDecisionView(
+      decision({
+        produced: {
+          dispatch: { goal: `rotate ${SECRET}` },
+          outcome: 'evidence-passed',
+          unknownField: `leaked ${SECRET}`,
+          escalation: { projectEventId: 3, kind: 'router-error' }
+        } as never
+      }),
+      false
     )
-    expect(snapshotDigestOf(SNAPSHOT)).toMatch(/^[a-f0-9]{64}$/)
+
+    const produced = view.produced as unknown as Record<string, unknown>
+    // Only the whitelisted facts survive verbatim…
+    expect(produced.outcome).toBe('evidence-passed')
+    expect(produced.escalation).toEqual({ projectEventId: 3, kind: 'router-error' })
+    // …and a field nobody anticipated is masked rather than printed.
+    expect(produced.unknownField).toBe(SENSITIVE_PLACEHOLDER)
+    expect((produced.dispatch as { goal: string }).goal).toBe(SENSITIVE_PLACEHOLDER)
+    expect(JSON.stringify(view)).not.toContain(SECRET)
+    expect(ALLOWED_PRODUCED_KEYS).toEqual(
+      expect.arrayContaining(['runId', 'taskId', 'permission', 'readonly', 'outcome'])
+    )
   })
 })
 
 describe('verifySnapshot', () => {
   it('matches the recomputed digest against the recorded one', () => {
-    expect(verifySnapshot(decision())).toBe('matched')
+    expect(verifySnapshot(decision())).toEqual({ matched: true, reason: null })
   })
 
-  it('reports a snapshot edited after the fact as mismatched', () => {
-    expect(verifySnapshot(decision({ snapshotJson: `${SNAPSHOT} ` }))).toBe('mismatched')
+  it('reports a snapshot edited after the fact as a content change', () => {
+    expect(verifySnapshot(decision({ snapshotJson: `${SNAPSHOT} ` }))).toEqual({
+      matched: false,
+      reason: 'content-changed'
+    })
+  })
+
+  it('names a ledger that recorded no digest instead of calling it a content change', () => {
+    const missing = decision()
+    ;(missing as { snapshotDigest: unknown }).snapshotDigest = null
+    expect(verifySnapshot(missing)).toEqual({ matched: false, reason: 'missing-digest' })
+    expect(verifySnapshot(decision({ snapshotDigest: '' }))).toEqual({
+      matched: false,
+      reason: 'missing-digest'
+    })
+  })
+
+  it('names a digest that is not sha256 hex rather than comparing it', () => {
+    expect(verifySnapshot(decision({ snapshotDigest: 'abc' }))).toEqual({
+      matched: false,
+      reason: 'malformed-digest'
+    })
+  })
+
+  it('folds case: an upper-cased digest still names the same bytes', () => {
+    const digest = snapshotDigestOf(SNAPSHOT).toUpperCase()
+
+    expect(verifySnapshot(decision({ snapshotDigest: digest }))).toEqual({
+      matched: true,
+      reason: null
+    })
   })
 })
 
@@ -139,9 +186,16 @@ describe('human formatting', () => {
   })
 
   it('prints the verdict and the complete snapshot for --verify', () => {
-    const report = formatVerifyReport(decision(), 'mismatched', '/tmp/ledger.db')
+    const report = formatVerifyReport(
+      decision(),
+      { matched: false, reason: 'content-changed' },
+      '/tmp/ledger.db'
+    )
 
+    // §5: the first line announces that what follows is not masked.
+    expect(report.split('\n')[0]).toBe(UNMASKED_SNAPSHOT_NOTICE)
     expect(report).toContain('mismatched')
+    expect(report).toContain('content-changed')
     expect(report).toContain(SNAPSHOT)
     expect(report).toContain('ledger: /tmp/ledger.db')
   })

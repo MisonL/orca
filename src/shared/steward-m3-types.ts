@@ -155,6 +155,7 @@ export type ProducedJson = {
  * `evaluate` runs, so a crash leaves a claim to resume rather than a second dispatch (design §2.1).
  * `snapshotJson` is the immutable copy of the decision's input, not a hash of it: `--verify`
  * recomputes the digest from the copy, so later changes to the entities cannot rewrite history.
+ * `snapshotDigest` is `sha256` hex of that exact string (`snapshotDigestOf`).
  */
 export type StewardDecision = {
   id: number
@@ -169,6 +170,10 @@ export type StewardDecision = {
   input: DecisionInput
   produced: ProducedJson | null
   snapshotJson: string
+  /**
+   * Computed by `snapshotDigestOf` in `src/shared/steward-m3-digest.ts` — the Task 6 settle path
+   * must import it, so the recorded digest and the CLI's recomputation are one function.
+   */
   snapshotDigest: string
   ruleVersion: number
 }

@@ -23,6 +23,7 @@ import {
   toRunView
 } from './steward-ledger-format'
 import {
+  digestWord,
   formatDecisions,
   formatVerifyReport,
   toDecisionView,
@@ -146,6 +147,9 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
     const includeSensitive = flags.has('include-sensitive')
     const verifyId = optionalDecisionId(flags)
     if (verifyId !== null) {
+      // `--verify` answers about exactly one row, so a filter or a masking flag beside it would be
+      // silently ignored — and `--verify` prints the snapshot unmasked whatever the flag said.
+      refuseVerifyCombinations(flags)
       // `--verify` names one row, so a ledger that is not there is missing rather than empty.
       requireLedgerFile(ledgerPath)
       verifyDecision(ledgerPath, verifyId, json)
@@ -198,11 +202,25 @@ function optionalValue(flags: HandlerContext['flags'], name: 'project' | 'task')
   return value
 }
 
+/** Flags that mean nothing next to `--verify`, refused rather than accepted and ignored. */
+const VERIFY_CONFLICTS: readonly string[] = ['project', 'task', 'include-sensitive']
+
+function refuseVerifyCombinations(flags: HandlerContext['flags']): void {
+  const conflicts = VERIFY_CONFLICTS.filter((name) => flags.has(name))
+  if (conflicts.length > 0) {
+    throw new RuntimeClientError(
+      'invalid_argument',
+      `--verify answers about one decision, so ${conflicts.map((name) => `--${name}`).join(', ')} cannot be combined with it.`
+    )
+  }
+}
+
 /**
  * Recompute a decision's snapshot digest and print the verdict with the snapshot it digested.
- * `snapshotJson` is printed verbatim, whatever the masking flags say: recomputation needs the exact
- * bytes the router digested, and masking them would make the one command that proves a judgement
- * unreplayable (design §8-1). The snapshot never passes through `toDecisionView` for that reason.
+ * `snapshotJson` is printed verbatim: recomputation needs the exact bytes the router digested, and
+ * masking them would make the one command that proves a judgement unreplayable (design §8-1). The
+ * output says so in the first line and carries `snapshotMasked: false` in JSON (design §5). The
+ * snapshot never passes through `toDecisionView` for that reason.
  */
 function verifyDecision(ledgerPath: string, decisionId: number, json: boolean): void {
   const decision = readLedger(ledgerPath, (store) => store.getDecision(decisionId))
@@ -212,10 +230,10 @@ function verifyDecision(ledgerPath: string, decisionId: number, json: boolean): 
       `No steward ledger decision ${String(decisionId)}.`
     )
   }
-  const digest = verifySnapshot(decision)
-  // A mismatched digest exits 1, and --json carries that same number: a caller reading only stdout
-  // must not have to guess what the process did.
-  const exitCode = digest === 'matched' ? 0 : 1
+  const verdict = verifySnapshot(decision)
+  // A mismatch exits 1, and --json carries that same number: a caller reading only stdout must not
+  // have to guess what the process did.
+  const exitCode = verdict.matched ? 0 : 1
   console.log(
     json
       ? JSON.stringify(
@@ -225,14 +243,16 @@ function verifyDecision(ledgerPath: string, decisionId: number, json: boolean): 
             triggerId: decision.triggerId,
             rule: decision.rule,
             snapshotDigest: decision.snapshotDigest,
-            digest,
+            digest: digestWord(verdict),
+            reason: verdict.reason,
             snapshot: decision.snapshotJson,
+            snapshotMasked: false,
             exitCode
           },
           null,
           2
         )
-      : formatVerifyReport(decision, digest, ledgerPath)
+      : formatVerifyReport(decision, verdict, ledgerPath)
   )
   if (exitCode !== 0) {
     process.exitCode = exitCode
@@ -244,8 +264,10 @@ function optionalDecisionId(flags: HandlerContext['flags']): number | null {
     return null
   }
   const value = flags.get('verify')
-  // Digits only, so a slipped flag (`--verify --json`) is refused rather than read as an id.
-  const decisionId = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : Number.NaN
+  // Digits only and at most 15 of them: `Number()` rounds past 2^53, which would silently verify a
+  // different row, and a slipped flag (`--verify --json`) must be refused rather than read as an id.
+  const decisionId =
+    typeof value === 'string' && /^\d{1,15}$/.test(value) ? Number(value) : Number.NaN
   if (!Number.isSafeInteger(decisionId)) {
     throw new RuntimeClientError(
       'invalid_argument',

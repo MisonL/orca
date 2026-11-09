@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { snapshotDigestOf } from '../../shared/steward-m3-digest'
 import type { ProducedJson, StewardDecision } from '../../shared/steward-m3-types'
 import { formatTimestamp } from './steward-ledger-format'
 
@@ -7,16 +7,34 @@ import { formatTimestamp } from './steward-ledger-format'
  *
  * Design §5: masking happens here and only here. The ledger keeps `message`, `reason`, the dispatch
  * goal and the acceptance criteria verbatim, and `--verify` digests them verbatim too — so none of
- * the masking below may creep into what is stored or what is hashed.
+ * the masking below may creep into what is stored or what is hashed. The digest itself comes from
+ * `snapshotDigestOf` in `shared/steward-m3-digest.ts`: imported, never re-implemented.
  */
 
 /** What stands in for a recorded text when it is not printed. */
 export const SENSITIVE_PLACEHOLDER = '…（含提示词，已隐藏）'
 
-/** `snapshotDigest` as the router settles it: sha256, hex, of the exact `snapshotJson` string. */
-export function snapshotDigestOf(snapshotJson: string): string {
-  return createHash('sha256').update(snapshotJson, 'utf8').digest('hex')
-}
+/** The first line of every `--verify` report: the snapshot below it is printed unmasked. */
+export const UNMASKED_SNAPSHOT_NOTICE = '⚠ 以下为未脱敏快照（用于复算，请勿外传）'
+
+/**
+ * The `produced` keys that are facts rather than recorded text: ids, enum values, the permission
+ * level and the dispatch's `readonly` flag. Every other string leaf is masked, so a `produced` shape
+ * nobody anticipated cannot leak text just because it is not listed.
+ */
+export const ALLOWED_PRODUCED_KEYS: readonly string[] = [
+  'runId',
+  'taskId',
+  'permission',
+  'readonly',
+  'agent',
+  'worktreeId',
+  'kind',
+  'outcome',
+  'projectEventId'
+]
+
+const ALLOWED_PRODUCED_KEY_SET: ReadonlySet<string> = new Set(ALLOWED_PRODUCED_KEYS)
 
 /** One decision as the CLI prints it: the recorded facts, with the recorded text masked. */
 export type DecisionView = {
@@ -41,7 +59,6 @@ export type DecisionView = {
  * beside it already says whether that copy would still match.
  */
 export function toDecisionView(decision: StewardDecision, includeSensitive: boolean): DecisionView {
-  const mask = (text: string): string => (text === '' ? '' : SENSITIVE_PLACEHOLDER)
   return {
     id: decision.id,
     at: decision.at,
@@ -57,52 +74,80 @@ export function toDecisionView(decision: StewardDecision, includeSensitive: bool
     input: includeSensitive
       ? decision.input
       : { ...decision.input, message: mask(decision.input.message) },
-    produced: includeSensitive ? decision.produced : maskProduced(decision.produced, mask),
+    produced: includeSensitive
+      ? decision.produced
+      : (maskStringLeaves(decision.produced, '') as ProducedJson | null),
     ruleVersion: decision.ruleVersion,
     snapshotDigest: decision.snapshotDigest
   }
 }
 
+/** An empty text stays empty: there is nothing to hide, and an empty reason means "no reason". */
+function mask(text: string): string {
+  return text === '' ? '' : SENSITIVE_PLACEHOLDER
+}
+
 /**
- * `produced` with the dispatch's goal and acceptance criteria masked. Those two are recorded text;
- * the ids, the agent name, the permission level and `readonly` are facts about the dispatch. The
- * stored JSON may carry `dispatch.acceptance` (design §2.1) even though `ProducedJson` does not name
- * it, so the walk is structural rather than typed.
+ * `value` with every string leaf masked unless the key holding it is an allowed fact. Arrays are
+ * walked, so `acceptance.criteria` is masked element by element; every key is judged on its own, so
+ * an allowed key elsewhere in the tree cannot shelter a sibling. Booleans and numbers (`readonly`,
+ * `projectEventId`) pass through untouched: they are not text.
  */
-function maskProduced(
-  produced: ProducedJson | null,
-  mask: (text: string) => string
-): ProducedJson | null {
-  if (produced?.dispatch === undefined) {
-    return produced
+function maskStringLeaves(value: unknown, key: string): unknown {
+  if (typeof value === 'string') {
+    return ALLOWED_PRODUCED_KEY_SET.has(key) ? value : mask(value)
   }
-  const dispatch: Record<string, unknown> = { ...produced.dispatch }
-  if (typeof dispatch.goal === 'string') {
-    dispatch.goal = mask(dispatch.goal)
+  if (Array.isArray(value)) {
+    return value.map((item) => maskStringLeaves(item, key))
   }
-  const acceptance = dispatch.acceptance
-  if (isAcceptance(acceptance)) {
-    dispatch.acceptance = { ...acceptance, criteria: acceptance.criteria.map(mask) }
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([childKey, child]) => [
+        childKey,
+        maskStringLeaves(child, childKey)
+      ])
+    )
   }
-  return { ...produced, dispatch: dispatch as unknown as ProducedJson['dispatch'] }
+  return value
 }
 
-function isAcceptance(value: unknown): value is { criteria: string[] } {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    Array.isArray((value as { criteria?: unknown }).criteria) &&
-    (value as { criteria: unknown[] }).criteria.every((criterion) => typeof criterion === 'string')
-  )
+/** Why a snapshot did not verify. `null` with `matched: true` — a match has nothing to explain. */
+export type SnapshotMismatchReason = 'content-changed' | 'missing-digest' | 'malformed-digest'
+
+/**
+ * The outcome of recomputing a decision's digest. A mismatch says why, because "the snapshot was
+ * edited" and "the ledger holds no usable digest to compare against" call for different next steps.
+ */
+export type SnapshotVerdict = {
+  matched: boolean
+  reason: SnapshotMismatchReason | null
 }
 
-/** 'matched' while the stored snapshot still hashes to the stored digest, 'mismatched' otherwise. */
+/** The digest the router writes: sha256, hex, 64 characters. */
+const DIGEST_SHAPE = /^[0-9a-f]{64}$/i
+
+/**
+ * Recompute the snapshot's digest and compare it with the recorded one. A missing or malformed
+ * recorded digest is reported as such rather than as a silent mismatch, and the comparison folds
+ * case: a digest stored upper-cased still names the same bytes.
+ */
 export function verifySnapshot(
   decision: Pick<StewardDecision, 'snapshotJson' | 'snapshotDigest'>
-): 'matched' | 'mismatched' {
-  return snapshotDigestOf(decision.snapshotJson) === decision.snapshotDigest
-    ? 'matched'
-    : 'mismatched'
+): SnapshotVerdict {
+  const stored: unknown = decision.snapshotDigest
+  if (typeof stored !== 'string' || stored === '') {
+    return { matched: false, reason: 'missing-digest' }
+  }
+  if (!DIGEST_SHAPE.test(stored)) {
+    return { matched: false, reason: 'malformed-digest' }
+  }
+  const matched = snapshotDigestOf(decision.snapshotJson).toLowerCase() === stored.toLowerCase()
+  return matched ? { matched: true, reason: null } : { matched: false, reason: 'content-changed' }
+}
+
+/** The one word scripts grep for. */
+export function digestWord(verdict: SnapshotVerdict): 'matched' | 'mismatched' {
+  return verdict.matched ? 'matched' : 'mismatched'
 }
 
 /** One decision on the human listing: what it decided, about what, and why. */
@@ -126,14 +171,18 @@ export function formatDecisions(views: readonly DecisionView[], ledgerPath: stri
     : [...views.map(formatDecisionLine), `ledger: ${ledgerPath}`].join('\n')
 }
 
-/** `--verify` for a human: the verdict on the digest, then the snapshot exactly as it was stored. */
+/**
+ * `--verify` for a human: the unmasked-snapshot notice first (design §5 requires saying so), then
+ * the verdict with its reason and the snapshot exactly as it was stored.
+ */
 export function formatVerifyReport(
   decision: StewardDecision,
-  digest: 'matched' | 'mismatched',
+  verdict: SnapshotVerdict,
   ledgerPath: string
 ): string {
   return [
-    `decision ${String(decision.id)}  ${digest}`,
+    UNMASKED_SNAPSHOT_NOTICE,
+    `decision ${String(decision.id)}  ${digestWord(verdict)}  ${verdict.reason ?? 'digest-match'}`,
     `  recomputed digest ${snapshotDigestOf(decision.snapshotJson)}`,
     `  recorded digest   ${decision.snapshotDigest}`,
     '  snapshot:',

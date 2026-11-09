@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +20,7 @@ import { main } from '../index'
 import { stewardLedgerPath } from './steward'
 import { LEDGER_FILE_NAME, openLedger } from '../../main/steward/ledger/store'
 import SyncDatabase from '../../main/sqlite/sync-database'
+import { snapshotDigestOf } from '../../shared/steward-m3-digest'
 
 const temporaryDirectories: string[] = []
 const previousUserDataPath = process.env.ORCA_USER_DATA_PATH
@@ -611,10 +611,6 @@ const DECISION_SNAPSHOT = JSON.stringify({
   projectId: 'project-1'
 })
 
-function sha256Hex(value: string): string {
-  return createHash('sha256').update(value).digest('hex')
-}
-
 /**
  * One project with two tasks and one settled `dispatch-task` decision per task. The first decision's
  * goal, message, reason and acceptance criterion all carry `DECISION_SECRET`.
@@ -658,7 +654,7 @@ function seedSettledDecisions(): void {
           }
         }),
         snapshotJson: DECISION_SNAPSHOT,
-        snapshotDigest: sha256Hex(DECISION_SNAPSHOT),
+        snapshotDigest: snapshotDigestOf(DECISION_SNAPSHOT),
         ruleVersion: 1
       })
     }
@@ -691,7 +687,14 @@ type PrintedDecision = {
 }
 
 /** One `--verify` report, including the exit code the process really took. */
-type PrintedVerify = { id: number; digest: string; snapshot: string; exitCode: number }
+type PrintedVerify = {
+  id: number
+  digest: string
+  reason: string | null
+  snapshot: string
+  snapshotMasked: boolean
+  exitCode: number
+}
 
 describe('orca steward ledger decisions', () => {
   it('lists decisions and masks the goal by default', async () => {
@@ -718,7 +721,7 @@ describe('orca steward ledger decisions', () => {
       rule: 'dispatch-task',
       verdict: { kind: 'dispatch' },
       input: { runIds: ['run-1'], taskIds: ['task-2'] },
-      snapshotDigest: sha256Hex(DECISION_SNAPSHOT),
+      snapshotDigest: snapshotDigestOf(DECISION_SNAPSHOT),
       ruleVersion: 1
     })
     // The snapshot copy is a `--verify` artefact: the listing carries its digest, not the text.
@@ -751,9 +754,12 @@ describe('orca steward ledger decisions', () => {
     const out = JSON.parse(await runDecisionsCli(['--verify', '1', '--json'])) as PrintedVerify
 
     expect(out.digest).toBe('matched')
+    expect(out.reason).toBeNull()
     expect(out.snapshot).toBeTruthy()
     // The complete snapshot verbatim: recomputation needs the bytes the router digested.
     expect(out.snapshot).toBe(DECISION_SNAPSHOT)
+    // §5: an unmasked snapshot says so in the same object, next to the snapshot itself.
+    expect(out.snapshotMasked).toBe(false)
   })
 
   it('--verify reports exitCode 0 on a match, so the field never falls back', async () => {
@@ -782,6 +788,10 @@ describe('orca steward ledger decisions', () => {
     const out = JSON.parse(printed) as PrintedVerify
 
     expect(out.digest).toBe('mismatched')
+    // The mismatch names its cause, so "the snapshot was edited" is distinguishable from a ledger
+    // holding no usable digest at all.
+    expect(out.reason).toBe('content-changed')
+    expect(out.snapshotMasked).toBe(false)
     // The CLI hands back the real exit code inside the same JSON object: a caller piping stdout
     // must not have to guess, and a missing field is a failure rather than a `?? 1` fallback.
     expect(out.exitCode).toBe(1)
@@ -833,9 +843,62 @@ describe('orca steward ledger decisions', () => {
 
     const output = await runDecisionsCli(['--verify', '1'])
 
+    // §5: the report says what follows before it prints the prompt, on the first line.
+    expect(output.split('\n')[0]).toBe('⚠ 以下为未脱敏快照（用于复算，请勿外传）')
     expect(output).toContain('matched')
     expect(output).toContain(DECISION_SNAPSHOT)
     expect(output).toContain(`ledger: ${ledgerPath()}`)
+  })
+
+  it('reports a ledger whose recorded digest is missing or unusable with a reason', async () => {
+    seedSettledDecisions()
+    const db = new SyncDatabase(ledgerPath())
+    try {
+      db.prepare("UPDATE steward_decisions SET snapshotDigest = '' WHERE id = 2").run()
+      db.prepare("UPDATE steward_decisions SET snapshotDigest = 'not-a-digest' WHERE id = 1").run()
+    } finally {
+      db.close()
+    }
+
+    const missing = JSON.parse(await runDecisionsCli(['--verify', '2', '--json'])) as PrintedVerify
+    expect(missing).toMatchObject({ digest: 'mismatched', reason: 'missing-digest', exitCode: 1 })
+
+    const malformed = JSON.parse(
+      await runDecisionsCli(['--verify', '1', '--json'])
+    ) as PrintedVerify
+    expect(malformed).toMatchObject({
+      digest: 'mismatched',
+      reason: 'malformed-digest',
+      exitCode: 1
+    })
+  })
+
+  it('refuses --project or --task beside --verify instead of ignoring them', async () => {
+    seedSettledDecisions()
+
+    for (const flags of [
+      ['--verify', '1', '--project', 'project-1'],
+      ['--verify', '1', '--task', 'task-1'],
+      ['--verify', '1', '--include-sensitive']
+    ]) {
+      process.exitCode = undefined
+      const printed = await runDecisionsCli([...flags, '--json'])
+
+      expect(JSON.parse(printed)).toMatchObject({
+        ok: false,
+        error: { code: 'invalid_argument', message: expect.stringContaining('--verify') }
+      })
+      expect(process.exitCode).toBe(1)
+    }
+  })
+
+  it('refuses a --verify id too large to name a row exactly', async () => {
+    seedSettledDecisions()
+
+    const printed = await runDecisionsCli(['--verify', '99999999999999999999', '--json'])
+
+    expect(JSON.parse(printed)).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
+    expect(process.exitCode).toBe(1)
   })
 
   it('prints an empty decision list for a missing ledger without creating one', async () => {
