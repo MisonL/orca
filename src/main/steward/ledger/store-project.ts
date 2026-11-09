@@ -150,6 +150,8 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
     if (Number(changes) === 1) {
       return { inserted: true, id: Number(lastInsertRowid) }
     }
+    // Only a repeat of a non-NULL key gets here: a NULL key never conflicts (`NULL` never collides
+    // in a unique index), so the SELECT below cannot be reached with one. Expected, not a bug.
     const existing = requireRow(
       this.db
         .prepare('SELECT id FROM steward_project_events WHERE projectId = ? AND dedupeKey = ?')

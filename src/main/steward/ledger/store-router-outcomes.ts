@@ -52,20 +52,27 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
   }
 
   /**
+   * Whether `target` may replace the run's stored outcome: any outcome for a run with none yet, and
+   * a listed successor otherwise. Pure — the caller can ask before it writes anything else.
+   */
+  protected outcomeTransitionAllowed(runId: string, target: StewardRunOutcome['outcome']): boolean {
+    const current = this.readOutcome(runId)
+    return current === null || OUTCOME_SUCCESSORS[current.outcome].includes(target)
+  }
+
+  /**
    * The acceptance path's outcome write, for the composite in the decision writer: insert or advance
    * one run's outcome. Kept protected so `settleAcceptance` stays one transaction over both tables.
-   */ protected advanceOutcome(
-    outcome: StewardRunOutcome,
-    at: number,
-    evidenceJson?: string
-  ): void {
-    if (!isRunOutcome(outcome.outcome)) {
+   */
+  protected advanceOutcome(outcome: StewardRunOutcome, at: number, evidenceJson?: string): void {
+    this.checkOutcome(outcome)
+    const current = this.readOutcome(outcome.runId)
+    if (current !== null && !OUTCOME_SUCCESSORS[current.outcome].includes(outcome.outcome)) {
       throw new Error(
-        `steward ledger refuses outcome ${String(outcome.outcome)}: not a run outcome`
+        `steward ledger outcome for run ${outcome.runId} is terminal: ${current.outcome} cannot become ${outcome.outcome}`
       )
     }
     const evidence = evidenceJson ?? outcome.evidenceJson
-    const current = this.readOutcome(outcome.runId)
     if (current === null) {
       this.db
         .prepare(
@@ -82,15 +89,24 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
         )
       return
     }
-    if (!OUTCOME_SUCCESSORS[current.outcome].includes(outcome.outcome)) {
-      throw new Error(
-        `steward ledger outcome for run ${outcome.runId} is terminal: ${current.outcome} cannot become ${outcome.outcome}`
-      )
-    }
     this.db
       .prepare(
         'UPDATE steward_run_outcomes SET outcome = ?, evidenceJson = ?, decidedBy = ?, at = ? WHERE runId = ?'
       )
       .run(outcome.outcome, evidence, outcome.decidedBy, outcome.at ?? at, outcome.runId)
+  }
+
+  /** Refuse an outcome this build cannot read back, and one whose task a row cannot hold. */
+  protected checkOutcome(outcome: StewardRunOutcome): void {
+    if (!isRunOutcome(outcome.outcome)) {
+      throw new Error(
+        `steward ledger refuses outcome ${String(outcome.outcome)}: not a run outcome`
+      )
+    }
+    if (typeof outcome.taskId !== 'string' || outcome.taskId === '') {
+      // `steward_run_outcomes.taskId` is NOT NULL: a missing one is a caller bug, and letting SQLite
+      // raise it means the error names a binding index instead of the field.
+      throw new Error(`steward ledger outcome for run ${outcome.runId} names no task`)
+    }
   }
 }

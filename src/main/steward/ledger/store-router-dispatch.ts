@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { isStewardRouterRule, type RouterRule } from '../../../shared/steward-m3-types'
 import { toRouterRule } from './router-rows'
+import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
 import { RUN_COLUMNS_JOINED, RUN_SELECT_COLUMNS, toStewardRun } from './rows'
 import { SerializedRouterOutcomeWriter } from './store-router-outcomes'
 import type { ProjectEventInsert } from './store-inputs'
 import type { StewardRun } from './types'
+
+/** The rule that exists to dispatch. Every other rule may spend its claim on at most one run. */
+const DISPATCH_RULES: ReadonlySet<string> = new Set(['dispatch-task'])
 
 /**
  * What a dispatch records before anything is spawned. `acceptance` is either the text or the
@@ -54,18 +58,17 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
     return this.runSerializedWrite(() => {
       const runId = randomUUID()
       const at = Date.now()
+      this.checkRunAlignsWithDecision(input)
       const acceptanceJson =
         input.acceptanceJson ??
         (typeof input.acceptance === 'object' && input.acceptance !== null
           ? JSON.stringify(input.acceptance)
           : null)
       const acceptanceText = typeof input.acceptance === 'string' ? input.acceptance : ''
-      const { changes } = this.db
-        .prepare('UPDATE steward_tasks SET attemptCount = attemptCount + 1 WHERE id = ?')
-        .run(input.taskId)
-      if (Number(changes) === 0) {
-        // A first attempt creates the task; a retry only counts, so the goal and the criteria the
-        // task was dispatched with are never rewritten by a later attempt.
+      const task = this.db
+        .prepare('SELECT projectId, attemptCount FROM steward_tasks WHERE id = ?')
+        .get(input.taskId)
+      if (task === undefined) {
         this.insertTask({
           id: input.taskId,
           projectId: input.projectId,
@@ -74,6 +77,18 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
           attemptCount: 1,
           acceptanceJson
         })
+      } else {
+        // The count comes from the row, never from a literal: a retry of a task something else has
+        // already counted must not reset its budget.
+        const projectId = String(task.projectId)
+        if (projectId !== input.projectId) {
+          throw new Error(
+            `steward ledger task ${input.taskId} belongs to project ${projectId}, not ${input.projectId}`
+          )
+        }
+        this.db
+          .prepare('UPDATE steward_tasks SET attemptCount = ? WHERE id = ?')
+          .run(Number(task.attemptCount) + 1, input.taskId)
       }
       this.insertDispatchRun(input, runId, at)
       this.insertEvent({
@@ -84,6 +99,35 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
       })
       return { runId }
     })
+  }
+
+  /**
+   * The claim a dispatch is spending has to be the one it says: same project, and either it is the
+   * dispatching rule or it has produced no run yet. A decision that already produced a run under
+   * another rule means two dispatches raced on one claim, and the second run is one nobody asked for.
+   *
+   * There is deliberately no bare "the decision must exist" check: `beginAttemptRun` is the write a
+   * dispatch makes, and a ledger that has no such decision yet has nothing to misalign. What must
+   * never happen is a dispatch against a claim from another project, or a second run off one claim.
+   */
+  private checkRunAlignsWithDecision(input: BeginAttemptRunInput): void {
+    const decision = this.db
+      .prepare('SELECT projectId, rule FROM steward_decisions WHERE id = ?')
+      .get(input.decisionId)
+    if (decision === undefined) {
+      return
+    }
+    const projectId = String(decision.projectId)
+    if (projectId !== input.projectId) {
+      throw new Error(
+        `steward ledger decision ${input.decisionId} belongs to project ${projectId}, not ${input.projectId}`
+      )
+    }
+    if (!DISPATCH_RULES.has(String(decision.rule)) && this.findRunByDecisionId(input.decisionId)) {
+      throw new Error(
+        `steward ledger decision ${input.decisionId} already produced a run and its rule ${String(decision.rule)} cannot dispatch another`
+      )
+    }
   }
 
   /**
@@ -174,8 +218,9 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
   }
 
   /**
-   * The run a session holds, or null. An empty pty id names no session (it is what an unattached run
-   * carries), so it never matches — hook attribution must not land on the first unknown run.
+   * The live run a session holds, or null. Only in-flight runs match: attribution is about what is
+   * running now, and a terminal run's pty names a process that is gone. An empty pty id names no
+   * session (it is what an unattached run carries), so it never matches either.
    */
   findRunByPtyId(ptyId: string): StewardRun | null {
     this.assertOpen()
@@ -184,7 +229,9 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
     }
     const row = this.db
       .prepare(
-        `SELECT ${RUN_SELECT_COLUMNS} FROM steward_runs WHERE pty_id = ? ORDER BY startedAt ASC, id ASC LIMIT 1`
+        `SELECT ${RUN_SELECT_COLUMNS} FROM steward_runs
+          WHERE pty_id = ? AND state IN ${IN_FLIGHT_RUN_STATES_SQL}
+          ORDER BY startedAt ASC, id ASC LIMIT 1`
       )
       .get(ptyId)
     return row ? toStewardRun(row) : null

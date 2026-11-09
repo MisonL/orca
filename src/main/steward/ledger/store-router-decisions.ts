@@ -68,19 +68,34 @@ type DecisionConclusion = {
 }
 
 /**
- * What a person's answer concludes. The card asked a question; the answer decides it, so the
- * decision's verdict is the human's, not the escalation's. `acknowledge` and `stop-run` decide
- * nothing about the rule — they consume the card and leave the recorded verdict in place.
+ * The verdict a person's answer records. The answer decides the verdict's kind; the router's `rule`,
+ * `reason`, `ruleVersion` and snapshot stay exactly as the router recorded them — a human answering
+ * does not rewrite how the router judged. `acknowledge` and `stop-run` decide nothing that is a
+ * verdict (there is no "stop" kind), so they leave the kind in place and only consume the card.
  */
-const HUMAN_ACTION_VERDICT: Readonly<
-  Partial<Record<HumanAction, { rule: RouterRule; verdictKind: RouterVerdictKind }>>
-> = {
-  'accept-output': { rule: 'accept-report', verdictKind: 'accept' },
-  'redo-output': { rule: 'retry-run', verdictKind: 'retry' },
-  'retry-once': { rule: 'retry-run', verdictKind: 'retry' },
-  'approve-dispatch-once': { rule: 'dispatch-task', verdictKind: 'dispatch' },
-  'reject-dispatch': { rule: 'escalate-ambiguous', verdictKind: 'escalate' }
+const HUMAN_ACTION_VERDICT: Readonly<Partial<Record<HumanAction, RouterVerdictKind>>> = {
+  'accept-output': 'accept',
+  'redo-output': 'retry',
+  'retry-once': 'retry',
+  'approve-dispatch-once': 'dispatch',
+  'reject-dispatch': 'escalate'
 }
+
+/** What the acceptance path can end in. `evidence-passed` is not one of them (see S1: it waits). */
+const ACCEPTANCE_TARGETS: ReadonlySet<StewardRunOutcome['outcome']> = new Set([
+  'accepted',
+  'rejected',
+  'failed',
+  'not-verified'
+])
+
+/** Answers that are about a run: without one there is nowhere to record the action. */
+const RUN_SCOPED_ACTIONS: ReadonlySet<HumanAction> = new Set([
+  'accept-output',
+  'redo-output',
+  'retry-once',
+  'stop-run'
+])
 
 export abstract class SerializedRouterDecisionWriter extends SerializedRouterDispatchWriter {
   /**
@@ -164,13 +179,27 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
     /** The acceptance evidence recorded for the outcome row; defaults to the outcome's own copy. */
     evidenceJson?: string
   }): void {
+    this.checkAcceptanceTarget(input.outcome)
     this.runSerializedWrite(() => {
       const at = Date.now()
       // The outcome first: its refusal (a terminal outcome, an unknown outcome kind) leaves the
       // decision pending, so the two are never half-written.
       this.advanceOutcome(input.outcome, at, input.evidenceJson)
-      this.applyConclusion(input.decisionId, { rule: 'accept-report', verdictKind: 'accept' }, at)
+      this.applyConclusion(input.decisionId, { verdictKind: 'accept' }, at)
     })
+  }
+
+  /**
+   * What the automatic acceptance path may conclude, checked before the transaction opens: an
+   * acceptance only ever ends in `accepted`, `rejected`, `failed` or `not-verified`. Moving a run
+   * back to `evidence-passed` is not acceptance — that is a verdict still waiting for a person.
+   */
+  private checkAcceptanceTarget(outcome: StewardRunOutcome): void {
+    if (!ACCEPTANCE_TARGETS.has(outcome.outcome)) {
+      throw new Error(
+        `steward_outcome_transition: acceptance cannot conclude ${String(outcome.outcome)}`
+      )
+    }
   }
 
   /** One decision by id, or null when the ledger has none. */
@@ -216,30 +245,42 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
    * card's handled marker, the decision it settles, and the outcome it records. Any one of them
    * failing rolls all of them back — a card is never consumed without its answer landing.
    *
-   * The answer is the verdict (design §2.4: the human decides, the router only escalated), so the
-   * decision becomes `applied` with the verdict the action stands for and keeps the rest of the
-   * recorded conclusion — `reason`, `produced`, the snapshot. An answer that decides nothing about
-   * the rule (acknowledge, stop-run) keeps the verdict it found.
+   * Every check runs before the first write, and the action check is the first thing in the
+   * transaction. The handled marker is not repairable by a later failure: the card would come back
+   * looking answered while dedupe refuses to write it again, so a bad answer has to fail while
+   * nothing has been written yet.
    */
   answerPending(input: AnswerPendingInput): void {
-    if (!isStewardHumanAction(input.action)) {
-      throw new Error(`steward ledger refuses action ${String(input.action)}: not a human action`)
-    }
-    const verdict = HUMAN_ACTION_VERDICT[input.action]
     this.runSerializedWrite(() => {
-      const at = Date.now()
+      const action = input.action
+      if (!isStewardHumanAction(action)) {
+        throw new Error(`steward ledger refuses action ${String(action)}: not a human action`)
+      }
       const card = requireRow(
         this.db.prepare('SELECT runId FROM steward_project_events WHERE id = ?').get(input.eventId),
         `event ${input.eventId}`
       )
-      const cardRunId = card.runId === null || card.runId === undefined ? null : String(card.runId)
-      const runId = input.runId ?? input.outcome?.runId ?? cardRunId
+      if (input.decisionId !== undefined) {
+        this.readConclusion(input.decisionId)
+      }
+      const runId = input.runId ?? input.outcome?.runId ?? toNullableString(card.runId)
+      this.checkAnswerRun(action, runId)
+      if (input.outcome !== undefined) {
+        this.checkOutcome(input.outcome)
+        if (!this.outcomeTransitionAllowed(input.outcome.runId, input.outcome.outcome)) {
+          const current = this.getOutcome(input.outcome.runId)
+          throw new Error(
+            `steward ledger outcome for run ${input.outcome.runId} is terminal: ${String(current?.outcome)} cannot become ${input.outcome.outcome}`
+          )
+        }
+      }
+      const at = Date.now()
       if (runId !== null) {
         this.insertEvent({
           runId,
           kind: 'human-action',
           payload: JSON.stringify({
-            action: input.action,
+            action,
             targetId: cardTargetId(input.eventId),
             ...(input.feedback === undefined ? {} : { feedback: input.feedback })
           }),
@@ -252,12 +293,31 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
         )
         .run(at, input.eventId)
       if (input.decisionId !== undefined) {
-        this.applyConclusion(input.decisionId, verdict ?? {}, at)
+        // Only the verdict kind moves: the rule and the evidence stay as the router recorded them.
+        this.applyConclusion(input.decisionId, { verdictKind: HUMAN_ACTION_VERDICT[action] }, at)
       }
       if (input.outcome !== undefined) {
         this.advanceOutcome(input.outcome, at)
       }
     })
+  }
+
+  /**
+   * The run an answer needs: a run-scoped action cannot proceed without one, and a run it names must
+   * be one the ledger holds — writing a `human-action` event onto a phantom run id would leave an
+   * answer nothing can attribute.
+   */
+  private checkAnswerRun(action: HumanAction, runId: string | null): void {
+    if (runId === null) {
+      if (RUN_SCOPED_ACTIONS.has(action)) {
+        throw new Error(`steward ledger answer ${action} names no run`)
+      }
+      return
+    }
+    requireRow(
+      this.db.prepare('SELECT id FROM steward_runs WHERE id = ?').get(runId),
+      `run ${runId}`
+    )
   }
 
   /**
@@ -287,15 +347,17 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
 
   /**
    * Settle a decision from a composite: keep the conclusion it recorded and apply the verdict this
-   * path reached. `{}` means "consume it, keep everything": what `answerPending` does to a card's
-   * decision.
+   * path reached. `{}` means "consume it, keep everything" — what `acknowledge` does to a card.
    */
   private applyConclusion(
     id: number,
-    verdict: Partial<Pick<DecisionConclusion, 'rule' | 'verdictKind'>>,
+    change: { verdictKind?: RouterVerdictKind },
     at: number
   ): void {
-    this.writeDecisionRow(id, { ...this.readConclusion(id), ...verdict }, at)
+    const previous = this.readConclusion(id)
+    // An action with no verdict of its own (`acknowledge`) keeps the kind it found.
+    const verdict = change.verdictKind === undefined ? {} : { verdictKind: change.verdictKind }
+    this.writeDecisionRow(id, { ...previous, ...verdict }, at)
   }
 
   /** The one UPDATE that applies a verdict to a claimed row. Nothing here decides what to write. */

@@ -163,6 +163,13 @@ export type LedgerStore = {
   setProjectEventHandled(eventId: number, handled: boolean, now?: number): void
 
   // ---- M3: the router's decisions, overrides, outcomes and dispatch writers (design §3) ----
+  //
+  // TODO(M3 Task 8): the spec's `escalateOnce({projectEvent, runId, event})` has no method here.
+  // "Reject this dispatch" writes a `steward_router_overrides` row *and* marks the card handled; done
+  // as `appendOverride` + `setProjectEventHandled` that is two transactions, so a crash between them
+  // leaves a veto applied with the card still asking. Task 8 must add one single-transaction
+  // `escalateOverrideAndHandle({ projectId, rule, taskId, eventId })` (override INSERT + handled
+  // marker in one `runSerializedWrite`) and route the rejection through it, not through two calls.
   /**
    * Claim a trigger as a `pending` decision, one row per `triggerId`. A repeat answers with the row
    * the first call wrote: `claimed: false` plus the stage it is in, so nothing dispatches twice.

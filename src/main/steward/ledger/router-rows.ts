@@ -22,15 +22,19 @@ export const DECISION_COLUMNS =
 export const OUTCOME_COLUMNS = 'runId, taskId, outcome, evidenceJson, decidedBy, at'
 
 /**
- * Every outcome that may follow the stored one. `rejected` is not terminal (design §2.3: a retried
- * attempt that succeeds promotes the task to `evidence-passed`), while `accepted`, `failed` and
- * `not-verified` are — an acceptance is never undone by a later report.
+ * Every outcome that may follow the stored one.
+ * - `evidence-passed` is waiting for a person: it can only become `accepted` (or stay put). A later
+ *   report may not downgrade it — the evidence passed, and the card is still open.
+ * - `rejected` is not terminal (design §2.3): a retried attempt that succeeds moves it to
+ *   `evidence-passed`, and giving up on the retry moves it to `failed`.
+ * - `accepted`, `failed` and `not-verified` are terminal: an acceptance is never undone by a later
+ *   report, and a failure is not silently promoted.
  */
 export const OUTCOME_SUCCESSORS: Readonly<
   Record<StewardRunOutcome['outcome'], readonly StewardRunOutcome['outcome'][]>
 > = {
-  'evidence-passed': ['evidence-passed', 'accepted', 'rejected', 'failed', 'not-verified'],
-  rejected: ['evidence-passed', 'accepted', 'rejected', 'failed', 'not-verified'],
+  'evidence-passed': ['evidence-passed', 'accepted'],
+  rejected: ['evidence-passed', 'failed'],
   accepted: ['accepted'],
   'not-verified': ['not-verified'],
   failed: ['failed']
