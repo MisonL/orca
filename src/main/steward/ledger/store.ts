@@ -3,7 +3,9 @@ import { getAppEnvironment } from '../../../shared/app-environment'
 import type SyncDatabase from '../../sqlite/sync-database'
 import { openLedgerDatabase } from './open-ledger'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
-import { SerializedDecisionWriter } from './store-decision'
+import { SerializedRouterDecisionWriter } from './store-router-decisions'
+import type { BeginAttemptRunInput } from './store-router-dispatch'
+import type { AnswerPendingInput, SettleDecisionInput } from './store-router-decisions'
 import {
   EVENT_COLUMNS,
   RUN_SELECT_COLUMNS,
@@ -15,7 +17,12 @@ import {
   toStewardRunSummary,
   toStewardTask
 } from './rows'
-import type { TaskCreateInput } from './store-inputs'
+import type { ProjectEventInsert, TaskCreateInput } from './store-inputs'
+import type {
+  RouterRule,
+  StewardDecision,
+  StewardRunOutcome
+} from '../../../shared/steward-m3-types'
 import type {
   RunState,
   StewardEvent,
@@ -113,6 +120,8 @@ export type LedgerStore = {
   createTask(input: TaskCreateInput): StewardTask
   /** The project's task with this exact goal, so a caller can find the one it created instead of creating another. */
   findTaskByGoal(projectId: string, goal: string): StewardTask | null
+  /** Every task, oldest first: the snapshot the router judges from reads them all. */
+  listTasks(): StewardTask[]
   startRun(input: StartRunInput): { run: StewardRun; created: boolean }
   bindProviderSession(runId: string, providerSessionId: string): void
   /**
@@ -152,6 +161,57 @@ export type LedgerStore = {
   setRunHandled(runId: string, handled: boolean, now?: number): void
   /** The same marker for one project-level event. Idempotent, and it writes no event of its own. */
   setProjectEventHandled(eventId: number, handled: boolean, now?: number): void
+
+  // ---- M3: the router's decisions, overrides, outcomes and dispatch writers (design §3) ----
+  /**
+   * Claim a trigger as a `pending` decision, one row per `triggerId`. A repeat answers with the row
+   * the first call wrote: `claimed: false` plus the stage it is in, so nothing dispatches twice.
+   */
+  claimTrigger(input: {
+    projectId: string
+    taskId: string | null
+    runId: string | null
+    triggerId: string
+    inputJson: string
+  }): { claimed: boolean; id: number; stage: 'pending' | 'applied' }
+  /** Settle a claimed decision with its real rule, verdict, produced record and snapshot. */
+  settleDecision(id: number, input: SettleDecisionInput): void
+  /** One decision by id, or null when the ledger has none. */
+  getDecision(id: number): StewardDecision | null
+  /** Decisions oldest first, optionally for one project or one task; `limit` keeps the newest. */
+  listDecisions(opts?: { projectId?: string; taskId?: string; limit?: number }): StewardDecision[]
+  /** A run's business outcome, or null when nothing has concluded about it yet. */
+  getOutcome(runId: string): StewardRunOutcome | null
+  /** Whether any of the task's runs is `accepted` — the only meaning of "done". */
+  isTaskAccepted(taskId: string): boolean
+  /** One commit: the run's outcome and the decision that produced it. Forward-only. */
+  settleAcceptance(input: {
+    decisionId: number
+    outcome: StewardRunOutcome
+    evidenceJson?: string
+  }): void
+  /** One commit: the task (created on its first attempt, counted on every one) and a `launching` run. */
+  beginAttemptRun(input: BeginAttemptRunInput): { runId: string }
+  /** Write a project event at most once per `(projectId, dedupeKey)`; `true` when it wrote a new row. */
+  appendProjectEventOnce(input: Omit<ProjectEventInsert, 'at'> & { at?: number }): boolean
+  /** Veto one rule for one task (or the whole project with `taskId: null`); returns the override id. */
+  appendOverride(input: { projectId: string; rule: RouterRule; taskId: string | null }): number
+  /** A project's overrides, oldest first. */
+  listOverrides(projectId: string): { id: number; rule: RouterRule; taskId: string | null }[]
+  /** Take a veto back; an id the ledger does not hold is a no-op. */
+  removeOverride(id: number): void
+  /** Attach a dispatch's pty and move the run to `running` in one conditional update; `false` = missed. */
+  attachLaunchPty(runId: string, ptyId: string): boolean
+  /** How many runs started at or after `since`, optionally only one project's: the budget's fact source. */
+  countRunsSince(since: number, projectId?: string): number
+  /** The run a session holds; an empty pty id names no session and never matches. */
+  findRunByPtyId(ptyId: string): StewardRun | null
+  /** The run a decision produced: the one whose `started` event names it, or null. */
+  findRunByDecisionId(decisionId: number): StewardRun | null
+  /** One commit: a person's `human-action` event, the card's handled marker, the decision and the outcome. */
+  answerPending(input: AnswerPendingInput): void
+  /** Move a task into a state. Tests and M4 only: M3 derives a task's state from its runs. */
+  setTaskState(taskId: string, state: RunState): void
 }
 
 /**
@@ -199,7 +259,7 @@ export function ledgerStoreOn(db: SyncDatabase): LedgerStore {
   return new SqliteLedgerStore(db)
 }
 
-class SqliteLedgerStore extends SerializedDecisionWriter implements LedgerStore {
+class SqliteLedgerStore extends SerializedRouterDecisionWriter implements LedgerStore {
   getSchemaVersion(): number {
     this.assertOpen()
     const row = this.db.prepare('PRAGMA user_version').get()
@@ -285,42 +345,7 @@ class SqliteLedgerStore extends SerializedDecisionWriter implements LedgerStore 
   }
 
   createTask(input: TaskCreateInput): StewardTask {
-    return this.runSerializedWrite(() => {
-      const task: StewardTask = {
-        id: input.id,
-        projectId: input.projectId,
-        goal: input.goal,
-        acceptance: input.acceptance,
-        // v1 task state only records "active". Terminal state is derived by aggregating the
-        // task's runs, so a freshly created task starts as running and never stores finished.
-        state: 'running',
-        createdAt: Date.now(),
-        attemptCount: input.attemptCount ?? 0,
-        acceptanceJson: input.acceptanceJson ?? null,
-        parentTaskId: input.parentTaskId ?? null,
-        handledAt: input.handledAt ?? null
-      }
-      this.db
-        .prepare(
-          `INSERT INTO steward_tasks
-             (id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
-              parentTaskId, handledAt)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          task.id,
-          task.projectId,
-          task.goal,
-          task.acceptance,
-          task.state,
-          task.createdAt,
-          task.attemptCount,
-          task.acceptanceJson,
-          task.parentTaskId,
-          task.handledAt
-        )
-      return task
-    })
+    return this.runSerializedWrite(() => this.insertTask(input))
   }
 
   findTaskByGoal(projectId: string, goal: string): StewardTask | null {
@@ -339,6 +364,20 @@ class SqliteLedgerStore extends SerializedDecisionWriter implements LedgerStore 
       return null
     }
     return toStewardTask(row)
+  }
+
+  /** Every task, oldest first: what `beginAttemptRun` counts against and the router reads whole. */
+  listTasks(): StewardTask[] {
+    this.assertOpen()
+    const rows = this.db
+      .prepare(
+        `SELECT id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
+                parentTaskId, handledAt
+           FROM steward_tasks
+          ORDER BY createdAt ASC, id ASC`
+      )
+      .all()
+    return rows.map(toStewardTask)
   }
 
   appendEvent(input: Omit<StewardEvent, 'id'>): void {

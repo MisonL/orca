@@ -3,7 +3,8 @@ import { IN_FLIGHT_RUN_STATES, IN_FLIGHT_RUN_STATES_SQL, TERMINAL_RUN_STATES } f
 import { RUN_COLUMNS, RUN_SELECT_COLUMNS, requireRow, toStewardRun, toRunState } from './rows'
 import { SerializedLedgerWriter } from './serialized-writer'
 import type { StartRunInput } from './store'
-import type { RunState, StewardEvent, StewardRun } from './types'
+import type { TaskCreateInput } from './store-inputs'
+import type { RunState, StewardEvent, StewardRun, StewardTask } from './types'
 
 /**
  * Every write that changes a run row. Split out of `store.ts` so the ledger API file stays readable:
@@ -238,5 +239,46 @@ export abstract class SerializedRunWriter extends SerializedLedgerWriter {
     this.db
       .prepare('INSERT INTO steward_events (runId, kind, payload, at) VALUES (?, ?, ?, ?)')
       .run(input.runId, input.kind, input.payload, input.at)
+  }
+
+  /**
+   * The one task INSERT. `createTask` and `beginAttemptRun` both come through here, so the two
+   * cannot drift on which v8 fields a new task gets.
+   */
+  protected insertTask(input: TaskCreateInput): StewardTask {
+    const task: StewardTask = {
+      id: input.id,
+      projectId: input.projectId,
+      goal: input.goal,
+      acceptance: input.acceptance,
+      // v1 task state only records "active". Terminal state is derived by aggregating the
+      // task's runs, so a freshly created task starts as running and never stores finished.
+      state: 'running',
+      createdAt: Date.now(),
+      attemptCount: input.attemptCount ?? 0,
+      acceptanceJson: input.acceptanceJson ?? null,
+      parentTaskId: input.parentTaskId ?? null,
+      handledAt: input.handledAt ?? null
+    }
+    this.db
+      .prepare(
+        `INSERT INTO steward_tasks
+           (id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
+            parentTaskId, handledAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        task.id,
+        task.projectId,
+        task.goal,
+        task.acceptance,
+        task.state,
+        task.createdAt,
+        task.attemptCount,
+        task.acceptanceJson,
+        task.parentTaskId,
+        task.handledAt
+      )
+    return task
   }
 }

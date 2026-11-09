@@ -150,37 +150,12 @@ describe('recordSpawnedAgentLaunch', () => {
 
   it('never throws when the ledger write fails, so the PTY launch still succeeds', () => {
     const s = temporaryStore()
-    const failing: LedgerStore = {
-      close: () => s.close(),
-      getSchemaVersion: () => s.getSchemaVersion(),
-      listOpenRuns: () => s.listOpenRuns(),
-      listRuns: (options) => s.listRuns(options),
-      getRun: (id) => s.getRun(id),
-      listEvents: (runId, limit) => s.listEvents(runId, limit),
-      listProjects: () => s.listProjects(),
-      listProjectEvents: (projectId, limit) => s.listProjectEvents(projectId, limit),
-      getProjectEvent: (eventId) => s.getProjectEvent(eventId),
-      appendProjectEvent: (projectId, kind, payload, at) =>
-        s.appendProjectEvent(projectId, kind, payload, at),
-      setProjectPermission: (projectId, level, now) =>
-        s.setProjectPermission(projectId, level, now),
-      addProjectNote: (projectId, text, now) => s.addProjectNote(projectId, text, now),
-      upsertProject: (input) => s.upsertProject(input),
-      getProject: (id) => s.getProject(id),
-      createTask: (input) => s.createTask(input),
-      findTaskByGoal: (projectId, goal) => s.findTaskByGoal(projectId, goal),
-      startRun: () => {
-        throw new Error('disk full')
-      },
-      bindProviderSession: (runId, sessionId) => s.bindProviderSession(runId, sessionId),
-      setRunState: (id, state, attemptId) => s.setRunState(id, state, attemptId),
-      claimRun: (id, attemptId) => s.claimRun(id, attemptId),
-      reattachRun: (id, ptyId, attemptId, facts) => s.reattachRun(id, ptyId, attemptId, facts),
-      finishRun: (id, state, endedAt, event) => s.finishRun(id, state, endedAt, event),
-      appendEvent: (input) => s.appendEvent(input),
-      setRunHandled: (runId, handled, now) => s.setRunHandled(runId, handled, now),
-      setProjectEventHandled: (eventId, handled, now) =>
-        s.setProjectEventHandled(eventId, handled, now)
+    // Delegate everything to the real store and fail only the write this test is about. An
+    // instance's methods live on its prototype, so spreading it would drop them all — and listing
+    // them by hand leaves the fixture silently out of date every time `LedgerStore` grows.
+    const failing = Object.create(s) as LedgerStore
+    failing.startRun = () => {
+      throw new Error('disk full')
     }
     setLedger(failing)
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})

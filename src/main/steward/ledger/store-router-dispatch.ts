@@ -1,0 +1,240 @@
+import { randomUUID } from 'node:crypto'
+import { isStewardRouterRule, type RouterRule } from '../../../shared/steward-m3-types'
+import { toRouterRule } from './router-rows'
+import { RUN_COLUMNS_JOINED, RUN_SELECT_COLUMNS, toStewardRun } from './rows'
+import { SerializedRouterOutcomeWriter } from './store-router-outcomes'
+import type { ProjectEventInsert } from './store-inputs'
+import type { StewardRun } from './types'
+
+/**
+ * What a dispatch records before anything is spawned. `acceptance` is either the text or the
+ * `{criteria, readonly}` object the dispatcher declares; the object form is also stored as
+ * `acceptanceJson`, so the task keeps the structured criteria its runs are judged against.
+ */
+export type BeginAttemptRunInput = {
+  /** The decision that produced this attempt; its id is also written into the run's `started` event. */
+  decisionId: number
+  taskId: string
+  projectId: string
+  goal: string
+  acceptance?: string | { criteria: string[]; readonly: boolean }
+  acceptanceJson?: string | null
+  agent?: 'claude'
+  agentCommand?: string | null
+  agentArgs?: string | null
+  /** The recipe's env as JSON text, or as a plain object to serialize. */
+  agentEnv?: Record<string, string> | string
+  /** The command the run is expected to start. Defaults to the `steward-begin:<runId>` sentinel. */
+  launchCommand?: string
+  cwd: string
+  environmentId?: string
+  worktreeId?: string
+  /** The rejected run this attempt replaces. */
+  attemptOf?: string | null
+  /** `git rev-parse HEAD` at dispatch: the base the change set is judged against. */
+  baseSha?: string | null
+}
+
+/**
+ * The dispatch half of the M3 write surface: the ledger write a dispatch makes before it spawns, the
+ * pty write-back, the run lookups hook attribution needs, and the deduplicated project-event write
+ * every escalation card goes through.
+ *
+ * `beginAttemptRun` is one transaction over the task, the run and the run's `started` event: a
+ * dispatch that crashed between them would leave a run nobody can attribute (design §2.2 step 2).
+ */
+export abstract class SerializedRouterDispatchWriter extends SerializedRouterOutcomeWriter {
+  /**
+   * A dispatch's ledger write, before anything is spawned: the task (created on its first attempt,
+   * counted on every one), the run in `launching`, and a `started` event naming the decision.
+   * `findRunByDecisionId` reads that event, which is how a crashed dispatch is found again
+   * (design §3: "把 decisionId 写进 run 的 started 事件").
+   */
+  beginAttemptRun(input: BeginAttemptRunInput): { runId: string } {
+    return this.runSerializedWrite(() => {
+      const runId = randomUUID()
+      const at = Date.now()
+      const acceptanceJson =
+        input.acceptanceJson ??
+        (typeof input.acceptance === 'object' && input.acceptance !== null
+          ? JSON.stringify(input.acceptance)
+          : null)
+      const acceptanceText = typeof input.acceptance === 'string' ? input.acceptance : ''
+      const { changes } = this.db
+        .prepare('UPDATE steward_tasks SET attemptCount = attemptCount + 1 WHERE id = ?')
+        .run(input.taskId)
+      if (Number(changes) === 0) {
+        // A first attempt creates the task; a retry only counts, so the goal and the criteria the
+        // task was dispatched with are never rewritten by a later attempt.
+        this.insertTask({
+          id: input.taskId,
+          projectId: input.projectId,
+          goal: input.goal,
+          acceptance: acceptanceText,
+          attemptCount: 1,
+          acceptanceJson
+        })
+      }
+      this.insertDispatchRun(input, runId, at)
+      this.insertEvent({
+        runId,
+        kind: 'started',
+        payload: JSON.stringify({ decisionId: input.decisionId }),
+        at
+      })
+      return { runId }
+    })
+  }
+
+  /**
+   * Write one project-level event unless its `(projectId, dedupeKey)` is already there: one card per
+   * thing, however often the router writes it. `dedupeKey: null` never collides, so an undeduped
+   * event is written every time. Returns whether this call wrote a new row.
+   */
+  appendProjectEventOnce(input: Omit<ProjectEventInsert, 'at'> & { at?: number }): boolean {
+    return this.runSerializedWrite(
+      () => this.insertProjectEventOnce({ ...input, at: input.at ?? Date.now() }).inserted
+    )
+  }
+
+  /** Veto one rule for one task (or, with no task, for the whole project). Returns the override id. */
+  appendOverride(input: { projectId: string; rule: RouterRule; taskId: string | null }): number {
+    if (!isStewardRouterRule(input.rule)) {
+      throw new Error(`steward ledger refuses rule ${String(input.rule)}: not a router rule`)
+    }
+    return this.runSerializedWrite(() => {
+      const { lastInsertRowid } = this.db
+        .prepare(
+          'INSERT INTO steward_router_overrides (projectId, rule, taskId, createdAt) VALUES (?, ?, ?, ?)'
+        )
+        .run(input.projectId, input.rule, input.taskId, Date.now())
+      return Number(lastInsertRowid)
+    })
+  }
+
+  /** A project's overrides, oldest first: the rules `evaluate` must not apply automatically. */
+  listOverrides(projectId: string): { id: number; rule: RouterRule; taskId: string | null }[] {
+    this.assertOpen()
+    const rows = this.db
+      .prepare(
+        'SELECT id, rule, taskId FROM steward_router_overrides WHERE projectId = ? ORDER BY id ASC'
+      )
+      .all(projectId)
+    return rows.map((row) => ({
+      id: Number(row.id),
+      // A veto this build cannot interpret would silently never apply, so it is reported instead.
+      rule: toRouterRule(row.rule),
+      taskId: row.taskId === null || row.taskId === undefined ? null : String(row.taskId)
+    }))
+  }
+
+  /** Take a veto back. Removing an id the ledger does not hold is a no-op. */
+  removeOverride(id: number): void {
+    this.runSerializedWrite(() => {
+      this.db.prepare('DELETE FROM steward_router_overrides WHERE id = ?').run(id)
+    })
+  }
+
+  /**
+   * Write back a dispatch's pty and move the run to `running`, in one conditional update: only a run
+   * still `launching` with no pty recorded can be attached, so a second call — or a run someone
+   * already stopped — is a miss, never an overwrite. No event: this records a fact, not a story.
+   */
+  attachLaunchPty(runId: string, ptyId: string): boolean {
+    return this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare(
+          "UPDATE steward_runs SET pty_id = ?, state = 'running' WHERE id = ? AND state = 'launching' AND pty_id = ''"
+        )
+        .run(ptyId, runId)
+      return Number(changes) === 1
+    })
+  }
+
+  /**
+   * How many runs started at or after `since`: the budget's fact source (design §2.4). With a
+   * `projectId`, only that project's runs — a run belongs to its task's project.
+   */
+  countRunsSince(since: number, projectId?: string): number {
+    this.assertOpen()
+    const row =
+      projectId === undefined
+        ? this.db
+            .prepare('SELECT count(*) AS count FROM steward_runs WHERE startedAt >= ?')
+            .get(since)
+        : this.db
+            .prepare(
+              `SELECT count(*) AS count
+                 FROM steward_runs r
+                 JOIN steward_tasks t ON t.id = r.taskId
+                WHERE r.startedAt >= ? AND t.projectId = ?`
+            )
+            .get(since, projectId)
+    return Number(row?.count ?? 0)
+  }
+
+  /**
+   * The run a session holds, or null. An empty pty id names no session (it is what an unattached run
+   * carries), so it never matches — hook attribution must not land on the first unknown run.
+   */
+  findRunByPtyId(ptyId: string): StewardRun | null {
+    this.assertOpen()
+    if (ptyId === '') {
+      return null
+    }
+    const row = this.db
+      .prepare(
+        `SELECT ${RUN_SELECT_COLUMNS} FROM steward_runs WHERE pty_id = ? ORDER BY startedAt ASC, id ASC LIMIT 1`
+      )
+      .get(ptyId)
+    return row ? toStewardRun(row) : null
+  }
+
+  /** The run a decision produced: the one whose `started` event names it, or null. */
+  findRunByDecisionId(decisionId: number): StewardRun | null {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        `SELECT ${RUN_COLUMNS_JOINED}
+           FROM steward_runs r
+          WHERE EXISTS (
+                  SELECT 1 FROM steward_events e
+                   WHERE e.runId = r.id AND e.kind = 'started'
+                     AND json_extract(e.payload, '$.decisionId') = ?
+                )
+          ORDER BY r.startedAt ASC, r.id ASC
+          LIMIT 1`
+      )
+      .get(decisionId)
+    return row ? toStewardRun(row) : null
+  }
+
+  /** The run row a dispatch records before it spawns: `launching`, no pty, the recipe as given. */
+  private insertDispatchRun(input: BeginAttemptRunInput, runId: string, at: number): void {
+    const launchCommand = input.launchCommand ?? `steward-begin:${runId}`
+    const agentEnv =
+      typeof input.agentEnv === 'string' ? input.agentEnv : JSON.stringify(input.agentEnv ?? {})
+    this.db
+      .prepare(
+        `INSERT INTO steward_runs
+           (id, taskId, agent, agent_command, providerSessionId, launchCommand, cwd, environmentId,
+            agent_args, agent_env, state, startedAt, endedAt, pty_id, worktree_id, attemptOf, baseSha)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 'launching', ?, NULL, '', ?, ?, ?)`
+      )
+      .run(
+        runId,
+        input.taskId,
+        input.agent ?? 'claude',
+        input.agentCommand ?? input.agent ?? 'claude',
+        launchCommand,
+        input.cwd,
+        input.environmentId ?? input.cwd,
+        input.agentArgs ?? '',
+        agentEnv,
+        at,
+        input.worktreeId ?? '',
+        input.attemptOf ?? null,
+        input.baseSha ?? null
+      )
+  }
+}

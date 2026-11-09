@@ -1,0 +1,174 @@
+/**
+ * The router's shared vocabulary: the rule and action enums, the four trigger shapes and the rows
+ * the router reads back. They live in `shared` for the same reason the view types do — main, the CLI
+ * and the renderer must read one contract, and the enums are code (design §2.1: `rule` is an enum,
+ * and the ledger refuses a value outside it), so they cannot be a prose list in the design doc.
+ *
+ * Every enum here is also the runtime guard's source: a set built from the union, so adding a member
+ * to the type without adding it to the guard — or the other way round — is a type error.
+ */
+
+/** The seven rules, in the order `evaluate` tries them (design §5). `wait` is the fallback. */
+export type RouterRule =
+  | 'dispatch-task'
+  | 'retry-run'
+  | 'escalate-ambiguous'
+  | 'accept-report'
+  | 'budget-stop'
+  | 'admission-deferred'
+  | 'wait'
+
+/** The seven things a person can answer on a card (design §2.4); each has a real consumer. */
+export type HumanAction =
+  | 'approve-dispatch-once'
+  | 'reject-dispatch'
+  | 'accept-output'
+  | 'redo-output'
+  | 'acknowledge'
+  | 'retry-once'
+  | 'stop-run'
+
+/** What the router concluded. Kept apart from `RouterRule`: one rule can end in different verdicts. */
+export type RouterVerdictKind =
+  | 'dispatch'
+  | 'accept'
+  | 'retry'
+  | 'escalate'
+  | 'budget'
+  | 'defer'
+  | 'wait'
+
+const ROUTER_RULES: ReadonlySet<string> = new Set<RouterRule>([
+  'dispatch-task',
+  'retry-run',
+  'escalate-ambiguous',
+  'accept-report',
+  'budget-stop',
+  'admission-deferred',
+  'wait'
+])
+
+const HUMAN_ACTIONS: ReadonlySet<string> = new Set<HumanAction>([
+  'approve-dispatch-once',
+  'reject-dispatch',
+  'accept-output',
+  'redo-output',
+  'acknowledge',
+  'retry-once',
+  'stop-run'
+])
+
+const ROUTER_VERDICT_KINDS: ReadonlySet<string> = new Set<RouterVerdictKind>([
+  'dispatch',
+  'accept',
+  'retry',
+  'escalate',
+  'budget',
+  'defer',
+  'wait'
+])
+
+/** True for a rule the ledger can store and `evaluate` can apply; false for anything else. */
+export function isStewardRouterRule(value: unknown): value is RouterRule {
+  return typeof value === 'string' && ROUTER_RULES.has(value)
+}
+
+/** True for an answer a card can send; false for anything else. */
+export function isStewardHumanAction(value: unknown): value is HumanAction {
+  return typeof value === 'string' && HUMAN_ACTIONS.has(value)
+}
+
+/** True for a verdict kind this build can read back off a decision row. */
+export function isStewardRouterVerdictKind(value: unknown): value is RouterVerdictKind {
+  return typeof value === 'string' && ROUTER_VERDICT_KINDS.has(value)
+}
+
+/**
+ * What woke the router. Each `id` is a stable key the ledger dedupes on, so a redelivered trigger
+ * settles the decision it already claimed instead of dispatching a second time (design §5, R18):
+ * `message` and `human-action` ids come from the caller, `tick` is `tick:<projectId>:<epochMinute>`,
+ * and `run-ended` is `run:<runId>:<incarnationId ?? ''>:<exit:code|cause:cause>` — an exit event
+ * carries no time field, so the PTY identity is the stable key.
+ */
+export type RouterTrigger =
+  | { kind: 'message'; id: string; projectId: string; text: string }
+  | {
+      kind: 'run-ended'
+      id: string
+      projectId: string
+      runId: string
+      cause: string | null
+      exitCode: number | null
+    }
+  | {
+      kind: 'human-action'
+      id: string
+      projectId: string
+      action: HumanAction
+      targetId: string
+      decisionId?: number
+    }
+  | { kind: 'tick'; id: string; projectId: string; now: number }
+
+/** One acceptance command the run executed through `orca steward verify`, with its real exit code. */
+export type CommandEvent = { id: string; command: string; exitCode: number }
+
+/** The report a worker writes to `<worktree>/.orca/steward/reports/<runId>.json` (design §2.3). */
+export type WorkerReport = {
+  summary: string
+  commands: { command: string; exitCode: number }[]
+  risks: string
+}
+
+/** The independent read-only acceptance session's structured answer; every criterion must be met. */
+export type AcceptanceConclusion = {
+  verdict: 'accept' | 'reject'
+  criteria: { criterion: string; met: boolean; evidenceRef: string | null }[]
+}
+
+/**
+ * The business conclusion about a run, apart from the process fact `steward_runs.state`. Only
+ * `accepted` means "done"; `rejected` is not terminal (a retried attempt moves it forward), while
+ * `accepted` / `failed` / `not-verified` are.
+ */
+export type StewardRunOutcome = {
+  runId: string
+  taskId: string
+  outcome: 'evidence-passed' | 'accepted' | 'rejected' | 'failed' | 'not-verified'
+  evidenceJson: string
+  decidedBy: string
+  at: number
+}
+
+/** What the trigger carried, copied into the decision so a replay needs no other row. */
+export type DecisionInput = { message: string; runIds: string[]; taskIds: string[] }
+
+/** What the verdict actually did, written only once the action landed. */
+export type ProducedJson = {
+  dispatch?: { runId: string; taskId: string; goal: string; permission: string }
+  escalation?: { projectEventId: number; kind: string }
+  outcome?: string
+}
+
+/**
+ * One router judgement. `pending` means "claimed, not settled yet" — the claim is written before
+ * `evaluate` runs, so a crash leaves a claim to resume rather than a second dispatch (design §2.1).
+ * `snapshotJson` is the immutable copy of the decision's input, not a hash of it: `--verify`
+ * recomputes the digest from the copy, so later changes to the entities cannot rewrite history.
+ */
+export type StewardDecision = {
+  id: number
+  at: number
+  projectId: string
+  taskId: string | null
+  runId: string | null
+  triggerId: string
+  stage: 'pending' | 'applied'
+  rule: RouterRule
+  verdict: { kind: RouterVerdictKind; reason: string }
+  input: DecisionInput
+  produced: ProducedJson | null
+  snapshotJson: string
+  snapshotDigest: string
+  ruleVersion: number
+}

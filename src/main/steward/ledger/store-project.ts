@@ -52,7 +52,8 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
   /**
    * Record one project-level event with the payload the caller already serialized: the launch
    * failure write point uses this for `launch-failed`, whose payload must stay its own `{reason,
-   * cause}` shape. `at` defaults to now.
+   * cause}` shape. `at` defaults to now. A card the router raises goes through
+   * `appendProjectEventOnce` instead, which is the same write with a dedupe key.
    */
   appendProjectEvent(
     projectId: string,
@@ -112,18 +113,30 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
 
   /**
    * A row nobody has answered yet: the marker is set by `setProjectEventHandled`, never at insert.
-   * The v8 columns (`runId`, `taskId`, `dedupeKey`) are written here and nowhere else, so the
-   * dedupe key that makes one card per thing has a single write path.
-   *
-   * Deduplicated writes are not this method: Task 2 adds `appendProjectEventOnce`, whose
-   * `ON CONFLICT (projectId, dedupeKey)` must repeat `WHERE dedupeKey IS NOT NULL` verbatim —
-   * SQLite refuses an upsert whose conflict target omits the partial index's predicate.
+   * Every write of the v8 dedupe columns goes through `insertProjectEventOnce`, so the key that
+   * makes one card per thing has a single write path.
    */
   protected insertProjectEvent(input: ProjectEventInsert): void {
-    this.db
+    this.insertProjectEventOnce(input)
+  }
+
+  /**
+   * The deduplicated insert: at most one row per `(projectId, dedupeKey)` among non-NULL keys, and
+   * no dedupe at all for a NULL key (`NULL` never collides in a unique index).
+   *
+   * The conflict target repeats the partial index's `WHERE dedupeKey IS NOT NULL` verbatim —
+   * SQLite refuses an upsert whose target omits the predicate ("does not match any PRIMARY KEY or
+   * UNIQUE constraint"), so the predicate is load-bearing, not decoration.
+   *
+   * Returns whether this call wrote a row, and the id of the row that now carries the key: a dropped
+   * repeat answers with the card already there, not with a stale `lastInsertRowid`.
+   */
+  protected insertProjectEventOnce(input: ProjectEventInsert): { inserted: boolean; id: number } {
+    const { changes, lastInsertRowid } = this.db
       .prepare(
         `INSERT INTO steward_project_events (projectId, kind, payload, at, runId, taskId, dedupeKey)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (projectId, dedupeKey) WHERE dedupeKey IS NOT NULL DO NOTHING`
       )
       .run(
         input.projectId,
@@ -134,5 +147,15 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
         input.taskId ?? null,
         input.dedupeKey ?? null
       )
+    if (Number(changes) === 1) {
+      return { inserted: true, id: Number(lastInsertRowid) }
+    }
+    const existing = requireRow(
+      this.db
+        .prepare('SELECT id FROM steward_project_events WHERE projectId = ? AND dedupeKey = ?')
+        .get(input.projectId, input.dedupeKey ?? null),
+      `project event ${input.projectId}/${String(input.dedupeKey)}`
+    )
+    return { inserted: false, id: Number(existing.id) }
   }
 }
