@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { isRestoreSpawnIntent } from '../../../shared/host-spawn-admission'
-import { workspaceKindForWorktreeId } from '../../../shared/workspace-launch-kind'
-import type { TerminalExitCause } from '../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
 import type { SleepingAgentLaunchConfig } from '../../../shared/agent-session/lifecycle/agent-session-resume'
+import { isRestoreSpawnIntent } from '../../../shared/host-spawn-admission'
+import type { TerminalExitCause } from '../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
+import { workspaceKindForWorktreeId } from '../../../shared/workspace-launch-kind'
 import { emitStewardChanged } from './change-notifier'
 import { getLedger } from './ledger-singleton'
 import { permissionLevelForRecipe } from './permission-level'
@@ -174,34 +174,75 @@ type DispatchClaim = 'claimed' | 'unclaimed' | 'broken'
  * The takeover branch (design §2.2 step 4): a launch that carries a steward run marker claims the run
  * a dispatch recorded before spawning, instead of becoming a launch of its own. The claim is one
  * conditional update on a run that is still `launching` with no pty, so a launch the ledger is not
- * waiting for — a marker that names a run already running, already ended, or no run at all — falls
- * through to the ordinary path and is recorded like any other session.
+ * waiting for — a marker that names a run already running, already ended, or no run at all — answers
+ * `unclaimed` and falls through to the ordinary path, which records it like any other session.
+ *
+ * A claim that *throws* is retried once: the run it belongs to costs one write, and a transient write
+ * failure must not leave the launch with the placeholder recipe below. If the second attempt fails too,
+ * the run is retired (see `retireUnclaimableDispatch`) rather than left for recovery to replay.
  */
 function claimDispatchedLaunch(ledger: LedgerStore, facts: AgentLaunchSpawnFacts): DispatchClaim {
   const runId = facts.agentEnv[STEWARD_RUN_ENV]
   if (runId === undefined || runId === '') {
     return 'unclaimed'
   }
+  const claim = {
+    ptyId: facts.ptyId ?? '',
+    worktreeId: facts.worktreeId,
+    agentCommand: facts.agentCommand,
+    agentArgs: facts.agentArgs,
+    agentEnv: facts.agentEnv,
+    launchCommand: facts.launchCommand
+  }
+  let failure: unknown
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return ledger.takeoverLaunch(runId, claim) ? 'claimed' : 'unclaimed'
+    } catch (error) {
+      failure = error
+    }
+  }
+  retireUnclaimableDispatch(ledger, runId, failure)
+  return 'broken'
+}
+
+/**
+ * End a dispatch whose claim kept failing, instead of leaving it as `launching` with the
+ * `steward-begin:<runId>` sentinel and the placeholder recipe.
+ *
+ * That shape is a live recovery target, and replaying it would run `claude` with **no permission
+ * flag** — a restricted dispatch silently relaunched at the CLI's default level. A person is asked
+ * instead: the run ends as `failed` and its card is the `router-error` every other dispatch failure
+ * writes. A launch the ledger is not waiting for (already running, already ended) is left alone.
+ */
+function retireUnclaimableDispatch(ledger: LedgerStore, runId: string, failure: unknown): void {
+  console.error(
+    `[steward] the launch marked as run ${runId} could not be taken over; ` +
+      'it was not recorded a second time',
+    failure
+  )
   try {
-    const claimed = ledger.takeoverLaunch(runId, {
-      ptyId: facts.ptyId ?? '',
-      worktreeId: facts.worktreeId,
-      agentCommand: facts.agentCommand,
-      agentArgs: facts.agentArgs,
-      agentEnv: facts.agentEnv,
-      launchCommand: facts.launchCommand
+    const run = ledger.getRun(runId)
+    if (run === null || run.state !== 'launching') {
+      return
+    }
+    const at = Date.now()
+    ledger.finishRun(runId, 'failed', at, {
+      kind: 'failed',
+      payload: JSON.stringify({ reason: 'launch-unclaimed', detail: errorMessage(failure) }),
+      at
     })
-    return claimed ? 'claimed' : 'unclaimed'
+    ledger.appendProjectEventOnce({
+      projectId: run.projectId,
+      kind: 'router-error',
+      dedupeKey: `failure:${runId}`,
+      payload: JSON.stringify({ reason: 'launch-unclaimed' }),
+      runId,
+      taskId: run.taskId
+    })
+    emitStewardChanged('run')
   } catch (error) {
-    // The marker is the only proof this process belongs to a run the ledger already holds. Failing over
-    // to "record it as a manual session" would put two rows on one process, so the dispatch's own row
-    // is kept and the launch is reported as unattributed for boot to judge.
-    console.error(
-      `[steward] the launch marked as run ${runId} could not be taken over; ` +
-        'it was not recorded a second time',
-      error
-    )
-    return 'broken'
+    console.error(`[steward] run ${runId} could not be retired after a failed takeover:`, error)
   }
 }
 

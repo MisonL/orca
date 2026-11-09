@@ -240,8 +240,8 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
    * path it names), and the run id is allocated by that write. The row therefore starts with the
    * `steward-begin:<runId>` sentinel and no pty; this call is the launch itself claiming that row —
    * the real recipe, the pty and `running`, in one conditional update. "The launch command no longer
-   * starts with `steward-begin:`" is therefore a durable fact meaning "taken over", which is what boot
-   * and the crash probes read.
+   * starts with `steward-begin:`" is therefore a durable fact meaning "taken over", which the
+   * dispatch's tests and a future boot probe read.
    *
    * It moves the run to `running` in the same write, and not only because the process is live: the
    * write-back that follows can only attach a run that is still `launching` **with no pty**, so a

@@ -422,17 +422,48 @@ describe('takeoverLaunch', () => {
     s.finishRun(ended.runId, 'failed', 10)
     expect(s.takeoverLaunch(ended.runId, facts)).toBe(false)
     expect(s.getRun(ended.runId)).toMatchObject({ state: 'failed', ptyId: '' })
-    // A miss is a miss: the row keeps the sentinel the dispatch recorded, so "not taken over" stays
-    // readable instead of being overwritten by a claim that did not happen.
-    expect(s.getRun(ended.runId)?.launchCommand).toBe('claude')
   })
 
-  it('writes no event: the takeover records facts, not a story', () => {
+  it('leaves a missed run exactly as the dispatch recorded it, sentinel and all', () => {
+    const s = makeStore()
+    // Written without `launchCommand`, the way a dispatch writes it: the store's own sentinel.
+    // (The shared `begin` fixture passes `launchCommand: 'claude'`, which would mask this.)
+    const { runId } = s.beginAttemptRun({
+      decisionId: 3,
+      taskId: 't1',
+      projectId: 'p1',
+      goal: 'g',
+      acceptanceJson: '{}',
+      attemptOf: null,
+      worktreeId: 'w1',
+      cwd: '/w',
+      agentArgs: '',
+      agentEnv: '{}'
+    })
+    const recorded = s.getRun(runId)?.launchCommand
+    expect(recorded).toBe(`steward-begin:${runId}`)
+
+    s.finishRun(runId, 'needs-human', 10)
+    expect(s.takeoverLaunch(runId, facts)).toBe(false)
+
+    // A miss writes nothing at all: the sentinel still says "not taken over", and the placeholder
+    // recipe is untouched, so nothing claims a recipe this launch never used.
+    expect(s.getRun(runId)).toMatchObject({
+      state: 'needs-human',
+      ptyId: '',
+      launchCommand: recorded,
+      agentCommand: 'claude',
+      agentArgs: ''
+    })
+  })
+
+  it('appends no event of its own: the takeover records facts, not a story', () => {
     const s = makeStore()
     const { runId } = begin(s)
 
     s.takeoverLaunch(runId, facts)
 
+    // Only the `started` event `begin` wrote: a claim adds facts to the row, never a narrative.
     expect(s.listEvents(runId).map((event) => event.kind)).toEqual(['started'])
   })
 })

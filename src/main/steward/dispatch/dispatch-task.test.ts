@@ -63,10 +63,16 @@ function track(store: LedgerStore): LedgerStore {
   return store
 }
 
+/** 一本新账；**不进单例**。要测「宿主走 spawn commit」的用例用 `bootStore()`。 */
 function makeStore(): LedgerStore {
   const directory = mkdtempSync(join(tmpdir(), 'steward-dispatch-'))
   temporaryDirectories.push(directory)
-  const store = track(openLedger(join(directory, 'ledger.db')))
+  return track(openLedger(join(directory, 'ledger.db')))
+}
+
+/** 同一本新账，并把它装成进程单例（`recordSpawnedAgentLaunch` 与不传 store 的派发走它）。 */
+function bootStore(): LedgerStore {
+  const store = makeStore()
   setLedger(store)
   return store
 }
@@ -118,9 +124,10 @@ type FakeRuntimeOptions = {
   /** 在 createTerminal 被调用的那一刻回调：用来断言「记账早于终端」。 */
   onCall?: () => void
   ptyId?: string
-  /** spawn commit 跑了并接管了这次派发（真实入口 recordSpawnedAgentLaunch）。 */
-  takeover?: boolean
-  /** 进程起来了，但 spawn commit 从未发生（窗口 2）。 */
+  /**
+   * 跳过 spawn commit（窗口 1/2 的「commit 从未发生」）。默认**一定**调它：真实链路上
+   * `createTerminal('id:…')` 在 resolve 之前就完成了 commit，假 runtime 不调就成了假的回退路径。
+   */
   skipTakeover?: boolean
   /** createTerminal 没有把 ptyId 带回来。 */
   loseReturn?: boolean
@@ -129,11 +136,13 @@ type FakeRuntimeOptions = {
   throws?: boolean
   /** spawn commit 跑完（接管已落库），但 createTerminal 永不 resolve（窗口 3）。 */
   crashAfterCommit?: boolean
+  /** commit 已落库之后才抛的错（defer 类或普通错误）：进程真的起来了。 */
+  throwAfterCommit?: { defer?: FakeRuntimeOptions['defer']; message?: string }
 }
 
 /**
- * 桌面 runtime 的替身。它负责两件事：按准入结果拒/延/回，和在 `takeover` 时**照 host 的样子**
- * 调用 spawn commit 的记账入口 —— 参数就是 runtime 真正看到的选项。
+ * 桌面 runtime 的替身。它负责两件事：按准入结果拒/延/回，和**照 host 的样子**调用 spawn commit 的
+ * 记账入口 —— 参数就是 runtime 真正看到的选项。commit 默认发生，只有 `skipTakeover` 才跳过。
  */
 function fakeRuntime(options: FakeRuntimeOptions = {}) {
   const createTerminal = vi.fn(
@@ -151,7 +160,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}) {
       if (options.refuse) {
         throw new Error(TERMINAL_SPAWN_REFUSED_MESSAGE)
       }
-      if (options.takeover || options.crashAfterCommit) {
+      if (!options.skipTakeover) {
         recordSpawnedAgentLaunch({
           worktreeId: selector.replace(/^id:/, ''),
           cwd: opts.cwd,
@@ -162,6 +171,12 @@ function fakeRuntime(options: FakeRuntimeOptions = {}) {
           environmentId: opts.cwd,
           ptyId: options.ptyId ?? ''
         })
+      }
+      if (options.throwAfterCommit) {
+        const { defer, message } = options.throwAfterCommit
+        throw new Error(
+          defer ? `${TERMINAL_SPAWN_DEFERRED_PREFIX}${defer}` : (message ?? 'publish failed')
+        )
       }
       if (options.crashAfterCommit) {
         // The create never comes back: from here on only the ledger knows what happened.
@@ -184,9 +199,23 @@ const lastCreateCall = (runtime: ReturnType<typeof fakeRuntime>) => {
   return call as [string, StewardCreateOptions]
 }
 
+/** 项目里的 note 文本（不可见事件）：用来断言「账本记住了这件事，但没有多一张卡」。 */
+const noteTexts = (s: LedgerStore) =>
+  s
+    .listProjectEvents('p1')
+    .filter((event) => event.kind === 'note')
+    .map((event) => String((JSON.parse(event.payload) as { text?: unknown }).text ?? ''))
+
+/** 卡片（待拍板）事件：`launch-failed` 与六类可见 kind 都算，`note` 与 `admission-deferred` 不算。 */
+const cardKinds = (s: LedgerStore) =>
+  s
+    .listProjectEvents('p1')
+    .map((event) => event.kind)
+    .filter((kind) => kind !== 'note' && kind !== 'admission-deferred')
+
 describe('dispatchTask: 先记账再启动', () => {
   it('records a launching run before the terminal exists', async () => {
-    const s = makeStore()
+    const s = bootStore()
     await dispatchTask({
       ...base,
       permission: 'standard',
@@ -208,18 +237,18 @@ describe('dispatchTask: 先记账再启动', () => {
     const [run] = s.listRuns()
     expect(run.launchCommand).toBe(`steward-begin:${run.id}`)
     // 接管已落库 → 真实命令覆盖了哨兵
-    const s2 = makeStore()
+    const s2 = bootStore()
     await dispatchTask({
       ...base,
       permission: 'standard',
       store: s2,
-      runtime: fakeRuntime({ takeover: true })
+      runtime: fakeRuntime({})
     })
     expect(s2.listRuns()[0].launchCommand).not.toMatch(/^steward-begin:/)
   })
 
   it('writes the ptyId back when createTerminal returns', async () => {
-    const s = makeStore()
+    const s = bootStore()
     const r = await dispatchTask({
       ...base,
       permission: 'standard',
@@ -228,9 +257,37 @@ describe('dispatchTask: 先记账再启动', () => {
     expect('ok' in r && s.getRun(r.runId)?.ptyId).toBe('p9')
   })
 
+  it('closes a terminal the create never named a session for', async () => {
+    const s = bootStore()
+    const runtime = fakeRuntime({ skipTakeover: true, loseReturn: true })
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    // 没有 pty 就没有任何东西能记账、恢复或关掉它：不留这个会话
+    expect(runtime.closeTerminal).toHaveBeenCalledWith('h1')
+    expect('ok' in r && r.ptyId).toBe('')
+    // run 仍是 launching（进程是否起来无人能证），但它不再是一张卡
+    expect(s.listOpenRuns()[0]).toMatchObject({ state: 'launching', ptyId: '' })
+    expect(noteTexts(s)).toEqual([expect.stringContaining('named no session')])
+    expect(cardKinds(s)).toHaveLength(0)
+  })
+
+  it('does not close a terminal whose run the spawn commit already claimed', async () => {
+    const s = bootStore()
+    // commit 已把 pty 写进 run，只是 create 自己没把 ptyId 带回来
+    const runtime = fakeRuntime({ ptyId: 'p5', loseReturn: true })
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    expect(runtime.closeTerminal).not.toHaveBeenCalled()
+    expect('ok' in r && r.ptyId).toBe('p5')
+    expect(s.listRuns()[0]).toMatchObject({ state: 'running', ptyId: 'p5' })
+    expect(noteTexts(s)).toHaveLength(0)
+  })
+
   it('leaves the terminal alone when the takeover already attached this very pty', async () => {
-    const s = makeStore()
-    const runtime = fakeRuntime({ takeover: true, ptyId: 'p9' })
+    const s = bootStore()
+    const runtime = fakeRuntime({ ptyId: 'p9' })
 
     const r = await dispatchTask({ ...base, permission: 'standard', runtime })
 
@@ -255,7 +312,7 @@ describe('dispatchTask: 先记账再启动', () => {
   })
 
   it('passes both the launch recipe and the real process command/env', async () => {
-    const s = makeStore()
+    const s = bootStore()
     const runtime = fakeRuntime({})
     await dispatchTask({ ...base, permission: 'restricted', runtime })
     const [selector, opts] = lastCreateCall(runtime)
@@ -315,10 +372,16 @@ describe('dispatchTask: 准入', () => {
     })
     expect(r).toEqual({ deferred: 'live_cap', retryAt: null })
     expect(s.listOpenRuns()).toHaveLength(0)
+    // 静默：排队不是待拍板，不出卡、也不写可见的 launch-failed
+    expect(cardKinds(s)).toHaveLength(0)
+    // 但账本里有那次排队（payload 带 retryAt），重试由它驱动
+    const [deferredEvent] = s.listProjectEvents('p1')
+    expect(deferredEvent.kind).toBe('admission-deferred')
+    expect(JSON.parse(deferredEvent.payload)).toEqual({ deferred: 'live_cap', retryAt: null })
   })
 
   it('maps host pressure refusal to refused', async () => {
-    makeStore()
+    bootStore()
     expect(
       await dispatchTask({
         ...base,
@@ -329,6 +392,7 @@ describe('dispatchTask: 准入', () => {
   })
 
   it('refuses an unmapped permission instead of falling back', async () => {
+    bootStore()
     const runtime = fakeRuntime({})
     expect(await dispatchTask({ ...base, permission: 'full' as never, runtime })).toEqual({
       refused: 'unmapped_permission'
@@ -346,12 +410,48 @@ describe('dispatchTask: 准入', () => {
       runtime: fakeRuntime({ throws: true })
     })
     expect(s.listOpenRuns()).toHaveLength(0)
-    expect(s.listProjectEvents('p1').map((e) => e.kind)).toContain('launch-failed')
+    // 一个 run 只出一张卡：这一条就是它，router-error 不能再加一张
+    expect(cardKinds(s)).toEqual(['launch-failed'])
     // 不是 host 的准入结论：既不是 defer 也不是 pressure，如实报「没起来」
     expect(r).toEqual({ failed: 'spawn' })
     // 那次尝试的 run 留在账本里，写明它从未启动过
     expect(s.listRuns()[0]).toMatchObject({ state: 'failed', ptyId: '' })
     expect(s.listEvents(s.listRuns()[0].id).map((e) => e.kind)).toContain('failed')
+  })
+
+  it('treats a commit-then-throw deferral as started: the run is kept, nothing is ended', async () => {
+    // spawn commit 已落库（run 已接管、pty 已知）之后才抛 defer 类错误。进程真的起来了，
+    // 「被延后」对这次派发是错的：结束它会留下一个活着的孤儿，账本也自相矛盾。
+    const s = bootStore()
+    const r = await dispatchTask({
+      ...base,
+      permission: 'standard',
+      runtime: fakeRuntime({ ptyId: 'p1', throwAfterCommit: { defer: 'live_cap' } })
+    })
+
+    const [run] = s.listRuns()
+    expect(r).toMatchObject({ ok: true, runId: run.id, ptyId: 'p1' })
+    expect(run).toMatchObject({ state: 'running', ptyId: 'p1' })
+    expect(s.listOpenRuns()).toHaveLength(1)
+    expect(cardKinds(s)).toHaveLength(0)
+    expect(s.listProjectEvents('p1').some((e) => e.kind === 'admission-deferred')).toBe(false)
+    expect(s.listEvents(run.id).map((e) => e.kind)).not.toContain('failed')
+    // 异常本身记下来（不可见），而不是被吞掉
+    expect(noteTexts(s)).toEqual([expect.stringContaining('live_cap')])
+  })
+
+  it('treats a commit-then-throw plain error the same way', async () => {
+    const s = bootStore()
+    const r = await dispatchTask({
+      ...base,
+      permission: 'standard',
+      runtime: fakeRuntime({ ptyId: 'p2', throwAfterCommit: { message: 'pane publish failed' } })
+    })
+
+    expect('ok' in r && r.ptyId).toBe('p2')
+    expect(s.listRuns()[0]).toMatchObject({ state: 'running', ptyId: 'p2' })
+    expect(cardKinds(s)).toHaveLength(0)
+    expect(noteTexts(s)).toEqual([expect.stringContaining('pane publish failed')])
   })
 
   it('closes the run a refused dispatch recorded, so nothing waits to be recovered', async () => {
@@ -363,14 +463,14 @@ describe('dispatchTask: 准入', () => {
       runtime: fakeRuntime({ refuse: true })
     })
     expect(s.listOpenRuns()).toHaveLength(0)
-    expect(s.listProjectEvents('p1').map((e) => e.kind)).toContain('launch-failed')
+    expect(cardKinds(s)).toEqual(['launch-failed'])
   })
 
   it('closes the terminal it started when the run was stopped while launching', async () => {
-    const s = makeStore()
+    const s = bootStore()
     const runtime = fakeRuntime({ ptyId: 'p7' })
     const createTerminal = runtime.createTerminal
-    // 派发期间有人点了「停止」：run 在 createTerminal 还没回来时就落了终态
+    // 派发期间有人点了「停止」：run 在 createTerminal 还没回来时就转了 needs-human
     runtime.createTerminal = vi.fn(async (...call: Parameters<typeof createTerminal>) => {
       const created = await createTerminal(...call)
       s.finishRun(s.listRuns()[0].id, 'needs-human', Date.now())
@@ -380,16 +480,19 @@ describe('dispatchTask: 准入', () => {
     const r = await dispatchTask({ ...base, permission: 'standard', store: s, runtime })
 
     // 不把状态改回 running（那是人按下的停止），也不留一个无人记账的会话
-    expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'needs-human', ptyId: '' })
+    expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'needs-human', ptyId: 'p7' })
     expect(runtime.closeTerminal).toHaveBeenCalledWith('h1')
-    expect(s.listProjectEvents('p1').map((e) => e.kind)).toContain('router-error')
     expect('ok' in r && r.ptyId).toBe('p7')
+    // 一次停止只出一张卡：needs-human 的 run 自己就是那张卡，这里不能再写一张可见事件
+    expect(s.listProjectEvents('p1').filter((e) => e.kind !== 'note')).toHaveLength(0)
+    // 但账本里要留下它为什么被关掉，且原因说的是真实状态
+    expect(noteTexts(s)).toEqual([expect.stringContaining('needs-human')])
   })
 })
 
 describe('recordSpawnedAgentLaunch: 接管分支', () => {
   it('claims the launch by env marker and never creates a manual-session run', () => {
-    const s = makeStore()
+    const s = bootStore()
     const { runId } = s.beginAttemptRun({
       decisionId: 1,
       taskId: base.taskId,
@@ -416,7 +519,7 @@ describe('recordSpawnedAgentLaunch: 接管分支', () => {
   })
 
   it('records a user-spawned claude normally when no steward marker is present', () => {
-    const s = makeStore()
+    const s = bootStore()
     recordSpawnedAgentLaunch({
       worktreeId: 'w1',
       cwd: '/w',
@@ -499,7 +602,7 @@ describe('dispatchTask: 三个崩溃窗口', () => {
       ...base,
       permission: 'standard',
       store: s,
-      runtime: fakeRuntime({ takeover: true, ptyId: 'p9' })
+      runtime: fakeRuntime({ ptyId: 'p9' })
     })
     // 接管回填 ptyId；写回 0 行 → 判为已 running 同 pty，不算失败
     expect('ok' in result && result.ok).toBe(true)
@@ -518,12 +621,7 @@ describe('dispatchTask: 三个崩溃窗口', () => {
 
   it('a crash after the takeover keeps exactly one running run', async () => {
     const s = makeStoreOnFile(filePath)
-    await dispatchTask({
-      ...base,
-      permission: 'standard',
-      store: s,
-      runtime: fakeRuntime({ takeover: true })
-    })
+    await dispatchTask({ ...base, permission: 'standard', store: s, runtime: fakeRuntime({}) })
     s.close()
     const reopened = reopen(filePath)
     expect(reopened.listRuns()).toHaveLength(1)

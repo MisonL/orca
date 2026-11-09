@@ -1,0 +1,182 @@
+import { join } from 'node:path'
+import {
+  buildShellCommandFromArgv,
+  quoteStartupArg,
+  resolveStartupShell,
+  type AgentStartupShell
+} from '../../../shared/agent-launch/startup/tui-agent-startup-shell'
+import type { SleepingAgentLaunchConfig } from '../../../shared/agent-session/lifecycle/agent-session-resume'
+import type { SpawnIntent } from '../../../shared/host-spawn-admission'
+import type { RuntimeTerminalPresentation } from '../../../shared/runtime-terminal-contracts'
+import { STEWARD_RUN_ENV, STEWARD_TASK_ENV } from '../ledger/record-launch'
+
+/**
+ * What one dispatch asks the host to start, and nothing about how the ledger is written: the argv, the
+ * prompt it carries, the permission it maps to, and the recipe the create options are built from. The
+ * dispatch flow lives in `dispatch-task.ts`; this file is the part that has to agree with recovery.
+ */
+
+export type DispatchPermission = 'standard' | 'restricted'
+
+/** What the dispatched task is judged against; the same object the ledger keeps as `acceptanceJson`. */
+export type DispatchAcceptance = { criteria: string[]; readonly: boolean }
+
+/** One task becoming one run, with everything the ledger needs to record before anything spawns. */
+export type DispatchTaskInput = {
+  projectId: string
+  taskId: string
+  goal: string
+  acceptance: DispatchAcceptance
+  agent: 'claude'
+  permission: DispatchPermission
+  worktreeId: string
+  cwd: string
+  /** The rejected run this attempt replaces. */
+  attemptOf?: string
+  decisionId: number
+}
+
+/** What the argv actually asked for, read back from it rather than assumed (design §2.2 step 5). */
+export type DispatchPermissionEffect = 'default' | 'acceptEdits' | 'full-access' | 'unknown'
+
+/**
+ * The complete option set one dispatch hands `createTerminal` (design §2.2 step 3, §0 #19).
+ *
+ * `command` and `env` are both required: the top-level `command` is what the host spawns, and the
+ * top-level `env` is what the process receives. `launchAgent`/`launchConfig` are what makes the spawn
+ * commit recognize this as a fresh claude launch and produce a launch record (§0 #11); without one the
+ * takeover never runs and the dispatched run keeps `ptyId=''` for ever.
+ *
+ * Deliberately no `agentArgs`: the host reads that option as a Settings override for the agent's
+ * arguments, one string, while the ledger's `agentArgs` is the shell-quoted token string. The token
+ * vector travels as `argv` (which no create option means) and is spelled out in `StewardCreatePlan`.
+ */
+export type StewardCreateOptions = {
+  cwd: string
+  env: Record<string, string>
+  command: string
+  launchAgent: 'claude'
+  spawnIntent: Extract<SpawnIntent, 'automation'>
+  launchConfig: Required<Pick<SleepingAgentLaunchConfig, 'agentCommand' | 'agentArgs' | 'agentEnv'>>
+  /** The raw token vector the command was built from; the command tokenizes back to it. */
+  argv: string[]
+  presentation: Extract<RuntimeTerminalPresentation, 'background'>
+}
+
+/** The create options plus the token vector they were built from: one build, two readers. */
+export type StewardCreatePlan = StewardCreateOptions & {
+  /** `argv` without the binary: the token form of `launchConfig.agentArgs`. */
+  agentArgs: string[]
+}
+
+/** The binary every dispatched run starts. Recorded as the recipe's command line, flags and all. */
+const STEWARD_AGENT_COMMAND = 'claude'
+
+const PERMISSION_MODE_FLAG = '--permission-mode'
+const FULL_ACCESS_FLAG = '--dangerously-skip-permissions'
+
+/** The one CLI form the evidence chain trusts: an acceptance command run through the ledger. */
+export const VERIFY_COMMAND = 'orca steward verify -- <cmd>'
+
+/**
+ * The flag each level a dispatch may request maps to. `full` is absent on purpose: a project at full
+ * access is not dispatched automatically (design §2.2), and refusing it is the only mapping that does
+ * not silently downgrade a run the user asked for.
+ */
+const PERMISSION_MODE_BY_LEVEL: Record<DispatchPermission, string> = {
+  restricted: 'default',
+  standard: 'acceptEdits'
+}
+
+/** The `--permission-mode` value a level maps to, or null when the level has no legitimate mapping. */
+export function permissionModeFor(permission: DispatchPermission): string | null {
+  const mode = PERMISSION_MODE_BY_LEVEL[permission]
+  return typeof mode === 'string' ? mode : null
+}
+
+/** The permission the real argv asks for, including the bypass flag the mapping never emits. */
+export function permissionEffectiveFromArgv(argv: readonly string[]): DispatchPermissionEffect {
+  if (argv.includes(FULL_ACCESS_FLAG)) {
+    return 'full-access'
+  }
+  const index = argv.indexOf(PERMISSION_MODE_FLAG)
+  const mode = index === -1 ? undefined : argv[index + 1]
+  return mode === 'default' || mode === 'acceptEdits' ? mode : 'unknown'
+}
+
+/** Where a run's report goes: one file per run, so two attempts can never overwrite each other. */
+export function stewardReportPath(cwd: string, runId: string): string {
+  return join(cwd, '.orca', 'steward', 'reports', `${runId}.json`)
+}
+
+/**
+ * What the worker is asked to do. It carries the goal and the criteria verbatim, names the one way an
+ * acceptance command may be run, and names the report path — the two facts the evidence chain reads
+ * back (design §2.3). Nothing here is a temporary path, so the recipe stays replayable.
+ */
+function stewardPrompt(input: DispatchTaskInput, runId: string): string {
+  const criteria = input.acceptance.criteria.map((criterion, index) => `${index + 1}. ${criterion}`)
+  return [
+    `目标：${input.goal}`,
+    `验收标准（逐条都要满足）：\n${criteria.join('\n')}`,
+    input.acceptance.readonly
+      ? '这是只读任务：不要求改动文件，但每条验收标准仍然要有命令证据。'
+      : '每条验收标准都要有命令证据；只改文档或注释不算产出。',
+    `验收命令必须用 \`${VERIFY_COMMAND}\` 执行 —— 绕过它直接跑命令，这次产出会被判为未验证。`,
+    `结束时把报告写到 ${stewardReportPath(input.cwd, runId)}，内容为 ` +
+      '{"runId","summary","commands":[{"command","exitCode"}],"risks"}；' +
+      `runId 必须是 ${runId}，commands 里的每条命令要和实际执行的原串一致。`
+  ].join('\n\n')
+}
+
+/**
+ * The arguments a dispatched claude starts with: the permission flag first, then the task prompt as
+ * one token. Returned as tokens, not as a string — the string form is what the ledger keeps, and the
+ * two must not be confused (§0 #34).
+ */
+export function buildStewardAgentArgv(input: DispatchTaskInput, runId: string): string[] {
+  const mode = permissionModeFor(input.permission)
+  if (mode === null) {
+    throw new Error(
+      `steward dispatch cannot map permission ${String(input.permission)} to claude arguments`
+    )
+  }
+  return [PERMISSION_MODE_FLAG, mode, stewardPrompt(input, runId)]
+}
+
+/** The recipe's string form: each token quoted for this host's shell, so `splitAgentArgs` restores it. */
+function serializeAgentArgs(agentArgs: readonly string[], shell: AgentStartupShell): string {
+  return agentArgs.map((token) => quoteStartupArg(token, shell)).join(' ')
+}
+
+/**
+ * One option set for the create, built once so the ledger and the process cannot disagree: the same
+ * `env` object is what the process receives and what the launch record keeps.
+ */
+export function buildStewardCreateOptions(
+  input: DispatchTaskInput,
+  runId: string
+): StewardCreatePlan {
+  const shell = resolveStartupShell(process.platform)
+  const agentArgs = buildStewardAgentArgv(input, runId)
+  const argv = [STEWARD_AGENT_COMMAND, ...agentArgs]
+  const env = { [STEWARD_RUN_ENV]: runId, [STEWARD_TASK_ENV]: input.taskId }
+  const command = buildShellCommandFromArgv(argv, shell)
+  return {
+    cwd: input.cwd,
+    env,
+    command,
+    launchAgent: STEWARD_AGENT_COMMAND,
+    spawnIntent: 'automation',
+    // The whole command line, as the ledger records it for every launch: recovery replays argv from
+    // this and falls back to `agentArgs` only when it is empty (see plan-recovery).
+    launchConfig: {
+      agentCommand: command,
+      agentArgs: serializeAgentArgs(agentArgs, shell),
+      agentEnv: env
+    },
+    argv,
+    agentArgs,
+    presentation: 'background'
+  }
+}

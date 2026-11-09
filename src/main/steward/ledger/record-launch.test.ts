@@ -295,7 +295,41 @@ describe('recordSpawnedAgentLaunch', () => {
       s.close()
     })
 
-    it('never records a second run when the claim itself fails', () => {
+    it('retries a claim that throws, so a transient failure still records the real recipe', () => {
+      const s = temporaryStore()
+      setLedger(s)
+      const runId = dispatched(s)
+      const realClaim = s.takeoverLaunch.bind(s)
+      let attempts = 0
+      s.takeoverLaunch = (id, claim) => {
+        attempts += 1
+        if (attempts === 1) {
+          throw new Error('database is locked')
+        }
+        return realClaim(id, claim)
+      }
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      recordSpawnedAgentLaunch(marked(runId))
+
+      expect(attempts).toBe(2)
+      expect(s.listRuns()).toHaveLength(1)
+      // 关键是配方：占位值（`claude` / 哨兵 / 空 args）会让恢复用无权限档重放
+      expect(s.getRun(runId)).toMatchObject({
+        state: 'running',
+        ptyId: 'pty-1',
+        agentCommand: "claude '--permission-mode' 'default' 'fix it'",
+        agentArgs: "'--permission-mode' 'default' 'fix it'",
+        launchCommand: "claude '--permission-mode' 'default' 'fix it'",
+        agentEnv: { [STEWARD_RUN_ENV]: runId, [STEWARD_TASK_ENV]: 'task-1' }
+      })
+      expect(s.listProjectEvents('project:r::/tmp/a')).toHaveLength(0)
+      error.mockRestore()
+      setLedger(null)
+      s.close()
+    })
+
+    it('retires a run it can never claim, so recovery cannot replay the placeholder recipe', () => {
       const s = temporaryStore()
       setLedger(s)
       const runId = dispatched(s)
@@ -309,6 +343,13 @@ describe('recordSpawnedAgentLaunch', () => {
       // Failing over to "record it as a manual session" would put two rows on one process.
       expect(s.listRuns()).toHaveLength(1)
       expect(String(error.mock.calls[0]?.[0])).toContain(runId)
+      // 且它不再是既「launching + 哨兵」的恢复目标：那条 run 会让恢复用 `claude`（无 --permission-mode）重放
+      expect(s.getRun(runId)).toMatchObject({ state: 'failed', ptyId: '', taskId: 'task-1' })
+      expect(s.listOpenRuns()).toHaveLength(0)
+      // 一张卡：失败待处置。boot 不会重放它，人会看到它。
+      expect(s.listProjectEvents('project:r::/tmp/a')).toMatchObject([
+        { kind: 'router-error', runId, taskId: 'task-1' }
+      ])
       error.mockRestore()
       setLedger(null)
       s.close()
