@@ -1,4 +1,4 @@
-import { gitNulFields, runGitText } from './git-evidence'
+import { gitNulFields, readGitText } from './git-evidence'
 
 /**
  * The change set one run produced, from its base commit to now (design §2.3): three sources, merged
@@ -39,17 +39,28 @@ function statusPaths(output: string): string[] {
   return paths.filter((path) => path.length > 0)
 }
 
+/** A run's change set, and whether every source of it could be read. */
+export type ChangedFiles = {
+  /** Repo-relative, posix-separated, deduplicated; whatever could be read. */
+  paths: string[]
+  /**
+   * `true` when at least one of the three reads failed. `paths` is then what the other reads gave —
+   * an incomplete change set is reported as incomplete, never as "nothing changed".
+   */
+  unreadable: boolean
+}
+
 /**
  * The run's change set: status, `base..HEAD` and the untracked list, deduplicated in that order.
  * Everything git prints is relative to `cwd`, so a run in a subdirectory of its repository answers
  * with paths relative to that subdirectory, and the steward's own directory is excluded — the
  * worker's report is the evidence about the run, never a change the run produced.
  */
-export function collectChangedFiles(cwd: string, baseSha: string): string[] {
+export function collectChangedFiles(cwd: string, baseSha: string): ChangedFiles {
   // The range is a single argument (`<base>..HEAD`): git rejects a base and a range as two.
   // `--no-renames` names both ends of a move (a delete and an add) instead of collapsing them to
   // the new path: moving source is changing it, and the old path is part of what the run did.
-  const committed = runGitText(cwd, [
+  const committed = readGitText(cwd, [
     'diff',
     '--name-only',
     '--no-renames',
@@ -58,14 +69,17 @@ export function collectChangedFiles(cwd: string, baseSha: string): string[] {
     '--'
   ])
   // The fallback: untracked files `status -uall` could still omit (a nested repository, for one).
-  const untracked = runGitText(cwd, ['ls-files', '-z', '--others', '--exclude-standard'])
-  const status = runGitText(cwd, ['status', '--porcelain=v1', '-z', '-uall'])
+  const untracked = readGitText(cwd, ['ls-files', '-z', '--others', '--exclude-standard'])
+  const status = readGitText(cwd, ['status', '--porcelain=v1', '-z', '-uall'])
   const paths = new Set([
-    ...statusPaths(status),
-    ...gitNulFields(committed),
-    ...gitNulFields(untracked)
+    ...statusPaths(status.text),
+    ...gitNulFields(committed.text),
+    ...gitNulFields(untracked.text)
   ])
-  return [...paths].map(toRepoPath).filter((path) => !isStewardBookkeeping(path))
+  return {
+    paths: [...paths].map(toRepoPath).filter((path) => !isStewardBookkeeping(path)),
+    unreadable: !committed.ok || !untracked.ok || !status.ok
+  }
 }
 
 /** Whether a repo-relative path is the steward's own report directory at this cwd. */

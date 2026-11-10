@@ -9,7 +9,7 @@ import type SyncDatabase from '../../sqlite/sync-database'
 import type { StewardRunSummary } from '../ledger/types'
 import { stewardReportPath } from '../dispatch/dispatch-plan'
 import { collectChangedFiles } from './changed-files'
-import { collectEvidence, commandsMatch, readWorkerReport } from './evidence'
+import { collectEvidence, commandsMatch, readWorkerReportRead } from './evidence'
 
 /**
  * The evidence chain (design §2.3), exercised against a real git repository and a real ledger file:
@@ -128,7 +128,7 @@ function writeReport(
   writeFileSync(path, typeof report === 'string' ? report : JSON.stringify(report))
 }
 
-describe('readWorkerReport', () => {
+describe('readWorkerReportRead', () => {
   it('reads a worker report and rejects a malformed one', () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
@@ -138,20 +138,21 @@ describe('readWorkerReport', () => {
       commands: [{ command: 'pnpm test', exitCode: 0 }],
       risks: ''
     })
-    expect(readWorkerReport(store, run)).toMatchObject({ summary: 'ok' })
+    expect(readWorkerReportRead(store, run).report).toMatchObject({ summary: 'ok' })
 
     writeReport(run, { runId: 'other', summary: 'ok', commands: [], risks: '' })
-    expect(readWorkerReport(store, run)).toBeNull()
+    expect(readWorkerReportRead(store, run).report).toBeNull()
   })
 
   it('rejects a wrong shape and a missing file', () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
-    expect(readWorkerReport(store, run)).toBeNull()
+    // Nothing there: no report, and nothing lost reading it.
+    expect(readWorkerReportRead(store, run)).toEqual({ report: null, unreadable: false })
     writeReport(run, 'not json')
-    expect(readWorkerReport(store, run)).toBeNull()
+    expect(readWorkerReportRead(store, run).report).toBeNull()
     writeReport(run, { runId: run.id, summary: 'ok', commands: [{ command: 1 }], risks: '' })
-    expect(readWorkerReport(store, run)).toBeNull()
+    expect(readWorkerReportRead(store, run).report).toBeNull()
   })
 
   it('writes one report event, however often it is read', () => {
@@ -159,8 +160,8 @@ describe('readWorkerReport', () => {
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
     writeReport(run, { runId: run.id, summary: 'ok', commands: [], risks: '' })
 
-    expect(readWorkerReport(store, run)).not.toBeNull()
-    expect(readWorkerReport(store, run)).not.toBeNull()
+    expect(readWorkerReportRead(store, run).report).not.toBeNull()
+    expect(readWorkerReportRead(store, run).report).not.toBeNull()
 
     const reports = store.listEvents(run.id).filter((event) => event.kind === 'report')
     expect(reports).toHaveLength(1)
@@ -210,7 +211,7 @@ describe('collectChangedFiles', () => {
     commitFile(repo, 'c.ts', '1')
     rmSync(join(repo, 'd.ts')) // 只删源码也是变更
 
-    expect(collectChangedFiles(repo, base).sort()).toEqual(['a.ts', 'b.ts', 'c.ts', 'd.ts'])
+    expect(collectChangedFiles(repo, base).paths.sort()).toEqual(['a.ts', 'b.ts', 'c.ts', 'd.ts'])
   })
 
   it('does not repeat a path every source names', () => {
@@ -218,7 +219,7 @@ describe('collectChangedFiles', () => {
     writeFileSync(join(repo, 'new.ts'), '1')
     git(repo, ['add', 'new.ts'])
 
-    expect(collectChangedFiles(repo, headSha(repo))).toEqual(['new.ts'])
+    expect(collectChangedFiles(repo, headSha(repo)).paths).toEqual(['new.ts'])
   })
 
   it('reads a path git would quote: spaces, non-ASCII, and an uncommitted edit to it', () => {
@@ -228,7 +229,7 @@ describe('collectChangedFiles', () => {
     writeFileSync(join(repo, 'with space.ts'), '2') // 已跟踪文件的未提交改动只能由 status 看到
     writeFileSync(join(repo, '新 文件.ts'), '1') // 未跟踪、含空格与非 ASCII
 
-    expect(collectChangedFiles(repo, base).sort()).toEqual(['with space.ts', '新 文件.ts'])
+    expect(collectChangedFiles(repo, base).paths.sort()).toEqual(['with space.ts', '新 文件.ts'])
   })
 
   it('reads a committed non-ASCII path git would quote', () => {
@@ -236,7 +237,7 @@ describe('collectChangedFiles', () => {
     const base = headSha(repo)
     commitFile(repo, '文档/说明.md', '1')
 
-    expect(collectChangedFiles(repo, base).sort()).toEqual(['文档/说明.md'])
+    expect(collectChangedFiles(repo, base).paths.sort()).toEqual(['文档/说明.md'])
   })
 
   it('keeps both ends of a rename, committed and uncommitted', () => {
@@ -255,7 +256,7 @@ describe('collectChangedFiles', () => {
 
     // Both ends of each move are named: moving source changes it, and a move reported as a
     // collapse to the new path would lose the old one.
-    expect(collectChangedFiles(repo, base).sort()).toEqual([
+    expect(collectChangedFiles(repo, base).paths.sort()).toEqual([
       'new name.ts',
       'old name.ts',
       'renamed name.ts',
@@ -272,15 +273,24 @@ describe('collectChangedFiles', () => {
     )
 
     // 只写报告：没有别的改动，变更集为空。
-    expect(collectChangedFiles(repo, base)).toEqual([])
+    expect(collectChangedFiles(repo, base)).toEqual({ paths: [], unreadable: false })
   })
 
-  it('is empty for a non-repository and for an unknown base', () => {
+  it('says the change set is incomplete when one read fails, and keeps what it read', () => {
     const repo = makeTempRepo()
+    writeFileSync(join(repo, 'edited.ts'), '1')
+
+    // A base this repository does not hold: `diff` fails, `status` still answers.
+    const unknownBase = collectChangedFiles(repo, 'f'.repeat(40))
+
+    expect(unknownBase.unreadable).toBe(true)
+    expect(unknownBase.paths).toEqual(['edited.ts'])
+  })
+
+  it('is empty and unreadable for a non-repository', () => {
     const plain = temporaryDirectory('steward-plain-')
 
-    expect(collectChangedFiles(plain, 'x')).toEqual([])
-    expect(collectChangedFiles(repo, 'f'.repeat(40))).toEqual([])
+    expect(collectChangedFiles(plain, 'x')).toEqual({ paths: [], unreadable: true })
   })
 })
 
@@ -314,6 +324,7 @@ describe('collectEvidence', () => {
     expect(evidence.report).toMatchObject({ summary: 'done' })
     // The worker's own report is evidence about the run, never a change the run produced.
     expect(evidence.changedFiles).toEqual(['made.ts'])
+    expect(evidence.changedFilesUnreadable).toBe(false)
     expect(evidence.reportUnreadable).toBe(false)
     expect(evidence.readonly).toBe(false)
     expect(evidence.baseSha).toBe(base)
@@ -336,6 +347,16 @@ describe('collectEvidence', () => {
     expect(evidence.readonlyUnreadable).toBe(true)
   })
 
+  it('marks a change set with no recorded base as incomplete', () => {
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: makeTempRepo() })
+
+    const evidence = collectEvidence(store, run)
+
+    expect(evidence.changedFiles).toEqual([])
+    expect(evidence.changedFilesUnreadable).toBe(true)
+  })
+
   it('reports no base as an empty string and no result in a non-repository', () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-plain-') })
@@ -346,6 +367,8 @@ describe('collectEvidence', () => {
       commandEvents: [],
       report: null,
       changedFiles: [],
+      // A cwd outside any repository: nothing could be read, which is not "nothing changed".
+      changedFilesUnreadable: true,
       baseSha: '',
       resultSha: '',
       bypassDetected: false

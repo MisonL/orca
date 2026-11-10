@@ -100,6 +100,16 @@ describe('bypassed', () => {
     expect(bypassed(bash('pnpm test | steward verify'))).toBe(true)
   })
 
+  it('counts a verify run inside a subshell or a command substitution', () => {
+    expect(bypassed(bash('(orca steward verify -- true)'))).toBe(false)
+    expect(bypassed(bash('( orca steward verify -- true )'))).toBe(false)
+    expect(bypassed(bash('orca steward verify -- (true)'))).toBe(false)
+    expect(bypassed(bash('orca steward verify -- true && (cd sub && pnpm test)'))).toBe(false)
+    expect(bypassed(bash('array=(a b); orca steward verify -- true'))).toBe(false)
+    // The shell runs what is inside `$(…)`, so the call in it is a real one.
+    expect(bypassed(bash('echo $(orca steward verify -- true)'))).toBe(false)
+  })
+
   it('does not answer for anything but a Bash call with a command', () => {
     expect(
       bypassed({ tool_name: 'Read', tool_input: { command: 'orca steward verify -- x' } })

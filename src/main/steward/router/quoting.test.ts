@@ -26,6 +26,27 @@ describe('parseShellCommandWords', () => {
     ])
   })
 
+  it('treats a subshell parenthesis as a command boundary', () => {
+    // A subshell is a command of its own: `(orca …)` must not read as the word `(orca`.
+    expect(parseShellCommandWords('(orca steward verify -- true)')).toEqual([
+      ['orca', 'steward', 'verify', '--', 'true']
+    ])
+    expect(parseShellCommandWords('( orca steward verify -- true )')).toEqual([
+      ['orca', 'steward', 'verify', '--', 'true']
+    ])
+    expect(parseShellCommandWords('a -- (true)')).toEqual([['a', '--'], ['true']])
+    expect(parseShellCommandWords('a && (cd sub && b)')).toEqual([['a'], ['cd', 'sub'], ['b']])
+  })
+
+  it('keeps parentheses that belong to a word', () => {
+    // An array assignment's parentheses are part of the assignment, not a command.
+    expect(parseShellCommandWords('array=(a b); c')).toEqual([['array=(a', 'b)'], ['c']])
+    // A command substitution's content is commands the shell runs, listed after the line's own.
+    expect(parseShellCommandWords('echo $(a | b) c')).toEqual([['echo', 'c'], ['a'], ['b']])
+    expect(parseShellCommandWords('x=$(a; b)')).toEqual([['x='], ['a'], ['b']])
+    expect(parseShellCommandWords('echo $(x')).toBeNull()
+  })
+
   it('honours backslash escapes and rejects an unclosed quote', () => {
     expect(parseShellCommandWords('a\\;b c')).toEqual([['a;b', 'c']])
     expect(parseShellCommandWords(`echo "say \\"hi\\""`)).toEqual([['echo', 'say "hi"']])
@@ -34,7 +55,7 @@ describe('parseShellCommandWords', () => {
   })
 
   it('keeps expansions literal and drops empty commands', () => {
-    expect(parseShellCommandWords('echo $(date)')).toEqual([['echo', '$(date)']])
+    expect(parseShellCommandWords('echo $date')).toEqual([['echo', '$date']])
     expect(parseShellCommandWords('a;;b')).toEqual([['a'], ['b']])
     expect(parseShellCommandWords('   ')).toEqual([])
   })

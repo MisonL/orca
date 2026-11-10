@@ -10,7 +10,7 @@ import { stewardReportPath } from '../dispatch/dispatch-plan'
 import type { LedgerReader, LedgerStore } from '../ledger/store'
 import type { StewardEvent, StewardRunSummary } from '../ledger/types'
 import { collectChangedFiles } from './changed-files'
-import { resultSha } from './git-evidence'
+import { readResultSha } from './git-evidence'
 
 /** What the evidence chain reads: the ledger's read half plus the task rows, and one event write. */
 export type EvidenceStore = LedgerReader & Pick<LedgerStore, 'listTasks' | 'appendEvent'>
@@ -27,6 +27,12 @@ export type RunEvidence = {
   report: WorkerReport | null
   /** The change set from the base commit to now: status, untracked files and `base..HEAD`, merged. */
   changedFiles: string[]
+  /**
+   * `true` when the change set is incomplete: a git read behind it failed, or HEAD could not be
+   * read at all (a cwd outside any repository, or `baseSha` not a commit this repository holds).
+   * `changedFiles` is then whatever was read; an empty list does not mean "nothing changed".
+   */
+  changedFilesUnreadable: boolean
   /** Whether the dispatch declared a read-only task. */
   readonly: boolean
   /**
@@ -51,20 +57,26 @@ export type RunEvidence = {
 const EVENT_SCAN_LIMIT = 5_000
 
 /**
- * Read the run's report from `<cwd>/.orca/steward/reports/<runId>.json` (design §2.3). A missing file,
- * unreadable file, bad JSON, another run's id or a shape mismatch all answer null — the report is
- * optional input, never a reason to fail the evidence collection. A report that checks out is
- * recorded as a `report` event; the events are the history, so a rewritten report adds a new event
- * and an unchanged one writes nothing.
+ * What one report read found: the report when it checks out, and whether the file could not be read
+ * at all (permissions, a directory in its place, I/O) as opposed to missing or malformed.
  */
-export function readWorkerReport(
+export type WorkerReportRead = { report: WorkerReport | null; unreadable: boolean }
+
+/**
+ * Read the run's report from `<cwd>/.orca/steward/reports/<runId>.json` (design §2.3), once. A
+ * missing file, unreadable file, bad JSON, another run's id or a shape mismatch all answer a null
+ * report — the report is optional input, never a reason to fail the evidence collection. A report
+ * that checks out is recorded as a `report` event; the events are the history, so a rewritten report
+ * adds a new event and an unchanged one writes nothing.
+ */
+export function readWorkerReportRead(
   store: EvidenceStore,
   run: StewardRunSummary
-): WorkerReport | null {
+): WorkerReportRead {
   const fileRead = readJsonFile(stewardReportPath(run.cwd, run.id))
   const file = fileRead.readable ? parseWorkerReportFile(fileRead.value) : null
   if (file === null || file.runId !== run.id) {
-    return null
+    return { report: null, unreadable: fileRead.unreadable }
   }
   const { summary, commands, risks } = file
   const report: WorkerReport = { summary, commands, risks }
@@ -72,12 +84,7 @@ export function readWorkerReport(
   if (latestReportPayload(store, run.id) !== payload) {
     store.appendEvent({ runId: run.id, kind: 'report', payload, at: Date.now() })
   }
-  return report
-}
-
-/** Whether the run's report file exists but could not be read: a flag, never a throw. */
-function reportUnreadable(run: StewardRunSummary): boolean {
-  return readJsonFile(stewardReportPath(run.cwd, run.id)).unreadable
+  return { report, unreadable: false }
 }
 
 /** The payload of the run's most recent `report` event, or null when it has none. */
@@ -153,15 +160,21 @@ export function collectEvidence(store: EvidenceStore, run: StewardRunSummary): R
   const baseSha = run.baseSha ?? ''
   const task = store.listTasks().find((candidate) => candidate.id === run.taskId) ?? null
   const acceptance = acceptanceReadonly(task?.acceptanceJson ?? null)
+  const reportRead = readWorkerReportRead(store, run)
+  // No recorded base means no range to ask git for: the change set cannot be complete.
+  const changed =
+    baseSha === '' ? { paths: [], unreadable: true } : collectChangedFiles(run.cwd, baseSha)
+  const head = readResultSha(run.cwd)
   return {
     commandEvents: commandEventsOf(events),
-    report: readWorkerReport(store, run),
-    reportUnreadable: reportUnreadable(run),
-    changedFiles: baseSha === '' ? [] : collectChangedFiles(run.cwd, baseSha),
+    report: reportRead.report,
+    reportUnreadable: reportRead.unreadable,
+    changedFiles: changed.paths,
+    changedFilesUnreadable: changed.unreadable || !head.ok,
     readonly: acceptance.readonly,
     readonlyUnreadable: acceptance.unreadable,
     baseSha,
-    resultSha: resultSha(run.cwd),
+    resultSha: head.text,
     bypassDetected: events.some((event) => event.kind === 'evidence-bypass')
   }
 }
