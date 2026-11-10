@@ -165,23 +165,35 @@ export function reportOf(snapshot: RouterSnapshot): WorkerReport | null {
   return snapshot.report ?? snapshot.evidence?.report ?? null
 }
 
-/** Deferred entries whose retry time has arrived (an unknown `retryAt` counts as due). */
-export function dueDeferred(snapshot: RouterSnapshot): DeferredDispatch[] {
-  return snapshot.deferred.filter(
-    (entry) => entry.retryAt === null || entry.retryAt <= snapshot.now
-  )
-}
-
 /** Deferred entries still waiting for a retry time that has not arrived yet. */
 export function waitingDeferred(snapshot: RouterSnapshot): DeferredDispatch[] {
   return snapshot.deferred.filter((entry) => entry.retryAt !== null && entry.retryAt > snapshot.now)
 }
 
-/** The first queued dispatch that is still waiting past its escalation window (design §2.2). */
+/**
+ * Whether this tick can start the queued dispatch: its retry time has arrived and the task row still
+ * carries a readable plan. One predicate for both halves — the entry `dispatch-task` will pick and
+ * the entries `overdueDeferred` must not blame for waiting.
+ */
+function canStartNow(snapshot: RouterSnapshot, entry: DeferredDispatch): boolean {
+  if (entry.retryAt !== null && entry.retryAt > snapshot.now) {
+    return false
+  }
+  const task = snapshot.tasks.find((candidate) => candidate.id === entry.taskId)
+  return task !== undefined && planOf(task) !== null
+}
+
+/**
+ * The first queued dispatch this tick cannot start and that has outlived its escalation window
+ * (design §2.2): still waiting, or due with no plan to dispatch. An entry that is due with a
+ * readable plan is left to `dispatch-task`.
+ */
 export function overdueDeferred(snapshot: RouterSnapshot): DeferredDispatch | null {
   return (
-    waitingDeferred(snapshot).find(
-      (entry) => snapshot.now - entry.since > DEFERRED_ESCALATE_MINUTES * 60_000
+    snapshot.deferred.find(
+      (entry) =>
+        !canStartNow(snapshot, entry) &&
+        snapshot.now - entry.since > DEFERRED_ESCALATE_MINUTES * 60_000
     ) ?? null
   )
 }
@@ -212,12 +224,7 @@ export function planOf(task: StewardTask): { criteria: string[]; readonly: boole
 
 /** The next deferred dispatch the router can actually start: due, with a readable plan. */
 export function dispatchableDeferred(snapshot: RouterSnapshot): DeferredDispatch | null {
-  return (
-    dueDeferred(snapshot).find((entry) => {
-      const task = snapshot.tasks.find((candidate) => candidate.id === entry.taskId)
-      return task !== undefined && planOf(task) !== null
-    }) ?? null
-  )
+  return snapshot.deferred.find((entry) => canStartNow(snapshot, entry)) ?? null
 }
 
 /** The trigger is one where the router would normally start work, so the budget gate applies. */
@@ -233,8 +240,11 @@ export function startsWork(trigger: RouterTrigger): boolean {
   )
 }
 
-/** Whether this trigger would start another attempt but for the budget. */
-export function retryWouldStart(snapshot: RouterSnapshot, trigger: RouterTrigger): boolean {
+/**
+ * Whether a run-ended trigger asks for another attempt. One predicate for both halves: the retry
+ * rule that would start it, and the budget gate that has to report it when the budget says no.
+ */
+export function retryWanted(snapshot: RouterSnapshot, trigger: RouterTrigger): boolean {
   return (
     trigger.kind === 'run-ended' &&
     provesTheExit(trigger.cause) &&

@@ -383,6 +383,57 @@ describe('evaluate boundaries', () => {
     ).toBe('dispatch-task')
   })
 
+  it('escalates a due queue entry it can never start once the window has passed', () => {
+    // Due, but the stored plan cannot be read: this tick cannot dispatch it, and never will.
+    const s = snap({
+      tasks: [task({ id: 't1', acceptanceJson: 'not json' })],
+      deferred: [{ taskId: 't1', retryAt: NOW - 1, since: NOW - (30 + 1) * 60_000 }]
+    })
+    const verdict = evaluate(s, tick(1), draft())
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'decision-pending'
+    )
+  })
+
+  it('escalates a queue entry whose task row is gone once the window has passed', () => {
+    const s = snap({
+      tasks: [],
+      deferred: [{ taskId: 'gone', retryAt: null, since: NOW - (30 + 1) * 60_000 }]
+    })
+    expect(evaluate(s, tick(1), draft()).rule).toBe('escalate-ambiguous')
+  })
+
+  it('never retries a run the ledger still calls in flight, budget or no budget', () => {
+    const inFlight = snap({
+      targetRun: run({ id: 'r1', state: 'running' }),
+      report: null,
+      evidence: null
+    })
+    expect(evaluate(inFlight, runEnded('r1'), draft()).rule).toBe('wait')
+    // The same input with the budget spent must not turn into a budget verdict either: the run
+    // never ended, so there is no attempt to start and nothing to report as spent.
+    const spent = snap({
+      targetRun: run({ id: 'r1', state: 'running' }),
+      report: null,
+      evidence: null,
+      budget: { projectRunsToday: 20, globalRunsToday: 0 }
+    })
+    expect(evaluate(spent, runEnded('r1'), draft()).rule).toBe('wait')
+  })
+
+  it('scopes a retry override to the task the retry replaces', () => {
+    const settled = { targetRun: endedRun(), report: null, evidence: null }
+    const overrides = [{ rule: 'retry-run' as const, taskId: 't1' }]
+    expect(evaluate(snap({ ...settled, overrides }), runEnded('r1'), draft()).rule).toBe(
+      'escalate-ambiguous'
+    )
+    const elsewhere = [{ rule: 'retry-run' as const, taskId: 't2' }]
+    expect(evaluate(snap({ ...settled, overrides: elsewhere }), runEnded('r1'), draft()).rule).toBe(
+      'retry-run'
+    )
+  })
+
   it('names a human retry as a person asking for one more attempt', () => {
     const s = snap({ targetRun: endedRun() })
     const verdict = evaluate(

@@ -23,7 +23,7 @@ import {
   provesTheExit,
   reportOf,
   retryAttemptOf,
-  retryWouldStart,
+  retryWanted,
   scopeTaskIdOf,
   startsWork,
   taskOf,
@@ -174,14 +174,9 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
       if (trigger.kind === 'human-action') {
         return trigger.action === 'retry-once' || trigger.action === 'redo-output'
       }
-      if (trigger.kind !== 'run-ended' || !provesTheExit(trigger.cause)) {
-        return false
-      }
-      // A report to settle belongs to accept-report, which sits above this rule.
-      if (reportOf(snapshot) !== null) {
-        return false
-      }
-      return attemptsRemain(taskOf(snapshot))
+      // A report to settle belongs to accept-report, which sits above this rule; a run the ledger
+      // still calls in flight has not ended at all, so there is nothing to replace yet.
+      return retryWanted(snapshot, trigger)
     },
     decide: ({ snapshot, trigger }) => {
       const task = taskOf(snapshot)
@@ -207,8 +202,7 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
   {
     rule: 'budget-stop',
     applies: ({ snapshot, trigger }) =>
-      budgetReached(snapshot) !== null &&
-      (startsWork(trigger) || retryWouldStart(snapshot, trigger)),
+      budgetReached(snapshot) !== null && (startsWork(trigger) || retryWanted(snapshot, trigger)),
     decide: ({ snapshot }) => {
       const reached = budgetReached(snapshot) ?? 'project'
       const { spent, cap } = budgetTally(snapshot, reached)
