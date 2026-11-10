@@ -163,8 +163,59 @@ describe('assessReport', () => {
     ).toBe(true)
   })
 
+  it('rejects a report that adds a command the run never executed', () => {
+    // Faking work is what §8-2 guards against: every reported command must hit a real event.
+    const e = ev({
+      commandEvents: [
+        { id: 'c1', command: 'pnpm test', exitCode: 0 },
+        { id: 'c2', command: 'git status', exitCode: 0 }
+      ]
+    })
+    const report: WorkerReport = {
+      ...good,
+      summary: 'done',
+      commands: [
+        { command: 'pnpm test', exitCode: 0 },
+        { command: 'git status', exitCode: 0 },
+        { command: 'pnpm build', exitCode: 0 }
+      ]
+    }
+    const assessed = assessReport(report, e)
+    expect(assessed.acceptable).toBe(false)
+    expect(assessed.reasons.join(' ')).toContain('command 3 `pnpm build`')
+  })
+
+  it('accepts a report whose order differs from the recorded order', () => {
+    // §2.3 asks every reported command to hit an event; it never asks for the same sequence.
+    const e = ev({
+      commandEvents: [
+        { id: 'c1', command: 'pnpm test', exitCode: 0 },
+        { id: 'c2', command: 'git status', exitCode: 0 }
+      ]
+    })
+    const report: WorkerReport = {
+      ...good,
+      commands: [
+        { command: 'git status', exitCode: 0 },
+        { command: 'pnpm test', exitCode: 0 }
+      ]
+    }
+    expect(assessReport(report, e)).toMatchObject({ acceptable: true, reasons: [] })
+  })
+
   it('rejects a non-readonly run whose change set could not be read', () => {
     const assessed = assessReport(good, ev({ changedFiles: [], changedFilesUnreadable: true }))
+    expect(assessed.acceptable).toBe(false)
+    expect(assessed.reasons.join(' ')).toContain('the change set could not be read')
+  })
+
+  it('refuses an unreadable change set even when it already holds real files', () => {
+    // The dangerous shape: code files were read, then a later git read failed. The list is partial
+    // and could be hiding the documentation-only reality, so it must never be judged as it stands.
+    const assessed = assessReport(
+      good,
+      ev({ changedFiles: ['src/a.ts'], changedFilesUnreadable: true, readonly: false })
+    )
     expect(assessed.acceptable).toBe(false)
     expect(assessed.reasons.join(' ')).toContain('the change set could not be read')
   })
