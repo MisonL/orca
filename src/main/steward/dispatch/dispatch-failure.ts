@@ -1,4 +1,4 @@
-import { isPendingProjectEventKind } from '../../../shared/steward-view-types'
+import { isPendingProjectEventKind, isPendingRunState } from '../../../shared/steward-view-types'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
@@ -92,7 +92,7 @@ export async function releaseUnclaimed(
  * a card was written here. A run that cannot be read back has no owner to attach a card to.
  */
 export function ensureRunOwnsACard(plan: LaunchPlan, run: StewardRunSummary | null): boolean {
-  if (run === null || run.state === 'needs-human') {
+  if (run === null || isPendingRunState(run.state)) {
     return false
   }
   const owns = plan.store
