@@ -101,9 +101,18 @@ function readSubstitution(line: string, index: number): SubstitutionRead | null 
   return commands === null ? null : { commands, end: close }
 }
 
-/** Whether the character at `index` is a `(` closing a word that ends in `$`. */
-function followsDollar(line: string, index: number, word: string): boolean {
-  return line[index] === '(' && word.endsWith('$')
+/** How many `$` end the word. `$$` is a special parameter, so only an odd run opens a substitution. */
+function trailingDollarRun(word: string): number {
+  let count = 0
+  while (word[word.length - 1 - count] === '$') {
+    count += 1
+  }
+  return count
+}
+
+/** Whether the `(` at `index` opens a substitution — `$(…)`, but not `$$(…)` or an escaped `\$(…)`. */
+function startsSubstitution(line: string, index: number, word: string): boolean {
+  return line[index] === '(' && trailingDollarRun(word) % 2 === 1 && !isEscaped(line, index - 1)
 }
 
 /**
@@ -164,6 +173,10 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
       index += 1
       continue
     }
+    if (quote === null && char === '#' && !inWord) {
+      // A `#` where a word would start begins a comment: the shell never runs the rest of the line.
+      break
+    }
     if (char === '`') {
       // `` `…` `` runs what it contains, inside double quotes as well as outside them.
       const substitution = readSubstitution(line, index)
@@ -179,7 +192,7 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
         quote = null
         continue
       }
-      if (followsDollar(line, index, word) && !isEscaped(line, index - 1)) {
+      if (startsSubstitution(line, index, word)) {
         const substitution = readSubstitution(line, index - 1)
         if (substitution === null) {
           return null
@@ -197,7 +210,7 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
       inWord = true
       continue
     }
-    if (followsDollar(line, index, word) && !isEscaped(line, index - 1)) {
+    if (startsSubstitution(line, index, word)) {
       // `echo $(a) b` is one command that runs `a`: the substitution's commands are kept apart so
       // the words around it stay in the command they belong to.
       const substitution = readSubstitution(line, index - 1)
@@ -208,7 +221,7 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
       index = substitution.end
       continue
     }
-    if (char === '(' && (word.endsWith('=') || followsDollar(line, index, word))) {
+    if (char === '(' && (word.endsWith('=') || word.endsWith('$'))) {
       // An array literal's `(`, or the `(` of an escaped `\$(…)`: both are text inside the word.
       word += char
       wordParenDepth += 1

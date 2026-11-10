@@ -63,6 +63,20 @@ describe('parseShellCommandWords', () => {
     expect(parseShellCommandWords('echo "`a"')).toBeNull()
   })
 
+  it('drops a comment, and keeps a # that does not start a word', () => {
+    expect(parseShellCommandWords('a # b')).toEqual([['a']])
+    expect(parseShellCommandWords("orca steward verify -- pnpm test # don't")).toEqual([
+      ['orca', 'steward', 'verify', '--', 'pnpm', 'test']
+    ])
+    expect(parseShellCommandWords('echo hi#there')).toEqual([['echo', 'hi#there']])
+    expect(parseShellCommandWords('echo "# x"')).toEqual([['echo', '# x']])
+  })
+
+  it('reads $$( as a parameter followed by text, not a substitution', () => {
+    expect(parseShellCommandWords('echo "$$(a)"')).toEqual([['echo', '$$(a)']])
+    expect(parseShellCommandWords('echo $$$(a)')).toEqual([['echo', '$$'], ['a']])
+  })
+
   it('honours backslash escapes and rejects an unclosed quote', () => {
     expect(parseShellCommandWords('a\\;b c')).toEqual([['a;b', 'c']])
     expect(parseShellCommandWords(`echo "say \\"hi\\""`)).toEqual([['echo', 'say "hi"']])

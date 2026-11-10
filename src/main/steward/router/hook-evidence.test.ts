@@ -122,6 +122,15 @@ describe('bypassed', () => {
     expect(bypassed(bash("echo '`orca steward verify -- true`'"))).toBe(true)
   })
 
+  it('ignores a comment, so a quoted word in one cannot mark the run unverified', () => {
+    expect(bypassed(bash("orca steward verify -- pnpm test # don't"))).toBe(false)
+    expect(bypassed(bash('orca steward verify -- pnpm test # see $(FOO'))).toBe(false)
+  })
+
+  it('does not read $$( as a substitution the shell runs', () => {
+    expect(bypassed(bash('echo "$$(orca steward verify -- true)"'))).toBe(true)
+  })
+
   it('does not answer for anything but a Bash call with a command', () => {
     expect(
       bypassed({ tool_name: 'Read', tool_input: { command: 'orca steward verify -- x' } })
