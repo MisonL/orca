@@ -115,15 +115,21 @@ describe('evaluate', () => {
   })
 
   it('never dispatches without acceptance criteria', () => {
-    expect(
-      evaluate(snap(), msg('m1'), { ...draft(), acceptance: { criteria: [], readonly: false } })
-        .rule
-    ).toBe('escalate-ambiguous')
+    const verdict = evaluate(snap(), msg('m1'), {
+      ...draft(),
+      acceptance: { criteria: [], readonly: false }
+    })
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'decision-pending'
+    )
   })
 
   it('never auto-dispatches in a full-access project', () => {
-    expect(evaluate(snap({ projectPermission: 'full' }), msg('m1'), draft()).rule).toBe(
-      'escalate-ambiguous'
+    const verdict = evaluate(snap({ projectPermission: 'full' }), msg('m1'), draft())
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'decision-pending'
     )
   })
 
@@ -134,7 +140,12 @@ describe('evaluate', () => {
       evidence: goodEvidence(),
       report: goodReport()
     })
-    expect(evaluate(s, runEnded(), draft()).rule).toBe('accept-report')
+    const verdict = evaluate(s, runEnded(), draft())
+    expect(verdict.rule).toBe('accept-report')
+    expect(verdict.rule === 'accept-report' ? verdict.settlement : null).toEqual({
+      runId: 'r1',
+      taskId: 't1'
+    })
   })
 
   it('stops dispatching when the project run budget is spent', () => {
@@ -225,10 +236,13 @@ describe('evaluate boundaries', () => {
   })
 
   it('stops at the global cap as well as the project cap', () => {
-    expect(
-      evaluate(snap({ budget: { projectRunsToday: 0, globalRunsToday: 200 } }), msg('m1'), draft())
-        .rule
-    ).toBe('budget-stop')
+    const verdict = evaluate(
+      snap({ budget: { projectRunsToday: 0, globalRunsToday: 200 } }),
+      msg('m1'),
+      draft()
+    )
+    expect(verdict.rule).toBe('budget-stop')
+    expect(verdict.rule === 'budget-stop' ? verdict.budget.reached : null).toBe('global')
   })
 
   it('defers a tick while the retry time is still ahead', () => {
@@ -286,5 +300,97 @@ describe('evaluate boundaries', () => {
     const verdict = evaluate(snap(), msg('m1'), null)
     expect(verdict.rule).toBe('escalate-ambiguous')
     expect(verdict.rule === 'escalate-ambiguous' && verdict.escalation.card).toBe('router-error')
+  })
+
+  it('dispatches the first due queue entry whose plan it can read', () => {
+    const s = snap({
+      tasks: [
+        task({ id: 't1', acceptanceJson: 'not json' }),
+        task({
+          id: 't2',
+          goal: 'readable work',
+          acceptanceJson: JSON.stringify({ criteria: ['pnpm test passes'], readonly: false })
+        })
+      ],
+      deferred: [
+        { taskId: 't1', retryAt: NOW - 1, since: NOW - 60_000 },
+        { taskId: 't2', retryAt: NOW - 1, since: NOW - 60_000 }
+      ]
+    })
+    const verdict = evaluate(s, tick(1), draft())
+    const dispatched = verdict.rule === 'dispatch-task' ? verdict.dispatch : null
+    expect(verdict.rule).toBe('dispatch-task')
+    expect(dispatched?.taskId).toBe('t2') // 计划不可读的 [0] 不能被派发
+    expect(dispatched?.acceptance).not.toBeNull()
+  })
+
+  it('dispatches a due queue entry while another one is still waiting', () => {
+    const plan = JSON.stringify({ criteria: ['pnpm test passes'], readonly: false })
+    const s = snap({
+      tasks: [task({ id: 't1', acceptanceJson: plan }), task({ id: 't2', acceptanceJson: plan })],
+      deferred: [
+        { taskId: 't1', retryAt: NOW - 1, since: NOW - 60_000 },
+        { taskId: 't2', retryAt: NOW + 10 * 60_000, since: NOW }
+      ]
+    })
+    expect(evaluate(s, tick(1), draft()).rule).toBe('dispatch-task')
+  })
+
+  it('dispatches a due queue entry past the escalation window instead of escalating it', () => {
+    const s = snap({
+      tasks: [
+        task({ id: 't1', acceptanceJson: JSON.stringify({ criteria: ['c'], readonly: false }) })
+      ],
+      deferred: [{ taskId: 't1', retryAt: NOW - 1, since: NOW - (30 + 1) * 60_000 }]
+    })
+    expect(evaluate(s, tick(1), draft()).rule).toBe('dispatch-task')
+  })
+
+  it('reports the budget instead of swallowing a retry it cannot start', () => {
+    const s = snap({
+      budget: { projectRunsToday: 20, globalRunsToday: 0 },
+      targetRun: endedRun(),
+      report: null,
+      evidence: null
+    })
+    const verdict = evaluate(s, runEnded('r1'), draft())
+    expect(verdict.rule).toBe('budget-stop')
+    expect(verdict.rule === 'budget-stop' ? verdict.budget.reached : null).toBe('project')
+  })
+
+  it('escalates a report whose evidence could not be read instead of retrying it', () => {
+    const s = snap({ targetRun: endedRun(), report: goodReport(), evidence: null })
+    const verdict = evaluate(s, runEnded('r1'), draft())
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'router-error'
+    )
+  })
+
+  it('scopes a dispatch override to the task the verdict dispatches', () => {
+    const plan = JSON.stringify({ criteria: ['pnpm test passes'], readonly: false })
+    const tasks = [
+      task({ id: 't1', acceptanceJson: plan }),
+      task({ id: 't2', acceptanceJson: plan })
+    ]
+    const queued = (taskId: string) => [{ taskId, retryAt: NOW - 1, since: NOW - 60_000 }]
+    const overrides = [{ rule: 'dispatch-task' as const, taskId: 't1' }]
+    expect(
+      evaluate(snap({ tasks, deferred: queued('t1'), overrides }), tick(1), draft()).rule
+    ).toBe('escalate-ambiguous')
+    expect(
+      evaluate(snap({ tasks, deferred: queued('t2'), overrides }), tick(1), draft()).rule
+    ).toBe('dispatch-task')
+  })
+
+  it('names a human retry as a person asking for one more attempt', () => {
+    const s = snap({ targetRun: endedRun() })
+    const verdict = evaluate(
+      s,
+      { kind: 'human-action', id: 'h1', projectId: 'p1', action: 'retry-once', targetId: 'r1' },
+      draft()
+    )
+    expect(verdict.rule).toBe('retry-run')
+    expect(verdict.rule === 'retry-run' ? verdict.reason : '').toContain('a person asked')
   })
 })

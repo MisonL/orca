@@ -1,5 +1,5 @@
 import { snapshotDigestOf } from '../../../shared/steward-m3-digest'
-import type { RouterRule, RouterTrigger } from '../../../shared/steward-m3-types'
+import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import type {
   DeferralIntent,
   DraftPlan,
@@ -12,17 +12,19 @@ import type {
 import {
   attemptsRemain,
   budgetReached,
+  budgetTally,
   canonicalJson,
-  DEFERRED_ESCALATE_MINUTES,
+  dispatchableDeferred,
   dispatchIntent,
   dispatchPermission,
-  dueDeferred,
-  GLOBAL_RUN_CAP,
   hasEnded,
+  overdueDeferred,
   planOf,
-  PROJECT_RUN_CAP,
   provesTheExit,
   reportOf,
+  retryAttemptOf,
+  retryWouldStart,
+  scopeTaskIdOf,
   startsWork,
   taskOf,
   waitingDeferred
@@ -85,6 +87,14 @@ function escalationOf({ snapshot, trigger, draft }: RuleContext): EscalationInte
         detail: 'the operator closed the run and it left no report to verify'
       }
     }
+    if (hasEnded(snapshot.targetRun) && reportOf(snapshot) !== null && snapshot.evidence === null) {
+      return {
+        card: 'router-error',
+        taskId,
+        runId: trigger.runId,
+        detail: 'the run left a report but its evidence could not be read'
+      }
+    }
     if (hasEnded(snapshot.targetRun) && reportOf(snapshot) === null) {
       return attemptsRemain(taskOf(snapshot))
         ? null
@@ -101,10 +111,8 @@ function escalationOf({ snapshot, trigger, draft }: RuleContext): EscalationInte
   if (trigger.kind !== 'tick') {
     return null
   }
-  const overdue = snapshot.deferred.find(
-    (entry) => snapshot.now - entry.since > DEFERRED_ESCALATE_MINUTES * 60_000
-  )
-  return overdue === undefined
+  const overdue = overdueDeferred(snapshot)
+  return overdue === null
     ? null
     : {
         card: 'decision-pending',
@@ -170,23 +178,21 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
         return false
       }
       // A report to settle belongs to accept-report, which sits above this rule.
-      if (snapshot.evidence !== null && reportOf(snapshot) !== null) {
+      if (reportOf(snapshot) !== null) {
         return false
       }
       return attemptsRemain(taskOf(snapshot))
     },
     decide: ({ snapshot, trigger }) => {
       const task = taskOf(snapshot)
-      const attemptOf =
-        trigger.kind === 'run-ended'
-          ? trigger.runId
-          : trigger.kind === 'human-action'
-            ? trigger.targetId
-            : null
+      const attemptOf = retryAttemptOf(trigger)
       return {
         rule: 'retry-run',
         kind: 'retry',
-        reason: `attempt ${String(task?.attemptCount ?? 'unknown')} is still within MAX_ATTEMPTS`,
+        reason:
+          trigger.kind === 'human-action'
+            ? 'a person asked for one more attempt'
+            : `attempt ${String(task?.attemptCount ?? 'unknown')} is still within MAX_ATTEMPTS`,
         retry: {
           taskId: task?.id ?? null,
           goal: task?.goal ?? null,
@@ -200,17 +206,16 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
   },
   {
     rule: 'budget-stop',
-    applies: ({ snapshot, trigger }) => startsWork(trigger) && budgetReached(snapshot) !== null,
+    applies: ({ snapshot, trigger }) =>
+      budgetReached(snapshot) !== null &&
+      (startsWork(trigger) || retryWouldStart(snapshot, trigger)),
     decide: ({ snapshot }) => {
       const reached = budgetReached(snapshot) ?? 'project'
-      const spent =
-        reached === 'project' ? snapshot.budget.projectRunsToday : snapshot.budget.globalRunsToday
+      const { spent, cap } = budgetTally(snapshot, reached)
       return {
         rule: 'budget-stop',
         kind: 'budget',
-        reason: `today's ${reached} run budget is spent (${spent} of ${
-          reached === 'project' ? PROJECT_RUN_CAP : GLOBAL_RUN_CAP
-        })`,
+        reason: `today's ${reached} run budget is spent (${spent} of ${cap})`,
         budget: {
           projectRunsToday: snapshot.budget.projectRunsToday,
           globalRunsToday: snapshot.budget.globalRunsToday,
@@ -222,7 +227,9 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
   {
     rule: 'admission-deferred',
     applies: ({ snapshot, trigger }) =>
-      trigger.kind === 'tick' && waitingDeferred(snapshot).length > 0,
+      trigger.kind === 'tick' &&
+      dispatchableDeferred(snapshot) === null &&
+      waitingDeferred(snapshot).length > 0,
     decide: ({ snapshot }) => {
       const deferral: DeferralIntent = {
         deferred: waitingDeferred(snapshot).map(({ taskId, retryAt }) => ({ taskId, retryAt }))
@@ -239,10 +246,7 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
     rule: 'dispatch-task',
     applies: ({ snapshot, trigger, draft }) => {
       if (trigger.kind === 'tick') {
-        return dueDeferred(snapshot).some((entry) => {
-          const task = snapshot.tasks.find((candidate) => candidate.id === entry.taskId)
-          return task !== undefined && planOf(task) !== null
-        })
+        return dispatchableDeferred(snapshot) !== null
       }
       const approving =
         trigger.kind === 'human-action' && trigger.action === 'approve-dispatch-once'
@@ -297,18 +301,12 @@ export function evaluate(
   return downgradeIfVetoed(verdict, snapshot)
 }
 
-/** Only the rules that act on one run have a task scope; a message has no task yet. */
-function scopeTaskId(rule: RouterRule, snapshot: RouterSnapshot): string | null {
-  const runScoped = rule === 'accept-report' || rule === 'retry-run'
-  return runScoped ? (snapshot.targetRun?.taskId ?? null) : null
-}
-
 /** `escalate-ambiguous` is already a hand-off, so it is never downgraded further. */
 function downgradeIfVetoed(verdict: RouterVerdict, snapshot: RouterSnapshot): RouterVerdict {
   if (verdict.rule === 'escalate-ambiguous') {
     return verdict
   }
-  const scope = scopeTaskId(verdict.rule, snapshot)
+  const scope = scopeTaskIdOf(verdict)
   const vetoed = snapshot.overrides.some(
     (override) =>
       override.rule === verdict.rule && (override.taskId === null || override.taskId === scope)

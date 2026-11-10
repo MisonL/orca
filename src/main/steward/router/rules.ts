@@ -177,6 +177,15 @@ export function waitingDeferred(snapshot: RouterSnapshot): DeferredDispatch[] {
   return snapshot.deferred.filter((entry) => entry.retryAt !== null && entry.retryAt > snapshot.now)
 }
 
+/** The first queued dispatch that is still waiting past its escalation window (design §2.2). */
+export function overdueDeferred(snapshot: RouterSnapshot): DeferredDispatch | null {
+  return (
+    waitingDeferred(snapshot).find(
+      (entry) => snapshot.now - entry.since > DEFERRED_ESCALATE_MINUTES * 60_000
+    ) ?? null
+  )
+}
+
 /** The stored acceptance a queued task was dispatched with, or null when it cannot be read. */
 export function planOf(task: StewardTask): { criteria: string[]; readonly: boolean } | null {
   if (task.acceptanceJson === null || task.acceptanceJson === '') {
@@ -201,6 +210,16 @@ export function planOf(task: StewardTask): { criteria: string[]; readonly: boole
   }
 }
 
+/** The next deferred dispatch the router can actually start: due, with a readable plan. */
+export function dispatchableDeferred(snapshot: RouterSnapshot): DeferredDispatch | null {
+  return (
+    dueDeferred(snapshot).find((entry) => {
+      const task = snapshot.tasks.find((candidate) => candidate.id === entry.taskId)
+      return task !== undefined && planOf(task) !== null
+    }) ?? null
+  )
+}
+
 /** The trigger is one where the router would normally start work, so the budget gate applies. */
 export function startsWork(trigger: RouterTrigger): boolean {
   if (trigger.kind === 'message' || trigger.kind === 'tick') {
@@ -214,13 +233,59 @@ export function startsWork(trigger: RouterTrigger): boolean {
   )
 }
 
+/** Whether this trigger would start another attempt but for the budget. */
+export function retryWouldStart(snapshot: RouterSnapshot, trigger: RouterTrigger): boolean {
+  return (
+    trigger.kind === 'run-ended' &&
+    provesTheExit(trigger.cause) &&
+    hasEnded(snapshot.targetRun) &&
+    reportOf(snapshot) === null &&
+    attemptsRemain(taskOf(snapshot))
+  )
+}
+
+/** The run a retry replaces: the ended run, or the one a person named. */
+export function retryAttemptOf(trigger: RouterTrigger): string | null {
+  if (trigger.kind === 'run-ended') {
+    return trigger.runId
+  }
+  return trigger.kind === 'human-action' ? trigger.targetId : null
+}
+
+/** The count a budget verdict quotes as spent, and the cap it met. */
+export function budgetTally(
+  snapshot: RouterSnapshot,
+  reached: 'project' | 'global'
+): { spent: number; cap: number } {
+  return reached === 'project'
+    ? { spent: snapshot.budget.projectRunsToday, cap: PROJECT_RUN_CAP }
+    : { spent: snapshot.budget.globalRunsToday, cap: GLOBAL_RUN_CAP }
+}
+
+/** The task a verdict acts on, read from its own payload; null means the whole project. */
+export function scopeTaskIdOf(verdict: RouterVerdict): string | null {
+  switch (verdict.kind) {
+    case 'dispatch':
+      return verdict.dispatch.taskId
+    case 'retry':
+      return verdict.retry.taskId
+    case 'accept':
+      return verdict.settlement.taskId
+    default:
+      return null
+  }
+}
+
 /** What a first attempt is told: the drafted plan for a message, the stored plan for a queue. */
 export function dispatchIntent({ snapshot, trigger, draft }: RuleContext): DispatchIntent {
   if (trigger.kind === 'tick') {
-    const due = dueDeferred(snapshot)[0]
-    const task = snapshot.tasks.find((candidate) => candidate.id === due.taskId) ?? null
+    const queued = dispatchableDeferred(snapshot)
+    const task =
+      queued === null
+        ? null
+        : (snapshot.tasks.find((candidate) => candidate.id === queued.taskId) ?? null)
     return {
-      taskId: task?.id ?? due.taskId,
+      taskId: task?.id ?? queued?.taskId ?? null,
       goal: task?.goal ?? null,
       acceptance: task === null ? null : planOf(task),
       agent: 'claude',
