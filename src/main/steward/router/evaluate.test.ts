@@ -384,7 +384,8 @@ describe('evaluate boundaries', () => {
   })
 
   it('escalates a due queue entry it can never start once the window has passed', () => {
-    // Due, but the stored plan cannot be read: this tick cannot dispatch it, and never will.
+    // Due, but the stored plan cannot be read: this tick cannot dispatch it, and a person cannot
+    // approve it into anything either, so it is the router's own error rather than a decision.
     const s = snap({
       tasks: [task({ id: 't1', acceptanceJson: 'not json' })],
       deferred: [{ taskId: 't1', retryAt: NOW - 1, since: NOW - (30 + 1) * 60_000 }]
@@ -392,7 +393,7 @@ describe('evaluate boundaries', () => {
     const verdict = evaluate(s, tick(1), draft())
     expect(verdict.rule).toBe('escalate-ambiguous')
     expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
-      'decision-pending'
+      'router-error'
     )
   })
 
@@ -420,6 +421,26 @@ describe('evaluate boundaries', () => {
       budget: { projectRunsToday: 20, globalRunsToday: 0 }
     })
     expect(evaluate(spent, runEnded('r1'), draft()).rule).toBe('wait')
+  })
+
+  it('treats a queue entry with no retry time as due', () => {
+    const plan = JSON.stringify({ criteria: ['pnpm test passes'], readonly: false })
+    const s = snap({
+      tasks: [task({ id: 't1', acceptanceJson: plan })],
+      deferred: [{ taskId: 't1', retryAt: null, since: NOW - 60_000 }]
+    })
+    const verdict = evaluate(s, tick(1), draft())
+    expect(verdict.rule).toBe('dispatch-task')
+    expect(verdict.rule === 'dispatch-task' ? verdict.dispatch.taskId : null).toBe('t1')
+  })
+
+  it('names a hole in the snapshot rather than waiting on a run it cannot see', () => {
+    // The snapshot owes the router the run a `run-ended` trigger names; waiting would swallow it.
+    const verdict = evaluate(snap({ targetRun: null }), runEnded('r1'), draft())
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'router-error'
+    )
   })
 
   it('scopes a retry override to the task the retry replaces', () => {

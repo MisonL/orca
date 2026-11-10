@@ -14,11 +14,11 @@ import {
   budgetReached,
   budgetTally,
   canonicalJson,
+  deferredEscalation,
   dispatchableDeferred,
   dispatchIntent,
   dispatchPermission,
   hasEnded,
-  overdueDeferred,
   planOf,
   provesTheExit,
   reportOf,
@@ -71,6 +71,16 @@ function escalationOf({ snapshot, trigger, draft }: RuleContext): EscalationInte
   }
 
   if (trigger.kind === 'run-ended') {
+    if (snapshot.targetRun === null) {
+      // The snapshot owes the router the run this trigger names; without it nothing can be judged,
+      // and waiting would swallow the trigger instead of showing the hole.
+      return {
+        card: 'router-error',
+        taskId: null,
+        runId: trigger.runId,
+        detail: 'the trigger names a run the snapshot does not hold'
+      }
+    }
     if (!provesTheExit(trigger.cause)) {
       return {
         card: 'interrupted',
@@ -111,15 +121,7 @@ function escalationOf({ snapshot, trigger, draft }: RuleContext): EscalationInte
   if (trigger.kind !== 'tick') {
     return null
   }
-  const overdue = overdueDeferred(snapshot)
-  return overdue === null
-    ? null
-    : {
-        card: 'decision-pending',
-        taskId: overdue.taskId,
-        runId: null,
-        detail: 'a queued dispatch has waited past its escalation window'
-      }
+  return deferredEscalation(snapshot)
 }
 
 /**

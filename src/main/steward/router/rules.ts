@@ -227,6 +227,40 @@ export function dispatchableDeferred(snapshot: RouterSnapshot): DeferredDispatch
   return snapshot.deferred.find((entry) => canStartNow(snapshot, entry)) ?? null
 }
 
+/**
+ * The card a queued dispatch earns once it has outlived its escalation window (design §2.2). Still
+ * waiting is a decision a person can approve as it stands; due and still not started is only a
+ * decision when a plan is there to start, otherwise the router cannot make good on any answer.
+ */
+export function deferredEscalation(snapshot: RouterSnapshot): EscalationIntent | null {
+  const overdue = overdueDeferred(snapshot)
+  if (overdue === null) {
+    return null
+  }
+  if (overdue.retryAt !== null && overdue.retryAt > snapshot.now) {
+    return {
+      card: 'decision-pending',
+      taskId: overdue.taskId,
+      runId: null,
+      detail: 'a queued dispatch has waited past its escalation window'
+    }
+  }
+  const queuedTask = snapshot.tasks.find((candidate) => candidate.id === overdue.taskId)
+  return queuedTask !== undefined && planOf(queuedTask) !== null
+    ? {
+        card: 'decision-pending',
+        taskId: overdue.taskId,
+        runId: null,
+        detail: 'a queued dispatch is due and waited past its escalation window'
+      }
+    : {
+        card: 'router-error',
+        taskId: overdue.taskId,
+        runId: null,
+        detail: 'a queued dispatch cannot start: its task row or its plan is gone'
+      }
+}
+
 /** The trigger is one where the router would normally start work, so the budget gate applies. */
 export function startsWork(trigger: RouterTrigger): boolean {
   if (trigger.kind === 'message' || trigger.kind === 'tick') {
