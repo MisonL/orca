@@ -402,7 +402,11 @@ describe('evaluate boundaries', () => {
       tasks: [],
       deferred: [{ taskId: 'gone', retryAt: null, since: NOW - (30 + 1) * 60_000 }]
     })
-    expect(evaluate(s, tick(1), draft()).rule).toBe('escalate-ambiguous')
+    const verdict = evaluate(s, tick(1), draft())
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'router-error'
+    )
   })
 
   it('never retries a run the ledger still calls in flight, budget or no budget', () => {
@@ -440,6 +444,20 @@ describe('evaluate boundaries', () => {
     expect(verdict.rule).toBe('escalate-ambiguous')
     expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
       'router-error'
+    )
+  })
+
+  it('keeps an unprovable exit interrupted even when the snapshot holds no run', () => {
+    // §2.3: `signaled` leaves the run in flight for the next boot, so it must never be settled —
+    // a router-error card would have the runner write an outcome for a run that may still be alive.
+    const verdict = evaluate(
+      snap({ targetRun: null }),
+      runEnded('r1', { cause: 'signaled' }),
+      draft()
+    )
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'interrupted'
     )
   })
 

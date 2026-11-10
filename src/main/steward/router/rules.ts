@@ -228,30 +228,23 @@ export function dispatchableDeferred(snapshot: RouterSnapshot): DeferredDispatch
 }
 
 /**
- * The card a queued dispatch earns once it has outlived its escalation window (design §2.2). Still
- * waiting is a decision a person can approve as it stands; due and still not started is only a
- * decision when a plan is there to start, otherwise the router cannot make good on any answer.
+ * The card a queued dispatch earns once it has outlived its escalation window (design §2.2). An
+ * entry that is due with a readable plan never gets here — `overdueDeferred` leaves those to
+ * `dispatch-task` — so what is left is either still waiting, which a person can approve as it
+ * stands, or due and unstartable, where the task row or the plan is gone and no answer could
+ * dispatch anything.
  */
 export function deferredEscalation(snapshot: RouterSnapshot): EscalationIntent | null {
   const overdue = overdueDeferred(snapshot)
   if (overdue === null) {
     return null
   }
-  if (overdue.retryAt !== null && overdue.retryAt > snapshot.now) {
-    return {
-      card: 'decision-pending',
-      taskId: overdue.taskId,
-      runId: null,
-      detail: 'a queued dispatch has waited past its escalation window'
-    }
-  }
-  const queuedTask = snapshot.tasks.find((candidate) => candidate.id === overdue.taskId)
-  return queuedTask !== undefined && planOf(queuedTask) !== null
+  return overdue.retryAt !== null && overdue.retryAt > snapshot.now
     ? {
         card: 'decision-pending',
         taskId: overdue.taskId,
         runId: null,
-        detail: 'a queued dispatch is due and waited past its escalation window'
+        detail: 'a queued dispatch has waited past its escalation window'
       }
     : {
         card: 'router-error',

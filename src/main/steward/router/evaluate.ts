@@ -71,22 +71,24 @@ function escalationOf({ snapshot, trigger, draft }: RuleContext): EscalationInte
   }
 
   if (trigger.kind === 'run-ended') {
+    if (!provesTheExit(trigger.cause)) {
+      // §2.3: an exit that proves nothing leaves the run in flight for the next boot, so it must
+      // never be settled — not even when the snapshot cannot show it.
+      return {
+        card: 'interrupted',
+        taskId,
+        runId: trigger.runId,
+        detail: `the run ended without a provable cause (${trigger.cause ?? 'none'})`
+      }
+    }
     if (snapshot.targetRun === null) {
-      // The snapshot owes the router the run this trigger names; without it nothing can be judged,
+      // The process is proven gone but the snapshot cannot name its run: the router cannot judge,
       // and waiting would swallow the trigger instead of showing the hole.
       return {
         card: 'router-error',
         taskId: null,
         runId: trigger.runId,
         detail: 'the trigger names a run the snapshot does not hold'
-      }
-    }
-    if (!provesTheExit(trigger.cause)) {
-      return {
-        card: 'interrupted',
-        taskId,
-        runId: trigger.runId,
-        detail: `the run ended without a provable cause (${trigger.cause ?? 'none'})`
       }
     }
     if (trigger.cause === 'operator_close' && reportOf(snapshot) === null) {
