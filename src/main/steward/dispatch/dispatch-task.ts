@@ -9,6 +9,15 @@ import { getLedger } from '../ledger/ledger-singleton'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
 import {
+  endUnstartedRun,
+  ensureRunOwnsACard,
+  errorMessage,
+  noteRunTrouble,
+  releaseUnclaimed,
+  runFate,
+  type LaunchPlan
+} from './dispatch-failure'
+import {
   buildStewardCreateOptions,
   permissionModeFor,
   permissionEffectiveFromArgv,
@@ -96,8 +105,8 @@ export type StewardCreatedTerminal = { handle: string; ptyId?: string | null }
 type UnclaimedLaunch = {
   store: LedgerStore
   args: DispatchArguments
-  runId: string
-  handle: string
+  /** One attempt's run and the name its terminal was allocated: what a card and a close both need. */
+  plan: LaunchPlan
 }
 
 /** Everything a dispatch needs beyond the task itself. */
@@ -144,7 +153,11 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
     runId,
     preAllocatedHandle: args.runtime.createPreAllocatedTerminalHandle()
   })
-  const launch: UnclaimedLaunch = { store, args, runId, handle: options.preAllocatedHandle }
+  const launch: UnclaimedLaunch = {
+    store,
+    args,
+    plan: { store, args, runId, handle: options.preAllocatedHandle }
+  }
   const permission: DispatchPermissionFacts = {
     requested: args.permission,
     effective: permissionEffectiveFromArgv(options.argv),
@@ -168,7 +181,7 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
       return { ok: true, runId, ptyId: run.ptyId, permission }
     }
     // Its own ending is the card when someone already ended it; otherwise this is the card.
-    await releaseUnclaimed(store, launch, run, null)
+    await releaseUnclaimed(store, launch.plan, run, null)
     return { failed: 'spawn' }
   }
   if (store.attachLaunchPty(runId, ptyId)) {
@@ -181,7 +194,7 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
   if (claimedAsRunning(current, ptyId)) {
     return { ok: true, runId, ptyId, permission }
   }
-  await releaseUnclaimed(store, launch, current, null)
+  await releaseUnclaimed(store, launch.plan, current, null)
   return { failed: 'spawn' }
 }
 
@@ -207,7 +220,7 @@ async function settleFailedLaunch(
   error: unknown,
   permission: DispatchPermissionFacts
 ): Promise<DispatchResult> {
-  const { store, args, runId } = launch
+  const { store, args, runId } = launch.plan
   const run = store.getRun(runId)
   if (run !== null && (run.state === 'running' || run.ptyId !== '')) {
     if (run.state === 'running') {
@@ -221,12 +234,22 @@ async function settleFailedLaunch(
       return { ok: true, runId, ptyId: run.ptyId, permission }
     }
     // Started, but ended while the create was failing: its own ending is the card it gets.
-    await releaseUnclaimed(store, launch, run, error)
+    await releaseUnclaimed(store, launch.plan, run, error)
     return { failed: 'spawn' }
   }
   if (run === null || run.state !== 'launching') {
-    // A finished/archived run already records its outcome and a stopped one is its own card.
-    noteRunTrouble(store, args, runId, `${runFate(run)}; no launch card was written for it`, error)
+    // The ending is already a fact this dispatch must not rewrite; what may be missing is its card.
+    if (ensureRunOwnsACard(launch.plan, run)) {
+      noteRunTrouble(
+        store,
+        args,
+        runId,
+        `${runFate(run)}; its launch-failed card was written by this dispatch`,
+        error
+      )
+    } else {
+      noteRunTrouble(store, args, runId, `${runFate(run)}; no launch card was written`, error)
+    }
     return { failed: 'spawn' }
   }
   const withheld = readTerminalSpawnDeferral(error)
@@ -244,15 +267,8 @@ async function settleFailedLaunch(
     return { deferred: withheld, retryAt: null }
   }
   const refused = isHostRefusal(error)
-  await releaseUnclaimed(store, launch, run, error, refused ? 'host-refused' : 'spawn-failed')
+  await releaseUnclaimed(store, launch.plan, run, error, refused ? 'host-refused' : 'spawn-failed')
   return refused ? { refused: 'host_pressure' } : { failed: 'spawn' }
-}
-
-/** Why this dispatch may not write a card for a run: the state says it, or nothing could be read. */
-function runFate(run: StewardRunSummary | null): string {
-  return run === null
-    ? 'the run could not be read back'
-    : `the run became ${run.state} instead of staying launching`
 }
 
 /** Both refusals the host uses; the cap lands here only for a caller that did not declare its intent. */
@@ -261,143 +277,13 @@ function isHostRefusal(error: unknown): boolean {
   return message === TERMINAL_SPAWN_REFUSED_MESSAGE || message === TERMINAL_HOST_CAP_HINT
 }
 
-/**
- * Close a run that has no process behind it. `failed` because the ledger's terminal states only
- * describe runs something started: leaving it `launching` would make boot try to recover a run whose
- * process never existed, and `needs-human` would ask a person about nothing.
- *
- * A run whose fate someone already decided is left alone: this dispatch does not rewrite it.
- */
-function endUnstartedRun(
-  store: LedgerStore,
-  run: StewardRunSummary | null,
-  detail: Record<string, unknown>
-): void {
-  if (run === null || run.state !== 'launching') {
-    return
-  }
-  const at = Date.now()
-  store.finishRun(run.id, 'failed', at, { kind: 'failed', payload: JSON.stringify(detail), at })
-  emitStewardChanged('run')
-}
-
-/**
- * The terminal this attempt started, closed. A create can fail before naming a session — or leave the
- * run unclaimable — and closing by the caller's own handle is the only name that still works.
- */
-async function closeTerminal({ runtime }: DispatchArguments, handle: string): Promise<boolean> {
-  try {
-    await runtime.closeTerminal(handle)
-  } catch {
-    return false
-  }
-  return true
-}
-
-/** Shortcut for `closeTerminal(launch.args, launch.handle)`. */
-function closeTerminalFor(launch: UnclaimedLaunch): Promise<boolean> {
-  return closeTerminal(launch.args, launch.handle)
-}
-
-/**
- * Close a terminal nothing has claimed and end its run — one card for one launch. A run someone ended
- * meanwhile keeps its own ending as the card; a run still launching gets a `launch-failed`
- * (`unclaimed-launch`). When the close itself fails the terminal may still be running, so the run is
- * kept `needs-human` instead: `failed` would claim an ending nobody observed.
- */
-async function releaseUnclaimed(
-  store: LedgerStore,
-  launch: UnclaimedLaunch,
-  current: StewardRunSummary | null,
-  cause: unknown,
-  reason = 'unclaimed-launch'
-): Promise<void> {
-  if (!(await closeTerminalFor(launch))) {
-    if (current?.state === 'launching') {
-      keepUnreleased(store, launch, errorMessage(cause))
-    } else {
-      noteRunTrouble(
-        store,
-        launch.args,
-        launch.runId,
-        `${runFate(current)}; the terminal ${launch.handle} could not be closed`,
-        cause
-      )
-    }
-    return
-  }
-  if (current?.state === 'launching') {
-    endUnstartedRun(store, current, {
-      reason,
-      handle: launch.handle,
-      ...(cause === null ? {} : { detail: errorMessage(cause) })
-    })
-    // One card per run, and this is it: "a launch failed before it could become a run". The router's
-    // `router-error` for the same run would be the second card for one question.
-    writeLaunchFailedCard(launch, reason)
-    return
-  }
-  noteRunTrouble(
-    store,
-    launch.args,
-    launch.runId,
-    `${runFate(current)}; closed the terminal ${launch.handle}`,
-    cause
-  )
-}
-
-/** The launch could not be closed, so its ending is unproven: a person decides, with the reason recorded. */
-function keepUnreleased(store: LedgerStore, launch: UnclaimedLaunch, cause: string): void {
-  store.finishRun(launch.runId, 'needs-human', Date.now(), {
-    kind: 'failed',
-    payload: JSON.stringify({ reason: 'launch-unreleased', handle: launch.handle, cause }),
-    at: Date.now()
-  })
-  emitStewardChanged('run')
-  noteRunTrouble(
-    store,
-    launch.args,
-    launch.runId,
-    `the launch could not be released: the terminal ${launch.handle} could not be closed`,
-    cause
-  )
-}
-
-/** The one visible card a launch failure writes; `launch-failed` is a pending project event kind. */
-function writeLaunchFailedCard(launch: UnclaimedLaunch, reason: string): void {
-  const { args, runId } = launch
-  launch.store.appendProjectEventOnce({
-    projectId: args.projectId,
-    kind: 'launch-failed',
-    dedupeKey: `launch-failed:${runId}`,
-    payload: JSON.stringify({ reason }),
-    runId,
-    taskId: args.taskId
-  })
-  emitStewardChanged('project', args.projectId)
-}
-
-/**
- * A run-level trace with no card of its own. The ledger's `note` kind is the only honest place for
- * "the ledger and the process disagreed for a moment": every card kind means a person is owed an
- * answer, and none of them describes a launch that is running as recorded.
- */
-function noteRunTrouble(
-  store: LedgerStore,
-  args: DispatchArguments,
-  runId: string,
-  text: string,
-  error?: unknown
-): void {
-  const detail = error === undefined ? text : `${text} (${errorMessage(error)})`
-  try {
-    store.addProjectNote(args.projectId, `run ${runId}: ${detail}`)
-    emitStewardChanged('project', args.projectId)
-  } catch (noteError) {
-    console.error(`[steward] run ${runId}: ${detail}; the note could not be written:`, noteError)
-  }
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
+// The failure vocabulary keeps its old surface: every caller of this module still finds it here.
+export {
+  endUnstartedRun,
+  ensureRunOwnsACard,
+  errorMessage,
+  noteRunTrouble,
+  releaseUnclaimed,
+  runFate,
+  type LaunchPlan
+} from './dispatch-failure'

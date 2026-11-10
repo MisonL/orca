@@ -342,6 +342,8 @@ describe('dispatchTask: 先记账再启动', () => {
     expect(selector).toBe(`id:${base.worktreeId}`)
     expect(opts.preAllocatedHandle).toBe(`${PRE_HANDLE}-1`)
     expect(runtime.createPreAllocatedTerminalHandle).toHaveBeenCalledTimes(1)
+    // 关闭链路钉住：用派发自己起的名字关掉它
+    expect(runtime.closeTerminal).toHaveBeenCalledWith(`${PRE_HANDLE}-1`)
     expect(r).toEqual({ failed: 'spawn' })
     const [run] = s.listRuns()
     expect(run).toMatchObject({ state: 'needs-human' })
@@ -381,7 +383,7 @@ describe('dispatchTask: 先记账再启动', () => {
     const [ended] = s.listRuns()
     expect(ended).toMatchObject({ state: 'finished', ptyId: '' })
     expect(cards(s)).toHaveLength(0)
-    // 终端被关掉（releaseUnclaimed 会关），note 记录的是倒闭的终端
+    // 终端被关掉（releaseUnclaimed 会关），note 记录的是关闭的终端
     expect(runtime.closeTerminal).toHaveBeenCalledOnce()
     expect(noteTexts(s)).toEqual([expect.stringContaining('became finished')])
   })
@@ -644,6 +646,47 @@ describe('dispatchTask: 准入', () => {
     expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'failed' })
     expect(cardKinds(s)).toEqual(['router-error'])
     expect(noteTexts(s)).toEqual([expect.stringContaining('failed')])
+  })
+
+  it('gives a run that was ended before the launch failed its own card', async () => {
+    // 停止（或别的路径）先把 run 写成 needs-human 以外的终态，create 随后才失败、pty 仍为空：
+    // 这个 run 名下没有任何可见卡，派发写的那张就是它自己的。终态本身一字不改。
+    const s = bootStore()
+    const runtime = fakeRuntime({ skipTakeover: true, throws: true })
+    const createTerminal = runtime.createTerminal
+    runtime.createTerminal = vi.fn(async (...call: Parameters<typeof createTerminal>) => {
+      s.finishRun(s.listRuns()[0].id, 'failed', Date.now())
+      return createTerminal(...call)
+    })
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    const [run] = s.listRuns()
+    expect(r).toEqual({ failed: 'spawn' })
+    expect(run).toMatchObject({ state: 'failed', ptyId: '' })
+    expect(cards(s)).toMatchObject([{ kind: 'launch-failed', runId: run.id }])
+    expect(JSON.parse(cards(s)[0].payload)).toEqual({ reason: 'ended-before-launch' })
+    // 这次派发没有再写一次 run 的结局：`failed` 事件只有进程/停止路径留下的那一条
+    expect(s.listEvents(run.id).filter((event) => event.kind === 'failed')).toHaveLength(0)
+    expect(noteTexts(s)).toEqual([expect.stringContaining('became failed')])
+  })
+
+  it('writes no second card for a run that already owns one', async () => {
+    const s = bootStore()
+    const runtime = fakeRuntime({ skipTakeover: true, throws: true })
+    const createTerminal = runtime.createTerminal
+    runtime.createTerminal = vi.fn(async (...call: Parameters<typeof createTerminal>) => {
+      const [run] = s.listRuns()
+      s.finishRun(run.id, 'needs-human', Date.now())
+      return createTerminal(...call)
+    })
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    expect(r).toEqual({ failed: 'spawn' })
+    expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'needs-human' })
+    expect(cards(s)).toHaveLength(0)
+    expect(noteTexts(s)).toEqual([expect.stringContaining('needs-human')])
   })
 
   it('reports failed when the process started but the run was stopped meanwhile', async () => {
