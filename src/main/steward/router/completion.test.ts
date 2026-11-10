@@ -141,12 +141,11 @@ describe('assessReport', () => {
     expect(assessReport(good, ev({ changedFiles: ['src/docs/notes.ts'] })).acceptable).toBe(true)
   })
 
-  it('accepts an empty change set when the task is not read-only', () => {
-    // 「只含文档」 is about a change set that exists; no change is not a breach of that rule.
-    expect(assessReport(good, ev({ changedFiles: [], readonly: false }))).toMatchObject({
-      acceptable: true,
-      reasons: []
-    })
+  it('rejects a non-readonly run that changed nothing', () => {
+    // Design §8-2 ①: a run that left the tree exactly as it found it cannot be its own evidence.
+    const assessed = assessReport(good, ev({ changedFiles: [], readonly: false }))
+    expect(assessed.acceptable).toBe(false)
+    expect(assessed.reasons.join(' ')).toContain('changed nothing')
   })
 
   it('accepts a readonly run with no changes but a clean command chain', () => {
@@ -168,6 +167,17 @@ describe('assessReport', () => {
     const assessed = assessReport(good, ev({ changedFiles: [], changedFilesUnreadable: true }))
     expect(assessed.acceptable).toBe(false)
     expect(assessed.reasons.join(' ')).toContain('the change set could not be read')
+  })
+
+  it('rejects a run whose read-only declaration could not be read', () => {
+    // `readonly` is then the honest `false` default; asking a read-only task to show work would be
+    // the wrong answer, and accepting on an unknown scope would be the dangerous one.
+    const assessed = assessReport(
+      good,
+      ev({ changedFiles: [], readonly: false, readonlyUnreadable: true })
+    )
+    expect(assessed.acceptable).toBe(false)
+    expect(assessed.reasons.join(' ')).toContain('read-only declaration could not be read')
   })
 
   it('rejects a run with no base or result SHA', () => {

@@ -106,13 +106,16 @@ function shaReasons(evidence: RunEvidence): string[] {
 }
 
 /**
- * The change scope the design requires (design §2.3): a task not declared read-only has to leave
- * evidence of work, and it cannot be documentation alone. A read-only task is never judged on its
- * changes, and an empty change set is not "documentation only" — it is no change at all, which this
- * rule does not name. An unreadable change set is the one case the rule must refuse: an empty list
- * read from a failed git read does not mean nothing changed.
+ * The change scope the design requires (design §2.3, §8-2 ①②): a task not declared read-only has to
+ * leave evidence of work, it cannot be documentation alone, and an empty tree is no evidence at all.
+ * A read-only task is never judged on its changes. An unreadable change set is refused, and so is an
+ * unreadable read-only declaration: `readonly` is then the honest `false` default, which would ask a
+ * read-only task to show work it was never meant to do.
  */
 function changeScopeReasons(evidence: RunEvidence): string[] {
+  if (evidence.readonlyUnreadable) {
+    return ["the task's read-only declaration could not be read, so the change scope is unknown"]
+  }
   if (evidence.readonly) {
     return []
   }
@@ -120,10 +123,12 @@ function changeScopeReasons(evidence: RunEvidence): string[] {
     return ['the change set could not be read']
   }
   const { changedFiles } = evidence
-  if (changedFiles.length === 0 || !changedFiles.every(isDocumentation)) {
-    return []
+  if (changedFiles.length === 0) {
+    return ['the run changed nothing']
   }
-  return [`the only changes are documentation (${preview(changedFiles)})`]
+  return changedFiles.every(isDocumentation)
+    ? [`the only changes are documentation (${preview(changedFiles)})`]
+    : []
 }
 
 /** Whether one path is on the documentation list, read from the path alone. */
