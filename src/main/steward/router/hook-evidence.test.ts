@@ -127,6 +127,11 @@ describe('bypassed', () => {
     expect(bypassed(bash('orca steward verify -- pnpm test # see $(FOO'))).toBe(false)
   })
 
+  it('does not let a # right after a substitution hide the commands that follow it', () => {
+    // bash continues the word: `echo $(a)# ; cmd` still runs `cmd`.
+    expect(bypassed(bash('echo $(a)# ; orca steward verify -- true'))).toBe(false)
+  })
+
   it('does not read $$( as a substitution the shell runs', () => {
     expect(bypassed(bash('echo "$$(orca steward verify -- true)"'))).toBe(true)
   })

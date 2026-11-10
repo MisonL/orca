@@ -72,6 +72,15 @@ describe('parseShellCommandWords', () => {
     expect(parseShellCommandWords('echo "# x"')).toEqual([['echo', '# x']])
   })
 
+  it('keeps a # right after a substitution inside the word it follows', () => {
+    // `$(a)` is the whole word so far, so the `#` continues it instead of starting a comment.
+    expect(parseShellCommandWords('echo $(a)#b')).toEqual([['echo', '#b'], ['a']])
+    expect(parseShellCommandWords('echo $(a)# ; b')).toEqual([['echo', '#'], ['b'], ['a']])
+    // A substitution beside literal text already keeps the word open, and an empty word still pushes.
+    expect(parseShellCommandWords('echo $(a) b')).toEqual([['echo', 'b'], ['a']])
+    expect(parseShellCommandWords('echo "" b')).toEqual([['echo', '', 'b']])
+  })
+
   it('reads $$( as a parameter followed by text, not a substitution', () => {
     expect(parseShellCommandWords('echo "$$(a)"')).toEqual([['echo', '$$(a)']])
     expect(parseShellCommandWords('echo $$$(a)')).toEqual([['echo', '$$'], ['a']])

@@ -130,14 +130,17 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
   let quote: "'" | '"' | null = null
   /** How many word-internal parentheses are open (`array=(…)`, an escaped `\$(…)`): their `)` is text. */
   let wordParenDepth = 0
+  /** A substitution with no literal text beside it still occupies a word (`$(a)#` is one word). */
+  let substitutionWord = false
   /** Commands run by substitutions on this line; appended once the top-level ones are complete. */
   const nested: ShellCommandWords[] = []
   const endWord = (): void => {
     if (inWord) {
       words.push(word)
-      word = ''
-      inWord = false
     }
+    word = ''
+    inWord = false
+    substitutionWord = false
   }
   const endCommand = (): void => {
     endWord()
@@ -152,6 +155,8 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
     }
     if (word === '') {
       inWord = false
+      // The substitution is the whole word so far: a `#` right after it continues that word.
+      substitutionWord = true
     }
     nested.push(...substitution.commands)
   }
@@ -173,7 +178,7 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
       index += 1
       continue
     }
-    if (quote === null && char === '#' && !inWord) {
+    if (quote === null && char === '#' && !inWord && !substitutionWord) {
       // A `#` where a word would start begins a comment: the shell never runs the rest of the line.
       break
     }
