@@ -201,6 +201,11 @@ export type ProducedJson = {
       /** `false` is the honest value: the argv flag is best effort, not a security boundary. */
       enforced: false
     }
+    /**
+     * What the dispatch asked the worker to satisfy (design §2.3). `criteria` is recorded prompt
+     * text, so the CLI masks it; `readonly` is the same fact `readonly` above carries and stays.
+     */
+    acceptance?: { criteria: string[]; readonly: boolean }
   }
   escalation?: { projectEventId: number; kind: string }
   outcome?: string

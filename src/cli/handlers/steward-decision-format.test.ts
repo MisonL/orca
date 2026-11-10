@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { snapshotDigestOf } from '../../shared/steward-m3-digest'
-import type { StewardDecision } from '../../shared/steward-m3-types'
+import type { ProducedJson, StewardDecision } from '../../shared/steward-m3-types'
 import {
   ALLOWED_PRODUCED_PATHS,
   SENSITIVE_PLACEHOLDER,
@@ -134,20 +134,22 @@ describe('toDecisionView', () => {
   })
 
   it('keeps the dispatch facts, permission included, visible and masks the text beside them', () => {
+    // A path the type does not know: masking walks whatever the ledger holds, older and newer rows alike.
+    const dispatchWithUnknownPath: NonNullable<ProducedJson['dispatch']> & { note: string } = {
+      runId: 'run-1',
+      taskId: 'task-1',
+      goal: `rotate ${SECRET}`,
+      readonly: true,
+      agent: 'claude',
+      worktreeId: 'repo::/repo',
+      permission: { requested: 'standard', effective: 'default', enforced: false },
+      acceptance: { criteria: [`no ${SECRET}`], readonly: true },
+      note: `remember ${SECRET}`
+    }
     const view = toDecisionView(
       decision({
         produced: {
-          dispatch: {
-            runId: 'run-1',
-            taskId: 'task-1',
-            goal: `rotate ${SECRET}`,
-            readonly: true,
-            agent: 'claude',
-            worktreeId: 'repo::/repo',
-            permission: { requested: 'standard', effective: 'default', enforced: false },
-            acceptance: { criteria: [`no ${SECRET}`], readonly: true },
-            note: `remember ${SECRET}`
-          }
+          dispatch: dispatchWithUnknownPath
         }
       }),
       false
