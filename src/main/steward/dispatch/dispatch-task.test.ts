@@ -141,13 +141,32 @@ type FakeRuntimeOptions = {
   crashAfterCommit?: boolean
   /** commit 已落库之后才抛的错（defer 类或普通错误）：进程真的起来了。 */
   throwAfterCommit?: { defer?: FakeRuntimeOptions['defer']; message?: string }
+  /**
+   * createTerminal 在 commit 之后失败（终端起不来），且没有把 handle 带回来。真 runtime 的
+   * `terminal-create.ts` 会带上预先分配的 handle，这里**不**模拟那份兜底：失败的 create 只能靠
+   * 预先分配的那个名字被关掉。
+   */
+  failsUnnamed?: boolean
 }
+
+/** 派发分给终端的名字：失败时 runtime 可能一个 handle 都不带回来。 */
+const PRE_HANDLE = 'term_pre'
 
 /**
  * 桌面 runtime 的替身。它负责两件事：按准入结果拒/延/回，和**照 host 的样子**调用 spawn commit 的
  * 记账入口 —— 参数就是 runtime 真正看到的选项。commit 默认发生，只有 `skipTakeover` 才跳过。
  */
 function fakeRuntime(options: FakeRuntimeOptions = {}) {
+  let starts = 0
+  const closed = new Set<string>()
+  const closeTerminal = vi.fn(async (handle: string): Promise<unknown> => {
+    if (closed.has(handle)) {
+      // 已释放的句柄再关一次就是失败：关不掉的终端只能靠状态证明它没结束，不能两次都报成功
+      throw new Error(`terminal ${handle} is no longer open`)
+    }
+    closed.add(handle)
+    return { kind: 'closed' as const }
+  })
   const createTerminal = vi.fn(
     async (
       selector: string,
@@ -185,13 +204,21 @@ function fakeRuntime(options: FakeRuntimeOptions = {}) {
         // The create never comes back: from here on only the ledger knows what happened.
         return await new Promise<never>(() => {})
       }
-      if (options.loseReturn) {
-        return { handle: 'h1' }
+      if (options.failsUnnamed) {
+        throw new Error('pane could not be published')
       }
-      return { handle: 'h1', ptyId: options.ptyId ?? FAKE_PTY }
+      if (options.loseReturn) {
+        return { handle: `h${starts}` }
+      }
+      // 每个终端都是这一个 create 起的名：关掉它不会连带关掉后一个
+      return { handle: `h${starts}`, ptyId: options.ptyId ?? FAKE_PTY }
     }
   )
-  return { createTerminal, closeTerminal: vi.fn(async () => ({ kind: 'closed' as const })) }
+  const createPreAllocatedTerminalHandle = vi.fn(() => {
+    starts += 1
+    return `${PRE_HANDLE}-${starts}`
+  })
+  return { createTerminal, closeTerminal, createPreAllocatedTerminalHandle }
 }
 
 const lastCreateCall = (runtime: ReturnType<typeof fakeRuntime>) => {
@@ -215,6 +242,12 @@ const cardKinds = (s: LedgerStore) =>
     .listProjectEvents('p1')
     .map((event) => event.kind)
     .filter((kind) => kind !== 'note' && kind !== 'admission-deferred')
+
+/** 卡片事件本身：用来断言卡片携带的 reason / runId。 */
+const cards = (s: LedgerStore) =>
+  s
+    .listProjectEvents('p1')
+    .filter((event) => event.kind !== 'note' && event.kind !== 'admission-deferred')
 
 describe('dispatchTask: 先记账再启动', () => {
   it('records a launching run before the terminal exists', async () => {
@@ -260,19 +293,97 @@ describe('dispatchTask: 先记账再启动', () => {
     expect('ok' in r && s.getRun(r.runId)?.ptyId).toBe('p9')
   })
 
-  it('closes a terminal the create never named a session for', async () => {
+  it('retires a terminal whose create named no session and leaves it a launch-failed card', async () => {
+    // B1：create 活着回来但没给 pty，说明进程可能还活着但终端无名。关掉它 + endUnstartedRun + 一张 launch-failed。
+    // create 自己给了 handle 'h1'（这个 fake 没被跳过），我们用派发自己起的名字去关也是对的
     const s = bootStore()
     const runtime = fakeRuntime({ skipTakeover: true, loseReturn: true })
 
     const r = await dispatchTask({ ...base, permission: 'standard', runtime })
 
-    // 没有 pty 就没有任何东西能记账、恢复或关掉它：不留这个会话
-    expect(runtime.closeTerminal).toHaveBeenCalledWith('h1')
+    expect(runtime.closeTerminal).toHaveBeenCalledWith(`${PRE_HANDLE}-1`)
     expect(r).toEqual({ failed: 'spawn' })
-    // run 仍是 launching（进程是否起来无人能证），但它不再是一张卡
-    expect(s.listOpenRuns()[0]).toMatchObject({ state: 'launching', ptyId: '' })
-    expect(noteTexts(s)).toEqual([expect.stringContaining('named no session')])
-    expect(cardKinds(s)).toHaveLength(0)
+    expect(s.listOpenRuns()).toHaveLength(0)
+    const [run] = s.listRuns()
+    expect(run).toMatchObject({ state: 'failed', ptyId: '' })
+    expect(cards(s)).toMatchObject([{ kind: 'launch-failed', runId: run.id }])
+  })
+
+  it('retires a terminal the create never named a session for — exactly one launch-failed card', async () => {
+    // 同一条路径的对照：这张卡就是这一次启动的卡，Task 8 不能加第二张
+    const s = bootStore()
+    const runtime = fakeRuntime({ skipTakeover: true, loseReturn: true })
+    await dispatchTask({ ...base, permission: 'standard', runtime })
+    expect(cards(s)).toHaveLength(1)
+    expect(cards(s)[0].kind).toBe('launch-failed')
+    expect(JSON.parse(cards(s)[0].payload)).toMatchObject({ reason: 'unclaimed-launch' })
+  })
+
+  it('gives the create a pre-allocated handle so a failure keeps a name to close', async () => {
+    // 真 runtime 起终端时复制一份 create 选项，自己分配的 handle 不会出现在失败里（terminal-create.ts）。
+    // 派发也必须先起名，否则 create 失败后手里没有可关的名字。这里的 fake 在 commit 之后抛错（run=needs-human），
+    // 派发接着读到非 launching、调用 releaseUnclaimed 时用这个预分配名去 closeTerminal
+    const s = bootStore()
+    const runtime = fakeRuntime({
+      ptyId: 'p8',
+      throwAfterCommit: { message: 'pane could not be published' }
+    })
+    const createTerminal = runtime.createTerminal
+    runtime.createTerminal = vi.fn(async (...call: Parameters<typeof createTerminal>) => {
+      void createTerminal(...call).catch(() => {})
+      await Promise.resolve()
+      s.finishRun(s.listRuns()[0].id, 'needs-human', Date.now())
+      throw new Error('pane could not be published')
+    })
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    const [selector, opts] = lastCreateCall(runtime)
+    expect(selector).toBe(`id:${base.worktreeId}`)
+    expect(opts.preAllocatedHandle).toBe(`${PRE_HANDLE}-1`)
+    expect(runtime.createPreAllocatedTerminalHandle).toHaveBeenCalledTimes(1)
+    expect(r).toEqual({ failed: 'spawn' })
+    const [run] = s.listRuns()
+    expect(run).toMatchObject({ state: 'needs-human' })
+    expect(cards(s)).toHaveLength(0)
+  })
+
+  it('keeps a run whose terminal could not be closed waiting for a person', async () => {
+    // 关不掉 = 进程命运未知：既不能报 failed（说它结束了），也不能报 ok（账本里没有它的会话）
+    const s = bootStore()
+    const runtime = fakeRuntime({ skipTakeover: true, loseReturn: true })
+    runtime.closeTerminal.mockRejectedValue(new Error('terminal is gone'))
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    expect(r).toEqual({ failed: 'spawn' })
+    const [kept] = s.listRuns()
+    expect(kept).toMatchObject({ state: 'needs-human', ptyId: '' })
+    // 派发里只有这一处写 needs-human，所以这里写过的 `failed` 事件就是这次派发的
+    expect(s.listEvents(kept.id).map((event) => event.kind)).toContain('failed')
+    expect(noteTexts(s)).toEqual([expect.stringContaining('could not be released')])
+  })
+
+  it('leaves an already ended run alone when the create named no session', async () => {
+    // 进程在 create 返回前自己退出：`closeRunsForExitedPty` 已经写了真实的进程事实（finished）。
+    // 那一类终态是「进程跑过并结束」，不是「launch 失败」，因此不写 launch-failed 卡。
+    const s = bootStore()
+    const runtime = fakeRuntime({ skipTakeover: true, loseReturn: true })
+    const createTerminal = runtime.createTerminal
+    runtime.createTerminal = vi.fn(async (...call: Parameters<typeof createTerminal>) => {
+      s.finishRun(s.listRuns()[0].id, 'finished', Date.now())
+      return createTerminal(...call)
+    })
+
+    const r = await dispatchTask({ ...base, permission: 'standard', runtime })
+
+    expect(r).toEqual({ failed: 'spawn' })
+    const [ended] = s.listRuns()
+    expect(ended).toMatchObject({ state: 'finished', ptyId: '' })
+    expect(cards(s)).toHaveLength(0)
+    // 终端被关掉（releaseUnclaimed 会关），note 记录的是倒闭的终端
+    expect(runtime.closeTerminal).toHaveBeenCalledOnce()
+    expect(noteTexts(s)).toEqual([expect.stringContaining('became finished')])
   })
 
   it('does not close a terminal whose run the spawn commit already claimed', async () => {
@@ -341,7 +452,11 @@ describe('dispatchTask: 先记账再启动', () => {
   })
 
   it('produces a launch record the real launchRecordFor accepts', () => {
-    const opts = buildStewardCreateOptions(input({ permission: 'standard' }), RUN_ID)
+    const opts = buildStewardCreateOptions({
+      ...input({ permission: 'standard' }),
+      runId: RUN_ID,
+      preAllocatedHandle: `${PRE_HANDLE}-1`
+    })
     const record = launchRecordFor({
       worktreeId: base.worktreeId,
       launchConfig: opts.launchConfig,
@@ -533,13 +648,12 @@ describe('dispatchTask: 准入', () => {
 
   it('reports failed when the process started but the run was stopped meanwhile', async () => {
     // commit 成功（进程起来）之后 create 才抛错，而 run 已被停止成 needs-human：
-    // ok 要求 run 现在是 running，这里不成立。
+    // releaseUnclaimed 关掉终端并结束 run（needs-human 仍保留，它自己的卡是那一次停止的卡）
     const s = bootStore()
     const runtime = fakeRuntime({ ptyId: 'p8', throwAfterCommit: { message: 'reveal failed' } })
     const createTerminal = runtime.createTerminal
     runtime.createTerminal = vi.fn(async (...call: Parameters<typeof createTerminal>) => {
       void createTerminal(...call).catch(() => {})
-      // 让 commit 先落库，再把 run 停掉，最后让 create 以错误收场
       await Promise.resolve()
       s.finishRun(s.listRuns()[0].id, 'needs-human', Date.now())
       throw new Error('reveal failed')
@@ -547,10 +661,12 @@ describe('dispatchTask: 准入', () => {
 
     const r = await dispatchTask({ ...base, permission: 'standard', runtime })
 
+    const [run] = s.listRuns()
     expect(r).toEqual({ failed: 'spawn' })
-    expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'needs-human', ptyId: 'p8' })
-    expect(cardKinds(s)).toHaveLength(0)
-    expect(noteTexts(s)).toEqual([expect.stringContaining('needs-human')])
+    expect(s.getRun(run.id)).toMatchObject({ state: 'needs-human', ptyId: 'p8' })
+    expect(runtime.closeTerminal).toHaveBeenCalledOnce()
+    expect(runtime.closeTerminal).toHaveBeenCalledWith(`${PRE_HANDLE}-1`)
+    expect(cards(s)).toHaveLength(0)
   })
 
   it('closes the terminal it started when the run was stopped while launching', async () => {
@@ -568,7 +684,7 @@ describe('dispatchTask: 准入', () => {
 
     // 不把状态改回 running（那是人按下的停止），也不留一个无人记账的会话
     expect(s.getRun(s.listRuns()[0].id)).toMatchObject({ state: 'needs-human', ptyId: 'p7' })
-    expect(runtime.closeTerminal).toHaveBeenCalledWith('h1')
+    expect(runtime.closeTerminal).toHaveBeenCalledWith(`${PRE_HANDLE}-1`)
     // ok 的含义是「run 现在是 running 且终端归账本」：这里都不是，所以如实报 failed
     expect(r).toEqual({ failed: 'spawn' })
     // 一次停止只出一张卡：needs-human 的 run 自己就是那张卡，这里不能再写一张可见事件
@@ -642,8 +758,9 @@ describe('dispatchTask: 三个崩溃窗口', () => {
     expect(reopened.listOpenRuns()[0]).toMatchObject({ state: 'launching', ptyId: '' })
   })
 
-  it('window 2 — ledger written, createTerminal started, crash before the spawn commit callback leaves one launching run', async () => {
-    // 假 runtime 已收到 createTerminal（真实进程已起），但 spawn commit 回调从未发生、也没有 ptyId 返回
+  it('window 2 — ledger written, create ran but never claimed the run, which ends as failed', async () => {
+    // 假 runtime 已收到 createTerminal，但 spawn commit 回调从未发生、也没有 ptyId 返回。
+    // releaseUnclaimed 关掉终端并把 run 结束成 failed + 一张 launch-failed 卡。
     const s = makeStoreOnFile(filePath)
     await dispatchTask({
       ...base,
@@ -654,8 +771,9 @@ describe('dispatchTask: 三个崩溃窗口', () => {
     s.close()
     const reopened = reopen(filePath)
     expect(reopened.listRuns()).toHaveLength(1)
-    expect(reopened.listOpenRuns()).toHaveLength(1)
-    expect(reopened.listOpenRuns()[0].ptyId).toBe('')
+    const [run] = reopened.listRuns()
+    expect(run.state).toBe('failed')
+    expect(run.ptyId).toBe('')
   })
 
   it('window 3 — spawn commit ran but the process died before createTerminal returned the ptyId', async () => {

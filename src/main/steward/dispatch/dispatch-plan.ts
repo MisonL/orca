@@ -61,6 +61,8 @@ export type StewardCreateOptions = {
   /** The raw token vector the command was built from; the command tokenizes back to it. */
   argv: string[]
   presentation: Extract<RuntimeTerminalPresentation, 'background'>
+  /** Named by the caller, so a create that names nothing back can still be closed and matched. */
+  preAllocatedHandle: string
 }
 
 /** The create options plus the token vector they were built from: one build, two readers. */
@@ -154,13 +156,12 @@ function serializeAgentArgs(agentArgs: readonly string[], shell: AgentStartupShe
  * `env` object is what the process receives and what the launch record keeps.
  */
 export function buildStewardCreateOptions(
-  input: DispatchTaskInput,
-  runId: string
+  input: DispatchTaskInput & { runId: string; preAllocatedHandle: string }
 ): StewardCreatePlan {
   const shell = resolveStartupShell(process.platform)
-  const agentArgs = buildStewardAgentArgv(input, runId)
+  const agentArgs = buildStewardAgentArgv(input, input.runId)
   const argv = [STEWARD_AGENT_COMMAND, ...agentArgs]
-  const env = { [STEWARD_RUN_ENV]: runId, [STEWARD_TASK_ENV]: input.taskId }
+  const env = { [STEWARD_RUN_ENV]: input.runId, [STEWARD_TASK_ENV]: input.taskId }
   const command = buildShellCommandFromArgv(argv, shell)
   return {
     cwd: input.cwd,
@@ -177,6 +178,7 @@ export function buildStewardCreateOptions(
     },
     argv,
     agentArgs,
-    presentation: 'background'
+    presentation: 'background',
+    preAllocatedHandle: input.preAllocatedHandle
   }
 }
