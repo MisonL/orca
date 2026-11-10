@@ -29,6 +29,7 @@ import {
   toDecisionView,
   verifySnapshot
 } from './steward-decision-format'
+import { runVerifyCommand } from './steward-verify'
 
 /** How many of a run's most recent events `show` prints; the ledger keeps every one of them. */
 const RECENT_EVENT_LIMIT = 20
@@ -161,7 +162,9 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
       : []
     const views = decisions.map((decision) => toDecisionView(decision, includeSensitive))
     console.log(json ? JSON.stringify(views, null, 2) : formatDecisions(views, ledgerPath))
-  }
+  },
+  // The one steward subcommand that writes: see `steward-verify.ts` for why and what it refuses.
+  'steward verify': runVerifyCommand
 }
 
 /** Throw the same "no ledger" error `show` uses, so a caller can tell it from "no such row". */

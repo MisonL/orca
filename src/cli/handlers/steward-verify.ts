@@ -1,0 +1,161 @@
+import { spawn } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
+import { resolve } from 'node:path'
+import type { HandlerContext } from '../dispatch'
+import { STEWARD_RUN_ENV } from '../../main/steward/ledger/record-launch'
+import { openLedger } from '../../main/steward/ledger/store'
+import type { StewardRunSummary } from '../../main/steward/ledger/types'
+import { acceptsVerifyCommands } from '../../main/steward/router/evidence'
+import { stewardLedgerPath } from './steward'
+
+/**
+ * `orca steward verify -- <cmd…>` is the one CLI subcommand that writes the ledger (design §2.3):
+ * the worker runs every acceptance command through it, it runs the real command unchanged, and it
+ * records what actually happened — the command line and its real exit code — as this run's
+ * `command` event. Startup is the desktop's; this command never contacts a runtime.
+ *
+ * Usage: `orca steward verify [--run <runId>] -- <command…>`. The run is `--run` or
+ * `ORCA_STEWARD_RUN` (what every dispatched worker terminal carries). It must be in flight, already
+ * started, and the current directory must be exactly the run's cwd; otherwise the command exits 2
+ * and writes nothing — 1 is never a refusal, it is what the command itself returned. A command that
+ * cannot be started is recorded as exit code 1. Everything after `--` is the command verbatim, its
+ * own `--json` included. `main` dispatches this subcommand before the generic flag parser for that
+ * reason, and the command has no spec entry: none of its text is parsed as orca's.
+ */
+
+/**
+ * A refusal exits 2 — the code for a command that was not run at all — so a worker can tell "you may
+ * not run this here" apart from "the command failed", which is its own real exit code (1 included).
+ */
+const REFUSED_EXIT_CODE = 2
+
+/** What a spawn error stands for: the exit code a shell reports for a command it cannot execute. */
+const SPAWN_FAILED_EXIT_CODE = 1
+
+/**
+ * The command to run: `rawArgs` is everything after `steward verify` (the CLI hands handlers their
+ * arguments past the command path), and the command follows the `--` separator. Flags before it
+ * (`--run`) belong to verify; everything after it belongs to the command, `--json` included.
+ */
+export function verifyCommandArgs(rawArgs: readonly string[]): string[] {
+  const separator = rawArgs.indexOf('--')
+  if (separator === -1) {
+    return []
+  }
+  const command = rawArgs.slice(separator + 1)
+  // Postcondition, not paranoia: the evidence is the command line recorded here, so a first
+  // argument that is itself a flag would have been recorded as the program, which is not one.
+  return command.length > 0 && command[0].startsWith('--') ? [] : command
+}
+
+/** The recorded form of a command: what a person would type, which is what the report must quote. */
+function commandLine(args: readonly string[]): string {
+  return args
+    .map((arg) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`))
+    .join(' ')
+}
+
+/** The run this command is for, read back from the ledger; null when it may not be attributed. */
+function verifyRun(ledgerPath: string, runId: string, cwd: string): StewardRunSummary | null {
+  const store = openLedger(ledgerPath)
+  try {
+    const run = store.getRun(runId)
+    return run !== null && acceptsVerifyCommands(run) && sameDirectory(run.cwd, cwd) ? run : null
+  } finally {
+    store.close()
+  }
+}
+
+/**
+ * Whether the two paths name the same directory. Compared resolved and canonicalized: `/tmp` and
+ * `/private/tmp` are one directory, and a worker that `cd`s through a symlink is still in its run's.
+ */
+function sameDirectory(left: string, right: string): boolean {
+  try {
+    return realpathSync(resolve(left)) === realpathSync(resolve(right))
+  } catch {
+    return resolve(left) === resolve(right)
+  }
+}
+
+/** Record one command on the run, at the moment it finished. */
+function recordCommand(ledgerPath: string, runId: string, args: string[], exitCode: number): void {
+  const store = openLedger(ledgerPath)
+  try {
+    store.appendEvent({
+      runId,
+      kind: 'command',
+      payload: JSON.stringify({ command: commandLine(args), exitCode }),
+      at: Date.now()
+    })
+  } finally {
+    store.close()
+  }
+}
+
+/**
+ * Run `argv` as a real child with the caller's standard streams, so output and exit code are the
+ * command's own. Resolves with its exit code; a child that cannot be started counts as exit 1, the
+ * code a shell reports, and is still recorded — the evidence says what was attempted.
+ */
+function runCommand(argv: readonly string[], cwd: string): Promise<number> {
+  return new Promise((resolveExit) => {
+    let settled = false
+    const settle = (code: number) => {
+      if (!settled) {
+        settled = true
+        resolveExit(code)
+      }
+    }
+    const child = spawn(argv[0], argv.slice(1), { cwd, stdio: 'inherit' })
+    child.once('error', () => settle(SPAWN_FAILED_EXIT_CODE))
+    child.once('close', (code, signal) => settle(code ?? (signal === null ? 1 : 128)))
+  })
+}
+
+/**
+ * Refuse: say what was wrong on stderr and exit 2. Not a thrown error, because the CLI reports every
+ * thrown error as exit 1, which here would read as the command having run and failed.
+ */
+function refuse(message: string): void {
+  console.error(`${message} Usage: orca steward verify [--run <runId>] -- <command…>`)
+  process.exitCode = REFUSED_EXIT_CODE
+}
+
+/**
+ * The handler itself. Refuses before running anything — and so writes nothing — unless: a run id is
+ * given (`ORCA_STEWARD_RUN`, or `--run`), the ledger that holds it exists, the run is in flight and
+ * actually started, and the current directory is exactly the run's cwd. Every refusal exits 2.
+ */
+export async function runVerifyCommand(ctx: HandlerContext): Promise<void> {
+  if (ctx.json) {
+    return refuse('verify runs a command and records it; it has no --json output.')
+  }
+  const command = verifyCommandArgs(ctx.rawArgs ?? [])
+  if (command.length === 0) {
+    return refuse('No command was given after `--`.')
+  }
+  const runFlag = ctx.flags.get('run')
+  if (runFlag !== undefined && (typeof runFlag !== 'string' || runFlag === '')) {
+    return refuse('--run needs a run id.')
+  }
+  const runId = runFlag ?? process.env[STEWARD_RUN_ENV] ?? ''
+  if (runId === '') {
+    return refuse(
+      `Not inside a dispatched steward run: neither --run nor ${STEWARD_RUN_ENV} names one.`
+    )
+  }
+  const ledgerPath = stewardLedgerPath()
+  // A verify outside any dispatched run must not mint an empty ledger just to say so.
+  if (!existsSync(ledgerPath)) {
+    return refuse(`No steward ledger at ${ledgerPath}.`)
+  }
+  if (verifyRun(ledgerPath, runId, process.cwd()) === null) {
+    return refuse(
+      `Run ${runId} is unknown, not in flight, or its working directory is not ${process.cwd()}.`
+    )
+  }
+  const exitCode = await runCommand(command, process.cwd())
+  recordCommand(ledgerPath, runId, command, exitCode)
+  process.exitCode = exitCode
+}

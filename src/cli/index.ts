@@ -9,7 +9,7 @@ import {
   validateCommandAndFlags
 } from './args'
 import { readOrcaCliVersion } from './cli-version'
-import { dispatch } from './dispatch'
+import { dispatch, type HandlerContext } from './dispatch'
 import {
   resolveEnvironmentSelectorForStore,
   resolveHostFlagEnvironmentId
@@ -61,6 +61,10 @@ export async function main(
   }
   if (argv[0] === 'claude-teams') {
     await runClaudeTeams(argv.slice(1), cwd)
+    return
+  }
+  if (argv[0] === 'steward' && argv[1] === 'verify') {
+    await runStewardVerify(argv.slice(2), cwd)
     return
   }
   const parsed = normalizeCommandPositionals(
@@ -174,6 +178,35 @@ export async function main(
       conciseOrchestration: parsed.commandPath[0] === 'orchestration' && !parsed.flags.has('full')
     })
     process.exitCode = cliErrorExitCode(error, parsed.commandPath)
+  }
+}
+
+/**
+ * `orca steward verify -- <cmd…>`: the arguments after `--` belong to the command, so this command is
+ * dispatched before the generic flag parser — which would otherwise read them as orca's own. The
+ * handler only wants the `--run` form of its own id; an id from the environment comes from the shell.
+ */
+async function runStewardVerify(argv: string[], cwd: string): Promise<void> {
+  try {
+    const flags = new Map<string, string | boolean>()
+    const separator = argv.indexOf('--')
+    const ownArgs = separator === -1 ? argv : argv.slice(0, separator)
+    const runIndex = ownArgs.indexOf('--run')
+    if (runIndex !== -1) {
+      const value = ownArgs[runIndex + 1]
+      flags.set('run', value === undefined ? true : value)
+    }
+    await dispatch(['steward', 'verify'], {
+      flags,
+      // A local-only handler: it never contacts a runtime, so no client is constructed for it.
+      client: undefined as unknown as HandlerContext['client'],
+      cwd,
+      json: false,
+      rawArgs: ['steward', 'verify', ...argv]
+    })
+  } catch (error) {
+    reportCliError(error, false, { commandPath: ['steward', 'verify'] })
+    process.exitCode = 1
   }
 }
 

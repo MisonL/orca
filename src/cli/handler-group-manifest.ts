@@ -4,6 +4,7 @@ import { JIRA_HANDLER_GROUP } from './jira-handler-group'
 import { LINEAR_HANDLER_GROUP } from './linear-handler-group'
 import { REFERENCE_HANDLER_GROUP } from './reference-handler-group'
 import { PLUGIN_HANDLER_GROUPS } from './plugin-handler-groups'
+import { STEWARD_HANDLER_GROUP } from './steward-handler-group'
 
 export type HandlerGroup = {
   name: string
@@ -291,11 +292,7 @@ export const HANDLER_GROUPS: readonly HandlerGroup[] = [
     keys: ['search'],
     load: async () => (await import('./handlers/search.js')).SEARCH_HANDLERS
   },
-  {
-    name: 'steward',
-    keys: ['steward ledger list', 'steward ledger show', 'steward ledger decisions'],
-    load: async () => (await import('./handlers/steward.js')).STEWARD_HANDLERS
-  },
+  STEWARD_HANDLER_GROUP,
   {
     name: 'ports',
     keys: ['ports'],

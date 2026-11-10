@@ -33,6 +33,8 @@ export type DispatchTaskInput = {
   cwd: string
   /** The rejected run this attempt replaces. */
   attemptOf?: string
+  /** `git rev-parse HEAD` in `cwd` at dispatch: the base the run's change set is judged against. */
+  baseSha?: string | null
   decisionId: number
 }
 

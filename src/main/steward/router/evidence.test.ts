@@ -1,0 +1,267 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { LedgerStore } from '../ledger/store'
+import { openLedger } from '../ledger/store'
+import type SyncDatabase from '../../sqlite/sync-database'
+import type { StewardRunSummary } from '../ledger/types'
+import { stewardReportPath } from '../dispatch/dispatch-plan'
+import { collectChangedFiles } from './changed-files'
+import { collectEvidence, readWorkerReport } from './evidence'
+
+/**
+ * The evidence chain (design §2.3), exercised against a real git repository and a real ledger file:
+ * every source of the change set is one git command away, so a mock would only retype the design.
+ */
+
+const temporaryDirectories: string[] = []
+const openStores: LedgerStore[] = []
+
+afterEach(() => {
+  for (const store of openStores.splice(0)) {
+    store.close()
+  }
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+function temporaryDirectory(prefix: string): string {
+  const directory = mkdtempSync(join(tmpdir(), prefix))
+  temporaryDirectories.push(directory)
+  return directory
+}
+
+function git(repo: string, args: string[]): string {
+  return execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
+}
+
+/** A real repository with one initial commit, so HEAD is a sha the run can be based on. */
+function makeTempRepo(): string {
+  const repo = temporaryDirectory('steward-evidence-')
+  git(repo, ['init', '-q'])
+  git(repo, ['config', 'user.email', 'steward@example.test'])
+  git(repo, ['config', 'user.name', 'Steward Test'])
+  git(repo, ['config', 'commit.gpgsign', 'false'])
+  writeFileSync(join(repo, 'seed.ts'), '0\n')
+  git(repo, ['add', '.'])
+  git(repo, ['commit', '-q', '-m', 'seed'])
+  return repo
+}
+
+function commitFile(repo: string, file: string, content: string): void {
+  writeFileSync(join(repo, file), content)
+  git(repo, ['add', file])
+  git(repo, ['commit', '-q', '-m', `add ${file}`])
+}
+
+function headSha(repo: string): string {
+  return git(repo, ['rev-parse', 'HEAD'])
+}
+
+const makeStore = (): LedgerStore => openLedger(join(temporaryDirectory('steward-ledger-'), 'l.db'))
+
+function openTrackedStore(): LedgerStore {
+  const store = makeStore()
+  openStores.push(store)
+  return store
+}
+
+/**
+ * The structured acceptance lives on the task, and `beginAttemptRun` only writes it when it creates
+ * the task; a second run in the same ledger (or one seeded through `startRun`) needs it written the
+ * same way, through the connection the store owns.
+ */
+function setAcceptance(store: LedgerStore, taskId: string, acceptanceJson: string): void {
+  const db = (store as unknown as { db: SyncDatabase }).db
+  db.prepare('UPDATE steward_tasks SET acceptanceJson = ? WHERE id = ?').run(acceptanceJson, taskId)
+}
+
+function seedRun(
+  store: LedgerStore,
+  run: {
+    id: string
+    cwd: string
+    baseSha?: string | null
+    ptyId?: string
+    state?: 'running' | 'finished'
+  }
+): StewardRunSummary {
+  store.upsertProject({ id: 'p1', worktreeId: 'w1', kind: 'git', permissionLevel: 'standard' })
+  if (store.listTasks().every((task) => task.projectId !== 'p1')) {
+    store.createTask({ id: 't1', projectId: 'p1', goal: 'g', acceptance: 'a' })
+  }
+  store.startRun({
+    id: run.id,
+    taskId: 't1',
+    agent: 'claude',
+    providerSessionId: null,
+    launchCommand: 'claude',
+    agentCommand: 'claude',
+    agentArgs: '',
+    agentEnv: {},
+    cwd: run.cwd,
+    environmentId: run.cwd,
+    ptyId: run.ptyId ?? `pty-${run.id}`,
+    worktreeId: 'w1',
+    baseSha: run.baseSha ?? null
+  })
+  if (run.state === 'finished') {
+    store.finishRun(run.id, 'finished')
+  }
+  const row = store.getRun(run.id)
+  if (row === null) {
+    throw new Error(`seeded run ${run.id} missing`)
+  }
+  return row
+}
+
+function writeReport(
+  run: { id: string; cwd: string },
+  report: Record<string, unknown> | string
+): void {
+  const path = stewardReportPath(run.cwd, run.id)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, typeof report === 'string' ? report : JSON.stringify(report))
+}
+
+describe('readWorkerReport', () => {
+  it('reads a worker report and rejects a malformed one', () => {
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
+    writeReport(run, {
+      runId: run.id,
+      summary: 'ok',
+      commands: [{ command: 'pnpm test', exitCode: 0 }],
+      risks: ''
+    })
+    expect(readWorkerReport(store, run)).toMatchObject({ summary: 'ok' })
+
+    writeReport(run, { runId: 'other', summary: 'ok', commands: [], risks: '' })
+    expect(readWorkerReport(store, run)).toBeNull()
+  })
+
+  it('rejects a wrong shape and a missing file', () => {
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
+    expect(readWorkerReport(store, run)).toBeNull()
+    writeReport(run, 'not json')
+    expect(readWorkerReport(store, run)).toBeNull()
+    writeReport(run, { runId: run.id, summary: 'ok', commands: [{ command: 1 }], risks: '' })
+    expect(readWorkerReport(store, run)).toBeNull()
+  })
+
+  it('writes one report event, however often it is read', () => {
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
+    writeReport(run, { runId: run.id, summary: 'ok', commands: [], risks: '' })
+
+    expect(readWorkerReport(store, run)).not.toBeNull()
+    expect(readWorkerReport(store, run)).not.toBeNull()
+
+    const reports = store.listEvents(run.id).filter((event) => event.kind === 'report')
+    expect(reports).toHaveLength(1)
+    expect(JSON.parse(reports[0].payload)).toMatchObject({ summary: 'ok' })
+  })
+})
+
+describe('collectChangedFiles', () => {
+  it('collects changed files by merging status, untracked and base..HEAD', () => {
+    const repo = makeTempRepo()
+    commitFile(repo, 'a.ts', '1')
+    commitFile(repo, 'd.ts', '1')
+    writeFileSync(join(repo, 'a.ts'), '2')
+    const base = headSha(repo)
+    writeFileSync(join(repo, 'b.ts'), '1') // 未跟踪
+    commitFile(repo, 'c.ts', '1')
+    rmSync(join(repo, 'd.ts')) // 只删源码也是变更
+
+    expect(collectChangedFiles(repo, base).sort()).toEqual(['a.ts', 'b.ts', 'c.ts', 'd.ts'])
+  })
+
+  it('does not repeat a path every source names', () => {
+    const repo = makeTempRepo()
+    writeFileSync(join(repo, 'new.ts'), '1')
+    git(repo, ['add', 'new.ts'])
+
+    expect(collectChangedFiles(repo, headSha(repo))).toEqual(['new.ts'])
+  })
+
+  it('is empty for a non-repository and for an unknown base', () => {
+    const repo = makeTempRepo()
+    const plain = temporaryDirectory('steward-plain-')
+
+    expect(collectChangedFiles(plain, 'x')).toEqual([])
+    expect(collectChangedFiles(repo, 'f'.repeat(40))).toEqual([])
+  })
+})
+
+describe('collectEvidence', () => {
+  it('carries the commands, the report, the range and the bypass fact', () => {
+    const repo = makeTempRepo()
+    const base = headSha(repo)
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: repo, baseSha: base, state: 'finished' })
+    store.appendEvent({
+      runId: run.id,
+      kind: 'command',
+      payload: JSON.stringify({ command: 'pnpm test', exitCode: 0 }),
+      at: 1
+    })
+    store.appendEvent({
+      runId: run.id,
+      kind: 'evidence-bypass',
+      payload: JSON.stringify({ command: 'pnpm test' }),
+      at: 2
+    })
+    writeReport(run, { runId: run.id, summary: 'done', commands: [], risks: '' })
+    writeFileSync(join(repo, 'made.ts'), '1')
+    commitFile(repo, 'made.ts', '1')
+
+    const evidence = collectEvidence(store, run)
+
+    expect(evidence.commandEvents).toEqual([
+      { id: String(store.listEvents(run.id)[0].id), command: 'pnpm test', exitCode: 0 }
+    ])
+    expect(evidence.report).toMatchObject({ summary: 'done' })
+    // The report file the worker writes is untracked, so it is part of the change set like any other.
+    expect(evidence.changedFiles.sort()).toEqual(['.orca/steward/reports/r1.json', 'made.ts'])
+    expect(evidence.readonly).toBe(false)
+    expect(evidence.baseSha).toBe(base)
+    expect(evidence.resultSha).toBe(headSha(repo))
+    expect(evidence.bypassDetected).toBe(true)
+  })
+
+  it('reads readonly from the acceptance, and says false when it cannot', () => {
+    const cwd = temporaryDirectory('steward-cwd-')
+    const store = openTrackedStore()
+    const readonlyRun = seedRun(store, { id: 'r1', cwd })
+    setAcceptance(store, readonlyRun.taskId, JSON.stringify({ criteria: [], readonly: true }))
+    expect(collectEvidence(store, readonlyRun).readonly).toBe(true)
+
+    const brokenStore = openTrackedStore()
+    const brokenRun = seedRun(brokenStore, { id: 'r2', cwd })
+    setAcceptance(brokenStore, brokenRun.taskId, '{not json')
+    const evidence = collectEvidence(brokenStore, brokenRun)
+    expect(evidence.readonly).toBe(false)
+    expect(evidence.readonlyUnreadable).toBe(true)
+  })
+
+  it('reports no base as an empty string and no result in a non-repository', () => {
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-plain-') })
+
+    const evidence = collectEvidence(store, run)
+
+    expect(evidence).toMatchObject({
+      commandEvents: [],
+      report: null,
+      changedFiles: [],
+      baseSha: '',
+      resultSha: '',
+      bypassDetected: false
+    })
+  })
+})

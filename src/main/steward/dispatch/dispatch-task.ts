@@ -145,7 +145,9 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
     agent: args.agent,
     cwd: args.cwd,
     worktreeId: args.worktreeId,
-    attemptOf: args.attemptOf ?? null
+    attemptOf: args.attemptOf ?? null,
+    // Recorded before anything spawns, so the run's change set has a base even if HEAD moves later.
+    baseSha: args.baseSha ?? null
   })
   emitStewardChanged('run')
   const options = buildStewardCreateOptions({

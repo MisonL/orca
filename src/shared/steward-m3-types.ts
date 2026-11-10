@@ -120,6 +120,43 @@ export type WorkerReport = {
   risks: string
 }
 
+/**
+ * The report file as the worker writes it, before validation: `runId` is what ties it to the run the
+ * evidence is collected for (a file naming another run is treated as missing). Read by main when the
+ * run ends; the CLI writes it into the prompt, so both sides share the one key.
+ */
+export type WorkerReportFile = WorkerReport & { runId: string }
+
+/** A report file's parsed value when it has the whole declared shape; null for anything else. */
+export function parseWorkerReportFile(value: unknown): WorkerReportFile | null {
+  if (typeof value !== 'object' || value === null) {
+    return null
+  }
+  const file = value as Record<string, unknown>
+  const commands = file.commands
+  if (
+    typeof file.runId !== 'string' ||
+    typeof file.summary !== 'string' ||
+    typeof file.risks !== 'string' ||
+    !Array.isArray(commands) ||
+    !commands.every(
+      (entry: unknown) =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        typeof (entry as Record<string, unknown>).command === 'string' &&
+        Number.isInteger((entry as Record<string, unknown>).exitCode)
+    )
+  ) {
+    return null
+  }
+  return {
+    runId: file.runId,
+    summary: file.summary,
+    commands: commands as { command: string; exitCode: number }[],
+    risks: file.risks
+  }
+}
+
 /** The independent read-only acceptance session's structured answer; every criterion must be met. */
 export type AcceptanceConclusion = {
   verdict: 'accept' | 'reject'

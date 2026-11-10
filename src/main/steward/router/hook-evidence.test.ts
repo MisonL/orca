@@ -1,0 +1,148 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { openLedger, type LedgerStore } from '../ledger/store'
+import { bypassed, recordPreToolUse } from './hook-evidence'
+
+/**
+ * The bypass check (design §2.3): a `Bash` call counts as going through verify only when the shell
+ * really runs `… steward verify`, judged on the parsed tokens rather than on the raw text.
+ */
+
+const temporaryDirectories: string[] = []
+const openStores: LedgerStore[] = []
+
+afterEach(() => {
+  for (const store of openStores.splice(0)) {
+    store.close()
+  }
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+function makeStore(): LedgerStore {
+  const directory = mkdtempSync(join(tmpdir(), 'steward-hook-'))
+  temporaryDirectories.push(directory)
+  const store = openLedger(join(directory, 'ledger.db'))
+  openStores.push(store)
+  return store
+}
+
+/** One project, one task and the given run on its own pty, recorded through the normal write path. */
+function seedRun(store: LedgerStore, run: { id: string; ptyId: string }): void {
+  store.upsertProject({ id: 'p1', worktreeId: 'w1', kind: 'git', permissionLevel: 'standard' })
+  store.createTask({ id: 't1', projectId: 'p1', goal: 'g', acceptance: 'a' })
+  store.startRun({
+    id: run.id,
+    taskId: 't1',
+    agent: 'claude',
+    providerSessionId: null,
+    launchCommand: 'claude',
+    agentCommand: 'claude',
+    agentArgs: '',
+    agentEnv: {},
+    cwd: '/repo',
+    environmentId: '/repo',
+    ptyId: run.ptyId,
+    worktreeId: 'w1'
+  })
+}
+
+const bash = (command: string) => ({ tool_name: 'Bash', tool_input: { command } })
+
+describe('bypassed', () => {
+  it('flags a Bash call that bypassed verify', () => {
+    expect(bypassed(bash('pnpm test'))).toBe(true)
+    expect(bypassed(bash('orca steward verify -- pnpm test'))).toBe(false)
+  })
+
+  it('is not fooled by a literal that merely looks like verify', () => {
+    expect(bypassed(bash("printf 'orca steward verify'; pnpm test"))).toBe(true)
+  })
+
+  it('accepts the executable names and paths the spec names', () => {
+    for (const binary of [
+      'orca',
+      'orca-dev',
+      'orca-ide',
+      '/usr/local/bin/orca',
+      './node_modules/.bin/orca'
+    ]) {
+      expect(bypassed(bash(`${binary} steward verify -- true`))).toBe(false)
+    }
+  })
+
+  it('counts a verify segment anywhere in the command line', () => {
+    expect(bypassed(bash('cd repo && orca steward verify -- pnpm test'))).toBe(false)
+    expect(bypassed(bash('pnpm build; orca steward verify -- true'))).toBe(false)
+  })
+
+  it('does not accept a verify word run by something else, or split by a separator', () => {
+    expect(bypassed(bash('echo steward verify'))).toBe(true)
+    expect(bypassed(bash('orca run steward verify'))).toBe(true)
+    // `;` ends the command, so the next token starts a new one called `steward`.
+    expect(bypassed(bash('orca; steward verify'))).toBe(true)
+  })
+
+  it('does not answer for anything but a Bash call with a command', () => {
+    expect(
+      bypassed({ tool_name: 'Read', tool_input: { command: 'orca steward verify -- x' } })
+    ).toBe(false)
+    expect(bypassed({ tool_name: 'Bash' })).toBe(false)
+    // An unclosed quote leaves the real argv unknown, so verify is not proven to have run.
+    expect(bypassed(bash("orca steward verify -- echo 'unclosed"))).toBe(true)
+  })
+})
+
+describe('recordPreToolUse', () => {
+  it('attributes a bypass event to the run behind the pane', () => {
+    const store = makeStore()
+    seedRun(store, { id: 'r1', ptyId: 'pty-1' })
+
+    const result = recordPreToolUse({
+      store,
+      paneKey: 'pane-1',
+      resolvePtyId: () => 'pty-1',
+      payload: { tool_name: 'Bash', tool_input: { command: 'pnpm test' } }
+    })
+
+    expect(result).toEqual({ recorded: true, runId: 'r1', reason: 'no-verify' })
+    expect(store.listEvents('r1').map((event) => event.kind)).toContain('evidence-bypass')
+  })
+
+  it('writes nothing for a verified call, a non-Bash tool or an unknown pane', () => {
+    const store = makeStore()
+    seedRun(store, { id: 'r1', ptyId: 'pty-1' })
+    const resolvePtyId = () => 'pty-1'
+
+    expect(
+      recordPreToolUse({
+        store,
+        paneKey: 'pane-1',
+        resolvePtyId,
+        payload: bash('orca steward verify -- pnpm test')
+      })
+    ).toEqual({ recorded: false })
+    expect(
+      recordPreToolUse({
+        store,
+        paneKey: 'pane-1',
+        resolvePtyId,
+        payload: { tool_name: 'Read', tool_input: {} }
+      })
+    ).toEqual({ recorded: false })
+    expect(
+      recordPreToolUse({
+        store,
+        paneKey: 'pane-unknown',
+        resolvePtyId: () => 'pty-unknown',
+        payload: bash('pnpm test')
+      })
+    ).toEqual({ recorded: false })
+
+    // `startRun` records no event of its own; only the bypass would have added one.
+    expect(store.listEvents('r1')).toEqual([])
+  })
+})

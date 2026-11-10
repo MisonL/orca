@@ -1,0 +1,275 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The verify command answers from the ledger file and never contacts a runtime; keep the client out
+// of the import graph so a missing transport cannot fail the test.
+vi.mock('../runtime-client', async () => {
+  class RuntimeClient {
+    call = vi.fn()
+    getCliStatus = vi.fn()
+    openOrca = vi.fn()
+  }
+
+  const { RuntimeClientError, RuntimeRpcFailureError } = await import('../runtime/types.js')
+  return { RuntimeClient, RuntimeClientError, RuntimeRpcFailureError }
+})
+
+import type { HandlerContext } from '../dispatch'
+import { LEDGER_FILE_NAME, openLedger, type LedgerStore } from '../../main/steward/ledger/store'
+import { STEWARD_HANDLERS } from './steward'
+
+/**
+ * `orca steward verify -- <cmd…>` is the one CLI subcommand that writes the ledger (design §2.3): the
+ * acceptance command runs as a real child, and its real exit code is what the run is judged on.
+ * Exercised through the steward handler table (the path `main` dispatches to), against a real ledger
+ * file and a real cwd.
+ */
+
+const USER_DATA_ENV = 'ORCA_USER_DATA_PATH'
+const RUN_ENV = 'ORCA_STEWARD_RUN'
+const previousUserDataPath = process.env[USER_DATA_ENV]
+const previousRun = process.env[RUN_ENV]
+const temporaryDirectories: string[] = []
+let userDataPath = ''
+let repo = ''
+
+function temporaryDirectory(prefix: string): string {
+  const directory = mkdtempSync(join(tmpdir(), prefix))
+  temporaryDirectories.push(directory)
+  return directory
+}
+
+function ledgerPath(): string {
+  return join(userDataPath, LEDGER_FILE_NAME)
+}
+
+function withLedger<T>(read: (store: LedgerStore) => T): T {
+  const store = openLedger(ledgerPath())
+  try {
+    return read(store)
+  } finally {
+    store.close()
+  }
+}
+
+/**
+ * One dispatched run, recorded the way a dispatch records it: `beginAttemptRun` leaves it
+ * `launching` with the `steward-begin:<runId>` recipe, which is the "recorded, not started yet"
+ * state verify refuses to attribute commands to.
+ */
+function beginRun(cwd: string): string {
+  return withLedger((store) => {
+    store.upsertProject({ id: 'p1', worktreeId: 'w1', kind: 'git', permissionLevel: 'standard' })
+    return store.beginAttemptRun({
+      decisionId: 1,
+      taskId: 't1',
+      projectId: 'p1',
+      goal: 'g',
+      acceptance: { criteria: ['tests pass'], readonly: false },
+      cwd
+    }).runId
+  })
+}
+
+/** The state a live worker's run is in: the launch took the recipe and the pty back over. */
+function startRun(runId: string): void {
+  withLedger((store) => {
+    store.takeoverLaunch(runId, {
+      ptyId: 'pty-1',
+      worktreeId: 'w1',
+      agentCommand: 'claude',
+      agentArgs: '--permission-mode acceptEdits',
+      agentEnv: {},
+      launchCommand: 'claude'
+    })
+  })
+}
+
+function commandEvents(runId: string): { payload: string }[] {
+  return withLedger((store) => store.listEvents(runId).filter((event) => event.kind === 'command'))
+}
+
+/**
+ * Run verify the way the CLI dispatches it: through the steward handler table, from `cwd`, with the
+ * raw arguments the entry point would hand over (`main` dispatches this subcommand before the parser,
+ * see `runStewardVerify`). The run id comes from `ORCA_STEWARD_RUN`, as in a dispatched terminal.
+ */
+async function runVerify(
+  args: string[],
+  cwd = repo,
+  envRunId: string | null = currentRun
+): Promise<number | undefined> {
+  if (envRunId === null) {
+    delete process.env[RUN_ENV]
+  } else {
+    process.env[RUN_ENV] = envRunId
+  }
+  return await inDirectory(cwd, () => invokeVerify(new Map(), args))
+}
+
+/** The `--run <id>` form: the flag the parser reads from before the separator. */
+async function runVerifyWithFlag(runId: string, command: string[]): Promise<number | undefined> {
+  return await inDirectory(repo, () => invokeVerify(new Map([['run', runId]]), command))
+}
+
+/** The directory the handler sees is `process.cwd()`; the runner restores it afterwards. */
+async function inDirectory(cwd: string, run: () => Promise<number | undefined>) {
+  const previous = process.cwd()
+  process.chdir(cwd)
+  try {
+    return await run()
+  } finally {
+    process.chdir(previous)
+  }
+}
+
+async function invokeVerify(
+  flags: Map<string, string | boolean>,
+  command: string[]
+): Promise<number | undefined> {
+  process.exitCode = undefined
+  // Handlers receive the arguments after the command path, as `runStewardVerify` passes them.
+  const rawArgs: string[] = ['--']
+  if (flags.size > 0) {
+    rawArgs.unshift('--run', String(flags.get('run')))
+  }
+  rawArgs.push(...command)
+  await STEWARD_HANDLERS['steward verify']({
+    flags,
+    rawArgs,
+    cwd: process.cwd(),
+    json: false
+  } as unknown as HandlerContext)
+  return process.exitCode
+}
+
+let currentRun = ''
+
+beforeEach(() => {
+  userDataPath = temporaryDirectory('steward-verify-data-')
+  repo = temporaryDirectory('steward-verify-repo-')
+  process.env[USER_DATA_ENV] = userDataPath
+  delete process.env[RUN_ENV]
+  vi.spyOn(console, 'log').mockImplementation(() => {})
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  process.exitCode = undefined
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  if (previousUserDataPath === undefined) {
+    delete process.env[USER_DATA_ENV]
+  } else {
+    process.env[USER_DATA_ENV] = previousUserDataPath
+  }
+  if (previousRun === undefined) {
+    delete process.env[RUN_ENV]
+  } else {
+    process.env[RUN_ENV] = previousRun
+  }
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+describe('orca steward verify', () => {
+  it('records the real exit code', async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+
+    const code = await runVerify(['node', '-e', 'process.exit(3)'])
+
+    expect(code).toBe(3)
+    const events = commandEvents(currentRun)
+    expect(events.at(-1)).toMatchObject({ kind: 'command' })
+    expect(JSON.parse(events.at(-1)!.payload)).toMatchObject({
+      // The recorded line is shell-quoted, so it is what a person would type and what the report quotes.
+      command: "node -e 'process.exit(3)'",
+      exitCode: 3
+    })
+  })
+
+  it('records a clean run as exit code 0', async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+
+    expect(await runVerify(['node', '-e', 'process.exit(0)'])).toBe(0)
+    expect(JSON.parse(commandEvents(currentRun).at(-1)!.payload)).toMatchObject({ exitCode: 0 })
+  })
+
+  it('refuses a run that is not in flight', async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+    withLedger((store) =>
+      store.finishRun(currentRun, 'finished', Date.now(), {
+        kind: 'finished',
+        payload: '{}',
+        at: Date.now()
+      })
+    )
+    const before = withLedger((store) => store.listEvents(currentRun).length)
+
+    expect(await runVerify(['true'])).toBe(2)
+
+    expect(withLedger((store) => store.listEvents(currentRun))).toHaveLength(before)
+  })
+
+  it('refuses a run that was recorded but never started', async () => {
+    currentRun = beginRun(repo)
+    const before = withLedger((store) => store.listEvents(currentRun).length)
+
+    expect(await runVerify(['true'])).toBe(2)
+
+    expect(withLedger((store) => store.listEvents(currentRun))).toHaveLength(before)
+  })
+
+  it('refuses evidence written from another directory', async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+    const otherDir = temporaryDirectory('steward-verify-other-')
+
+    expect(await runVerify(['true'], otherDir)).toBe(2)
+
+    expect(commandEvents(currentRun)).toHaveLength(0)
+  })
+
+  it('refuses an unknown run id, and writes none', async () => {
+    const runId = beginRun(repo)
+    startRun(runId)
+    expect(await runVerify(['true'], repo, 'no-such-run')).toBe(2)
+    expect(commandEvents(runId)).toHaveLength(0)
+  })
+
+  it('takes the run id from --run when the environment does not carry one', async () => {
+    const runId = beginRun(repo)
+    startRun(runId)
+    expect(await runVerifyWithFlag(runId, ['node', '-e', 'process.exit(4)'])).toBe(4)
+    expect(JSON.parse(commandEvents(runId).at(-1)!.payload)).toMatchObject({ exitCode: 4 })
+  })
+
+  it('refuses outside any dispatched run without creating a ledger', async () => {
+    expect(await runVerify(['true'], repo, null)).toBe(2)
+    expect(existsSync(ledgerPath())).toBe(false)
+  })
+
+  it('refuses an empty command after the separator', async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+
+    expect(await runVerify([])).toBe(2)
+    expect(commandEvents(currentRun)).toHaveLength(0)
+  })
+
+  it('still records the command when the child cannot be started', async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+    mkdirSync(join(repo, 'dir-not-a-binary'))
+
+    const code = await runVerify([join(repo, 'dir-not-a-binary')])
+
+    expect(code).toBe(1)
+    expect(JSON.parse(commandEvents(currentRun).at(-1)!.payload)).toMatchObject({ exitCode: 1 })
+  })
+})
