@@ -4,9 +4,10 @@
  * metacharacters left literal. `tokenizeStartupCommand` cannot serve here — it drops the quoting, so
  * `"a|b"` and `a|b` come back as the same token and a quoted `;` cannot be told from a real one.
  *
- * This is not a full shell parser. It knows the two things a command boundary needs: which operators
- * the shell reads as boundaries, and which parentheses belong to a word (`$(…)`) rather than standing
- * as a subshell (`(…)`). Everything else — `$var`, backticks — is kept as literal text.
+ * It knows the two things a command boundary needs: which operators the shell reads as boundaries,
+ * and where the parentheses of a word are (`$(…)`, `array=(…)`) rather than a subshell's. It also
+ * follows the two substitutions the shell really executes — `$(…)` and `` `…` `` — including inside
+ * double quotes, because a verify that runs in one of them did run. `$var` stays literal text.
  */
 
 /** Characters that end a command when they are not quoted. */
@@ -15,14 +16,35 @@ const OPERATORS: ReadonlySet<string> = new Set([';', '&', '|', '<', '>', '\n'])
 /** One command's words, quotes removed; an empty list is an empty command (`a;;b`). */
 export type ShellCommandWords = string[]
 
-/** Where the `)` matching the `(` at `openIndex` is, or -1 when the line has none. */
+/** Whether the character at `index` is escaped: an odd run of backslashes precedes it. */
+function isEscaped(line: string, index: number): boolean {
+  let backslashes = 0
+  while (line[index - 1 - backslashes] === '\\') {
+    backslashes += 1
+  }
+  return backslashes % 2 === 1
+}
+
+/**
+ * Where the `)` matching the `(` at `openIndex` is, or -1 when the line has none. Quoting inside the
+ * substitution is its own context: a `)` in single quotes is literal, and `\"` does not close a
+ * double quote.
+ */
 function findClosingParen(line: string, openIndex: number): number {
   let depth = 0
   let quote: "'" | '"' | null = null
   for (let index = openIndex; index < line.length; index += 1) {
     const char = line[index]
-    if (quote !== null) {
-      if (char === quote) {
+    if (quote === "'") {
+      if (char === "'") {
+        quote = null
+      }
+      continue
+    }
+    if (quote === '"') {
+      if (char === '\\') {
+        index += 1
+      } else if (char === '"') {
         quote = null
       }
       continue
@@ -47,11 +69,49 @@ function findClosingParen(line: string, openIndex: number): number {
   return -1
 }
 
+/** Where the backtick closing the one at `openIndex` is, or -1: `` \` `` inside it is literal. */
+function findClosingBacktick(line: string, openIndex: number): number {
+  for (let index = openIndex + 1; index < line.length; index += 1) {
+    if (line[index] === '\\') {
+      index += 1
+      continue
+    }
+    if (line[index] === '`') {
+      return index
+    }
+  }
+  return -1
+}
+
+/** The commands a substitution runs, and where the character closing it is. */
+type SubstitutionRead = { commands: ShellCommandWords[]; end: number }
+
+/**
+ * The commands of the substitution starting at `index` — a `$` whose next character is `(`, or a
+ * backtick. Null when it never closes or its content does not parse: an unreadable substitution is
+ * answered the same way as an unclosed quote, so a line that cannot be read is never called verified.
+ */
+function readSubstitution(line: string, index: number): SubstitutionRead | null {
+  const backticked = line[index] === '`'
+  const close = backticked ? findClosingBacktick(line, index) : findClosingParen(line, index + 1)
+  if (close === -1) {
+    return null
+  }
+  const commands = parseShellCommandWords(line.slice(index + (backticked ? 1 : 2), close))
+  return commands === null ? null : { commands, end: close }
+}
+
+/** Whether the character at `index` is a `(` closing a word that ends in `$`. */
+function followsDollar(line: string, index: number, word: string): boolean {
+  return line[index] === '(' && word.endsWith('$')
+}
+
 /**
  * The commands in `line`, or null when the quoting does not close. Whitespace separates words; an
- * unquoted operator or a subshell's parenthesis starts a new command. A `(` after `$` is a command
- * substitution — the shell does run what is inside it — so its content is parsed as commands of its
- * own; a `(` after `=` (`array=(a b)`) is an array literal and stays inside the word.
+ * unquoted operator or a subshell's parenthesis starts a new command. A `$( … )` or `` `…` `` is a
+ * substitution the shell runs — its content is parsed as commands of this line and listed after the
+ * line's own — whether it is bare or inside double quotes; inside single quotes both are literal.
+ * A `(` after `=` (`array=(a b)`) is an array literal and stays inside the word.
  */
 export function parseShellCommandWords(line: string): ShellCommandWords[] | null {
   const commands: ShellCommandWords[] = []
@@ -59,8 +119,8 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
   let word = ''
   let inWord = false
   let quote: "'" | '"' | null = null
-  /** How many array-literal parentheses are open: a `)` inside one belongs to the word. */
-  let arrayDepth = 0
+  /** How many word-internal parentheses are open (`array=(…)`, an escaped `\$(…)`): their `)` is text. */
+  let wordParenDepth = 0
   /** Commands run by substitutions on this line; appended once the top-level ones are complete. */
   const nested: ShellCommandWords[] = []
   const endWord = (): void => {
@@ -74,12 +134,22 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
     endWord()
     commands.push(words)
     words = []
-    arrayDepth = 0
+    wordParenDepth = 0
+  }
+  /** Record a substitution's commands; the `$` of a `$(` was already put in `word`. */
+  const takeSubstitution = (index: number, substitution: SubstitutionRead): void => {
+    if (line[index] === '$') {
+      word = word.slice(0, -1)
+    }
+    if (word === '') {
+      inWord = false
+    }
+    nested.push(...substitution.commands)
   }
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index]
     if (quote === "'") {
-      // Single quotes are literal up to the closing one: no escapes, no operators.
+      // Single quotes are literal up to the closing one: no escapes, no operators, no substitution.
       if (char === "'") {
         quote = null
       } else {
@@ -94,12 +164,31 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
       index += 1
       continue
     }
+    if (char === '`') {
+      // `` `…` `` runs what it contains, inside double quotes as well as outside them.
+      const substitution = readSubstitution(line, index)
+      if (substitution === null) {
+        return null
+      }
+      takeSubstitution(index, substitution)
+      index = substitution.end
+      continue
+    }
     if (quote === '"') {
       if (char === '"') {
         quote = null
-      } else {
-        word += char
+        continue
       }
+      if (followsDollar(line, index, word) && !isEscaped(line, index - 1)) {
+        const substitution = readSubstitution(line, index - 1)
+        if (substitution === null) {
+          return null
+        }
+        takeSubstitution(index - 1, substitution)
+        index = substitution.end
+        continue
+      }
+      word += char
       inWord = true
       continue
     }
@@ -108,38 +197,30 @@ export function parseShellCommandWords(line: string): ShellCommandWords[] | null
       inWord = true
       continue
     }
-    if (char === '(' && word.endsWith('$')) {
-      // `$( … )`: the shell runs the inside, so its commands are commands of this line.
-      const close = findClosingParen(line, index)
-      if (close === -1) {
-        return null
-      }
-      const inner = parseShellCommandWords(line.slice(index + 1, close))
-      if (inner === null) {
-        return null
-      }
+    if (followsDollar(line, index, word) && !isEscaped(line, index - 1)) {
       // `echo $(a) b` is one command that runs `a`: the substitution's commands are kept apart so
       // the words around it stay in the command they belong to.
-      word = word.slice(0, -1)
-      if (word === '') {
-        inWord = false
+      const substitution = readSubstitution(line, index - 1)
+      if (substitution === null) {
+        return null
       }
-      nested.push(...inner)
-      index = close
+      takeSubstitution(index - 1, substitution)
+      index = substitution.end
       continue
     }
-    if (char === '(' && word.endsWith('=')) {
+    if (char === '(' && (word.endsWith('=') || followsDollar(line, index, word))) {
+      // An array literal's `(`, or the `(` of an escaped `\$(…)`: both are text inside the word.
       word += char
-      arrayDepth += 1
+      wordParenDepth += 1
       inWord = true
       continue
     }
     if (char === ')') {
-      if (arrayDepth === 0) {
+      if (wordParenDepth === 0) {
         endCommand()
       } else {
         word += char
-        arrayDepth -= 1
+        wordParenDepth -= 1
         inWord = true
       }
       continue

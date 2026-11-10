@@ -47,6 +47,22 @@ describe('parseShellCommandWords', () => {
     expect(parseShellCommandWords('echo $(x')).toBeNull()
   })
 
+  it('follows a substitution inside double quotes, and keeps single quotes literal', () => {
+    // The shell runs what is inside `$( … )` and `` `…` `` even when they are quoted with `"`.
+    expect(parseShellCommandWords('echo "$(a | b)"')).toEqual([['echo'], ['a'], ['b']])
+    expect(parseShellCommandWords('X="$(a)"')).toEqual([['X='], ['a']])
+    expect(parseShellCommandWords('echo "`a; b`"')).toEqual([['echo'], ['a'], ['b']])
+    // Single quotes are literal: neither runs anything.
+    expect(parseShellCommandWords("echo '$(a)'")).toEqual([['echo', '$(a)']])
+    expect(parseShellCommandWords("echo '`a`'")).toEqual([['echo', '`a`']])
+  })
+
+  it('reads an escaped substitution as text, and an unclosed backtick as unparseable', () => {
+    expect(parseShellCommandWords('echo \\$(a)')).toEqual([['echo', '$(a)']])
+    expect(parseShellCommandWords('echo `a')).toBeNull()
+    expect(parseShellCommandWords('echo "`a"')).toBeNull()
+  })
+
   it('honours backslash escapes and rejects an unclosed quote', () => {
     expect(parseShellCommandWords('a\\;b c')).toEqual([['a;b', 'c']])
     expect(parseShellCommandWords(`echo "say \\"hi\\""`)).toEqual([['echo', 'say "hi"']])

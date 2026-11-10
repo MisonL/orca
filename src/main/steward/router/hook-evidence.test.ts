@@ -110,6 +110,18 @@ describe('bypassed', () => {
     expect(bypassed(bash('echo $(orca steward verify -- true)'))).toBe(false)
   })
 
+  it('counts a verify run inside a quoted or backticked substitution', () => {
+    expect(bypassed(bash('echo "$(orca steward verify -- true)"'))).toBe(false)
+    expect(bypassed(bash('X="$(orca steward verify -- true)"'))).toBe(false)
+    expect(bypassed(bash('echo `orca steward verify -- true`'))).toBe(false)
+    expect(bypassed(bash('echo "`orca steward verify -- true`"'))).toBe(false)
+  })
+
+  it('keeps a quoted literal of a substitution a bypass', () => {
+    expect(bypassed(bash("echo '$(orca steward verify -- true)'"))).toBe(true)
+    expect(bypassed(bash("echo '`orca steward verify -- true`'"))).toBe(true)
+  })
+
   it('does not answer for anything but a Bash call with a command', () => {
     expect(
       bypassed({ tool_name: 'Read', tool_input: { command: 'orca steward verify -- x' } })
