@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { constants as osConstants } from 'node:os'
 import { existsSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { HandlerContext } from '../dispatch'
@@ -18,9 +19,10 @@ import { stewardLedgerPath } from './steward'
  * `ORCA_STEWARD_RUN` (what every dispatched worker terminal carries). It must be in flight, already
  * started, and the current directory must be exactly the run's cwd; otherwise the command exits 2
  * and writes nothing — 1 is never a refusal, it is what the command itself returned. A command that
- * cannot be started is recorded as exit code 1. Everything after `--` is the command verbatim, its
- * own `--json` included. `main` dispatches this subcommand before the generic flag parser for that
- * reason, and the command has no spec entry: none of its text is parsed as orca's.
+ * cannot be started is recorded as exit code 1. Everything after `--` is the command verbatim,
+ * flags included, and none of it is parsed as orca's: `main` dispatches this subcommand before the
+ * generic flag parser, and it has no spec entry. `--json` *before* `--` (where orca's own flags
+ * live) is refused: the command's output is its own, and there is no JSON of verify's to produce.
  */
 
 /**
@@ -35,7 +37,7 @@ const SPAWN_FAILED_EXIT_CODE = 1
 /**
  * The command to run: `rawArgs` is everything after `steward verify` (the CLI hands handlers their
  * arguments past the command path), and the command follows the `--` separator. Flags before it
- * (`--run`) belong to verify; everything after it belongs to the command, `--json` included.
+ * (`--run`) belong to verify; everything after it belongs to the command, its own flags included.
  */
 export function verifyCommandArgs(rawArgs: readonly string[]): string[] {
   const separator = rawArgs.indexOf('--')
@@ -101,6 +103,8 @@ function recordCommand(ledgerPath: string, runId: string, args: string[], exitCo
 function runCommand(argv: readonly string[], cwd: string): Promise<number> {
   return new Promise((resolveExit) => {
     let settled = false
+    // A failed spawn can still emit `close`; the failure, not the order of the two events, decides.
+    let spawnFailed = false
     const settle = (code: number) => {
       if (!settled) {
         settled = true
@@ -108,9 +112,22 @@ function runCommand(argv: readonly string[], cwd: string): Promise<number> {
       }
     }
     const child = spawn(argv[0], argv.slice(1), { cwd, stdio: 'inherit' })
-    child.once('error', () => settle(SPAWN_FAILED_EXIT_CODE))
-    child.once('close', (code, signal) => settle(code ?? (signal === null ? 1 : 128)))
+    child.once('error', () => {
+      spawnFailed = true
+      settle(SPAWN_FAILED_EXIT_CODE)
+    })
+    child.once('close', (code, signal) => {
+      settle(spawnFailed ? SPAWN_FAILED_EXIT_CODE : exitCodeOf(code, signal))
+    })
   })
+}
+
+/** The exit code a finished child stands for: its own, or 128 + the signal that killed it. */
+function exitCodeOf(code: number | null, signal: NodeJS.Signals | null): number {
+  if (code !== null) {
+    return code
+  }
+  return signal === null ? SPAWN_FAILED_EXIT_CODE : 128 + (osConstants.signals[signal] ?? 0)
 }
 
 /**

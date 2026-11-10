@@ -1,52 +1,47 @@
-import { execFileSync } from 'node:child_process'
+import { runProcessSync } from '@orca/process-host'
 
 /**
  * The git reads the evidence chain makes (design §2.3). Synchronous on purpose: collecting one run's
- * change set is a handful of quick reads at run end, not a hot path worth a worker thread. Always a
- * real process started without a shell (no `shell: true`, no command string), at most a megabyte of
- * output, and a non-zero exit answered as empty text rather than thrown — a cwd that is not a
- * repository is a fact about the run, not a failure of collecting its evidence.
+ * change set is a handful of quick reads at run end, not a hot path worth a worker thread. Started
+ * through `runProcessSync`, which pins `windowsHide`, refuses `shell: true` and resolves Windows
+ * `.cmd` shims (docs/agents-md-refs/cross-platform-support.md); a non-zero exit, a spawn error or a
+ * timeout is answered as empty output rather than thrown — a cwd that is not a repository is a fact
+ * about the run, not a failure of collecting its evidence.
  */
 
 const GIT_TIMEOUT_MS = 30_000
-const GIT_MAX_BYTES = 1024 * 1024
+const GIT_MAX_BYTES = 16 * 1024 * 1024
 
 /**
- * git's environment for the evidence reads. `GIT_EDITOR` is pinned: the ambient one can be a
- * multi-word command (`code --wait`), which git's builtin parsing of the environment refuses as an
- * invalid diff option — and none of these reads ever opens an editor.
+ * git's environment for the evidence reads: never take the index lock the author's own Git may hold,
+ * and never open an editor (these reads do not need one; the ambient `GIT_EDITOR` or `GIT_ASKPASS`
+ * can be interactive). `runProcessSync` hands `env` to the child verbatim, so a copy is passed.
  */
 function gitEvidenceEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
-  if (/\s/.test(env.GIT_EDITOR ?? '')) {
-    env.GIT_EDITOR = 'true'
-  }
-  return env
+  return { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_EDITOR: 'true', GIT_ASKPASS: 'true' }
 }
 
-/** Run `git <args>` in `cwd`; empty text for any failure (spawn error, non-zero exit, timeout). */
+/** Run `git <args>` in `cwd`; empty output for any failure (spawn error, non-zero exit, timeout). */
 export function runGitText(cwd: string, args: string[]): string {
   try {
-    return execFileSync('git', args, {
+    const result = runProcessSync({
+      program: 'git',
+      args,
       cwd,
-      // Why: `status` would otherwise take the index lock the author's own Git may be holding.
       env: gitEvidenceEnv(),
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: GIT_MAX_BYTES,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore']
+      timeoutMs: GIT_TIMEOUT_MS,
+      // `runProcessSync` throws ENOBUFS past this cap rather than reporting truncation.
+      maxOutputBytes: GIT_MAX_BYTES
     })
+    return result.code === 0 && !result.timedOut ? result.stdout : ''
   } catch {
     return ''
   }
 }
 
-/** The paths git printed, one per line, kept as git printed them (spaces and all). */
-export function gitPathLines(output: string): string[] {
-  return output
-    .split('\n')
-    .map((line) => line.trimEnd())
-    .filter((line) => line.length > 0)
+/** NUL-separated fields of a `-z` git listing (status, name-only, ls-files), empties dropped. */
+export function gitNulFields(output: string): string[] {
+  return output.split('\0').filter((field) => field.length > 0)
 }
 
 /** `git rev-parse HEAD` in `cwd`, or the empty string when nothing can be read (not a repository). */

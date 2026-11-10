@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -31,6 +31,7 @@ const USER_DATA_ENV = 'ORCA_USER_DATA_PATH'
 const RUN_ENV = 'ORCA_STEWARD_RUN'
 const previousUserDataPath = process.env[USER_DATA_ENV]
 const previousRun = process.env[RUN_ENV]
+const previousExitCode = process.exitCode
 const temporaryDirectories: string[] = []
 let userDataPath = ''
 let repo = ''
@@ -159,6 +160,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  // The runner's own exit code goes back as it was: this file changed it on purpose, per test.
+  process.exitCode = previousExitCode
   if (previousUserDataPath === undefined) {
     delete process.env[USER_DATA_ENV]
   } else {
@@ -262,14 +265,16 @@ describe('orca steward verify', () => {
     expect(commandEvents(currentRun)).toHaveLength(0)
   })
 
-  it('still records the command when the child cannot be started', async () => {
+  it('records a child that cannot be started as exit code 1, whichever event comes first', async () => {
     currentRun = beginRun(repo)
     startRun(currentRun)
-    mkdirSync(join(repo, 'dir-not-a-binary'))
 
-    const code = await runVerify([join(repo, 'dir-not-a-binary')])
+    const code = await runVerify([join(repo, 'no-such-command-xyz')])
 
     expect(code).toBe(1)
-    expect(JSON.parse(commandEvents(currentRun).at(-1)!.payload)).toMatchObject({ exitCode: 1 })
+    expect(JSON.parse(commandEvents(currentRun).at(-1)!.payload)).toMatchObject({
+      command: join(repo, 'no-such-command-xyz'),
+      exitCode: 1
+    })
   })
 })

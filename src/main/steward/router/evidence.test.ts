@@ -9,7 +9,7 @@ import type SyncDatabase from '../../sqlite/sync-database'
 import type { StewardRunSummary } from '../ledger/types'
 import { stewardReportPath } from '../dispatch/dispatch-plan'
 import { collectChangedFiles } from './changed-files'
-import { collectEvidence, readWorkerReport } from './evidence'
+import { collectEvidence, commandsMatch, readWorkerReport } from './evidence'
 
 /**
  * The evidence chain (design §2.3), exercised against a real git repository and a real ledger file:
@@ -52,6 +52,7 @@ function makeTempRepo(): string {
 }
 
 function commitFile(repo: string, file: string, content: string): void {
+  mkdirSync(dirname(join(repo, file)), { recursive: true })
   writeFileSync(join(repo, file), content)
   git(repo, ['add', file])
   git(repo, ['commit', '-q', '-m', `add ${file}`])
@@ -165,6 +166,37 @@ describe('readWorkerReport', () => {
     expect(reports).toHaveLength(1)
     expect(JSON.parse(reports[0].payload)).toMatchObject({ summary: 'ok' })
   })
+
+  it('records a rewritten report as a new event, and the ledger keeps the history', () => {
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
+    writeReport(run, { runId: run.id, summary: 'first', commands: [], risks: '' })
+    collectEvidence(store, run)
+    writeReport(run, { runId: run.id, summary: 'first', commands: [], risks: '' })
+    collectEvidence(store, run)
+    writeReport(run, { runId: run.id, summary: 'second', commands: [], risks: '' })
+
+    expect(collectEvidence(store, run).report).toMatchObject({ summary: 'second' })
+
+    const summaries = store
+      .listEvents(run.id)
+      .filter((event) => event.kind === 'report')
+      .map((event) => JSON.parse(event.payload).summary)
+    expect(summaries).toEqual(['first', 'second'])
+  })
+
+  it('tells a report that is not there from one it cannot read', () => {
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
+    expect(collectEvidence(store, run).reportUnreadable).toBe(false)
+
+    // A directory where the report file belongs: it exists, and reading it fails with EISDIR.
+    mkdirSync(stewardReportPath(run.cwd, run.id), { recursive: true })
+
+    const evidence = collectEvidence(store, run)
+    expect(evidence.report).toBeNull()
+    expect(evidence.reportUnreadable).toBe(true)
+  })
 })
 
 describe('collectChangedFiles', () => {
@@ -187,6 +219,60 @@ describe('collectChangedFiles', () => {
     git(repo, ['add', 'new.ts'])
 
     expect(collectChangedFiles(repo, headSha(repo))).toEqual(['new.ts'])
+  })
+
+  it('reads a path git would quote: spaces, non-ASCII, and an uncommitted edit to it', () => {
+    const repo = makeTempRepo()
+    commitFile(repo, 'with space.ts', '1')
+    const base = headSha(repo)
+    writeFileSync(join(repo, 'with space.ts'), '2') // 已跟踪文件的未提交改动只能由 status 看到
+    writeFileSync(join(repo, '新 文件.ts'), '1') // 未跟踪、含空格与非 ASCII
+
+    expect(collectChangedFiles(repo, base).sort()).toEqual(['with space.ts', '新 文件.ts'])
+  })
+
+  it('reads a committed non-ASCII path git would quote', () => {
+    const repo = makeTempRepo()
+    const base = headSha(repo)
+    commitFile(repo, '文档/说明.md', '1')
+
+    expect(collectChangedFiles(repo, base).sort()).toEqual(['文档/说明.md'])
+  })
+
+  it('keeps both ends of a rename, committed and uncommitted', () => {
+    const repo = makeTempRepo()
+    // The same body, so git reports each move as a rename rather than a delete plus an add.
+    const body = Array.from({ length: 20 }, (_, line) => `export const line${line} = ${line}`).join(
+      '\n'
+    )
+    commitFile(repo, 'old name.ts', body)
+    commitFile(repo, 'work space.ts', `${body}\n// second`)
+    const base = headSha(repo)
+    // A committed rename (seen through base..HEAD) and an uncommitted one (status is its only source).
+    git(repo, ['mv', 'old name.ts', 'renamed name.ts'])
+    git(repo, ['commit', '-q', '-m', 'rename'])
+    git(repo, ['mv', 'work space.ts', 'new name.ts'])
+
+    // Both ends of each move are named: moving source changes it, and a move reported as a
+    // collapse to the new path would lose the old one.
+    expect(collectChangedFiles(repo, base).sort()).toEqual([
+      'new name.ts',
+      'old name.ts',
+      'renamed name.ts',
+      'work space.ts'
+    ])
+  })
+
+  it("does not count the steward's own report as a change", () => {
+    const repo = makeTempRepo()
+    const base = headSha(repo)
+    writeReport(
+      { id: 'r1', cwd: repo },
+      { runId: 'r1', summary: 'nothing changed', commands: [], risks: '' }
+    )
+
+    // 只写报告：没有别的改动，变更集为空。
+    expect(collectChangedFiles(repo, base)).toEqual([])
   })
 
   it('is empty for a non-repository and for an unknown base', () => {
@@ -226,8 +312,9 @@ describe('collectEvidence', () => {
       { id: String(store.listEvents(run.id)[0].id), command: 'pnpm test', exitCode: 0 }
     ])
     expect(evidence.report).toMatchObject({ summary: 'done' })
-    // The report file the worker writes is untracked, so it is part of the change set like any other.
-    expect(evidence.changedFiles.sort()).toEqual(['.orca/steward/reports/r1.json', 'made.ts'])
+    // The worker's own report is evidence about the run, never a change the run produced.
+    expect(evidence.changedFiles).toEqual(['made.ts'])
+    expect(evidence.reportUnreadable).toBe(false)
     expect(evidence.readonly).toBe(false)
     expect(evidence.baseSha).toBe(base)
     expect(evidence.resultSha).toBe(headSha(repo))
@@ -263,5 +350,28 @@ describe('collectEvidence', () => {
       resultSha: '',
       bypassDetected: false
     })
+  })
+})
+
+describe('commandsMatch', () => {
+  it('matches a recorded shell-quoted line with the raw text a report quotes', () => {
+    expect(commandsMatch('node -e process.exit(3)', "node -e 'process.exit(3)'")).toBe(true)
+    expect(commandsMatch('pnpm test', 'pnpm test')).toBe(true)
+  })
+
+  it('matches the same command quoted in two styles', () => {
+    expect(commandsMatch('node -e "a b"', "node -e 'a b'")).toBe(true)
+    expect(commandsMatch('grep "x y" file', 'grep x\\ y file')).toBe(true)
+  })
+
+  it('does not match a different command, and keeps $(…) literal', () => {
+    expect(commandsMatch('pnpm test', 'pnpm lint')).toBe(false)
+    expect(commandsMatch('echo $(date)', "echo '$(date)'")).toBe(true)
+    expect(commandsMatch('echo $(date)', 'echo $(pwd)')).toBe(false)
+  })
+
+  it('falls back to exact text when either side does not parse as a shell line', () => {
+    expect(commandsMatch("echo 'unclosed", "echo 'unclosed")).toBe(true)
+    expect(commandsMatch("echo 'unclosed", 'echo unclosed')).toBe(false)
   })
 })

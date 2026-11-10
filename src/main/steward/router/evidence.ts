@@ -1,4 +1,8 @@
 import { readFileSync } from 'node:fs'
+import {
+  resolveStartupShell,
+  tokenizeStartupCommand
+} from '../../../shared/agent-launch/startup/tui-agent-startup-shell'
 import type { CommandEvent, WorkerReport } from '../../../shared/steward-m3-types'
 import { parseWorkerReportFile } from '../../../shared/steward-m3-types'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
@@ -30,6 +34,11 @@ export type RunEvidence = {
    * is then the honest default `false`, and the report says why.
    */
   readonlyUnreadable: boolean
+  /**
+   * The report file exists but could not be read (permissions, a directory in its place, I/O), as
+   * opposed to not existing or holding no valid report. `report` is still null; this says why.
+   */
+  reportUnreadable: boolean
   /** `git rev-parse HEAD` at dispatch; empty when none was recorded. */
   baseSha: string
   /** `git rev-parse HEAD` at evidence time; empty when the cwd is not a repository. */
@@ -43,42 +52,53 @@ const EVENT_SCAN_LIMIT = 5_000
 
 /**
  * Read the run's report from `<cwd>/.orca/steward/reports/<runId>.json` (design §2.3). A missing file,
- * unreadable JSON, another run's id or a shape mismatch all answer null — the report is optional
- * input, never a reason to fail the evidence collection. A report that checks out is recorded once as
- * a `report` event, so a second read (or a restart) does not write it again.
+ * unreadable file, bad JSON, another run's id or a shape mismatch all answer null — the report is
+ * optional input, never a reason to fail the evidence collection. A report that checks out is
+ * recorded as a `report` event; the events are the history, so a rewritten report adds a new event
+ * and an unchanged one writes nothing.
  */
 export function readWorkerReport(
   store: EvidenceStore,
   run: StewardRunSummary
 ): WorkerReport | null {
-  const file = parseWorkerReportFile(readJsonFile(stewardReportPath(run.cwd, run.id)))
+  const fileRead = readJsonFile(stewardReportPath(run.cwd, run.id))
+  const file = fileRead.readable ? parseWorkerReportFile(fileRead.value) : null
   if (file === null || file.runId !== run.id) {
     return null
   }
   const { summary, commands, risks } = file
   const report: WorkerReport = { summary, commands, risks }
-  if (!hasReportEvent(store, run.id)) {
-    store.appendEvent({
-      runId: run.id,
-      kind: 'report',
-      payload: JSON.stringify(report),
-      at: Date.now()
-    })
+  const payload = JSON.stringify(report)
+  if (latestReportPayload(store, run.id) !== payload) {
+    store.appendEvent({ runId: run.id, kind: 'report', payload, at: Date.now() })
   }
   return report
 }
 
-function hasReportEvent(store: EvidenceStore, runId: string): boolean {
-  return store.listEvents(runId, EVENT_SCAN_LIMIT).some((event) => event.kind === 'report')
+/** Whether the run's report file exists but could not be read: a flag, never a throw. */
+function reportUnreadable(run: StewardRunSummary): boolean {
+  return readJsonFile(stewardReportPath(run.cwd, run.id)).unreadable
 }
 
-/** A JSON file's value, or null for a missing file, unreadable file or bad JSON. */
-function readJsonFile(path: string): unknown {
+/** The payload of the run's most recent `report` event, or null when it has none. */
+function latestReportPayload(store: EvidenceStore, runId: string): string | null {
+  const reports = store
+    .listEvents(runId, EVENT_SCAN_LIMIT)
+    .filter((event) => event.kind === 'report')
+  return reports.at(-1)?.payload ?? null
+}
+
+type JsonFileRead =
+  | { readable: true; unreadable: boolean; value: unknown }
+  | { readable: false; unreadable: boolean; value: null }
+
+/** A JSON file's value; unreadable means other than "not there at all" (permissions, I/O). */
+function readJsonFile(path: string): JsonFileRead {
   try {
-    return parseJsonText(readFileSync(path, 'utf8'))
-  } catch {
-    // ENOENT and EACCES answer the same as bad JSON: nothing the evidence can trust.
-    return null
+    return { readable: true, unreadable: false, value: parseJsonText(readFileSync(path, 'utf8')) }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return { readable: false, unreadable: code !== 'ENOENT', value: null }
   }
 }
 
@@ -136,6 +156,7 @@ export function collectEvidence(store: EvidenceStore, run: StewardRunSummary): R
   return {
     commandEvents: commandEventsOf(events),
     report: readWorkerReport(store, run),
+    reportUnreadable: reportUnreadable(run),
     changedFiles: baseSha === '' ? [] : collectChangedFiles(run.cwd, baseSha),
     readonly: acceptance.readonly,
     readonlyUnreadable: acceptance.unreadable,
@@ -156,3 +177,26 @@ export function acceptsVerifyCommands(run: StewardRunSummary): boolean {
 
 /** The recipe `beginAttemptRun` writes before anything spawns (see `store-router-dispatch.ts`). */
 const BEGIN_SENTINEL = 'steward-begin:'
+
+/**
+ * Whether a command the worker reported is the one the ledger recorded (design §2.3: the report's
+ * commands must hit the `command` events, original string equal). The ledger records the line in its
+ * shell-quoted form (`node -e 'process.exit(3)'`) while a report often quotes the raw text, so both
+ * are tokenized with the host shell's rules and compared as token vectors; when either does not
+ * parse as a shell line, the comparison falls back to exact text.
+ */
+export function commandsMatch(reported: string, recorded: string): boolean {
+  if (reported === recorded) {
+    return true
+  }
+  const shell = resolveStartupShell(process.platform)
+  const reportedTokens = tokenizeStartupCommand(reported, shell)
+  const recordedTokens = tokenizeStartupCommand(recorded, shell)
+  if (!reportedTokens.ok || !recordedTokens.ok) {
+    return false
+  }
+  return (
+    reportedTokens.tokens.length === recordedTokens.tokens.length &&
+    reportedTokens.tokens.every((token, index) => token === recordedTokens.tokens[index])
+  )
+}

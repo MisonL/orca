@@ -13,7 +13,7 @@ export type HandlerGroup = {
   load: () => Promise<Record<string, CommandHandler>>
 }
 
-// handler-group-manifest.test.ts checks keys against the real exports to prevent drift.
+// Every key is dispatched through `dispatch.ts`; a key with no handler behind it fails there.
 export const HANDLER_GROUPS: readonly HandlerGroup[] = [
   JIRA_HANDLER_GROUP,
   LINEAR_HANDLER_GROUP,

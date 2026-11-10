@@ -86,6 +86,20 @@ describe('bypassed', () => {
     expect(bypassed(bash('orca; steward verify'))).toBe(true)
   })
 
+  it('treats an operator inside quotes as an argument, not a command boundary', () => {
+    expect(bypassed(bash('orca steward verify -- node -e "a|b"'))).toBe(false)
+    expect(bypassed(bash("orca steward verify -- grep 'x;y' file"))).toBe(false)
+    expect(bypassed(bash('orca steward verify -- node -e "a && b"'))).toBe(false)
+  })
+
+  it('treats an unquoted operator as a command boundary', () => {
+    expect(bypassed(bash('orca steward verify -- x; pnpm test'))).toBe(false)
+    // A second command after `&&` does not undo the verify the first one ran.
+    expect(bypassed(bash('orca steward verify -- true && pnpm test'))).toBe(false)
+    // A verify word after a pipe is a command of its own, not one this line runs through orca.
+    expect(bypassed(bash('pnpm test | steward verify'))).toBe(true)
+  })
+
   it('does not answer for anything but a Bash call with a command', () => {
     expect(
       bypassed({ tool_name: 'Read', tool_input: { command: 'orca steward verify -- x' } })
