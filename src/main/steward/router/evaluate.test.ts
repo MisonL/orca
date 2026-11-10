@@ -1,0 +1,290 @@
+import { describe, expect, it } from 'vitest'
+import type { RouterTrigger, WorkerReport } from '../../../shared/steward-m3-types'
+import { isStewardRouterRule } from '../../../shared/steward-m3-types'
+import type { StewardRun, StewardTask } from '../ledger/types'
+import type { RunEvidence } from './evidence'
+import { evaluate, snapshotDigest } from './evaluate'
+import type { DraftPlan, RouterSnapshot } from './rules'
+
+// The rule table and `evaluate` (design §5): one pure judgement over a snapshot. No IO, no clock —
+// `now` and every fact are inputs, so the same snapshot and trigger must always answer the same
+// verdict, and the digest of the snapshot is what the ledger records for a replay.
+
+const NOW = 1_700_000_000_000
+
+// Fixtures are plain data (no IO); run()/task() fill only the fields a judgement reads, and
+// goodReport()/goodEvidence() are the same pair Task 7 uses.
+const run = (over: Partial<StewardRun>): StewardRun =>
+  ({
+    id: 'r',
+    projectId: 'p1',
+    taskId: 't1',
+    state: 'running',
+    ptyId: 'pty-1',
+    ...over
+  }) as StewardRun
+const task = (over: Partial<StewardTask>): StewardTask =>
+  ({
+    id: 't1',
+    projectId: 'p1',
+    goal: 'g',
+    state: 'running',
+    attemptCount: 1,
+    ...over
+  }) as StewardTask
+const goodReport = (): WorkerReport => ({
+  summary: 'done',
+  commands: [{ command: 'pnpm test', exitCode: 0 }],
+  risks: ''
+})
+const goodEvidence = (): RunEvidence => ({
+  commandEvents: [{ id: 'c1', command: 'pnpm test', exitCode: 0 }],
+  report: goodReport(),
+  changedFiles: ['src/a.ts'],
+  changedFilesUnreadable: false,
+  readonly: false,
+  readonlyUnreadable: false,
+  reportUnreadable: false,
+  baseSha: 'b',
+  resultSha: 'r',
+  bypassDetected: false
+})
+const snap = (over: Partial<RouterSnapshot> = {}): RouterSnapshot => ({
+  now: NOW,
+  openRuns: [run({ id: 'r0', state: 'running' })],
+  targetRun: null,
+  tasks: [task({ id: 't1' })],
+  report: null,
+  evidence: null,
+  acceptance: null,
+  budget: { projectRunsToday: 1, globalRunsToday: 1 },
+  unhandled: {
+    decisionPending: 0,
+    evidencePassed: 0,
+    failed: 0,
+    budgetStop: 0,
+    stalled: 0,
+    interrupted: 0
+  },
+  overrides: [],
+  projectPermission: 'standard',
+  deferred: [],
+  ...over
+})
+const msg = (id: string, over = {}) => ({
+  kind: 'message' as const,
+  id,
+  projectId: 'p1',
+  text: 'fix the build',
+  ...over
+})
+const runEnded = (
+  id = 'r1',
+  over: Partial<Extract<RouterTrigger, { kind: 'run-ended' }>> = {}
+) => ({
+  kind: 'run-ended' as const,
+  id: `run:${id}:inc1:exit:0`,
+  projectId: 'p1',
+  runId: id,
+  cause: 'exited',
+  exitCode: 0,
+  ...over
+})
+const tick = (minute: number) => ({
+  kind: 'tick' as const,
+  id: `tick:p1:${minute}`,
+  projectId: 'p1',
+  now: NOW + minute * 60_000
+})
+const draft = (): DraftPlan => ({
+  goal: 'fix the build',
+  acceptance: { criteria: ['pnpm test passes'], readonly: false },
+  agent: 'claude'
+})
+const endedRun = () => run({ id: 'r1', state: 'finished' })
+const ALL_TRIGGER_FIXTURES = [
+  msg('m1'),
+  runEnded(),
+  { kind: 'human-action', id: 'h1', projectId: 'p1', action: 'acknowledge', targetId: 'r1' },
+  tick(1)
+] as const
+
+describe('evaluate', () => {
+  it('dispatches a message with observable acceptance criteria', () => {
+    expect(evaluate(snap(), msg('m1'), draft()).rule).toBe('dispatch-task')
+  })
+
+  it('never dispatches without acceptance criteria', () => {
+    expect(
+      evaluate(snap(), msg('m1'), { ...draft(), acceptance: { criteria: [], readonly: false } })
+        .rule
+    ).toBe('escalate-ambiguous')
+  })
+
+  it('never auto-dispatches in a full-access project', () => {
+    expect(evaluate(snap({ projectPermission: 'full' }), msg('m1'), draft()).rule).toBe(
+      'escalate-ambiguous'
+    )
+  })
+
+  it('settles an ended run before the budget gate refuses new work', () => {
+    const s = snap({
+      budget: { projectRunsToday: 99, globalRunsToday: 0 },
+      targetRun: endedRun(),
+      evidence: goodEvidence(),
+      report: goodReport()
+    })
+    expect(evaluate(s, runEnded(), draft()).rule).toBe('accept-report')
+  })
+
+  it('stops dispatching when the project run budget is spent', () => {
+    expect(
+      evaluate(snap({ budget: { projectRunsToday: 20, globalRunsToday: 0 } }), msg('m1'), draft())
+        .rule
+    ).toBe('budget-stop')
+  })
+
+  it('downgrades only the rejected rule inside its scope', () => {
+    const s = snap({
+      overrides: [{ rule: 'accept-report', taskId: 't1' }],
+      targetRun: endedRun(),
+      report: goodReport(),
+      evidence: goodEvidence()
+    })
+    expect(evaluate(s, runEnded('r1'), draft()).rule).toBe('escalate-ambiguous') // 规则被否决 → 升级给人
+    expect(
+      evaluate(snap({ overrides: [{ rule: 'accept-report', taskId: 't1' }] }), msg('m2'), draft())
+        .rule
+    ).toBe('dispatch-task') // 作用域外的规则照常
+  })
+
+  it('is deterministic for the same snapshot and trigger', () => {
+    const s = snap()
+    const t = msg('m1')
+    expect(Array.from({ length: 10 }, () => evaluate(s, t, draft()))).toEqual(
+      Array.from({ length: 10 }, () => evaluate(s, t, draft()))
+    )
+  })
+
+  it('never returns a rule outside the enum', () => {
+    expect(ALL_TRIGGER_FIXTURES.length).toBeGreaterThanOrEqual(4)
+    for (const t of ALL_TRIGGER_FIXTURES) {
+      expect(isStewardRouterRule(evaluate(snap(), t, draft()).rule)).toBe(true)
+    }
+  })
+
+  it('digest is stable across key order and changes when a fact changes', () => {
+    const a = snap()
+    expect(snapshotDigest(a)).toBe(snapshotDigest({ ...a }))
+    expect(snapshotDigest(a)).not.toBe(
+      snapshotDigest({ ...a, budget: { projectRunsToday: 1, globalRunsToday: 0 } })
+    )
+  })
+})
+
+describe('evaluate boundaries', () => {
+  it('canonicalises nested key order, so a rebuilt snapshot digests the same', () => {
+    const a = snap()
+    const reordered = { ...a, budget: { globalRunsToday: 1, projectRunsToday: 1 } }
+    expect(snapshotDigest(reordered)).toBe(snapshotDigest(a))
+  })
+
+  it('never settles a run that is still in flight', () => {
+    const s = snap({
+      targetRun: run({ id: 'r1', state: 'running' }),
+      report: goodReport(),
+      evidence: goodEvidence()
+    })
+    expect(evaluate(s, runEnded('r1'), draft()).rule).toBe('wait')
+  })
+
+  it('retries an ended run with no report while attempts remain', () => {
+    const s = snap({ targetRun: endedRun(), report: null, evidence: null })
+    const verdict = evaluate(s, runEnded('r1'), draft())
+    expect(verdict.rule).toBe('retry-run')
+    expect(verdict.rule === 'retry-run' && verdict.retry.attemptOf).toBe('r1')
+  })
+
+  it('escalates instead of retrying once the attempts are spent', () => {
+    const s = snap({
+      targetRun: endedRun(),
+      report: null,
+      evidence: null,
+      tasks: [task({ id: 't1', attemptCount: 2 })]
+    })
+    const verdict = evaluate(s, runEnded('r1'), draft())
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' && verdict.escalation.card).toBe('router-error')
+  })
+
+  it('escalates an interrupted exit and never retries it', () => {
+    const s = snap({ targetRun: run({ id: 'r1', state: 'running' }) })
+    const verdict = evaluate(s, runEnded('r1', { cause: 'signaled' }), draft())
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' && verdict.escalation.card).toBe('interrupted')
+  })
+
+  it('stops at the global cap as well as the project cap', () => {
+    expect(
+      evaluate(snap({ budget: { projectRunsToday: 0, globalRunsToday: 200 } }), msg('m1'), draft())
+        .rule
+    ).toBe('budget-stop')
+  })
+
+  it('defers a tick while the retry time is still ahead', () => {
+    const s = snap({ deferred: [{ taskId: 't1', retryAt: NOW + 60_000, since: NOW }] })
+    const verdict = evaluate(s, tick(1), draft())
+    expect(verdict.rule).toBe('admission-deferred')
+    expect(verdict.rule === 'admission-deferred' && verdict.deferral.deferred[0].taskId).toBe('t1')
+  })
+
+  it('escalates a deferral older than the escalation window', () => {
+    const s = snap({
+      deferred: [{ taskId: 't1', retryAt: NOW + 60_000, since: NOW - (30 + 1) * 60_000 }]
+    })
+    const verdict = evaluate(s, tick(1), draft())
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' && verdict.escalation.card).toBe(
+      'decision-pending'
+    )
+  })
+
+  it('dispatches a due deferred task on a tick from its stored plan', () => {
+    const s = snap({
+      tasks: [
+        task({
+          id: 't1',
+          goal: 'queued work',
+          acceptanceJson: JSON.stringify({ criteria: ['pnpm test passes'], readonly: false })
+        })
+      ],
+      deferred: [{ taskId: 't1', retryAt: NOW - 1, since: NOW - 60_000 }]
+    })
+    const verdict = evaluate(s, tick(1), draft())
+    expect(verdict.rule).toBe('dispatch-task')
+    expect(verdict.rule === 'dispatch-task' && verdict.dispatch.goal).toBe('queued work')
+  })
+
+  it('downgrades a project-wide override of the rule that would fire', () => {
+    const s = snap({ overrides: [{ rule: 'dispatch-task', taskId: null }] })
+    expect(evaluate(s, msg('m1'), draft()).rule).toBe('escalate-ambiguous')
+    expect(
+      evaluate(snap({ overrides: [{ rule: 'budget-stop', taskId: null }] }), msg('m1'), draft())
+        .rule
+    ).toBe('dispatch-task')
+  })
+
+  it('downgrades a run-scoped rule only when the veto names its task or the whole project', () => {
+    const settled = { targetRun: endedRun(), report: goodReport(), evidence: goodEvidence() }
+    const projectWide = snap({ ...settled, overrides: [{ rule: 'accept-report', taskId: null }] })
+    expect(evaluate(projectWide, runEnded('r1'), draft()).rule).toBe('escalate-ambiguous')
+    const otherTask = snap({ ...settled, overrides: [{ rule: 'accept-report', taskId: 't2' }] })
+    expect(evaluate(otherTask, runEnded('r1'), draft()).rule).toBe('accept-report')
+  })
+
+  it('escalates a message whose plan could not be drafted', () => {
+    const verdict = evaluate(snap(), msg('m1'), null)
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' && verdict.escalation.card).toBe('router-error')
+  })
+})

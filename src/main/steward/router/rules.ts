@@ -1,0 +1,263 @@
+import type {
+  AcceptanceConclusion,
+  RouterRule,
+  RouterTrigger,
+  WorkerReport
+} from '../../../shared/steward-m3-types'
+import type { RunState, StewardRun, StewardTask } from '../ledger/types'
+import type { RunEvidence } from './evidence'
+
+/**
+ * The router's vocabulary (design §5): the constants the runner and the stall scan share, the
+ * snapshot one judgement reads, the payloads a verdict carries, and the predicates every rule is
+ * built from. Pure data and pure functions — the table itself and `evaluate` live in `evaluate.ts`.
+ */
+
+/** One more attempt is allowed while `attemptCount <= MAX_ATTEMPTS`: a first attempt already counts. */
+export const MAX_ATTEMPTS = 1
+/** A run with no `command`/`report` event for this long is stalled (design §2.4). */
+export const STALL_MINUTES = 120
+/** A silent admission deferral older than this escalates to a person (design §2.2, step 1). */
+export const DEFERRED_ESCALATE_MINUTES = 30
+/** Runs started today in one project; at or above this the project stops dispatching. */
+export const PROJECT_RUN_CAP = 20
+/** Runs started today across every project; at or above this nothing dispatches. */
+export const GLOBAL_RUN_CAP = 200
+
+/** Everything one judgement reads, read whole and never by a "recent" window (design §5). */
+export type RouterSnapshot = {
+  /** The judgement's clock; `evaluate` never reads a real one. */
+  now: number
+  openRuns: StewardRun[]
+  /** The run this trigger points at; may be terminal; null when the trigger names none. */
+  targetRun: StewardRun | null
+  tasks: StewardTask[]
+  report: WorkerReport | null
+  evidence: RunEvidence | null
+  acceptance: AcceptanceConclusion | null
+  /** From `countRunsSince(midnight today)` — the ledger, not a memory counter. */
+  budget: { projectRunsToday: number; globalRunsToday: number }
+  /** Open escalation cards by class: the badge and the card list read them. */
+  unhandled: {
+    decisionPending: number
+    evidencePassed: number
+    failed: number
+    budgetStop: number
+    stalled: number
+    interrupted: number
+  }
+  overrides: { rule: RouterRule; taskId: string | null }[]
+  projectPermission: 'standard' | 'restricted' | 'full'
+  /** Dispatches queued by `admission-deferred`, from the latest such decision per task. */
+  deferred: DeferredDispatch[]
+}
+
+export type DeferredDispatch = { taskId: string; retryAt: number | null; since: number }
+
+/** The plan the router session drafted for a message; null when drafting failed. */
+export type DraftPlan = {
+  goal: string
+  acceptance: { criteria: string[]; readonly: boolean }
+  agent: 'claude'
+}
+
+/**
+ * What a dispatch (a first attempt or a retry) must be told. A null field means "read it from the
+ * ledger row": the runner allocates task ids and knows which row a retry replaces, while this file
+ * only judges. `permission` is the mode asked for; `full` never reaches a dispatch.
+ */
+export type DispatchIntent = {
+  taskId: string | null
+  goal: string | null
+  acceptance: { criteria: string[]; readonly: boolean } | null
+  agent: 'claude'
+  permission: 'standard' | 'restricted'
+  /** The rejected run this attempt replaces; null for a task's first attempt. */
+  attemptOf: string | null
+}
+
+/** The ended run whose report is being settled; the judge (Task 7) decides accept or reject. */
+export type SettlementIntent = { runId: string; taskId: string }
+
+/** Which of the three escalation cards a person is being asked about (design §2.4). */
+export type EscalationCard = 'decision-pending' | 'router-error' | 'interrupted'
+
+export type EscalationIntent = {
+  card: EscalationCard
+  taskId: string | null
+  runId: string | null
+  /** Why this went to a person, in one sentence; the card shows it. */
+  detail: string
+}
+
+export type BudgetIntent = {
+  projectRunsToday: number
+  globalRunsToday: number
+  /** Which cap was reached; both are hard stops. */
+  reached: 'project' | 'global'
+}
+
+export type DeferralIntent = { deferred: { taskId: string; retryAt: number | null }[] }
+
+/** One judgement: the rule that fired, the verdict it concluded, and exactly what to act on. */
+export type RouterVerdict =
+  | { rule: 'dispatch-task'; kind: 'dispatch'; reason: string; dispatch: DispatchIntent }
+  | { rule: 'retry-run'; kind: 'retry'; reason: string; retry: DispatchIntent }
+  | { rule: 'accept-report'; kind: 'accept'; reason: string; settlement: SettlementIntent }
+  | { rule: 'escalate-ambiguous'; kind: 'escalate'; reason: string; escalation: EscalationIntent }
+  | { rule: 'budget-stop'; kind: 'budget'; reason: string; budget: BudgetIntent }
+  | { rule: 'admission-deferred'; kind: 'defer'; reason: string; deferral: DeferralIntent }
+  | { rule: 'wait'; kind: 'wait'; reason: string }
+
+/** What an entry's `applies` and `decide` are handed. */
+export type RuleContext = {
+  snapshot: RouterSnapshot
+  trigger: RouterTrigger
+  draft: DraftPlan | null
+}
+
+export type RouterRuleEntry = {
+  rule: RouterRule
+  /** Whether this rule is the one that fires; the first true entry in the table wins. */
+  applies: (context: RuleContext) => boolean
+  /** The verdict for a rule whose `applies` answered true. */
+  decide: (context: RuleContext) => RouterVerdict
+}
+
+const ENDED_RUN_STATES: ReadonlySet<RunState> = new Set<RunState>(['finished', 'failed'])
+
+/** Whether the run's process has ended, whatever it left behind. */
+export function hasEnded(run: StewardRun | null): run is StewardRun {
+  return run !== null && ENDED_RUN_STATES.has(run.state)
+}
+
+/** Only these exit causes prove the agent itself stopped; the rest leave the run in flight (§2.3). */
+export function provesTheExit(cause: string | null): boolean {
+  return cause === 'exited' || cause === 'operator_close'
+}
+
+/** The task the target run belongs to, when the snapshot holds both. */
+export function taskOf(snapshot: RouterSnapshot): StewardTask | null {
+  const taskId = snapshot.targetRun?.taskId
+  return taskId === undefined ? null : (snapshot.tasks.find((task) => task.id === taskId) ?? null)
+}
+
+/** A task we cannot see cannot be judged: an unknown attempt count is not "spent". */
+export function attemptsRemain(task: StewardTask | null): boolean {
+  return task === null || task.attemptCount <= MAX_ATTEMPTS
+}
+
+/** Which run budget, if either, is spent; a project cap is reported before the global one. */
+export function budgetReached(snapshot: RouterSnapshot): 'project' | 'global' | null {
+  if (snapshot.budget.projectRunsToday >= PROJECT_RUN_CAP) {
+    return 'project'
+  }
+  return snapshot.budget.globalRunsToday >= GLOBAL_RUN_CAP ? 'global' : null
+}
+
+/** `full` never auto-dispatches, so the only modes that reach a dispatch are these two. */
+export function dispatchPermission(snapshot: RouterSnapshot): 'standard' | 'restricted' {
+  return snapshot.projectPermission === 'restricted' ? 'restricted' : 'standard'
+}
+
+/** The report to settle: the snapshot's copy, falling back to the one the evidence read. */
+export function reportOf(snapshot: RouterSnapshot): WorkerReport | null {
+  return snapshot.report ?? snapshot.evidence?.report ?? null
+}
+
+/** Deferred entries whose retry time has arrived (an unknown `retryAt` counts as due). */
+export function dueDeferred(snapshot: RouterSnapshot): DeferredDispatch[] {
+  return snapshot.deferred.filter(
+    (entry) => entry.retryAt === null || entry.retryAt <= snapshot.now
+  )
+}
+
+/** Deferred entries still waiting for a retry time that has not arrived yet. */
+export function waitingDeferred(snapshot: RouterSnapshot): DeferredDispatch[] {
+  return snapshot.deferred.filter((entry) => entry.retryAt !== null && entry.retryAt > snapshot.now)
+}
+
+/** The stored acceptance a queued task was dispatched with, or null when it cannot be read. */
+export function planOf(task: StewardTask): { criteria: string[]; readonly: boolean } | null {
+  if (task.acceptanceJson === null || task.acceptanceJson === '') {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(task.acceptanceJson)
+    if (typeof parsed !== 'object' || parsed === null) {
+      return null
+    }
+    const { criteria, readonly } = parsed as Record<string, unknown>
+    if (
+      !Array.isArray(criteria) ||
+      !criteria.every((criterion) => typeof criterion === 'string') ||
+      typeof readonly !== 'boolean'
+    ) {
+      return null
+    }
+    return { criteria, readonly }
+  } catch {
+    return null
+  }
+}
+
+/** The trigger is one where the router would normally start work, so the budget gate applies. */
+export function startsWork(trigger: RouterTrigger): boolean {
+  if (trigger.kind === 'message' || trigger.kind === 'tick') {
+    return true
+  }
+  return (
+    trigger.kind === 'human-action' &&
+    (trigger.action === 'approve-dispatch-once' ||
+      trigger.action === 'retry-once' ||
+      trigger.action === 'redo-output')
+  )
+}
+
+/** What a first attempt is told: the drafted plan for a message, the stored plan for a queue. */
+export function dispatchIntent({ snapshot, trigger, draft }: RuleContext): DispatchIntent {
+  if (trigger.kind === 'tick') {
+    const due = dueDeferred(snapshot)[0]
+    const task = snapshot.tasks.find((candidate) => candidate.id === due.taskId) ?? null
+    return {
+      taskId: task?.id ?? due.taskId,
+      goal: task?.goal ?? null,
+      acceptance: task === null ? null : planOf(task),
+      agent: 'claude',
+      permission: dispatchPermission(snapshot),
+      attemptOf: null
+    }
+  }
+  return {
+    taskId: null,
+    goal: draft?.goal ?? null,
+    acceptance: draft?.acceptance ?? null,
+    agent: 'claude',
+    permission: dispatchPermission(snapshot),
+    attemptOf: null
+  }
+}
+
+/**
+ * The judgement input, serialized the one way its digest can be recomputed: object keys sorted at
+ * every depth, arrays in order. `snapshotJson` in the ledger is this exact string (design §5), so
+ * two snapshots carrying the same facts digest the same however they were built.
+ */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(canonicalValue(value))
+}
+
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalValue)
+  }
+  if (value === null || typeof value !== 'object') {
+    return value
+  }
+  const record = value as Record<string, unknown>
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((key) => [key, canonicalValue(record[key])])
+  )
+}
