@@ -132,6 +132,11 @@ describe('bypassed', () => {
     expect(bypassed(bash('echo $(a)# ; orca steward verify -- true'))).toBe(false)
   })
 
+  it('ends the substitution word at the space, so a comment really starts there', () => {
+    // `#` after whitespace begins a comment, so the verify to its right never runs.
+    expect(bypassed(bash('echo $(a) #b ; orca steward verify -- true'))).toBe(true)
+  })
+
   it('does not read $$( as a substitution the shell runs', () => {
     expect(bypassed(bash('echo "$$(orca steward verify -- true)"'))).toBe(true)
   })
