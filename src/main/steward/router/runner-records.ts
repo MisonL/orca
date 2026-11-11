@@ -1,0 +1,194 @@
+import type {
+  ProducedJson,
+  RouterTrigger,
+  StewardRunOutcome
+} from '../../../shared/steward-m3-types'
+import { snapshotDigestOf } from '../../../shared/steward-m3-digest'
+import { isPendingProjectEventKind } from '../../../shared/steward-view-types'
+import type { LedgerStore } from '../ledger/store'
+import { OUTCOME_SUCCESSORS } from '../ledger/router-rows'
+import { canonicalJson, type RouterSnapshot } from './rules'
+import type {
+  CardInput,
+  CardKind,
+  ClaimFacts,
+  Conclusion,
+  DeferralRecord,
+  SubmitOutcome
+} from './runner-context'
+import { outcomeOf } from './runner-context'
+
+/**
+ * The writes one judgement leaves behind (design §2.4, §5): the conclusion a decision settles with,
+ * the escalation card a person answers, and the failure path a thrown judgement takes. Every write is
+ * deduplicated, and one run never grows a second pending card.
+ */
+
+/** The rule table's version, recorded on every decision so a replay knows what judged it. */
+const RULE_VERSION = 1
+
+/**
+ * Record a conclusion. When it settles a run, the outcome goes first — in the one commit the ledger
+ * offers for "outcome + the decision that produced it" — so a settled decision never sits above a
+ * missing conclusion, and the full record (rule, produced, snapshot) is written right after.
+ */
+export function conclude(claim: ClaimFacts, conclusion: Conclusion): void {
+  const { deps, decisionId, snapshot } = claim
+  const record = recordOf(snapshot)
+  if (conclusion.outcome !== undefined && canRecord(deps.store, conclusion.outcome)) {
+    deps.store.settleAcceptance({ decisionId, outcome: conclusion.outcome })
+  }
+  deps.store.settleDecision(decisionId, {
+    rule: conclusion.rule,
+    verdictKind: conclusion.verdictKind,
+    reason: conclusion.reason,
+    producedJson: producedJsonOf(conclusion.produced),
+    snapshotJson: record.snapshotJson,
+    snapshotDigest: record.snapshotDigest,
+    ruleVersion: RULE_VERSION
+  })
+}
+
+/** Whether the ledger's one outcome table allows this move; a step the table refuses is not taken. */
+function canRecord(store: LedgerStore, outcome: StewardRunOutcome): boolean {
+  const current = store.getOutcome(outcome.runId)
+  if (current === null) {
+    return true
+  }
+  // The one downgrade that exists belongs to a person's "redo with feedback", never to this loop.
+  if (current.outcome === 'evidence-passed' && outcome.outcome === 'rejected') {
+    return false
+  }
+  return OUTCOME_SUCCESSORS[current.outcome].includes(outcome.outcome)
+}
+
+/**
+ * The snapshot as the decision keeps it: the canonical copy whose digest the CLI recomputes. A
+ * judgement whose snapshot could not be read at all records the empty one — and says so by digesting
+ * exactly what it wrote, so `--verify` reports a mismatch instead of a false match.
+ */
+function recordOf(snapshot: RouterSnapshot | null): {
+  snapshotJson: string
+  snapshotDigest: string
+} {
+  const snapshotJson = snapshot === null ? '{}' : canonicalJson(snapshot)
+  return { snapshotJson, snapshotDigest: snapshotDigestOf(snapshotJson) }
+}
+
+/** `producedJson`, or null: a decision that produced nothing keeps no produced record. */
+function producedJsonOf(produced: ProducedJson | DeferralRecord | null): string | null {
+  return produced === null ? null : JSON.stringify(produced)
+}
+
+/**
+ * Write one escalation card, at most once per dedupe key. The key is what makes one card for one
+ * thing however often the loop is redelivered; a card about no run at all falls back to the task, so
+ * `failure:null` can never let two projects' failures swallow each other.
+ */
+export function writeCard(claim: ClaimFacts, input: CardInput): number {
+  const { deps, decisionId, trigger, draft, snapshot } = claim
+  const taskId = input.taskId ?? (input.runId === null ? null : taskOfRun(deps.store, input.runId))
+  const key = dedupeKeyOf(input, { decisionId, trigger, taskId, now: snapshot?.now ?? Date.now() })
+  deps.store.appendProjectEventOnce({
+    projectId: trigger.projectId,
+    kind: input.kind,
+    dedupeKey: key,
+    payload: JSON.stringify({ detail: input.detail, ...(draft === null ? {} : { plan: draft }) }),
+    runId: input.runId,
+    taskId
+  })
+  const event = deps.store
+    .listProjectEvents(trigger.projectId)
+    .find((candidate) => candidate.dedupeKey === key)
+  if (event === undefined) {
+    throw new Error(`steward router wrote the card ${key} and cannot read it back`)
+  }
+  return event.id
+}
+
+/** The task of a run, so a card written about a run whose task row is gone still has its subject. */
+function taskOfRun(store: LedgerStore, runId: string): string | null {
+  return store.getRun(runId)?.taskId ?? null
+}
+
+/** One card per thing: the keys the design fixes for each kind (design §2.4). */
+function dedupeKeyOf(
+  input: CardInput,
+  where: { decisionId: number; trigger: RouterTrigger; taskId: string | null; now: number }
+): string {
+  const kind: CardKind = input.kind
+  switch (kind) {
+    case 'decision-pending':
+      return `decision:${String(where.decisionId)}`
+    case 'evidence-passed':
+      return `evidence:${input.runId ?? String(where.decisionId)}`
+    case 'interrupted':
+      return `interrupted:${input.runId ?? String(where.decisionId)}`
+    case 'budget-stop':
+      return `budget:${where.trigger.projectId}:${dayKey(where.now)}`
+    case 'router-error':
+      return cardKeyForFailure(input.runId, where.taskId, where.decisionId)
+  }
+}
+
+/** A failure card is about its run; without one it is about a task, and only then about the decision. */
+function cardKeyForFailure(
+  runId: string | null,
+  taskId: string | null,
+  decisionId: number
+): string {
+  if (runId !== null) {
+    return `failure:${runId}`
+  }
+  return taskId === null ? `failure-decision:${String(decisionId)}` : `failure-task:${taskId}`
+}
+
+/** The day a budget card belongs to, in the operator's own time.
+ */
+function dayKey(at: number): string {
+  const date = new Date(at)
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${String(date.getFullYear())}-${month}-${day}`
+}
+
+/**
+ * Escalate a failed judgement or action. One card per run is the rule, so a run that already owns a
+ * card gets none; a run that ended `failed` with nothing to show for it gets its conclusion recorded
+ * instead of a second card.
+ */
+export function failClaim(
+  claim: ClaimFacts,
+  detail: string,
+  runId: string | null,
+  taskId: string | null
+): SubmitOutcome {
+  const run = runId === null ? null : claim.deps.store.getRun(runId)
+  // `runId !== null` restates what `run !== null` already means; the compiler cannot see it.
+  const owned =
+    run !== null && runId !== null && (run.state === 'needs-human' || ownsCard(claim, runId))
+  const endedFailed = run !== null && run.state === 'failed'
+  const outcome = endedFailed && !owned ? outcomeOf(run, 'failed', 'auto', detail) : undefined
+  const card =
+    owned || endedFailed ? null : writeCard(claim, { kind: 'router-error', taskId, runId, detail })
+  conclude(claim, {
+    rule: 'escalate-ambiguous',
+    verdictKind: 'escalate',
+    reason: detail,
+    produced: card === null ? null : { escalation: { projectEventId: card, kind: 'router-error' } },
+    ...(outcome === undefined ? {} : { outcome })
+  })
+  return {
+    handled: true,
+    decisionId: claim.decisionId,
+    rule: 'escalate-ambiguous',
+    stage: 'applied'
+  }
+}
+
+/** Whether the run already has a card a person has not answered: one card per run, however written. */
+function ownsCard(claim: ClaimFacts, runId: string): boolean {
+  return claim.deps.store
+    .listProjectEvents(claim.trigger.projectId)
+    .some((event) => event.runId === runId && isPendingProjectEventKind(event.kind))
+}

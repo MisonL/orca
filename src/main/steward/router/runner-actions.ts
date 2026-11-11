@@ -1,0 +1,117 @@
+import type { StewardRunOutcome } from '../../../shared/steward-m3-types'
+import type { EscalationIntent, RouterVerdict } from './rules'
+import { hasEnded, reportOf } from './rules'
+import type { ActionContext, SubmitOutcome } from './runner-context'
+import { outcomeOf } from './runner-context'
+import { startAttempt } from './runner-dispatch'
+import { escalationOutcome, settleRun } from './runner-settlement'
+
+/**
+ * The one place a verdict becomes an action (design §5). `evaluate` only names what to do; this table
+ * does it, and each branch records the conclusion it actually reached — a dispatch that ended in a
+ * queue position is recorded as `admission-deferred`, not as the dispatch it was meant to be.
+ */
+export async function performVerdict(
+  ctx: ActionContext,
+  verdict: RouterVerdict
+): Promise<SubmitOutcome> {
+  switch (verdict.kind) {
+    case 'dispatch':
+      return await startAttempt(ctx, verdict.dispatch, 'dispatch-task', verdict.reason)
+    case 'retry':
+      return await startAttempt(ctx, verdict.retry, 'retry-run', verdict.reason, rejectionOf(ctx))
+    case 'accept':
+      return await settleRun(ctx, verdict.reason)
+    case 'budget':
+      return recordBudget(ctx, verdict.reason)
+    case 'defer':
+      return recordWaitingDeferral(ctx, verdict.reason)
+    case 'escalate':
+      return recordEscalation(ctx, verdict.reason, verdict.escalation)
+    case 'wait':
+      return recordWait(ctx, verdict.reason)
+  }
+}
+
+/**
+ * The card a person is owed, and — when the escalation is about a proven ending this loop can
+ * conclude — the business conclusion that goes with it (operator close without a report,
+ * report-less run with no attempts left).
+ */
+function recordEscalation(
+  ctx: ActionContext,
+  reason: string,
+  escalation: EscalationIntent
+): SubmitOutcome {
+  const card = ctx.card({
+    kind: escalation.card,
+    taskId: escalation.taskId,
+    runId: escalation.runId,
+    detail: escalation.detail
+  })
+  const outcome = escalationOutcome(ctx, escalation.detail)
+  ctx.conclude({
+    rule: 'escalate-ambiguous',
+    verdictKind: 'escalate',
+    reason,
+    produced: {
+      escalation: { projectEventId: card, kind: escalation.card },
+      ...(outcome === undefined ? {} : { outcome: outcome.outcome })
+    },
+    ...(outcome === undefined ? {} : { outcome })
+  })
+  return applied(ctx, 'escalate-ambiguous')
+}
+
+/** A spent run budget stops new starts until tomorrow; the card is the only thing a person can do. */
+function recordBudget(ctx: ActionContext, reason: string): SubmitOutcome {
+  const card = ctx.card({
+    kind: 'budget-stop',
+    taskId: null,
+    runId: null,
+    detail: `${reason}; nothing new is dispatched until tomorrow`
+  })
+  ctx.conclude({
+    rule: 'budget-stop',
+    verdictKind: 'budget',
+    reason,
+    produced: { escalation: { projectEventId: card, kind: 'budget-stop' } }
+  })
+  return applied(ctx, 'budget-stop')
+}
+
+/**
+ * A queued dispatch that is not due yet: the decision says so and nothing is written. The retry time
+ * lives on the decision that queued it, which is what the next tick reads.
+ */
+function recordWaitingDeferral(ctx: ActionContext, reason: string): SubmitOutcome {
+  ctx.conclude({ rule: 'admission-deferred', verdictKind: 'defer', reason, produced: null })
+  return applied(ctx, 'admission-deferred')
+}
+
+/** Nothing to settle, dispatch or defer: the decision still records that a judgement was made. */
+function recordWait(ctx: ActionContext, reason: string): SubmitOutcome {
+  ctx.conclude({ rule: 'wait', verdictKind: 'wait', reason, produced: null })
+  return applied(ctx, 'wait')
+}
+
+/** A conclusion this loop reached and recorded without asking anyone for anything. */
+function applied(ctx: ActionContext, rule: Extract<SubmitOutcome, { handled: true }>['rule']) {
+  return { handled: true, decisionId: ctx.decisionId, rule, stage: 'applied' } as const
+}
+
+/**
+ * The rejection a retry replaces (design §2.3): a run that ended with a provable exit and left no
+ * report is `rejected`, and the new attempt is what follows that rejection. A person's retry does not
+ * reject anything — their answer already recorded what it meant — and a run with an outcome keeps it.
+ */
+function rejectionOf(ctx: ActionContext): StewardRunOutcome | undefined {
+  const run = ctx.snapshot.targetRun
+  if (ctx.trigger.kind !== 'run-ended' || run === null || !hasEnded(run)) {
+    return undefined
+  }
+  if (reportOf(ctx.snapshot) !== null || ctx.deps.store.getOutcome(run.id) !== null) {
+    return undefined
+  }
+  return outcomeOf(run, 'rejected', 'auto', 'the run ended and left no report to settle')
+}

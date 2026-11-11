@@ -1,0 +1,273 @@
+import { randomUUID } from 'node:crypto'
+import type { RouterRule, RouterTrigger, StewardRunOutcome } from '../../../shared/steward-m3-types'
+import type { DispatchAcceptance, DispatchTaskInput } from '../dispatch/dispatch-plan'
+import type { DispatchDeferral, DispatchResult } from '../dispatch/dispatch-task'
+import type { LedgerStore } from '../ledger/store'
+import { readResultSha } from './git-evidence'
+import { planOf, type DispatchIntent } from './rules'
+import type { ActionContext, SubmitOutcome } from './runner-context'
+
+/**
+ * Starting one attempt (design §2.2): turn a verdict's dispatch intent into the one input the dispatch
+ * takes, then record what the host answered. Nothing here judges; the intent already carries the
+ * permission and the plan, and the runner only fills what the ledger knows (the task id it allocates,
+ * the workspace, the base commit).
+ */
+
+/** One dispatch, resolved against the ledger: what the record will quote and what the host is told. */
+type PlannedDispatch = {
+  input: DispatchTaskInput
+  taskId: string
+  goal: string
+  acceptance: DispatchAcceptance
+  worktreeId: string
+}
+
+/**
+ * Start one attempt and record the outcome of asking. A plan this loop cannot complete (no task row
+ * for a retry, no goal, no criteria) escalates instead of dispatching something nobody described.
+ */
+export async function startAttempt(
+  ctx: ActionContext,
+  intent: DispatchIntent,
+  rule: RouterRule,
+  reason: string,
+  outcome?: StewardRunOutcome
+): Promise<SubmitOutcome> {
+  const planned = planDispatch(ctx, intent, rule)
+  if (planned === null) {
+    return ctx.fail(
+      'the dispatch has no complete plan to run (its task, goal or acceptance criteria are missing)',
+      null,
+      intent.taskId
+    )
+  }
+  const result = await ctx.deps.dispatch(planned.input)
+  return recordDispatch(ctx, rule, reason, planned, result, outcome)
+}
+
+/** The dispatch input one intent becomes, or null when the ledger cannot complete it. */
+function planDispatch(
+  ctx: ActionContext,
+  intent: DispatchIntent,
+  rule: RouterRule
+): PlannedDispatch | null {
+  const task =
+    intent.taskId === null
+      ? null
+      : (ctx.snapshot.tasks.find((candidate) => candidate.id === intent.taskId) ?? null)
+  // A retry replaces a run of a task the ledger holds; without that row there is nothing to retry.
+  if (rule === 'retry-run' && task === null) {
+    return null
+  }
+  const goal = goalOf(ctx, intent, task === null ? null : task.goal)
+  const acceptance = intent.acceptance ?? (task === null ? null : planOf(task))
+  if (goal === null || acceptance === null) {
+    return null
+  }
+  const taskId = task?.id ?? intent.taskId ?? randomUUID()
+  const where = workspaceOf(ctx, intent.attemptOf)
+  return {
+    input: {
+      projectId: ctx.trigger.projectId,
+      taskId,
+      goal,
+      acceptance,
+      agent: 'claude',
+      permission: intent.permission,
+      worktreeId: where.worktreeId,
+      cwd: where.cwd,
+      ...(intent.attemptOf === null ? {} : { attemptOf: intent.attemptOf }),
+      // Read before anything spawns, so the run's change set has a base even if HEAD moves later.
+      baseSha: baseShaOf(where.cwd),
+      decisionId: ctx.decisionId
+    },
+    taskId,
+    goal,
+    acceptance,
+    worktreeId: where.worktreeId
+  }
+}
+
+/** The goal a worker is told, carrying a person's feedback when this attempt answers one. */
+function goalOf(ctx: ActionContext, intent: DispatchIntent, stored: string | null): string | null {
+  const goal = intent.goal ?? stored
+  if (goal === null) {
+    return null
+  }
+  const feedback = feedbackOf(ctx.deps.store, ctx.trigger)
+  return feedback === null ? goal : `${goal}\n\n上一次尝试的反馈：${feedback}`
+}
+
+/**
+ * The feedback a person gave when they asked for a redo: `answerPending` records it on the run's
+ * `human-action` event in the same commit as the answer, so the ledger — not process memory — is the
+ * place the next attempt reads it from.
+ */
+function feedbackOf(store: LedgerStore, trigger: RouterTrigger): string | null {
+  if (trigger.kind !== 'human-action' || trigger.action !== 'redo-output') {
+    return null
+  }
+  const answers = store
+    .listEvents(trigger.targetId)
+    .filter((event) => event.kind === 'human-action' && actionOf(event.payload) === 'redo-output')
+  const payload = answers.at(-1)?.payload
+  if (payload === undefined) {
+    return null
+  }
+  const feedback = (JSON.parse(payload) as { feedback?: unknown }).feedback
+  return typeof feedback === 'string' && feedback !== '' ? feedback : null
+}
+
+/** The action a `human-action` event payload names, or null when it names none. */
+function actionOf(payload: string): string | null {
+  try {
+    const action = (JSON.parse(payload) as { action?: unknown }).action
+    return typeof action === 'string' ? action : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Where a run happens: the rejected attempt's own workspace when this replaces one, otherwise the
+ * project's. The project row keeps Orca's workspace id (`<repoId>::<path>`), whose path half is the
+ * directory the terminal starts in.
+ */
+function workspaceOf(
+  ctx: ActionContext,
+  attemptOf: string | null
+): { cwd: string; worktreeId: string } {
+  const previous = attemptOf === null ? null : ctx.deps.store.getRun(attemptOf)
+  if (previous !== null) {
+    return { cwd: previous.cwd, worktreeId: previous.worktreeId }
+  }
+  const worktreeId =
+    ctx.deps.store.getProject(ctx.trigger.projectId)?.worktreeId ?? ctx.trigger.projectId
+  const separator = worktreeId.lastIndexOf('::')
+  return { worktreeId, cwd: separator === -1 ? worktreeId : worktreeId.slice(separator + 2) }
+}
+
+/** `git rev-parse HEAD` in the workspace, or null when it cannot be read: an absent fact, not a guess. */
+function baseShaOf(cwd: string): string | null {
+  const read = readResultSha(cwd)
+  return read.ok && read.text !== '' ? read.text : null
+}
+
+/**
+ * What the host answered, recorded so the decision says what actually happened rather than what was
+ * judged: a started attempt, a queue position, a refusal, or a launch that left nothing to run.
+ */
+function recordDispatch(
+  ctx: ActionContext,
+  rule: RouterRule,
+  reason: string,
+  planned: PlannedDispatch,
+  result: DispatchResult,
+  outcome?: StewardRunOutcome
+): SubmitOutcome {
+  if ('ok' in result) {
+    ctx.conclude({
+      rule,
+      verdictKind: rule === 'retry-run' ? 'retry' : 'dispatch',
+      reason,
+      produced: {
+        dispatch: {
+          runId: result.runId,
+          taskId: planned.taskId,
+          goal: planned.goal,
+          readonly: planned.acceptance.readonly,
+          agent: 'claude',
+          worktreeId: planned.worktreeId,
+          permission: result.permission,
+          acceptance: planned.acceptance
+        }
+      },
+      ...(outcome === undefined ? {} : { outcome })
+    })
+    return { handled: true, decisionId: ctx.decisionId, rule, stage: 'applied' }
+  }
+  if ('deferred' in result) {
+    return recordDeferral(ctx, planned, result, outcome)
+  }
+  if ('refused' in result) {
+    return refusal(ctx, planned, result.refused)
+  }
+  const run = ctx.deps.store.findRunByDecisionId(ctx.decisionId)
+  return ctx.fail(
+    'the dispatch could not start the run: the launch is recorded as failed',
+    run?.id ?? null,
+    planned.taskId
+  )
+}
+
+/**
+ * The queue position a refused-by-admission dispatch earns (design §2.2 step 1): the decision says
+ * `admission-deferred` and carries the retry time, which is the only place the next tick can read it
+ * from — the silent project event is deduplicated per task and would freeze on a stale value.
+ */
+function recordDeferral(
+  ctx: ActionContext,
+  planned: PlannedDispatch,
+  result: Extract<DispatchResult, { deferred: DispatchDeferral }>,
+  outcome?: StewardRunOutcome
+): SubmitOutcome {
+  const run = ctx.deps.store.findRunByDecisionId(ctx.decisionId)
+  const retryAt = retryAtOf(ctx.deps.store, ctx.trigger.projectId, run?.id ?? null, result.retryAt)
+  ctx.silentDeferral({ taskId: planned.taskId, retryAt, runId: run?.id ?? null })
+  ctx.conclude({
+    rule: 'admission-deferred',
+    verdictKind: 'defer',
+    reason: 'the host deferred the dispatch; it is queued until its retry time',
+    produced: { taskId: planned.taskId, retryAt },
+    ...(outcome === undefined ? {} : { outcome })
+  })
+  return {
+    handled: true,
+    decisionId: ctx.decisionId,
+    rule: 'admission-deferred',
+    stage: 'applied'
+  }
+}
+
+/**
+ * The retry time the dispatch recorded for this run, preferring the run's own `admission-deferred`
+ * event (the dispatch writes it there) and falling back to what the host answered with.
+ */
+function retryAtOf(
+  store: LedgerStore,
+  projectId: string,
+  runId: string | null,
+  fallback: number | null
+): number | null {
+  if (runId === null) {
+    return fallback
+  }
+  const event = store
+    .listProjectEvents(projectId)
+    .toReversed()
+    .find((candidate) => candidate.kind === 'admission-deferred' && candidate.runId === runId)
+  if (event === undefined) {
+    return fallback
+  }
+  try {
+    const retryAt = (JSON.parse(event.payload) as { retryAt?: unknown }).retryAt
+    return retryAt === null || typeof retryAt === 'number' ? retryAt : fallback
+  } catch {
+    return fallback
+  }
+}
+
+/** A refusal is a person's question: the host is at its cap, or the build cannot map the permission. */
+function refusal(
+  ctx: ActionContext,
+  planned: PlannedDispatch,
+  refused: 'host_pressure' | 'unmapped_permission'
+): SubmitOutcome {
+  const run = ctx.deps.store.findRunByDecisionId(ctx.decisionId)
+  const detail =
+    refused === 'host_pressure'
+      ? 'the host refused the dispatch: it is at its live-terminal limit'
+      : 'the dispatch asked for a permission this build cannot map'
+  return ctx.fail(detail, run?.id ?? null, planned.taskId)
+}

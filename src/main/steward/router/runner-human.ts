@@ -1,0 +1,183 @@
+import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
+import type { LedgerStore } from '../ledger/store'
+import type { StewardProjectEvent, StewardRunSummary } from '../ledger/types'
+import { cardIdOf, outcomeOf, type HumanActionCall } from './runner-context'
+
+/**
+ * The seven answers a card offers, and the one consumer each has (design §2.4). Every answer that
+ * changes the ledger does it in one commit (`answerPending`: the `human-action` event, the card's
+ * handled marker, the decision and the optional outcome), and an answer that asks for more work
+ * becomes one more trigger — `evaluate` decides what that means, this file does not.
+ */
+export async function performHumanAction(input: HumanActionCall): Promise<void> {
+  switch (input.action) {
+    case 'accept-output':
+      return acceptOutput(input)
+    case 'redo-output':
+      return await redoOutput(input)
+    case 'acknowledge':
+      return acknowledge(input)
+    case 'retry-once':
+      return await retryOnce(input)
+    case 'approve-dispatch-once':
+      return await approveDispatch(input)
+    case 'reject-dispatch':
+      return rejectDispatch(input)
+    case 'stop-run':
+      return await stopRun(input)
+  }
+}
+
+/** "Accept the output": the one answer that means done, recorded with its decision in one commit. */
+function acceptOutput(input: HumanActionCall): void {
+  const card = requireCard(input.deps.store, input.targetId)
+  const run = runOfCard(input, card)
+  input.deps.store.answerPending({
+    eventId: card.id,
+    action: 'accept-output',
+    ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),
+    outcome: outcomeOf(run, 'accepted', 'human:accept-output', 'a person accepted the output')
+  })
+}
+
+/**
+ * "Redo with feedback": the old run's conclusion is reversed in the same commit that records the
+ * answer (the only path allowed to leave `evidence-passed`), and the next attempt is a judgement of
+ * its own — which is where the feedback reaches the worker, through the goal.
+ */
+async function redoOutput(input: HumanActionCall): Promise<void> {
+  const card = requireCard(input.deps.store, input.targetId)
+  const run = runOfCard(input, card)
+  input.deps.store.answerPending({
+    eventId: card.id,
+    action: 'redo-output',
+    ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),
+    ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+    outcome: outcomeOf(
+      run,
+      'rejected',
+      'human:redo-output',
+      input.feedback ?? 'a person asked for the work to be redone'
+    )
+  })
+  await submitAgain(input, card, run, 'redo-output')
+}
+
+/** "Mark handled": the card is consumed and nothing is concluded about the run. */
+function acknowledge(input: HumanActionCall): void {
+  input.deps.store.answerPending({
+    eventId: requireCard(input.deps.store, input.targetId).id,
+    action: 'acknowledge'
+  })
+}
+
+/** "Retry once": a new attempt replaces the run the card is about; the run itself is not touched. */
+async function retryOnce(input: HumanActionCall): Promise<void> {
+  const card = requireCard(input.deps.store, input.targetId)
+  const run = runOfCard(input, card)
+  input.deps.store.answerPending({
+    eventId: card.id,
+    action: 'retry-once',
+    ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId })
+  })
+  await submitAgain(input, card, run, 'retry-once')
+}
+
+/** "Approve this one dispatch": the plan on the card is dispatched as it stands, never re-drafted. */
+async function approveDispatch(input: HumanActionCall): Promise<void> {
+  const card = requireCard(input.deps.store, input.targetId)
+  input.deps.store.answerPending({
+    eventId: card.id,
+    action: 'approve-dispatch-once',
+    ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId })
+  })
+  await input.submit({
+    kind: 'human-action',
+    id: `human:${String(card.id)}:approve-dispatch-once`,
+    projectId: card.projectId,
+    action: 'approve-dispatch-once',
+    targetId: `event:${String(card.id)}`
+  })
+}
+
+/**
+ * "Reject": the rule stops running automatically in the card's scope, and the card closes. The
+ * ledger has no single-transaction override-and-handle entry yet (see the TODO on `LedgerStore`), so
+ * this is two writes; a crash between them leaves a veto whose card still asks, which a person can
+ * acknowledge.
+ */
+function rejectDispatch(input: HumanActionCall): void {
+  const card = requireCard(input.deps.store, input.targetId)
+  input.deps.store.appendOverride({
+    projectId: card.projectId,
+    rule: 'dispatch-task',
+    taskId: card.taskId
+  })
+  input.deps.store.setProjectEventHandled(card.id, true)
+}
+
+/**
+ * "Stop": only a run that is still in flight has anything to stop (an ended run's process fact is
+ * nobody's to rewrite). The terminal is asked to stop first — a consumed card over a live process
+ * would be worse than a stop whose card still asks.
+ */
+async function stopRun(input: HumanActionCall): Promise<void> {
+  const run = input.deps.store.getRun(input.targetId)
+  if (run === null || !IN_FLIGHT_RUN_STATES.has(run.state)) {
+    return
+  }
+  const stopped = await input.deps.stopRun(run.id)
+  if (stopped !== 'stopped') {
+    return
+  }
+  const at = Date.now()
+  input.deps.store.finishRun(run.id, 'needs-human', at, {
+    kind: 'human-action',
+    payload: JSON.stringify({ action: 'stop-run', targetId: run.id }),
+    at
+  })
+  const card = cardOf(input.deps.store, input.targetId)
+  if (card !== null) {
+    input.deps.store.setProjectEventHandled(card.id, true)
+  }
+}
+
+/** The trigger an answer becomes: the same card, one stable id, and the run it is about. */
+async function submitAgain(
+  input: HumanActionCall,
+  card: StewardProjectEvent,
+  run: StewardRunSummary,
+  action: 'redo-output' | 'retry-once'
+): Promise<void> {
+  await input.submit({
+    kind: 'human-action',
+    id: `human:${String(card.id)}:${action}`,
+    projectId: card.projectId,
+    action,
+    targetId: run.id
+  })
+}
+
+/** The card an answer addresses: `event:<id>` (or a bare id); anything else names no card. */
+function cardOf(store: LedgerStore, targetId: string): StewardProjectEvent | null {
+  const id = cardIdOf(targetId)
+  return id === null ? null : store.getProjectEvent(id)
+}
+
+/** The card an answer cannot do without; a target that is not a card is the caller's mistake. */
+function requireCard(store: LedgerStore, targetId: string): StewardProjectEvent {
+  const card = cardOf(store, targetId)
+  if (card === null) {
+    throw new Error(`steward router cannot find the card ${targetId}`)
+  }
+  return card
+}
+
+/** The run the card is about; a run-scoped answer without one has nothing to record. */
+function runOfCard(input: HumanActionCall, card: StewardProjectEvent): StewardRunSummary {
+  const run = card.runId === null ? null : input.deps.store.getRun(card.runId)
+  if (run === null) {
+    throw new Error(`steward router cannot find the run of card ${String(card.id)}`)
+  }
+  return run
+}

@@ -1,0 +1,226 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { RouterTrigger } from '../../../shared/steward-m3-types'
+import SyncDatabase from '../../sqlite/sync-database'
+import { openLedger, type LedgerStore } from '../ledger/store'
+import { buildSnapshot } from './snapshot'
+
+/**
+ * The one snapshot builder (design §5): everything one judgement reads, read whole. The tests pin the
+ * three things the rule table silently depends on — the day boundary of the run budget, the queue the
+ * deferral rule reads, and the fact that a trigger's target run is in the snapshot even after it ended.
+ */
+
+const NOW = 1_700_000_000_000
+
+const temporaryDirectories: string[] = []
+const openStores: LedgerStore[] = []
+
+afterEach(() => {
+  for (const ledger of openStores.splice(0)) {
+    try {
+      ledger.close()
+    } catch {
+      // Already closed by the case.
+    }
+  }
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+function temporaryDirectory(prefix: string): string {
+  const directory = mkdtempSync(join(tmpdir(), prefix))
+  temporaryDirectories.push(directory)
+  return directory
+}
+
+/** A fresh ledger on its own file, so a second connection can pin `startedAt`. */
+function makeStore(): { store: LedgerStore; path: string } {
+  const path = join(temporaryDirectory('steward-snapshot-'), 'ledger.db')
+  const store = openLedger(path)
+  openStores.push(store)
+  return { store, path }
+}
+
+/** The local midnight the budget counts from — the same rule `buildSnapshot` follows. */
+const dayStart = (at: number): number => {
+  const date = new Date(at)
+  date.setHours(0, 0, 0, 0)
+  return date.getTime()
+}
+
+/**
+ * Run rows with pinned start times and one task per project, through a second connection: no write
+ * method takes a start time, and the budget is a count over `startedAt`.
+ */
+function seedRuns(path: string, runs: { id: string; project: string; at: number }[]): void {
+  const db = new SyncDatabase(path)
+  try {
+    const task = db.prepare(
+      "INSERT INTO steward_tasks (id, projectId, goal, acceptance, state, createdAt) VALUES (?, ?, 'g', '', 'running', 0)"
+    )
+    const run = db.prepare(
+      "INSERT INTO steward_runs (id, taskId, agent, launchCommand, cwd, environmentId, state, startedAt) VALUES (?, ?, 'claude', 'claude', '/w', '/w', 'running', ?)"
+    )
+    for (const row of runs) {
+      task.run(`task-${row.id}`, row.project)
+      run.run(row.id, `task-${row.id}`, row.at)
+    }
+  } finally {
+    db.close()
+  }
+}
+
+const msg = (id = 'm1'): RouterTrigger => ({
+  kind: 'message',
+  id,
+  projectId: 'p1',
+  text: 'fix the build'
+})
+
+const runEnded = (runId: string, cause = 'exited'): RouterTrigger => ({
+  kind: 'run-ended',
+  id: `run:${runId}:inc1:exit:0`,
+  projectId: 'p1',
+  runId,
+  cause,
+  exitCode: 0
+})
+
+/** A decision settled with the shape each rule records; the queue reader only looks at these fields. */
+function seedDecision(
+  store: LedgerStore,
+  input: { triggerId: string; rule: string; verdictKind: string; produced?: unknown }
+): void {
+  const claim = store.claimTrigger({
+    projectId: 'p1',
+    taskId: null,
+    runId: null,
+    triggerId: input.triggerId,
+    inputJson: '{}'
+  })
+  store.settleDecision(claim.id, {
+    rule: input.rule as Parameters<LedgerStore['settleDecision']>[1]['rule'],
+    verdictKind: input.verdictKind as Parameters<LedgerStore['settleDecision']>[1]['verdictKind'],
+    reason: '',
+    producedJson: input.produced === undefined ? null : JSON.stringify(input.produced),
+    snapshotJson: '{}',
+    snapshotDigest: 'd',
+    ruleVersion: 1
+  })
+}
+
+describe('buildSnapshot', () => {
+  it('counts the run budget from local midnight, per project and in total', () => {
+    const { store, path } = makeStore()
+    const midnight = dayStart(NOW)
+    seedRuns(path, [
+      // One second before midnight: yesterday's run is not today's budget.
+      { id: 'yesterday', project: 'p1', at: midnight - 1_000 },
+      { id: 'today-p1', project: 'p1', at: midnight },
+      { id: 'today-other', project: 'p2', at: NOW }
+    ])
+    const snapshot = buildSnapshot(store, msg(), NOW)
+    expect(snapshot.budget).toEqual({ projectRunsToday: 1, globalRunsToday: 2 })
+  })
+
+  it('derives the queued dispatch from the latest admission-deferred decision per task', () => {
+    const { store } = makeStore()
+    seedDecision(store, {
+      triggerId: 'tick:p1:1',
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      produced: { taskId: 't1', retryAt: 1 }
+    })
+    seedDecision(store, {
+      triggerId: 'tick:p1:2',
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      produced: { taskId: 't1', retryAt: NOW + 60_000 }
+    })
+    seedDecision(store, {
+      triggerId: 'tick:p1:3',
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      produced: { taskId: 't2', retryAt: null }
+    })
+    // A newer conclusion about t2: whatever happened, the task is no longer queued.
+    seedDecision(store, {
+      triggerId: 'tick:p1:4',
+      rule: 'dispatch-task',
+      verdictKind: 'dispatch',
+      produced: {
+        dispatch: {
+          runId: 'r9',
+          taskId: 't2',
+          goal: 'g',
+          readonly: false,
+          agent: 'claude',
+          worktreeId: 'w1'
+        }
+      }
+    })
+    expect(buildSnapshot(store, msg(), NOW).deferred).toMatchObject([
+      { taskId: 't1', retryAt: NOW + 60_000 }
+    ])
+  })
+
+  it('keeps the run a trigger names in the snapshot after it ended', () => {
+    const { store } = makeStore()
+    store.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'standard' })
+    store.createTask({ id: 't1', projectId: 'p1', goal: 'g', acceptance: 'a' })
+    store.startRun({
+      id: 'r1',
+      taskId: 't1',
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/w',
+      environmentId: '/w'
+    })
+    store.finishRun('r1', 'finished')
+    store.appendEvent({
+      runId: 'r1',
+      kind: 'report',
+      payload: JSON.stringify({ summary: 'done', commands: [], risks: '' }),
+      at: NOW
+    })
+    const snapshot = buildSnapshot(store, runEnded('r1'), NOW)
+    expect(snapshot.targetRun).toMatchObject({ id: 'r1', state: 'finished', taskId: 't1' })
+    expect(snapshot.report).toMatchObject({ summary: 'done' })
+    expect(snapshot.evidence).not.toBeNull()
+  })
+
+  it('counts the unanswered cards of every class, and reads the overrides and the permission', () => {
+    const { store } = makeStore()
+    store.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'restricted' })
+    for (const [kind, key] of [
+      ['decision-pending', 'decision:1'],
+      ['evidence-passed', 'evidence:r1'],
+      ['router-error', 'failure:r1'],
+      ['budget-stop', 'budget:p1:2026-11-11'],
+      ['stalled', 'stall:t1'],
+      ['interrupted', 'interrupted:r1']
+    ] as const) {
+      store.appendProjectEventOnce({ projectId: 'p1', kind, dedupeKey: key, payload: '{}' })
+    }
+    // A card someone answered is no longer owed an answer.
+    const answered = store.listProjectEvents('p1').find((event) => event.kind === 'stalled')
+    store.setProjectEventHandled(answered?.id ?? 0, true)
+    store.appendOverride({ projectId: 'p1', rule: 'retry-run', taskId: 't1' })
+    const snapshot = buildSnapshot(store, msg(), NOW)
+    expect(snapshot.unhandled).toEqual({
+      decisionPending: 1,
+      evidencePassed: 1,
+      failed: 1,
+      budgetStop: 1,
+      stalled: 0,
+      interrupted: 1
+    })
+    expect(snapshot.overrides).toEqual([{ rule: 'retry-run', taskId: 't1' }])
+    expect(snapshot.projectPermission).toBe('restricted')
+  })
+})

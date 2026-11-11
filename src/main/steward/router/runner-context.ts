@@ -1,0 +1,145 @@
+import type {
+  AcceptanceConclusion,
+  HumanAction,
+  ProducedJson,
+  RouterRule,
+  RouterTrigger,
+  RouterVerdictKind,
+  StewardRunOutcome
+} from '../../../shared/steward-m3-types'
+import type { DispatchTaskInput } from '../dispatch/dispatch-plan'
+import type { DispatchResult } from '../dispatch/dispatch-task'
+import type { LedgerStore } from '../ledger/store'
+import type { StewardRun } from '../ledger/types'
+import type { RunEvidence } from './evidence'
+import type { DraftPlan, RouterSnapshot } from './rules'
+
+/**
+ * The runner's own vocabulary (design §2.1, §2.4, §5): what a `submit` did, what the loop may ask of
+ * the outside world, and the one record a judgement leaves. Kept apart from the loop so the action
+ * files, the settlement file and the runner can share it without importing each other.
+ */
+
+/** What one `submit` did: nothing (a redelivery) or a recorded conclusion. */
+export type SubmitOutcome =
+  | { handled: false; decisionId: number; reason: 'already-settled' }
+  | { handled: true; decisionId: number; rule: RouterRule; stage: 'applied' | 'failed' }
+
+/** Everything one judgement and its action are written against. */
+export type Claim = {
+  deps: RouterDeps
+  decisionId: number
+  trigger: RouterTrigger
+  snapshot: RouterSnapshot | null
+  draft: DraftPlan | null
+}
+
+/** What a verdict's action needs, for the path where the snapshot could not be read at all. */
+export type ClaimFacts = Omit<Claim, 'snapshot'> & { snapshot: RouterSnapshot | null }
+
+/** Everything the loop does not own: the ledger, the two model sessions, the spawn and the stop. */
+export type RouterDeps = {
+  store: LedgerStore
+  snapshot(trigger: RouterTrigger): RouterSnapshot
+  draftPlan(trigger: RouterTrigger): Promise<DraftPlan | null>
+  acceptance(
+    run: StewardRun,
+    evidence: RunEvidence,
+    required: string[]
+  ): Promise<AcceptanceConclusion | null>
+  dispatch(input: DispatchTaskInput): Promise<DispatchResult>
+  /** The runtime's stop channel; only ever called for a run that is still in flight. */
+  stopRun(runId: string): Promise<'stopped' | 'already-ended' | 'failed'>
+}
+
+/** A person's answer to a card, as the view sends it (design §2.4). */
+export type HumanActionInput = {
+  action: HumanAction
+  /**
+   * The card the person answered, as `answerPending` addresses it (`event:<id>`), or — for an action
+   * about a run — the run's id. A bare number is read as a card id.
+   */
+  targetId: string
+  decisionId?: number
+  feedback?: string
+}
+
+/** The fifth field `handleHumanAction` needs: the loop's own `submit`, so an answer is a trigger. */
+export type HumanActionCall = HumanActionInput & {
+  deps: RouterDeps
+  submit(trigger: RouterTrigger): Promise<SubmitOutcome>
+}
+
+/** Every card kind the router writes; `admission-deferred` is silent and never a card. */
+export type CardKind =
+  | 'decision-pending'
+  | 'evidence-passed'
+  | 'router-error'
+  | 'interrupted'
+  | 'budget-stop'
+
+/** One card to write, with the subject it is about (both may be null for a project-wide card). */
+export type CardInput = {
+  kind: CardKind
+  taskId: string | null
+  runId: string | null
+  detail: string
+}
+
+/** What the ledger keeps for a queued dispatch: the shape `buildSnapshot` derives `deferred` from. */
+export type DeferralRecord = { taskId: string; retryAt: number | null }
+
+/** What a judgement concluded, ready to be recorded: the verdict, and the outcome it settled. */
+export type Conclusion = {
+  rule: RouterRule
+  verdictKind: RouterVerdictKind
+  reason: string
+  /** The `ProducedJson` the record declares, or a rule's own record (`admission-deferred`). */
+  produced: ProducedJson | DeferralRecord | null
+  /** The business conclusion about a run, when the judgement reached one. */
+  outcome?: StewardRunOutcome
+}
+
+/**
+ * What one verdict's action may do. The four callbacks are the loop's single write paths — a
+ * conclusion, a card, the silent queue event, and an escalation of a failure — so no action file
+ * writes the ledger on its own terms.
+ */
+export type ActionContext = {
+  deps: RouterDeps
+  decisionId: number
+  trigger: RouterTrigger
+  snapshot: RouterSnapshot
+  /** The plan the judgement was made with; the card carries it, so an approval need not re-draft. */
+  draft: DraftPlan | null
+  conclude(conclusion: Conclusion): void
+  /** Write an escalation card at most once per dedupe key; returns the project event row id. */
+  card(input: CardInput): number
+  /** The silent queue event a deferred dispatch writes (`admission:<taskId>`). */
+  silentDeferral(input: { taskId: string; retryAt: number | null; runId: string | null }): void
+  /** Escalate a failed judgement or action, without a second card for a run that already has one. */
+  fail(detail: string, runId: string | null, taskId: string | null): SubmitOutcome
+}
+
+/** The card id a `targetId` names, or null when it names something else (a run, most often). */
+export function cardIdOf(targetId: string): number | null {
+  const match = /^(?:event:)?(\d+)$/.exec(targetId)
+  return match === null ? null : Number(match[1])
+}
+
+/** A business conclusion about one run, as `steward_run_outcomes` records it. */
+export function outcomeOf(
+  run: Pick<StewardRun, 'id' | 'taskId'>,
+  outcome: StewardRunOutcome['outcome'],
+  decidedBy: string,
+  detail: string
+): StewardRunOutcome {
+  return {
+    runId: run.id,
+    taskId: run.taskId,
+    outcome,
+    evidenceJson: JSON.stringify({ detail }),
+    decidedBy,
+    at: Date.now()
+  }
+}

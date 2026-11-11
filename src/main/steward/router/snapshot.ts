@@ -1,0 +1,180 @@
+import type { RouterTrigger, StewardDecision, WorkerReport } from '../../../shared/steward-m3-types'
+import { isPendingProjectEventKind } from '../../../shared/steward-view-types'
+import type { LedgerStore } from '../ledger/store'
+import type { StewardProjectEvent, StewardRunSummary } from '../ledger/types'
+import { collectEvidence, type RunEvidence } from './evidence'
+import type { DeferredDispatch, RouterSnapshot } from './rules'
+
+/**
+ * The one snapshot builder (design §5): everything a judgement reads, read whole and never through a
+ * "recent" window, so the same ledger always yields the same input. `evaluate` stays pure; this file
+ * is where the facts come from, and every field here is one the rule table actually consults.
+ *
+ * Two details are load-bearing rather than incidental:
+ * - the run a trigger names is read even when it has already ended (the rules settle ended runs), and
+ * - a queued dispatch is derived from the decisions the runner wrote, never from the silent project
+ *   event: that event is deduplicated per task, so it would freeze on the first (stale) retry time.
+ */
+
+/** The actions whose judgement needs the run they name, so its task can scope a veto. */
+const RUN_SCOPED_HUMAN_ACTIONS: ReadonlySet<string> = new Set(['retry-once', 'redo-output'])
+
+/**
+ * Everything one judgement reads (Task 6's `RouterSnapshot`), built from the ledger. `now` is the
+ * caller's clock — a tick passes its own — so the budget day and the deferral window are decided by
+ * the same instant the judgement will use.
+ */
+export function buildSnapshot(
+  store: LedgerStore,
+  trigger: RouterTrigger,
+  now: number
+): RouterSnapshot {
+  const targetRun = targetRunOf(store, trigger)
+  // The evidence read may record a new `report` event, so it runs before the report is read.
+  const evidence = targetRun === null ? null : evidenceOf(store, targetRun)
+  const events = store.listProjectEvents(trigger.projectId)
+  const midnight = startOfDay(now)
+  return {
+    now,
+    openRuns: store.listOpenRuns(),
+    targetRun,
+    tasks: store.listTasks(),
+    report: targetRun === null ? null : reportOf(store, targetRun.id, evidence),
+    evidence,
+    // No rule reads an independent acceptance: the session that concludes one is called by the
+    // settle action itself (Task 8), after the judgement has already been made.
+    acceptance: null,
+    budget: {
+      projectRunsToday: store.countRunsSince(midnight, trigger.projectId),
+      globalRunsToday: store.countRunsSince(midnight)
+    },
+    unhandled: unhandledOf(events),
+    overrides: store.listOverrides(trigger.projectId).map(({ rule, taskId }) => ({ rule, taskId })),
+    // A project the ledger does not hold is judged at the strictest level: nothing is dispatched
+    // automatically on a permission nobody recorded.
+    projectPermission: store.getProject(trigger.projectId)?.permissionLevel ?? 'restricted',
+    deferred: deferredOf(store.listDecisions({ projectId: trigger.projectId }))
+  }
+}
+
+/** The run the trigger points at, terminal or not; a message and a tick point at none. */
+function targetRunOf(store: LedgerStore, trigger: RouterTrigger): StewardRunSummary | null {
+  if (trigger.kind === 'run-ended') {
+    return store.getRun(trigger.runId)
+  }
+  if (trigger.kind === 'human-action' && RUN_SCOPED_HUMAN_ACTIONS.has(trigger.action)) {
+    return store.getRun(trigger.targetId)
+  }
+  return null
+}
+
+/**
+ * The run's evidence, or null when it cannot be read at all. Null is a fact the rules escalate on
+ * ("the run left a report but its evidence could not be read"), never a silent pass.
+ */
+function evidenceOf(store: LedgerStore, run: StewardRunSummary): RunEvidence | null {
+  try {
+    return collectEvidence(store, run)
+  } catch {
+    // A ledger or a working directory that cannot answer is reported as unreadable evidence.
+    return null
+  }
+}
+
+/** The report the run's last `report` event carries, falling back to the one the evidence read. */
+function reportOf(
+  store: LedgerStore,
+  runId: string,
+  evidence: RunEvidence | null
+): WorkerReport | null {
+  const reports = store.listEvents(runId).filter((event) => event.kind === 'report')
+  const payload = reports.at(-1)?.payload
+  if (payload !== undefined) {
+    const parsed = parseReport(payload)
+    if (parsed !== null) {
+      return parsed
+    }
+  }
+  return evidence?.report ?? null
+}
+
+/** A stored `report` event payload as the judge reads it; anything else is no report. */
+function parseReport(payload: string): WorkerReport | null {
+  try {
+    const parsed: unknown = JSON.parse(payload)
+    if (typeof parsed !== 'object' || parsed === null) {
+      return null
+    }
+    const { summary, commands, risks } = parsed as Record<string, unknown>
+    if (typeof summary !== 'string' || typeof risks !== 'string' || !Array.isArray(commands)) {
+      return null
+    }
+    return { summary, commands: commands as WorkerReport['commands'], risks }
+  } catch {
+    return null
+  }
+}
+
+/** The six unanswered counts, one per visible class: the badge and the card list read them. */
+function unhandledOf(events: StewardProjectEvent[]): RouterSnapshot['unhandled'] {
+  const open = events.filter((event) => !event.handled && isPendingProjectEventKind(event.kind))
+  const count = (kind: StewardProjectEvent['kind']): number =>
+    open.filter((event) => event.kind === kind).length
+  return {
+    decisionPending: count('decision-pending'),
+    evidencePassed: count('evidence-passed'),
+    // "Failed, needs you" has two kinds; `interrupted` has its own count below.
+    failed: count('router-error'),
+    budgetStop: count('budget-stop'),
+    stalled: count('stalled'),
+    interrupted: count('interrupted')
+  }
+}
+
+/**
+ * The dispatches still queued, newest conclusion per task. A later decision about the same task
+ * means the queue entry was consumed — it was dispatched, retried or vetoed — so it is dropped
+ * instead of being offered to the next tick for ever.
+ */
+function deferredOf(decisions: readonly StewardDecision[]): DeferredDispatch[] {
+  const queued = new Map<string, DeferredDispatch>()
+  for (const decision of decisions) {
+    if (decision.rule === 'admission-deferred') {
+      const deferral = deferralOf(decision)
+      if (deferral !== null) {
+        queued.set(deferral.taskId, { ...deferral, since: decision.at })
+      }
+      continue
+    }
+    const taskId = taskIdOf(decision)
+    if (taskId !== null) {
+      queued.delete(taskId)
+    }
+  }
+  return [...queued.values()]
+}
+
+/** The `{taskId, retryAt}` the runner records on the decision of a queued dispatch. */
+function deferralOf(decision: StewardDecision): { taskId: string; retryAt: number | null } | null {
+  const produced: unknown = decision.produced
+  if (typeof produced !== 'object' || produced === null) {
+    return null
+  }
+  const { taskId, retryAt } = produced as Record<string, unknown>
+  if (typeof taskId !== 'string') {
+    return null
+  }
+  return retryAt === null || typeof retryAt === 'number' ? { taskId, retryAt } : null
+}
+
+/** The task a decision was about: its produced dispatch names one, or its claim did. */
+function taskIdOf(decision: StewardDecision): string | null {
+  return decision.produced?.dispatch?.taskId ?? decision.taskId
+}
+
+/** Local midnight: the budget is "runs started today" in the operator's own day. */
+function startOfDay(at: number): number {
+  const date = new Date(at)
+  date.setHours(0, 0, 0, 0)
+  return date.getTime()
+}
