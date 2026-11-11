@@ -70,6 +70,8 @@ export type DraftPlan = {
    * card about a queued dispatch carries it so an approval dispatches the same task, not a new one.
    */
   taskId?: string | null
+  /** The run an approved dispatch replaces, carried on a card raised about a queued retry (§2.2). */
+  attemptOf?: string | null
 }
 
 /**
@@ -99,6 +101,12 @@ export type EscalationIntent = {
   runId: string | null
   /** Why this went to a person, in one sentence; the card shows it. */
   detail: string
+  /**
+   * The queued dispatch this hand-off takes out of the queue: the card now owns the work, so the
+   * router stops retrying it. Only an escalation that came from a queue entry sets it — a card about
+   * a run must not clear an unrelated task's queue position.
+   */
+  consumesQueue?: string | null
 }
 
 export type BudgetIntent = {
@@ -266,14 +274,27 @@ export function deferredEscalation(snapshot: RouterSnapshot): EscalationIntent |
         card: 'decision-pending',
         taskId: overdue.taskId,
         runId: null,
-        detail: 'a queued dispatch has waited past its escalation window'
+        detail: 'a queued dispatch has waited past its escalation window',
+        consumesQueue: overdue.taskId
       }
     : {
         card: 'router-error',
         taskId: overdue.taskId,
         runId: null,
-        detail: 'a queued dispatch cannot start: its task row or its plan is gone'
+        detail: 'a queued dispatch cannot start: its task row or its plan is gone',
+        consumesQueue: overdue.taskId
       }
+}
+
+/**
+ * Whether a rule is vetoed in a scope: project-wide (`taskId: null`) or for exactly this task. One
+ * predicate for the downgrade that stops a vetoed rule running and for the approval that spends a
+ * person's "just this once", so the two cannot disagree about what counts as vetoed.
+ */
+export function vetoed(snapshot: RouterSnapshot, rule: RouterRule, taskId: string | null): boolean {
+  return snapshot.overrides.some(
+    (override) => override.rule === rule && (override.taskId === null || override.taskId === taskId)
+  )
 }
 
 /** The trigger is one where the router would normally start work, so the budget gate applies. */
@@ -359,7 +380,7 @@ export function dispatchIntent({ snapshot, trigger, draft }: RuleContext): Dispa
     acceptance: draft?.acceptance ?? null,
     agent: 'claude',
     permission: dispatchPermission(snapshot),
-    attemptOf: null
+    attemptOf: draft?.attemptOf ?? null
   }
 }
 

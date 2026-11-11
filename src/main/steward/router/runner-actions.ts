@@ -58,6 +58,9 @@ function recordEscalation(
     produced: {
       escalation: { projectEventId: card, kind: escalation.card },
       ...(escalation.taskId === null ? {} : { taskId: escalation.taskId }),
+      ...(escalation.consumesQueue === undefined || escalation.consumesQueue === null
+        ? {}
+        : { consumedQueue: escalation.consumesQueue }),
       ...(outcome === undefined ? {} : { outcome: outcome.outcome })
     },
     ...(outcome === undefined ? {} : { outcome })
@@ -80,7 +83,15 @@ function planOnCard(ctx: ActionContext, taskId: string | null): DraftPlan | null
   if (task === null || acceptance === null) {
     return null
   }
-  return { goal: task.goal, acceptance, agent: 'claude' }
+  return {
+    goal: task.goal,
+    acceptance,
+    agent: 'claude',
+    taskId: task.id,
+    // The queued attempt is still the successor of the run it replaces, even when a person (not
+    // the tick) is the one who finally approves it (design §2.2).
+    attemptOf: ctx.snapshot.deferred.find((entry) => entry.taskId === task.id)?.attemptOf ?? null
+  }
 }
 
 /** A spent run budget stops new starts until tomorrow; the card is the only thing a person can do. */

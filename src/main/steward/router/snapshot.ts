@@ -183,11 +183,11 @@ function deferralOf(decision: StewardDecision): Omit<DeferredDispatch, 'since'> 
 
 /**
  * The task a decision took out of the queue: only the two records that name one explicitly count —
- * a dispatch that started a run, and an escalation that handed the queue position to a person. A
- * decision merely *about* the task (a wait, a budget report) leaves the queue alone.
+ * a dispatch that started a run, and a hand-off that says it consumed the queue position. A decision
+ * merely *about* the task (a wait, a budget report, an escalation about a run) leaves the queue alone.
  */
 function consumedTaskIdOf(decision: StewardDecision): string | null {
-  return decision.produced?.dispatch?.taskId ?? decision.produced?.taskId ?? null
+  return decision.produced?.dispatch?.taskId ?? decision.produced?.consumedQueue ?? null
 }
 
 /** Local midnight: the budget is "runs started today" in the operator's own day. */

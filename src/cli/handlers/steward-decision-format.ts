@@ -34,7 +34,12 @@ export const ALLOWED_PRODUCED_PATHS: readonly string[] = [
   'dispatch.permission.enforced',
   'outcome',
   'escalation.kind',
-  'escalation.projectEventId'
+  'escalation.projectEventId',
+  // Which task a decision was about and which queue position it took out. For a tick the decision's
+  // own `taskId` column is null, so these are the only place the subject is recorded — and §5 keeps
+  // recorded facts visible while masking recorded text.
+  'taskId',
+  'consumedQueue'
 ]
 
 const ALLOWED_PRODUCED_PATH_SET: ReadonlySet<string> = new Set(ALLOWED_PRODUCED_PATHS)

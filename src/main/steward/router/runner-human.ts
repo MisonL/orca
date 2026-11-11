@@ -2,7 +2,7 @@ import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardProjectEvent, StewardRunSummary } from '../ledger/types'
 import { hasEnded } from './rules'
-import { cardIdOf, outcomeOf, type HumanActionCall } from './runner-context'
+import { cardIdOf, outcomeOf, type CardKind, type HumanActionCall } from './runner-context'
 
 /**
  * The seven answers a card offers, and the one consumer each has (design §2.4). Every answer that
@@ -31,17 +31,13 @@ export async function performHumanAction(input: HumanActionCall): Promise<void> 
 
 /** "Accept the output": the one answer that means done, recorded with its decision in one commit. */
 function acceptOutput(input: HumanActionCall): void {
-  const card = requireCard(input.deps.store, input.targetId)
+  // The answer belongs to the card that asked it — an old `interrupted` card for the same run must
+  // not consume the `evidence-passed` one a person still has to answer. Asked before the card's run
+  // is looked up, so a wrong-kind card is refused for the reason that is actually true.
+  const card = requireCardOfKind(input, 'accept-output', 'evidence-passed')
   const run = runOfCard(input, card)
   // `accepted` follows `evidence-passed` and nothing else (design §2.3): a run still in flight has no
-  // output to accept, a run the judge rejected must not reach `accepted` through a stale card, and
-  // the answer belongs to the card that asked it — an old `interrupted` card for the same run must
-  // not consume the `evidence-passed` one a person still has to answer.
-  if (card.kind !== 'evidence-passed') {
-    throw new Error(
-      `steward router refuses accept-output for card ${String(card.id)}: it is not the evidence-passed card`
-    )
-  }
+  // output to accept, and a run the judge rejected must not reach `accepted` through a stale card.
   requireAcceptableEvidence(input.deps.store, run)
   input.deps.store.answerPending({
     eventId: card.id,
@@ -71,7 +67,10 @@ function requireAcceptableEvidence(store: LedgerStore, run: StewardRunSummary): 
  * its own — which is where the feedback reaches the worker, through the goal.
  */
 async function redoOutput(input: HumanActionCall): Promise<void> {
-  const card = requireCard(input.deps.store, input.targetId)
+  // Only the evidence-passed card asks for a redo, and a redo reverses that run's conclusion: an
+  // `interrupted` card is about a run that is still in flight, whose outcome must stay unset (§2.3)
+  // so M1 can restore it, and a failure card's run is `failed` — neither may be rejected here.
+  const card = requireCardOfKind(input, 'redo-output', 'evidence-passed')
   const run = runOfCard(input, card)
   input.deps.store.answerPending({
     eventId: card.id,
@@ -194,6 +193,25 @@ function requireCard(store: LedgerStore, targetId: string): StewardProjectEvent 
   const card = cardOf(store, targetId)
   if (card === null) {
     throw new Error(`steward router cannot find the card ${targetId}`)
+  }
+  return card
+}
+
+/**
+ * The card an answer is reserved for. Each answer belongs to one kind of card (design §2.4), and a
+ * view that offers one on another card is a mistake worth refusing by name rather than answering a
+ * question the card never asked.
+ */
+function requireCardOfKind(
+  input: HumanActionCall,
+  action: string,
+  kind: CardKind
+): StewardProjectEvent {
+  const card = requireCard(input.deps.store, input.targetId)
+  if (card.kind !== kind) {
+    throw new Error(
+      `steward router refuses ${action} for card ${String(card.id)}: it is a ${card.kind} card, not ${kind}`
+    )
   }
   return card
 }

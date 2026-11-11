@@ -211,10 +211,16 @@ export type ProducedJson = {
   outcome?: string
   /**
    * The task a decision was about when it produced no dispatch — an escalation that hands a queued
-   * dispatch to a person, most of all. `buildSnapshot` reads it to drop the queue position the
-   * escalation consumed; without it the same entry would be escalated again on every tick.
+   * dispatch to a person, most of all.
    */
   taskId?: string
+  /**
+   * The queue position this hand-off took out of the queue. Separate from `taskId` on purpose: saying
+   * which task a card is about is not the same as claiming the router should stop retrying it.
+   */
+  consumedQueue?: string
+  /** The person's "approve this once" overrode a veto for this one judgement (design §2.4). */
+  overrideBypassed?: boolean
 }
 
 /**

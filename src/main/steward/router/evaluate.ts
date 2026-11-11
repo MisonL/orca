@@ -27,6 +27,7 @@ import {
   scopeTaskIdOf,
   startsWork,
   taskOf,
+  vetoed,
   waitingDeferred
 } from './rules'
 
@@ -282,7 +283,9 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
 /**
  * The one rule that fires: the first table entry whose `applies` answers true, then its verdict. A
  * rule the project has vetoed in the verdict's scope is downgraded to `escalate-ambiguous` (design
- * §2.1: a vetoed rule must not run automatically), and nothing outside that scope is affected.
+ * §2.1: a vetoed rule must not run automatically), and nothing outside that scope is affected —
+ * except for the one answer the veto itself offers: "approve this once" is a person spending exactly
+ * the exception the card asks for (design §2.4), so it is not downgraded a second time.
  */
 export function evaluate(
   snapshot: RouterSnapshot,
@@ -296,7 +299,12 @@ export function evaluate(
     kind: 'wait',
     reason: 'the rule table named no rule for this trigger'
   }
-  return downgradeIfVetoed(verdict, snapshot)
+  return isOnceOnly(trigger) ? verdict : downgradeIfVetoed(verdict, snapshot)
+}
+
+/** The one answer that overrides a veto for a single judgement: the card's "approve this once". */
+function isOnceOnly(trigger: RouterTrigger): boolean {
+  return trigger.kind === 'human-action' && trigger.action === 'approve-dispatch-once'
 }
 
 /** `escalate-ambiguous` is already a hand-off, so it is never downgraded further. */
@@ -305,11 +313,7 @@ function downgradeIfVetoed(verdict: RouterVerdict, snapshot: RouterSnapshot): Ro
     return verdict
   }
   const scope = scopeTaskIdOf(verdict)
-  const vetoed = snapshot.overrides.some(
-    (override) =>
-      override.rule === verdict.rule && (override.taskId === null || override.taskId === scope)
-  )
-  if (!vetoed) {
+  if (!vetoed(snapshot, verdict.rule, scope)) {
     return verdict
   }
   const where = scope === null ? 'this project' : `task ${scope}`

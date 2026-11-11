@@ -103,6 +103,18 @@ describe('toDecisionView', () => {
     expect(toDecisionView(decision({ produced: null }), false).produced).toBeNull()
   })
 
+  it('keeps the task a queued hand-off is about, which the taskId column cannot carry', () => {
+    // A tick claims no task, so the decision's own `taskId` is null: the produced record is the only
+    // place the subject lives, and masking it would hide a fact rather than protect a prompt.
+    const view = toDecisionView(
+      decision({ taskId: null, produced: { taskId: 't1', consumedQueue: 't1' } }),
+      false
+    )
+
+    expect(view.taskId).toBeNull()
+    expect(view.produced).toEqual({ taskId: 't1', consumedQueue: 't1' })
+  })
+
   it('masks every string leaf outside the fact whitelist, whatever shape produced takes', () => {
     const view = toDecisionView(
       decision({

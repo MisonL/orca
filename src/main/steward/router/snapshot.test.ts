@@ -248,6 +248,44 @@ describe('buildSnapshot', () => {
     ])
   })
 
+  it('reads a queue position from the produced shape, and only from the two records that consume it', () => {
+    const { store, path } = makeStore()
+    // A settlement that could not start its replacement: the rule stays `accept-report` and the
+    // queue rides in its produced, so the reader must not look at the rule to find it.
+    seedDecisionAt(path, {
+      triggerId: 'run:r1:inc1:exit:0',
+      at: NOW - 5 * 60_000,
+      rule: 'accept-report',
+      verdictKind: 'accept',
+      produced: { outcome: 'rejected', taskId: 't1', retryAt: null, attemptOf: 'r1' }
+    })
+    expect(buildSnapshot(store, msg(), NOW).deferred).toMatchObject([
+      { taskId: 't1', retryAt: null, attemptOf: 'r1' }
+    ])
+    // An escalation about a run names its task without taking anything out of the queue.
+    seedDecisionAt(path, {
+      triggerId: 'seed:other-run-task',
+      at: NOW - 4 * 60_000,
+      rule: 'escalate-ambiguous',
+      verdictKind: 'escalate',
+      produced: { escalation: { projectEventId: 9, kind: 'router-error' }, taskId: 't1' }
+    })
+    expect(buildSnapshot(store, msg(), NOW).deferred).toHaveLength(1)
+    // A hand-off of the queue position itself is what clears it.
+    seedDecisionAt(path, {
+      triggerId: 'tick:p1:9',
+      at: NOW - 3 * 60_000,
+      rule: 'escalate-ambiguous',
+      verdictKind: 'escalate',
+      produced: {
+        escalation: { projectEventId: 10, kind: 'decision-pending' },
+        taskId: 't1',
+        consumedQueue: 't1'
+      }
+    })
+    expect(buildSnapshot(store, msg(), NOW).deferred).toHaveLength(0)
+  })
+
   it('keeps the run a trigger names in the snapshot after it ended', () => {
     const { store } = makeStore()
     store.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'standard' })

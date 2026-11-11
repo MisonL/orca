@@ -4,7 +4,7 @@ import type { DispatchAcceptance, DispatchTaskInput } from '../dispatch/dispatch
 import type { DispatchDeferral, DispatchResult } from '../dispatch/dispatch-task'
 import type { LedgerStore } from '../ledger/store'
 import { readResultSha } from './git-evidence'
-import { planOf, type DispatchIntent } from './rules'
+import { planOf, vetoed, type DispatchIntent } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
 
 /**
@@ -181,7 +181,10 @@ function recordDispatch(
           worktreeId: planned.worktreeId,
           permission: result.permission,
           acceptance: planned.acceptance
-        }
+        },
+        // A dispatch a person approved over a veto is a fact the replay must keep: it is the one
+        // place a vetoed rule ran, and only because someone said "just this once" (design §2.4).
+        ...(bypassedVeto(ctx, rule, planned.taskId) ? { overrideBypassed: true } : {})
       },
       ...(outcome === undefined ? {} : { outcome })
     })
@@ -276,4 +279,15 @@ function refusal(
       ? 'the host refused the dispatch: it is at its live-terminal limit'
       : 'the dispatch asked for a permission this build cannot map'
   return ctx.fail(detail, run?.id ?? null, planned.taskId)
+}
+
+/**
+ * Whether this dispatch ran a vetoed rule because a person said "approve this once". `evaluate` lets
+ * that answer through (design §2.4); recording it is what keeps the exception visible in the replay
+ * instead of looking like the rule simply ran.
+ */
+function bypassedVeto(ctx: ActionContext, rule: RouterRule, taskId: string): boolean {
+  const approving =
+    ctx.trigger.kind === 'human-action' && ctx.trigger.action === 'approve-dispatch-once'
+  return approving && vetoed(ctx.snapshot, rule, taskId)
 }

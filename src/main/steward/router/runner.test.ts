@@ -461,7 +461,7 @@ describe('router runner', () => {
       rule: 'admission-deferred',
       verdictKind: 'defer',
       reason: '',
-      producedJson: JSON.stringify({ taskId: 't1', retryAt: null, attemptOf: null }),
+      producedJson: JSON.stringify({ taskId: 't1', retryAt: null, attemptOf: 'r0' }),
       snapshotJson: '{}',
       snapshotDigest: 'd',
       ruleVersion: 1
@@ -476,12 +476,65 @@ describe('router runner', () => {
     expect(store.listProjectEvents('p1').filter((e) => e.kind === 'decision-pending')).toHaveLength(
       1
     )
-    // "Approve this one" is an answer the card can carry out: its plan is the task's stored plan.
+    // "Approve this one" is an answer the card can carry out: its plan is the task's stored plan,
+    // and the attempt it starts is still the successor of the run the queue was replacing (§2.2).
     await r.handleHumanAction({
       action: 'approve-dispatch-once',
       targetId: `event:${String(cards[0].id)}`
     })
-    expect(dispatched.at(-1)).toMatchObject({ taskId: 't1', goal: 'g' })
+    expect(dispatched.at(-1)).toMatchObject({
+      taskId: 't1',
+      goal: 'g',
+      attemptOf: 'r0',
+      acceptance: { criteria: ['pnpm test passes'], readonly: false }
+    })
+  })
+
+  it('lets "approve this once" dispatch the rule a person vetoed', async () => {
+    const later = Date.now() + 31 * 60_000
+    const r = makeRunner({ snapshot: (t) => buildSnapshot(store, t, later) })
+    seedTask(store, 1)
+    store.appendOverride({ projectId: 'p1', rule: 'dispatch-task', taskId: 't1' })
+    const claim = store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'seed-vetoed-deferral',
+      inputJson: '{}'
+    })
+    store.settleDecision(claim.id, {
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      reason: '',
+      producedJson: JSON.stringify({ taskId: 't1', retryAt: null }),
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    })
+    await r.submit({ kind: 'tick', id: 'tick:p1:1', projectId: 'p1', now: later })
+    const card = store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    await r.handleHumanAction({
+      action: 'approve-dispatch-once',
+      targetId: `event:${String(card?.id)}`
+    })
+    // The veto stops the rule running by itself; the approval is exactly the exception the card
+    // asks for, and the decision says so instead of looking like the veto never held (§2.4).
+    expect(dispatched).toHaveLength(1)
+    expect(store.listDecisions().at(-1)).toMatchObject({
+      rule: 'dispatch-task',
+      produced: { overrideBypassed: true }
+    })
+  })
+
+  it('refuses redo-output on a card about a run that is still in flight', async () => {
+    const r = makeRunner()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'interrupted' })
+    await expect(
+      r.handleHumanAction({ action: 'redo-output', targetId: `event:${String(card.eventId)}` })
+    ).rejects.toThrow(/not evidence-passed/)
+    // A `rejected` outcome here would leave the run in flight with a conclusion M1 cannot verify.
+    expect(store.getOutcome('r1')).toBeNull()
   })
 
   it('spends the retry budget once and then escalates exactly one card', async () => {
@@ -593,7 +646,7 @@ describe('router runner', () => {
     const stale = seedCard({ runId: 'r1', kind: 'interrupted' })
     await expect(
       r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(stale.eventId)}` })
-    ).rejects.toThrow(/not the evidence-passed card/)
+    ).rejects.toThrow(/not evidence-passed/)
     expect(store.listProjectEvents('p1').find((e) => e.id === stale.eventId)?.handled).toBe(false)
     expect(store.getOutcome('r1')?.outcome).toBe('evidence-passed')
   })

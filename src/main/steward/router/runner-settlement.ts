@@ -104,33 +104,28 @@ async function refuse(
     })
     return { handled: true, decisionId: ctx.decisionId, rule: 'accept-report', stage: 'applied' }
   }
+  // Settlement comes before the gates, but the replacement start does not: a spent budget stops it
+  // just as it stops a first attempt (design §5). The judgement is one conclusion either way — the
+  // settlement — and, when the budget says no, the queue position rides in its produced. Writing the
+  // settlement first and the queue second would leave a crash window where the decision is settled
+  // with neither a queue entry nor a start, and the replacement is lost without a trace.
+  const queued = budgetReached(ctx.snapshot) !== null
+  const outcome = outcomeOf(judge.run, 'rejected', 'auto', detail)
+  if (queued) {
+    ctx.silentDeferral({ taskId: judge.task.id, retryAt: null, runId: judge.run.id })
+  }
   ctx.conclude({
     rule: 'accept-report',
     verdictKind: 'accept',
-    reason: detail,
-    produced: { outcome: 'rejected' },
-    outcome: outcomeOf(judge.run, 'rejected', 'auto', detail)
+    reason: queued
+      ? `${detail}; the replacement attempt waits in the queue until the budget allows it`
+      : detail,
+    produced: queued
+      ? { outcome: 'rejected', taskId: judge.task.id, retryAt: null, attemptOf: judge.run.id }
+      : { outcome: 'rejected' },
+    outcome
   })
-  // Settlement comes before the gates, but the replacement start does not: a spent budget stops it
-  // just as it stops a first attempt (design §5). The rejection is recorded, the task waits in the
-  // queue the deferral names, and a later tick starts it once the budget allows. One conclusion, not
-  // two: the judgement that fired was the settlement, so the decision keeps that rule and carries
-  // the queue position in its produced — a second `conclude` would overwrite both and leave the
-  // rejection attributable only by timestamp.
-  if (budgetReached(ctx.snapshot) !== null) {
-    ctx.silentDeferral({ taskId: judge.task.id, retryAt: null, runId: judge.run.id })
-    ctx.conclude({
-      rule: 'accept-report',
-      verdictKind: 'accept',
-      reason: `${detail}; the replacement attempt waits in the queue until the budget allows it`,
-      produced: {
-        outcome: 'rejected',
-        taskId: judge.task.id,
-        retryAt: null,
-        attemptOf: judge.run.id
-      },
-      outcome: outcomeOf(judge.run, 'rejected', 'auto', detail)
-    })
+  if (queued) {
     return { handled: true, decisionId: ctx.decisionId, rule: 'accept-report', stage: 'applied' }
   }
   // The next attempt is what makes `rejected` useful; it runs under this same decision, because
