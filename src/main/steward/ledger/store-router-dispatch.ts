@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { isStewardRouterRule, type RouterRule } from '../../../shared/steward-m3-types'
-import { toRouterRule } from './router-rows'
+import { cardTargetId, toNullableString, toRouterRule } from './router-rows'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
-import { RUN_COLUMNS_JOINED, RUN_SELECT_COLUMNS, toStewardRun } from './rows'
+import { requireRow, RUN_COLUMNS_JOINED, RUN_SELECT_COLUMNS, toStewardRun } from './rows'
 import { SerializedRouterOutcomeWriter } from './store-router-outcomes'
 import type { ProjectEventInsert } from './store-inputs'
 import type { StewardRun } from './types'
@@ -158,17 +158,66 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
 
   /** Veto one rule for one task (or, with no task, for the whole project). Returns the override id. */
   appendOverride(input: { projectId: string; rule: RouterRule; taskId: string | null }): number {
+    return this.runSerializedWrite(() => this.insertOverride(input))
+  }
+
+  /**
+   * "Reject this dispatch": the veto and the answer that asked for it, in one commit. A person's
+   * answer writes the `human-action` event, the card's handled marker and the override together —
+   * two calls would leave a crash window with a veto whose card still asks (design §2.4).
+   */
+  rejectOnce(input: {
+    projectId: string
+    rule: RouterRule
+    taskId: string | null
+    eventId: number
+  }): number {
+    return this.runSerializedWrite(() => {
+      const overrideId = this.insertOverride(input)
+      this.recordRejection(input.eventId)
+      return overrideId
+    })
+  }
+
+  /**
+   * The answer half of `rejectOnce`, in the caller's transaction: the card must exist, it closes,
+   * and — like every answer about a run — a `human-action` event lands on the run it was about.
+   */
+  private recordRejection(eventId: number): void {
+    const card = requireRow(
+      this.db.prepare('SELECT runId FROM steward_project_events WHERE id = ?').get(eventId),
+      `event ${eventId}`
+    )
+    const at = Date.now()
+    const runId = toNullableString(card.runId)
+    if (runId !== null) {
+      this.insertEvent({
+        runId,
+        kind: 'human-action',
+        payload: JSON.stringify({ action: 'reject-dispatch', targetId: cardTargetId(eventId) }),
+        at
+      })
+    }
+    // The same marker write `setProjectEventHandled` makes, in this transaction: calling that
+    // wrapper here would open a second one, which the ledger refuses by design.
+    this.setHandledColumn('steward_project_events', eventId, true, at)
+  }
+
+  /** The veto row itself; callers own the transaction it lands in. */
+  private insertOverride(input: {
+    projectId: string
+    rule: RouterRule
+    taskId: string | null
+  }): number {
     if (!isStewardRouterRule(input.rule)) {
       throw new Error(`steward ledger refuses rule ${String(input.rule)}: not a router rule`)
     }
-    return this.runSerializedWrite(() => {
-      const { lastInsertRowid } = this.db
-        .prepare(
-          'INSERT INTO steward_router_overrides (projectId, rule, taskId, createdAt) VALUES (?, ?, ?, ?)'
-        )
-        .run(input.projectId, input.rule, input.taskId, Date.now())
-      return Number(lastInsertRowid)
-    })
+    const { lastInsertRowid } = this.db
+      .prepare(
+        'INSERT INTO steward_router_overrides (projectId, rule, taskId, createdAt) VALUES (?, ?, ?, ?)'
+      )
+      .run(input.projectId, input.rule, input.taskId, Date.now())
+    return Number(lastInsertRowid)
   }
 
   /** A project's overrides, oldest first: the rules `evaluate` must not apply automatically. */

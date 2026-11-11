@@ -39,7 +39,9 @@ export const ALLOWED_PRODUCED_PATHS: readonly string[] = [
   // own `taskId` column is null, so these are the only place the subject is recorded — and §5 keeps
   // recorded facts visible while masking recorded text.
   'taskId',
-  'consumedQueue'
+  'consumedQueue',
+  // A queued attempt's predecessor: a run id, not recorded text.
+  'attemptOf'
 ]
 
 const ALLOWED_PRODUCED_PATH_SET: ReadonlySet<string> = new Set(ALLOWED_PRODUCED_PATHS)

@@ -62,7 +62,8 @@ export abstract class SerializedDecisionWriter extends SerializedProjectWriter {
    * The shared updater: report a missing row, skip a no-op, otherwise write the marker. One
    * prepared statement, so both writers cannot drift apart on what "already handled" means.
    */
-  private setHandledColumn(
+  /** The shared marker update; protected so a composite write can set it in its own commit. */
+  protected setHandledColumn(
     table: 'steward_runs' | 'steward_project_events',
     key: string | number,
     handled: boolean,

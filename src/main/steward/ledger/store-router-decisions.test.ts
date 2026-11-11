@@ -517,3 +517,40 @@ describe('the shared router types', () => {
     expect(isStewardRouterRule('')).toBe(false)
   })
 })
+
+describe('rejectOnce', () => {
+  it('writes the veto, the closed card and the answer event in one commit', () => {
+    const s = makeStore()
+    seedRun(s, 'r1')
+    s.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'decision-pending',
+      dedupeKey: 'decision:1',
+      runId: 'r1',
+      taskId: 't1',
+      payload: '{}'
+    })
+    const card = s.listProjectEvents('p1').find((event) => event.kind === 'decision-pending')
+    if (card === undefined) {
+      throw new Error('the card is missing')
+    }
+    const overrideId = s.rejectOnce({
+      projectId: 'p1',
+      rule: 'dispatch-task',
+      taskId: 't1',
+      eventId: card.id
+    })
+    expect(s.listOverrides('p1')).toEqual([{ id: overrideId, rule: 'dispatch-task', taskId: 't1' }])
+    expect(s.listProjectEvents('p1').find((event) => event.id === card.id)?.handled).toBe(true)
+    expect(s.listEvents('r1').map((event) => event.kind)).toContain('human-action')
+  })
+
+  it('rolls the veto back when the card does not exist', () => {
+    const s = makeStore()
+    expect(() =>
+      s.rejectOnce({ projectId: 'p1', rule: 'dispatch-task', taskId: 't1', eventId: 999 })
+    ).toThrow()
+    // The override is inserted first inside the transaction; a refusal after it must take it back.
+    expect(s.listOverrides('p1')).toEqual([])
+  })
+})

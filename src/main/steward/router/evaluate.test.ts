@@ -302,6 +302,23 @@ describe('evaluate boundaries', () => {
     ).toBe('dispatch-task')
   })
 
+  it('lets one approval through the veto it answers, and only that one', () => {
+    const s = snap({ overrides: [{ rule: 'dispatch-task', taskId: null }] })
+    const approve = (id: string): RouterTrigger => ({
+      kind: 'human-action',
+      id,
+      projectId: 'p1',
+      action: 'approve-dispatch-once',
+      targetId: 'event:1'
+    })
+    // The card exists to ask exactly this question, so the answer is not downgraded again (§2.4)…
+    expect(evaluate(s, approve('human:1:approve-dispatch-once'), draft()).rule).toBe(
+      'dispatch-task'
+    )
+    // …while every other way into the same rule still meets the veto.
+    expect(evaluate(s, msg('m1'), draft()).rule).toBe('escalate-ambiguous')
+  })
+
   it('downgrades a run-scoped rule only when the veto names its task or the whole project', () => {
     const settled = { targetRun: endedRun(), report: goodReport(), evidence: goodEvidence() }
     const projectWide = snap({ ...settled, overrides: [{ rule: 'accept-report', taskId: null }] })

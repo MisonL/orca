@@ -1,3 +1,4 @@
+import type { RouterRule } from '../../../shared/steward-m3-types'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardProjectEvent, StewardRunSummary } from '../ledger/types'
@@ -97,7 +98,7 @@ function acknowledge(input: HumanActionCall): void {
 
 /** "Retry once": a new attempt replaces the run the card is about; the run itself is not touched. */
 async function retryOnce(input: HumanActionCall): Promise<void> {
-  const card = requireCard(input.deps.store, input.targetId)
+  const card = requireCardOfKinds(input, 'retry-once', ['router-error', 'interrupted'])
   const run = runOfCard(input, card)
   input.deps.store.answerPending({
     eventId: card.id,
@@ -109,7 +110,7 @@ async function retryOnce(input: HumanActionCall): Promise<void> {
 
 /** "Approve this one dispatch": the plan on the card is dispatched as it stands, never re-drafted. */
 async function approveDispatch(input: HumanActionCall): Promise<void> {
-  const card = requireCard(input.deps.store, input.targetId)
+  const card = requireCardOfKind(input, 'approve-dispatch-once', 'decision-pending')
   input.deps.store.answerPending({
     eventId: card.id,
     action: 'approve-dispatch-once',
@@ -125,19 +126,32 @@ async function approveDispatch(input: HumanActionCall): Promise<void> {
 }
 
 /**
- * "Reject": the rule stops running automatically in the card's scope, and the card closes. The
- * ledger has no single-transaction override-and-handle entry yet (see the TODO on `LedgerStore`), so
- * this is two writes; a crash between them leaves a veto whose card still asks, which a person can
- * acknowledge.
+ * "Reject" / "give up": the rule stops running automatically in the card's scope, and the card
+ * closes. Which rule that is depends on the card, because the two cards ask different questions
+ * (design §2.4): a decision-pending card asks "dispatch this?", so its answer vetoes `dispatch-task`;
+ * a failure card asks "pick this up?", and giving up means the task stops being retried — it vetoes
+ * `retry-run`. Both land in one commit (`rejectOnce`): a veto without a closed card would keep
+ * asking the same question, and a closed card without the veto would let the rule run again.
  */
+const REJECTION_RULE: Readonly<Partial<Record<CardKind, RouterRule>>> = {
+  'decision-pending': 'dispatch-task',
+  'router-error': 'retry-run'
+}
+
 function rejectDispatch(input: HumanActionCall): void {
-  const card = requireCard(input.deps.store, input.targetId)
-  input.deps.store.appendOverride({
+  const card = requireCardOfKinds(input, 'reject-dispatch', ['decision-pending', 'router-error'])
+  const rule = REJECTION_RULE[card.kind as CardKind]
+  if (rule === undefined) {
+    throw new Error(
+      `steward router refuses reject-dispatch for card ${String(card.id)}: no rule to veto`
+    )
+  }
+  input.deps.store.rejectOnce({
     projectId: card.projectId,
-    rule: 'dispatch-task',
-    taskId: card.taskId
+    rule,
+    taskId: card.taskId,
+    eventId: card.id
   })
-  input.deps.store.setProjectEventHandled(card.id, true)
 }
 
 /**
@@ -207,10 +221,19 @@ function requireCardOfKind(
   action: string,
   kind: CardKind
 ): StewardProjectEvent {
+  return requireCardOfKinds(input, action, [kind])
+}
+
+/** The same contract for an answer two kinds of card both offer. */
+function requireCardOfKinds(
+  input: HumanActionCall,
+  action: string,
+  kinds: readonly CardKind[]
+): StewardProjectEvent {
   const card = requireCard(input.deps.store, input.targetId)
-  if (card.kind !== kind) {
+  if (!(kinds as readonly string[]).includes(card.kind)) {
     throw new Error(
-      `steward router refuses ${action} for card ${String(card.id)}: it is a ${card.kind} card, not ${kind}`
+      `steward router refuses ${action} for card ${String(card.id)}: it is a ${card.kind} card, not ${kinds.join(' or ')}`
     )
   }
   return card

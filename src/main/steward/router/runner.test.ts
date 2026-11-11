@@ -471,6 +471,10 @@ describe('router runner', () => {
     expect(cards).toHaveLength(1)
     // The queue position is handed to a person, not left for the next tick to escalate again.
     expect(buildSnapshot(store, tick(1), later).deferred).toHaveLength(0)
+    expect(store.listDecisions().at(-1)?.produced).toMatchObject({
+      taskId: 't1',
+      consumedQueue: 't1'
+    })
     expect(JSON.parse(cards[0].payload)).toMatchObject({ plan: { goal: 'g', agent: 'claude' } })
     await r.submit({ kind: 'tick', id: 'tick:p1:2', projectId: 'p1', now: later + 60_000 })
     expect(store.listProjectEvents('p1').filter((e) => e.kind === 'decision-pending')).toHaveLength(
@@ -524,6 +528,20 @@ describe('router runner', () => {
       rule: 'dispatch-task',
       produced: { overrideBypassed: true }
     })
+  })
+
+  it('does not record a bypass when no rule was vetoed', async () => {
+    const r = makeRunner()
+    seedProject('full')
+    await r.submit(msg('m6'))
+    const card = store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    await r.handleHumanAction({
+      action: 'approve-dispatch-once',
+      targetId: `event:${String(card?.id)}`
+    })
+    // The flag means "a person spent the exception a veto offers"; a plain approval has no exception
+    // to spend, and writing it anyway would make the replay claim a bypass that never happened.
+    expect(store.listDecisions().at(-1)?.produced).not.toHaveProperty('overrideBypassed')
   })
 
   it('refuses redo-output on a card about a run that is still in flight', async () => {
@@ -651,6 +669,24 @@ describe('router runner', () => {
     expect(store.getOutcome('r1')?.outcome).toBe('evidence-passed')
   })
 
+  it('refuses accept-output on a wrong-kind card before it looks for the card run', async () => {
+    const r = makeRunner()
+    // A card with no run at all: if the kind check came second, the error would be about the run.
+    store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'budget-stop',
+      dedupeKey: 'budget:p1:test',
+      payload: '{}'
+    })
+    const budget = store.listProjectEvents('p1').find((e) => e.kind === 'budget-stop')
+    await expect(
+      r.handleHumanAction({
+        action: 'accept-output',
+        targetId: `event:${String(budget?.id)}`
+      })
+    ).rejects.toThrow(/it is a budget-stop card/)
+  })
+
   it('refuses accept-output for a run whose evidence has not passed', async () => {
     const r = makeRunner()
     seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
@@ -758,6 +794,23 @@ describe('router runner', () => {
     })
     expect(store.listOverrides('p1')).toMatchObject([{ rule: 'dispatch-task' }])
     expect(store.listProjectEvents('p1').find((e) => e.id === card?.id)?.handled).toBe(true)
+  })
+
+  it('reject-dispatch records the answer on a card that has a run, vetoing the retry it offered', async () => {
+    const r = makeRunner()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'router-error' })
+    await r.handleHumanAction({
+      action: 'reject-dispatch',
+      targetId: `event:${String(card.eventId)}`
+    })
+    // One commit: the veto, the closed card and the answer event all landed together (design §2.4).
+    // A failure card's "give up" stops the task being retried, not the next dispatch: §2.4 says so.
+    expect(store.listOverrides('p1')).toEqual([
+      expect.objectContaining({ rule: 'retry-run', taskId: 't1' })
+    ])
+    expect(store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(true)
+    expect(store.listEvents('r1').map((e) => e.kind)).toContain('human-action')
   })
 
   it('redo-output rejects the old run with the feedback and dispatches the next attempt', async () => {
