@@ -239,7 +239,10 @@ function runEnded(
  * `answerPending` records it — `event:<id>` — because that id is the only stable name a project event
  * row has.
  */
-function seedCard(input: { runId: string; kind: 'evidence-passed' | 'router-error' }): {
+function seedCard(input: {
+  runId: string
+  kind: 'evidence-passed' | 'router-error' | 'interrupted'
+}): {
   eventId: number
   decisionId: number
 } {
@@ -260,7 +263,11 @@ function seedCard(input: { runId: string; kind: 'evidence-passed' | 'router-erro
     ruleVersion: 1
   })
   const key =
-    input.kind === 'evidence-passed' ? `evidence:${input.runId}` : `failure:${input.runId}`
+    input.kind === 'evidence-passed'
+      ? `evidence:${input.runId}`
+      : input.kind === 'interrupted'
+        ? `interrupted:${input.runId}`
+        : `failure:${input.runId}`
   store.appendProjectEventOnce({
     projectId: 'p1',
     kind: input.kind,
@@ -403,10 +410,78 @@ describe('router runner', () => {
     expect(dispatched).toHaveLength(0)
     expect(store.listDecisions().at(-1)).toMatchObject({
       stage: 'applied',
-      rule: 'admission-deferred',
-      produced: { taskId: 't1', retryAt: null }
+      // One conclusion: the judgement that fired was the settlement, and the queue it could not
+      // start from rides in the same produced record.
+      rule: 'accept-report',
+      verdict: { kind: 'accept' },
+      produced: { outcome: 'rejected', taskId: 't1', retryAt: null, attemptOf: 'r1' }
     })
-    expect(buildSnapshot(store, tick(1), NOW).deferred).toMatchObject([{ taskId: 't1' }])
+    expect(buildSnapshot(store, tick(1), NOW).deferred).toMatchObject([
+      { taskId: 't1', retryAt: null, attemptOf: 'r1' }
+    ])
+  })
+
+  it('starts a queued retry as the successor of the run it replaces', async () => {
+    const r = makeRunner()
+    seedTask(store, 1)
+    const claim = store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'seed-retry-queue',
+      inputJson: '{}'
+    })
+    store.settleDecision(claim.id, {
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      reason: '',
+      producedJson: JSON.stringify({ taskId: 't1', retryAt: null, attemptOf: 'r0' }),
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    })
+    await r.submit(tick(1))
+    expect(dispatched).toHaveLength(1)
+    // The queued attempt is still the successor of the run it replaces (design §2.2).
+    expect(dispatched[0]).toMatchObject({ taskId: 't1', attemptOf: 'r0' })
+  })
+
+  it('escalates an overdue queue entry once, with its plan, and leaves the queue', async () => {
+    const later = Date.now() + 31 * 60_000
+    const r = makeRunner({ snapshot: (t) => buildSnapshot(store, t, later) })
+    seedTask(store, 1)
+    const claim = store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'seed-deferral',
+      inputJson: '{}'
+    })
+    store.settleDecision(claim.id, {
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      reason: '',
+      producedJson: JSON.stringify({ taskId: 't1', retryAt: null, attemptOf: null }),
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    })
+    await r.submit({ kind: 'tick', id: 'tick:p1:1', projectId: 'p1', now: later })
+    const cards = store.listProjectEvents('p1').filter((e) => e.kind === 'decision-pending')
+    expect(cards).toHaveLength(1)
+    // The queue position is handed to a person, not left for the next tick to escalate again.
+    expect(buildSnapshot(store, tick(1), later).deferred).toHaveLength(0)
+    expect(JSON.parse(cards[0].payload)).toMatchObject({ plan: { goal: 'g', agent: 'claude' } })
+    await r.submit({ kind: 'tick', id: 'tick:p1:2', projectId: 'p1', now: later + 60_000 })
+    expect(store.listProjectEvents('p1').filter((e) => e.kind === 'decision-pending')).toHaveLength(
+      1
+    )
+    // "Approve this one" is an answer the card can carry out: its plan is the task's stored plan.
+    await r.handleHumanAction({
+      action: 'approve-dispatch-once',
+      targetId: `event:${String(cards[0].id)}`
+    })
+    expect(dispatched.at(-1)).toMatchObject({ taskId: 't1', goal: 'g' })
   })
 
   it('spends the retry budget once and then escalates exactly one card', async () => {
@@ -495,6 +570,32 @@ describe('router runner', () => {
     ).rejects.toThrow(/has not ended/)
     expect(store.getOutcome('r1')).toBeNull()
     expect(store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(false)
+  })
+
+  it('refuses accept-output on a card that is not the evidence-passed one', async () => {
+    const r = makeRunner()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    store.finishRun('r1', 'finished', NOW, { kind: 'finished', payload: '{}', at: NOW })
+    const passed = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    store.settleAcceptance({
+      decisionId: passed.decisionId,
+      outcome: {
+        runId: 'r1',
+        taskId: 't1',
+        outcome: 'evidence-passed',
+        evidenceJson: '{}',
+        decidedBy: 'auto',
+        at: NOW
+      }
+    })
+    // An older card for the same run must not be the one that closes it: answering it would leave
+    // the evidence-passed card asking for an answer nobody can give twice.
+    const stale = seedCard({ runId: 'r1', kind: 'interrupted' })
+    await expect(
+      r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(stale.eventId)}` })
+    ).rejects.toThrow(/not the evidence-passed card/)
+    expect(store.listProjectEvents('p1').find((e) => e.id === stale.eventId)?.handled).toBe(false)
+    expect(store.getOutcome('r1')?.outcome).toBe('evidence-passed')
   })
 
   it('refuses accept-output for a run whose evidence has not passed', async () => {

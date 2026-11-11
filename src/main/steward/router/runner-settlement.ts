@@ -113,21 +113,25 @@ async function refuse(
   })
   // Settlement comes before the gates, but the replacement start does not: a spent budget stops it
   // just as it stops a first attempt (design §5). The rejection is recorded, the task waits in the
-  // queue the deferral names, and a later tick starts it once the budget allows.
+  // queue the deferral names, and a later tick starts it once the budget allows. One conclusion, not
+  // two: the judgement that fired was the settlement, so the decision keeps that rule and carries
+  // the queue position in its produced — a second `conclude` would overwrite both and leave the
+  // rejection attributable only by timestamp.
   if (budgetReached(ctx.snapshot) !== null) {
     ctx.silentDeferral({ taskId: judge.task.id, retryAt: null, runId: judge.run.id })
     ctx.conclude({
-      rule: 'admission-deferred',
-      verdictKind: 'defer',
-      reason: "the rejected report asks for one more attempt, and today's run budget is spent",
-      produced: { taskId: judge.task.id, retryAt: null }
+      rule: 'accept-report',
+      verdictKind: 'accept',
+      reason: `${detail}; the replacement attempt waits in the queue until the budget allows it`,
+      produced: {
+        outcome: 'rejected',
+        taskId: judge.task.id,
+        retryAt: null,
+        attemptOf: judge.run.id
+      },
+      outcome: outcomeOf(judge.run, 'rejected', 'auto', detail)
     })
-    return {
-      handled: true,
-      decisionId: ctx.decisionId,
-      rule: 'admission-deferred',
-      stage: 'applied'
-    }
+    return { handled: true, decisionId: ctx.decisionId, rule: 'accept-report', stage: 'applied' }
   }
   // The next attempt is what makes `rejected` useful; it runs under this same decision, because
   // `evaluate` answers one verdict per trigger and this verdict was "settle the report".

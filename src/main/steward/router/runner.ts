@@ -163,7 +163,8 @@ function planOfCard(store: LedgerStore, targetId: string): DraftPlan | null {
     if (typeof readonly !== 'boolean') {
       return null
     }
-    return { goal, acceptance: { criteria, readonly }, agent: 'claude' }
+    // The card's subject travels with its plan: approving it dispatches that task, not a new one.
+    return { goal, acceptance: { criteria, readonly }, agent: 'claude', taskId: card.taskId }
   } catch {
     return null
   }

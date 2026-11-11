@@ -52,13 +52,24 @@ export type RouterSnapshot = {
   deferred: DeferredDispatch[]
 }
 
-export type DeferredDispatch = { taskId: string; retryAt: number | null; since: number }
+export type DeferredDispatch = {
+  taskId: string
+  retryAt: number | null
+  since: number
+  /** The run this queued attempt replaces, when the decision that queued it named one (§2.2). */
+  attemptOf?: string | null
+}
 
 /** The plan the router session drafted for a message; null when drafting failed. */
 export type DraftPlan = {
   goal: string
   acceptance: { criteria: string[]; readonly: boolean }
   agent: 'claude'
+  /**
+   * The task a card's plan belongs to. A planned message has none (the dispatch allocates it); a
+   * card about a queued dispatch carries it so an approval dispatches the same task, not a new one.
+   */
+  taskId?: string | null
 }
 
 /**
@@ -176,7 +187,8 @@ export function waitingDeferred(snapshot: RouterSnapshot): DeferredDispatch[] {
 
 /**
  * Whether this tick can start the queued dispatch: its retry time has arrived and the task row still
- * carries a readable plan. The one predicate `dispatch-task` and `deferredEscalation` share.
+ * carries a readable plan. Only `dispatchableDeferred` asks it — `deferredEscalation` sorts the
+ * entries by how long they have waited instead.
  */
 function canStartNow(snapshot: RouterSnapshot, entry: DeferredDispatch): boolean {
   if (entry.retryAt !== null && entry.retryAt > snapshot.now) {
@@ -337,11 +349,12 @@ export function dispatchIntent({ snapshot, trigger, draft }: RuleContext): Dispa
       acceptance: task === null ? null : planOf(task),
       agent: 'claude',
       permission: dispatchPermission(snapshot),
-      attemptOf: null
+      // A queued replacement is still the successor of the run it replaces (design §2.2).
+      attemptOf: queued?.attemptOf ?? null
     }
   }
   return {
-    taskId: null,
+    taskId: draft?.taskId ?? null,
     goal: draft?.goal ?? null,
     acceptance: draft?.acceptance ?? null,
     agent: 'claude',

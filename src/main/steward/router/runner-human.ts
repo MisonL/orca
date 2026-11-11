@@ -34,8 +34,14 @@ function acceptOutput(input: HumanActionCall): void {
   const card = requireCard(input.deps.store, input.targetId)
   const run = runOfCard(input, card)
   // `accepted` follows `evidence-passed` and nothing else (design §2.3): a run still in flight has no
-  // output to accept, and a run the judge rejected must not reach `accepted` through a stale card.
-  // The outcome table alone cannot hold this line — it allows a first outcome to be anything.
+  // output to accept, a run the judge rejected must not reach `accepted` through a stale card, and
+  // the answer belongs to the card that asked it — an old `interrupted` card for the same run must
+  // not consume the `evidence-passed` one a person still has to answer.
+  if (card.kind !== 'evidence-passed') {
+    throw new Error(
+      `steward router refuses accept-output for card ${String(card.id)}: it is not the evidence-passed card`
+    )
+  }
   requireAcceptableEvidence(input.deps.store, run)
   input.deps.store.answerPending({
     eventId: card.id,

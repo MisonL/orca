@@ -219,7 +219,13 @@ function recordDeferral(
     rule: 'admission-deferred',
     verdictKind: 'defer',
     reason: 'the host deferred the dispatch; it is queued until its retry time',
-    produced: { taskId: planned.taskId, retryAt },
+    // `attemptOf` keeps the queued attempt the successor of the run it was started for: the tick
+    // that finally dispatches it reads the chain from here, not from the run's `attemptOf` chain.
+    produced: {
+      taskId: planned.taskId,
+      retryAt,
+      attemptOf: planned.input.attemptOf ?? null
+    },
     ...(outcome === undefined ? {} : { outcome })
   })
   return {

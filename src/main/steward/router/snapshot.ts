@@ -139,19 +139,17 @@ function unhandledOf(events: StewardProjectEvent[]): RouterSnapshot['unhandled']
 function deferredOf(decisions: readonly StewardDecision[]): DeferredDispatch[] {
   const queued = new Map<string, DeferredDispatch>()
   for (const decision of decisions) {
-    if (decision.rule === 'admission-deferred') {
-      const deferral = deferralOf(decision)
-      if (deferral !== null) {
-        // The escalation window is cumulative over one contiguous wait (design §2.2): a re-deferral
-        // refreshes the retry time, never the moment the wait began. Refreshing `since` too would
-        // keep a queue entry that is deferred on every tick forever young, and the card a person is
-        // owed after 30 minutes would never be written.
-        const since = queued.get(deferral.taskId)?.since ?? decision.at
-        queued.set(deferral.taskId, { ...deferral, since })
-      }
+    const deferral = deferralOf(decision)
+    if (deferral !== null) {
+      // The escalation window is cumulative over one contiguous wait (design §2.2): a re-deferral
+      // refreshes the retry time, never the moment the wait began. Refreshing `since` too would
+      // keep a queue entry that is deferred on every tick forever young, and the card a person is
+      // owed after 30 minutes would never be written.
+      const since = queued.get(deferral.taskId)?.since ?? decision.at
+      queued.set(deferral.taskId, { ...deferral, since })
       continue
     }
-    const taskId = taskIdOf(decision)
+    const taskId = consumedTaskIdOf(decision)
     if (taskId !== null) {
       queued.delete(taskId)
     }
@@ -159,22 +157,37 @@ function deferredOf(decisions: readonly StewardDecision[]): DeferredDispatch[] {
   return [...queued.values()]
 }
 
-/** The `{taskId, retryAt}` the runner records on the decision of a queued dispatch. */
-function deferralOf(decision: StewardDecision): { taskId: string; retryAt: number | null } | null {
+/**
+ * The queue position a decision records, read from its produced shape rather than its rule: a
+ * settlement that could not start its replacement records the queue inside the settlement's own
+ * conclusion (`rule: 'accept-report'`), and the rule column must keep saying what was judged.
+ */
+function deferralOf(decision: StewardDecision): Omit<DeferredDispatch, 'since'> | null {
   const produced: unknown = decision.produced
   if (typeof produced !== 'object' || produced === null) {
     return null
   }
-  const { taskId, retryAt } = produced as Record<string, unknown>
+  const { taskId, retryAt, attemptOf } = produced as Record<string, unknown>
   if (typeof taskId !== 'string') {
     return null
   }
-  return retryAt === null || typeof retryAt === 'number' ? { taskId, retryAt } : null
+  if (retryAt !== null && typeof retryAt !== 'number') {
+    return null
+  }
+  return {
+    taskId,
+    retryAt,
+    ...(typeof attemptOf === 'string' || attemptOf === null ? { attemptOf } : {})
+  }
 }
 
-/** The task a decision was about: its produced dispatch names one, or its claim did. */
-function taskIdOf(decision: StewardDecision): string | null {
-  return decision.produced?.dispatch?.taskId ?? decision.taskId
+/**
+ * The task a decision took out of the queue: only the two records that name one explicitly count —
+ * a dispatch that started a run, and an escalation that handed the queue position to a person. A
+ * decision merely *about* the task (a wait, a budget report) leaves the queue alone.
+ */
+function consumedTaskIdOf(decision: StewardDecision): string | null {
+  return decision.produced?.dispatch?.taskId ?? decision.produced?.taskId ?? null
 }
 
 /** Local midnight: the budget is "runs started today" in the operator's own day. */

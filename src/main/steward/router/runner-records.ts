@@ -89,11 +89,12 @@ export function writeCard(claim: ClaimFacts, input: CardInput): number {
   const { deps, decisionId, trigger, draft, snapshot } = claim
   const taskId = input.taskId ?? (input.runId === null ? null : taskOfRun(deps.store, input.runId))
   const key = dedupeKeyOf(input, { decisionId, trigger, taskId, now: snapshot?.now ?? Date.now() })
+  const plan = input.plan ?? draft
   deps.store.appendProjectEventOnce({
     projectId: trigger.projectId,
     kind: input.kind,
     dedupeKey: key,
-    payload: JSON.stringify({ detail: input.detail, ...(draft === null ? {} : { plan: draft }) }),
+    payload: JSON.stringify({ detail: input.detail, ...(plan === null ? {} : { plan }) }),
     runId: input.runId,
     taskId
   })

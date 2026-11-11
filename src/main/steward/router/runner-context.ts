@@ -84,10 +84,25 @@ export type CardInput = {
   taskId: string | null
   runId: string | null
   detail: string
+  /**
+   * The plan the card offers, when the judgement has no draft of its own. A queued dispatch
+   * escalated on a tick carries the task's stored plan, so "approve this one" can dispatch it.
+   */
+  plan?: DraftPlan | null
 }
 
-/** What the ledger keeps for a queued dispatch: the shape `buildSnapshot` derives `deferred` from. */
-export type DeferralRecord = { taskId: string; retryAt: number | null }
+/**
+ * What the ledger keeps for a queued dispatch: the shape `buildSnapshot` derives `deferred` from.
+ * `attemptOf` is the run the queued attempt replaces (design §2.2), so the run started from the
+ * queue is still the rejected run's successor; `outcome` is the conclusion the same decision
+ * reached when it could not start anything (a rejection held back by the budget).
+ */
+export type DeferralRecord = {
+  taskId: string
+  retryAt: number | null
+  attemptOf?: string | null
+  outcome?: string
+}
 
 /** What a judgement concluded, ready to be recorded: the verdict, and the outcome it settled. */
 export type Conclusion = {

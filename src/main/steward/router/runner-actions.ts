@@ -1,6 +1,6 @@
 import type { StewardRunOutcome } from '../../../shared/steward-m3-types'
-import type { EscalationIntent, RouterVerdict } from './rules'
-import { hasEnded, reportOf } from './rules'
+import type { DraftPlan, EscalationIntent, RouterVerdict } from './rules'
+import { hasEnded, planOf, reportOf } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
 import { outcomeOf } from './runner-context'
 import { startAttempt } from './runner-dispatch'
@@ -47,7 +47,8 @@ function recordEscalation(
     kind: escalation.card,
     taskId: escalation.taskId,
     runId: escalation.runId,
-    detail: escalation.detail
+    detail: escalation.detail,
+    plan: planOnCard(ctx, escalation.taskId)
   })
   const outcome = escalationOutcome(ctx, escalation.detail)
   ctx.conclude({
@@ -56,11 +57,30 @@ function recordEscalation(
     reason,
     produced: {
       escalation: { projectEventId: card, kind: escalation.card },
+      ...(escalation.taskId === null ? {} : { taskId: escalation.taskId }),
       ...(outcome === undefined ? {} : { outcome: outcome.outcome })
     },
     ...(outcome === undefined ? {} : { outcome })
   })
   return applied(ctx, 'escalate-ambiguous')
+}
+
+/**
+ * The plan an escalation card offers when the judgement had none: a queued dispatch escalated on a
+ * tick carries the task's stored plan, so "approve this one" is an answer that can actually be
+ * carried out. A task row or plan that cannot be read leaves the card without one — the approval
+ * then escalates again rather than dispatching something nobody described.
+ */
+function planOnCard(ctx: ActionContext, taskId: string | null): DraftPlan | null {
+  const task =
+    taskId === null
+      ? null
+      : (ctx.snapshot.tasks.find((candidate) => candidate.id === taskId) ?? null)
+  const acceptance = task === null ? null : planOf(task)
+  if (task === null || acceptance === null) {
+    return null
+  }
+  return { goal: task.goal, acceptance, agent: 'claude' }
 }
 
 /** A spent run budget stops new starts until tomorrow; the card is the only thing a person can do. */
