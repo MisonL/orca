@@ -160,9 +160,13 @@ function seedEndedRun(runId: string, cause: string | null): void {
 
 /**
  * An ended run whose evidence is acceptable: a real repository with one committed change, one
- * `command` event and a report file naming this run. This is the only seed that can pass the judge.
+ * `command` event and a report file naming this run. This is the only seed that can pass the judge;
+ * `reportCommands` overrides what the report claims, which is how a refusal is seeded.
  */
-function seedPassingRun(runId: string): void {
+function seedPassingRun(
+  runId: string,
+  reportCommands: { command: string; exitCode: number }[] = [{ command: 'pnpm test', exitCode: 0 }]
+): void {
   seedTask(store, 1)
   const repo = temporaryDirectory('steward-runner-repo-')
   git(repo, ['init', '-q'])
@@ -201,7 +205,7 @@ function seedPassingRun(runId: string): void {
     JSON.stringify({
       runId,
       summary: 'done',
-      commands: [{ command: 'pnpm test', exitCode: 0 }],
+      commands: reportCommands,
       risks: ''
     })
   )
@@ -388,6 +392,23 @@ describe('router runner', () => {
     expect(store.listTasks()[0].attemptCount).toBe(2)
   })
 
+  it('queues the retry of a rejection instead of starting it over a spent budget', async () => {
+    const r = makeRunner()
+    seedRunsToday(store, 20)
+    // Real evidence, but the report claims a command the ledger never recorded: the run is refused.
+    seedPassingRun('r1', [{ command: 'pnpm build', exitCode: 0 }])
+    await r.submit(runEnded('r1'))
+    expect(store.getOutcome('r1')?.outcome).toBe('rejected')
+    // Settlement happens over a spent budget; the replacement start does not (design §5).
+    expect(dispatched).toHaveLength(0)
+    expect(store.listDecisions().at(-1)).toMatchObject({
+      stage: 'applied',
+      rule: 'admission-deferred',
+      produced: { taskId: 't1', retryAt: null }
+    })
+    expect(buildSnapshot(store, tick(1), NOW).deferred).toMatchObject([{ taskId: 't1' }])
+  })
+
   it('spends the retry budget once and then escalates exactly one card', async () => {
     const r = makeRunner()
     await r.submit(runEnded('r1'))
@@ -436,7 +457,20 @@ describe('router runner', () => {
   it('accept-output writes accepted and the accept decision in one commit', async () => {
     const r = makeRunner()
     seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    store.finishRun('r1', 'finished', NOW, { kind: 'finished', payload: '{}', at: NOW })
     const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    // The run's own conclusion is what a person is answering: only `evidence-passed` may be accepted.
+    store.settleAcceptance({
+      decisionId: card.decisionId,
+      outcome: {
+        runId: 'r1',
+        taskId: 't1',
+        outcome: 'evidence-passed',
+        evidenceJson: '{}',
+        decidedBy: 'auto',
+        at: NOW
+      }
+    })
     await r.handleHumanAction({
       action: 'accept-output',
       targetId: `event:${String(card.eventId)}`,
@@ -447,6 +481,31 @@ describe('router runner', () => {
       stage: 'applied',
       verdict: { kind: 'accept' }
     })
+    // The answer is recorded where a person's answers live, and the card is consumed by it.
+    expect(store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(true)
+    expect(store.listEvents('r1').filter((event) => event.kind === 'human-action')).toHaveLength(1)
+  })
+
+  it('refuses accept-output for a run that has not ended', async () => {
+    const r = makeRunner()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    await expect(
+      r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(card.eventId)}` })
+    ).rejects.toThrow(/has not ended/)
+    expect(store.getOutcome('r1')).toBeNull()
+    expect(store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(false)
+  })
+
+  it('refuses accept-output for a run whose evidence has not passed', async () => {
+    const r = makeRunner()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    store.finishRun('r1', 'finished', NOW, { kind: 'finished', payload: '{}', at: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    await expect(
+      r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(card.eventId)}` })
+    ).rejects.toThrow(/evidence has not passed/)
+    expect(store.getOutcome('r1')).toBeNull()
   })
 
   it('writes one decision-pending card for an ambiguous message and dedupes on redelivery', async () => {

@@ -1,6 +1,7 @@
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardProjectEvent, StewardRunSummary } from '../ledger/types'
+import { hasEnded } from './rules'
 import { cardIdOf, outcomeOf, type HumanActionCall } from './runner-context'
 
 /**
@@ -32,12 +33,30 @@ export async function performHumanAction(input: HumanActionCall): Promise<void> 
 function acceptOutput(input: HumanActionCall): void {
   const card = requireCard(input.deps.store, input.targetId)
   const run = runOfCard(input, card)
+  // `accepted` follows `evidence-passed` and nothing else (design §2.3): a run still in flight has no
+  // output to accept, and a run the judge rejected must not reach `accepted` through a stale card.
+  // The outcome table alone cannot hold this line — it allows a first outcome to be anything.
+  requireAcceptableEvidence(input.deps.store, run)
   input.deps.store.answerPending({
     eventId: card.id,
     action: 'accept-output',
     ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),
     outcome: outcomeOf(run, 'accepted', 'human:accept-output', 'a person accepted the output')
   })
+}
+
+/** The run a person may accept: one that ended, whose stored conclusion is the passing one. */
+function requireAcceptableEvidence(store: LedgerStore, run: StewardRunSummary): void {
+  if (!hasEnded(run)) {
+    throw new Error(
+      `steward router refuses accept-output for run ${run.id}: it has not ended, so it has no output to accept`
+    )
+  }
+  if (store.getOutcome(run.id)?.outcome !== 'evidence-passed') {
+    throw new Error(
+      `steward router refuses accept-output for run ${run.id}: its evidence has not passed`
+    )
+  }
 }
 
 /**

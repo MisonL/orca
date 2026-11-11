@@ -113,6 +113,40 @@ function seedDecision(
   })
 }
 
+/**
+ * A decision written straight into the table, so a case can pin the moment it was settled: the
+ * ledger's own entries stamp `Date.now()`, and the queue's wait is measured in those stamps.
+ */
+function seedDecisionAt(
+  path: string,
+  input: {
+    triggerId: string
+    at: number
+    /** The `producedJson` shape the rule being seeded writes; the queue reader looks inside it. */
+    produced: Record<string, unknown>
+    rule?: string
+    verdictKind?: string
+  }
+): void {
+  const db = new SyncDatabase(path)
+  try {
+    db.prepare(
+      `INSERT INTO steward_decisions
+         (projectId, taskId, runId, triggerId, stage, ruleVersion, snapshotJson, snapshotDigest,
+          at, rule, verdictKind, reason, inputJson, producedJson)
+       VALUES ('p1', NULL, NULL, ?, 'applied', 1, '{}', 'd', ?, ?, ?, '', '{}', ?)`
+    ).run(
+      input.triggerId,
+      input.at,
+      input.rule ?? 'admission-deferred',
+      input.verdictKind ?? 'defer',
+      JSON.stringify(input.produced)
+    )
+  } finally {
+    db.close()
+  }
+}
+
 describe('buildSnapshot', () => {
   it('counts the run budget from local midnight, per project and in total', () => {
     const { store, path } = makeStore()
@@ -165,6 +199,52 @@ describe('buildSnapshot', () => {
     })
     expect(buildSnapshot(store, msg(), NOW).deferred).toMatchObject([
       { taskId: 't1', retryAt: NOW + 60_000 }
+    ])
+  })
+
+  it('keeps the moment a queued dispatch began waiting across re-deferrals', () => {
+    const { store, path } = makeStore()
+    const began = NOW - 10 * 60_000
+    seedDecisionAt(path, {
+      triggerId: 'tick:p1:1',
+      at: began,
+      produced: { taskId: 't1', retryAt: null }
+    })
+    // The host deferred again a minute ago: the retry time may move, the wait it belongs to may not.
+    seedDecisionAt(path, {
+      triggerId: 'tick:p1:2',
+      at: NOW - 60_000,
+      produced: { taskId: 't1', retryAt: NOW + 60_000 }
+    })
+    expect(buildSnapshot(store, msg(), NOW).deferred).toMatchObject([
+      { taskId: 't1', retryAt: NOW + 60_000, since: began }
+    ])
+  })
+
+  it('starts the wait again after the task left the queue in between', () => {
+    const { store, path } = makeStore()
+    seedDecisionAt(path, {
+      triggerId: 'tick:p1:1',
+      at: NOW - 10 * 60_000,
+      produced: { taskId: 't1', retryAt: null }
+    })
+    // Dispatched, so the first queue position ended; the next deferral is a new wait with its own start.
+    seedDecisionAt(path, {
+      triggerId: 'tick:p1:2',
+      at: NOW - 5 * 60_000,
+      rule: 'dispatch-task',
+      verdictKind: 'dispatch',
+      produced: {
+        dispatch: { runId: 'r1', taskId: 't1', goal: 'g', readonly: false, agent: 'claude' }
+      }
+    })
+    seedDecisionAt(path, {
+      triggerId: 'tick:p1:3',
+      at: NOW - 60_000,
+      produced: { taskId: 't1', retryAt: null }
+    })
+    expect(buildSnapshot(store, msg(), NOW).deferred).toMatchObject([
+      { taskId: 't1', since: NOW - 60_000 }
     ])
   })
 

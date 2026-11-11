@@ -142,7 +142,12 @@ function deferredOf(decisions: readonly StewardDecision[]): DeferredDispatch[] {
     if (decision.rule === 'admission-deferred') {
       const deferral = deferralOf(decision)
       if (deferral !== null) {
-        queued.set(deferral.taskId, { ...deferral, since: decision.at })
+        // The escalation window is cumulative over one contiguous wait (design §2.2): a re-deferral
+        // refreshes the retry time, never the moment the wait began. Refreshing `since` too would
+        // keep a queue entry that is deferred on every tick forever young, and the card a person is
+        // owed after 30 minutes would never be written.
+        const since = queued.get(deferral.taskId)?.since ?? decision.at
+        queued.set(deferral.taskId, { ...deferral, since })
       }
       continue
     }

@@ -254,12 +254,26 @@ describe('evaluate boundaries', () => {
 
   it('escalates a deferral older than the escalation window', () => {
     const s = snap({
+      tasks: [
+        task({ id: 't1', acceptanceJson: JSON.stringify({ criteria: ['c'], readonly: false }) })
+      ],
       deferred: [{ taskId: 't1', retryAt: NOW + 60_000, since: NOW - (30 + 1) * 60_000 }]
     })
     const verdict = evaluate(s, tick(1), draft())
     expect(verdict.rule).toBe('escalate-ambiguous')
     expect(verdict.rule === 'escalate-ambiguous' && verdict.escalation.card).toBe(
       'decision-pending'
+    )
+  })
+
+  it('reports a queued dispatch with no task row left as a router error', () => {
+    // Still waiting, but there is nothing left to dispatch: an approval could not start anything.
+    const s = snap({
+      deferred: [{ taskId: 'gone', retryAt: NOW + 60_000, since: NOW - (30 + 1) * 60_000 }]
+    })
+    const verdict = evaluate(s, tick(1), draft())
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'router-error'
     )
   })
 
@@ -336,14 +350,20 @@ describe('evaluate boundaries', () => {
     expect(evaluate(s, tick(1), draft()).rule).toBe('dispatch-task')
   })
 
-  it('dispatches a due queue entry past the escalation window instead of escalating it', () => {
+  it('escalates a due queue entry past the escalation window instead of dispatching it again', () => {
+    // A host that defers on every tick would otherwise start and fail one run per tick forever: the
+    // window bounds the churn, and the card hands the queue position to a person (design §2.2).
     const s = snap({
       tasks: [
         task({ id: 't1', acceptanceJson: JSON.stringify({ criteria: ['c'], readonly: false }) })
       ],
       deferred: [{ taskId: 't1', retryAt: NOW - 1, since: NOW - (30 + 1) * 60_000 }]
     })
-    expect(evaluate(s, tick(1), draft()).rule).toBe('dispatch-task')
+    const verdict = evaluate(s, tick(1), draft())
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'decision-pending'
+    )
   })
 
   it('reports the budget instead of swallowing a retry it cannot start', () => {

@@ -126,8 +126,12 @@ export type RouterRuleEntry = {
 
 const ENDED_RUN_STATES: ReadonlySet<RunState> = new Set<RunState>(['finished', 'failed'])
 
-/** Whether the run's process has ended, whatever it left behind. */
-export function hasEnded(run: StewardRun | null): run is StewardRun {
+/**
+ * Whether the run's process has ended, whatever it left behind. A plain predicate, not a type guard:
+ * every run the router holds is already a `StewardRunSummary`, so narrowing to `StewardRun` narrows
+ * the false branch to `never` and a caller cannot name the run in its own refusal.
+ */
+export function hasEnded(run: { state: RunState } | null): boolean {
   return run !== null && ENDED_RUN_STATES.has(run.state)
 }
 
@@ -172,28 +176,35 @@ export function waitingDeferred(snapshot: RouterSnapshot): DeferredDispatch[] {
 
 /**
  * Whether this tick can start the queued dispatch: its retry time has arrived and the task row still
- * carries a readable plan. One predicate for both halves — the entry `dispatch-task` will pick and
- * the entries `overdueDeferred` must not blame for waiting.
+ * carries a readable plan. The one predicate `dispatch-task` and `deferredEscalation` share.
  */
 function canStartNow(snapshot: RouterSnapshot, entry: DeferredDispatch): boolean {
   if (entry.retryAt !== null && entry.retryAt > snapshot.now) {
     return false
   }
-  const task = snapshot.tasks.find((candidate) => candidate.id === entry.taskId)
-  return task !== undefined && planOf(task) !== null
+  return planOfTask(snapshot, entry.taskId) !== null
+}
+
+/** The stored plan of the task a queue entry names, or null when the row or its plan is gone. */
+function planOfTask(
+  snapshot: RouterSnapshot,
+  taskId: string
+): { criteria: string[]; readonly: boolean } | null {
+  const task = snapshot.tasks.find((candidate) => candidate.id === taskId)
+  return task === undefined ? null : planOf(task)
 }
 
 /**
- * The first queued dispatch this tick cannot start and that has outlived its escalation window
- * (design §2.2): still waiting, or due with no plan to dispatch. An entry that is due with a
- * readable plan is left to `dispatch-task`.
+ * The first queued dispatch that has outlived its escalation window (design §2.2): the wait is
+ * measured from when it began, so a dispatch that keeps being deferred counts as waiting just as one
+ * whose retry time has not arrived. Leaving due entries to `dispatch-task` unconditionally would let
+ * a host that defers on every tick start (and fail) one run per tick forever, and no card would ever
+ * tell a person.
  */
 export function overdueDeferred(snapshot: RouterSnapshot): DeferredDispatch | null {
   return (
     snapshot.deferred.find(
-      (entry) =>
-        !canStartNow(snapshot, entry) &&
-        snapshot.now - entry.since > DEFERRED_ESCALATE_MINUTES * 60_000
+      (entry) => snapshot.now - entry.since > DEFERRED_ESCALATE_MINUTES * 60_000
     ) ?? null
   )
 }
@@ -228,18 +239,17 @@ export function dispatchableDeferred(snapshot: RouterSnapshot): DeferredDispatch
 }
 
 /**
- * The card a queued dispatch earns once it has outlived its escalation window (design §2.2). An
- * entry that is due with a readable plan never gets here — `overdueDeferred` leaves those to
- * `dispatch-task` — so what is left is either still waiting, which a person can approve as it
- * stands, or due and unstartable, where the task row or the plan is gone and no answer could
- * dispatch anything.
+ * The card a queued dispatch earns once it has outlived its escalation window (design §2.2). What
+ * separates the two kinds is whether there is still something to dispatch: a plan a person can
+ * approve as it stands is a decision, and a queue entry whose task row or plan is gone is the
+ * router's own error, because no answer could start anything.
  */
 export function deferredEscalation(snapshot: RouterSnapshot): EscalationIntent | null {
   const overdue = overdueDeferred(snapshot)
   if (overdue === null) {
     return null
   }
-  return overdue.retryAt !== null && overdue.retryAt > snapshot.now
+  return planOfTask(snapshot, overdue.taskId) !== null
     ? {
         card: 'decision-pending',
         taskId: overdue.taskId,
