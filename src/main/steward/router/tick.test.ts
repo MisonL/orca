@@ -104,6 +104,33 @@ describe('tick', () => {
     expect(error).toHaveBeenCalled()
   })
 
+  it('survives a project whose id cannot even be read', async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const submitted: string[] = []
+    const exploding = {
+      get id(): string {
+        throw new Error('the project row is unreadable')
+      }
+    }
+    startTick({
+      projects: () => [exploding, { id: 'p2' }] as never,
+      submit: async (t) => {
+        submitted.push(t.projectId)
+        return applied
+      },
+      now: () => NOW
+    })
+
+    expect(() => vi.advanceTimersByTime(60_000)).not.toThrow()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // Reading a field of a caller-owned object runs caller code; a throw there must not reach the
+    // interval, and the projects after it must still be woken this minute.
+    expect(submitted).toEqual(['p2'])
+    expect(error).toHaveBeenCalled()
+  })
+
   it('survives a project list that throws, and keeps ticking afterwards', async () => {
     vi.useFakeTimers()
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})

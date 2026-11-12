@@ -188,6 +188,13 @@ export function setRunExitNotifier(
  * happens after it. Whoever answers the trigger reads the ledger itself (the runner defers each
  * submission by at least a microtask), and must see the run *ended* — an exit judged against a run
  * that is still `running` reaches `wait`, and its claim is spent for good.
+ *
+ * A notifier that is missing — no router wired yet, or one already disposed — closes the runs
+ * without telling anyone, and a notifier that throws loses that one run's judgement the same way.
+ * The close still happens, deliberately: a proven-dead run left `running` would be restarted by the
+ * next boot, and the process fact is the thing the ledger must not get wrong. The loss is loud, not
+ * silent — the run id is in the log — and the reconciliation of runs that ended unjudged belongs to
+ * the boot-time sweep, not to the exit fan-out.
  */
 function notifyRunExit(ledger: LedgerStore, exit: RunExitFacts): void {
   if (runExitNotifier === null || exit.id === '') {
@@ -201,7 +208,10 @@ function notifyRunExit(ledger: LedgerStore, exit: RunExitFacts): void {
       runExitNotifier(run, exit)
     } catch (error) {
       // The provider's exit fan-out must finish whatever the router does with the news.
-      console.error('[steward] run exit notifier failed:', error)
+      console.error(
+        `[steward] run exit notifier failed for run ${run.id}; it is closed unjudged:`,
+        error
+      )
     }
   }
 }
