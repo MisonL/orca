@@ -3,7 +3,7 @@ import type { RouterTrigger } from '../../shared/steward-m3-types'
 import { emitStewardChanged } from './ledger/change-notifier'
 import { getLedger } from './ledger/ledger-singleton'
 import type { LedgerStore } from './ledger/store'
-import type { RunState, StewardRun } from './ledger/types'
+import type { RunState, StewardRun, StewardRunSummary } from './ledger/types'
 
 /**
  * What an exiting daemon PTY reports that the ledger cares about. A structural subset of the
@@ -134,63 +134,75 @@ export function closeRunsForExitedPty(
 /**
  * The trigger that wakes the router for one ended run.
  *
- * The id names the exact fact the trigger carries — the incident and how the process ended — so a
- * redelivered exit deduplicates against itself while the same run ending differently is a new
- * question. `cause:unreported` covers daemons older than cause reporting.
+ * The id names the exact fact the trigger carries — the session the exit happened on and how the
+ * process ended — so a redelivered exit deduplicates against itself while the same run ending
+ * differently is a new question. The session comes from the run, not from a parameter: an id a
+ * caller invents is an id that can drift between two deliveries of the same exit, and the claim it
+ * writes is permanent. `cause:unreported` covers daemons older than cause reporting.
  */
 export function buildRunEndedTrigger(
-  run: Pick<StewardRun, 'id'> & { projectId?: string },
-  incidentId: string,
+  run: Pick<StewardRun, 'id' | 'ptyId'> & { projectId: string },
   exit: RunExitFacts
 ): RouterTrigger {
   const cause = exit.cause
   return {
     kind: 'run-ended',
-    id: [
-      'run',
-      run.id,
-      incidentId,
-      cause === undefined
-        ? 'cause:unreported'
-        : cause.kind === 'exited'
-          ? `exit:${String(cause.exitCode)}`
-          : `cause:${cause.kind}`
-    ].join(':'),
-    projectId: run.projectId ?? '',
+    id: ['run', run.id, run.ptyId, causeSuffix(cause)].join(':'),
+    // Required, not defaulted: a trigger with no project is judged against an empty project, and
+    // its claim id is then permanently spent on that judgement — the run could never be settled.
+    projectId: run.projectId,
     runId: run.id,
     cause: cause?.kind ?? null,
     exitCode: cause?.kind === 'exited' ? cause.exitCode : null
   }
 }
 
+/** The tail of the trigger id: what ended the process, as the one fact the dedupe keys on. */
+function causeSuffix(cause: RunExitFacts['cause']): string {
+  if (cause === undefined) {
+    return 'cause:unreported'
+  }
+  return cause.kind === 'exited' ? `exit:${String(cause.exitCode)}` : `cause:${cause.kind}`
+}
+
 /** The router's handle on exits, installed at boot; null until the router exists. */
-let runExitNotifier: ((exit: RunExitFacts) => void) | null = null
+let runExitNotifier: ((run: StewardRunSummary, exit: RunExitFacts) => void) | null = null
 
 /** Install (or clear) the subscriber that turns one exit into a router trigger. */
-export function setRunExitNotifier(fn: ((exit: RunExitFacts) => void) | null): void {
+export function setRunExitNotifier(
+  fn: ((run: StewardRunSummary, exit: RunExitFacts) => void) | null
+): void {
   runExitNotifier = fn
 }
 
 /**
- * Wake the router for an exit the ledger recorded a run for. `signaled`/`unknown` exits notify too:
- * the run staying open is exactly what the router has to be told about, since no later event will
- * arrive to say it. A pty no run recorded is a plain shell and tells the router nothing.
+ * Wake the router for every open run the exiting session held, before anything is closed.
+ *
+ * `signaled`/`unknown` exits notify too: the run staying open is exactly what the router has to be
+ * told about, since no later event will arrive to say it. A pty no run recorded is a plain shell and
+ * tells the router nothing. One call per run, not per session: a session can hold more than one
+ * in-flight run, and `closeRunsForExitedPty` ends all of them — a run closed without a notification
+ * is a run nobody ever judges.
+ *
+ * The order is load-bearing: the notification goes out while the run is still open, and the close
+ * happens after it. Whoever answers the trigger reads the ledger itself (the runner defers each
+ * submission by at least a microtask), and must see the run *ended* — an exit judged against a run
+ * that is still `running` reaches `wait`, and its claim is spent for good.
  */
 function notifyRunExit(ledger: LedgerStore, exit: RunExitFacts): void {
   if (runExitNotifier === null || exit.id === '') {
     return
   }
-  const holdsRun = ledger
-    .listOpenRuns()
-    .some((run) => run.ptyId === exit.id && run.state !== 'recovering')
-  if (!holdsRun) {
-    return
-  }
-  try {
-    runExitNotifier(exit)
-  } catch (error) {
-    // The provider's exit fan-out must finish whatever the router does with the news.
-    console.error('[steward] run exit notifier failed:', error)
+  const held = ledger
+    .listRuns({ onlyOpen: true })
+    .filter((run) => run.ptyId === exit.id && run.state !== 'recovering')
+  for (const run of held) {
+    try {
+      runExitNotifier(run, exit)
+    } catch (error) {
+      // The provider's exit fan-out must finish whatever the router does with the news.
+      console.error('[steward] run exit notifier failed:', error)
+    }
   }
 }
 

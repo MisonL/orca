@@ -22,20 +22,36 @@ export type TickInput = {
 /** Start the tick; the returned function stops it. */
 export function startTick(input: TickInput): () => void {
   const handle = setInterval(() => {
-    const now = input.now()
+    let now: number
+    let projects: readonly { id: string }[]
+    try {
+      now = input.now()
+      projects = input.projects()
+    } catch (error) {
+      // Reading the projects touches the ledger, which throws once it is closed. An exception
+      // escaping an interval callback reaches the main-process guard, which turns it into an app
+      // exit — one closed ledger must not take the whole app down, and the next minute is the retry.
+      console.error('[steward] a tick pass could not start; the next one still runs:', error)
+      return
+    }
     const minute = Math.floor(now / TICK_INTERVAL_MS)
-    for (const project of input.projects()) {
+    for (const project of projects) {
       const trigger: RouterTrigger = {
         kind: 'tick',
         id: `tick:${project.id}:${String(minute)}`,
         projectId: project.id,
         now
       }
-      // One rejected judgement must not stop the projects after it or the ticks that follow: the
-      // next minute is the retry.
-      void input.submit(trigger).catch((error: unknown) => {
+      try {
+        // One rejected judgement must not stop the projects after it or the ticks that follow: the
+        // next minute is the retry. The synchronous half is guarded separately for the same reason:
+        // a submit that throws before returning its promise would otherwise end the whole pass.
+        void input.submit(trigger).catch((error: unknown) => {
+          console.error(`[steward] tick submission failed for project ${project.id}:`, error)
+        })
+      } catch (error) {
         console.error(`[steward] tick submission failed for project ${project.id}:`, error)
-      })
+      }
     }
   }, input.intervalMs ?? TICK_INTERVAL_MS)
   // A pending tick must not hold the process (or a test run) open.

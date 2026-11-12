@@ -19,6 +19,9 @@ export type StallScanInput = {
  * A run that already has a `report` event is not stalled: the worker said what it did and the
  * router judges that when the run ends, however long the agent then idles. The dedupe key is per
  * task, so a task that stalls across two attempts asks its one question once.
+ *
+ * The boundary is inclusive: a run silent for exactly `STALL_MINUTES` has stalled. The card carries
+ * the injected `now`, not the wall clock, so a replayed scan writes the same row.
  */
 export function startStallScan(input: StallScanInput): number {
   const cutoff = input.now - STALL_MINUTES * 60_000
@@ -39,7 +42,8 @@ export function startStallScan(input: StallScanInput): number {
       dedupeKey: `stall:${run.taskId}`,
       payload: JSON.stringify({ detail: `No event for ${String(minutes)} minutes.` }),
       runId: run.id,
-      taskId: run.taskId
+      taskId: run.taskId,
+      at: input.now
     })
     if (wrote) {
       written += 1

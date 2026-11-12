@@ -582,46 +582,113 @@ describe('a flagged exit and the router', () => {
     launch(store, 'run-1', 'pty-1')
     setLedger(store)
     const seen: RunExitFacts[] = []
-    setRunExitNotifier((e) => seen.push(e))
+    setRunExitNotifier((_run, e) => seen.push(e))
     observeRunExit(exit({ code: 137, cause: { kind: 'signaled', signal: 9 } }))
     expect(seen).toHaveLength(1)
-    setRunExitNotifier(null)
   })
 
   it('does not notify for a pty no run recorded', () => {
     const { store } = temporaryStore()
     setLedger(store)
     const seen: unknown[] = []
-    setRunExitNotifier((e) => seen.push(e))
+    setRunExitNotifier((_run, e) => seen.push(e))
     observeRunExit({ id: 'pty-unknown', code: 0, cause: { kind: 'exited', exitCode: 0 } })
     expect(seen).toHaveLength(0)
-    setRunExitNotifier(null)
+  })
+
+  it('does not notify for a run whose recovery owns the session', () => {
+    const { store } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    // A recovery already claimed this run: the old pty's exit can arrive late, and judging the run
+    // on it would race the recovery that is bringing it back.
+    store.setRunState(run.id, 'recovering')
+    setLedger(store)
+    const seen: unknown[] = []
+    setRunExitNotifier((_run, e) => seen.push(e))
+
+    observeRunExit(exit({ code: 137, cause: { kind: 'signaled', signal: 9 } }))
+
+    expect(seen).toHaveLength(0)
+  })
+
+  it('leaves the run open while it notifies, and closes it afterwards', () => {
+    const { store } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    const statesSeen: string[] = []
+    setRunExitNotifier((notified) => {
+      statesSeen.push(`${notified.id}:${store.getRun(run.id)?.state ?? 'gone'}`)
+    })
+
+    observeRunExit(exit())
+
+    // The trigger goes out while the run is still in flight (that is what lets it be attributed),
+    // and the close lands by the time `observeRunExit` returns: the runner defers each submission by
+    // a microtask, so the judgement that follows sees an ended run.
+    expect(statesSeen).toEqual([`run-1:running`])
+    expect(store.getRun(run.id)?.state).toBe('finished')
+  })
+
+  it('notifies once per run when one session holds two', () => {
+    const { store } = temporaryStore()
+    launch(store, 'run-1', 'pty-1')
+    launch(store, 'run-2', 'pty-1')
+    setLedger(store)
+    const seen: string[] = []
+    setRunExitNotifier((run) => seen.push(run.id))
+
+    observeRunExit(exit())
+
+    // Both runs are closed by this exit; a session-level notification would leave the second one
+    // closed without ever being judged.
+    expect(seen.sort()).toEqual(['run-1', 'run-2'])
+    expect(store.getRun('run-1')?.state).toBe('finished')
+    expect(store.getRun('run-2')?.state).toBe('finished')
+  })
+
+  it('survives a notifier that throws, and still closes the run', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    setRunExitNotifier(() => {
+      throw new Error('the router is not ready')
+    })
+
+    expect(() => observeRunExit(exit())).not.toThrow()
+
+    // The provider's exit fan-out is not the router's to break: the close still lands.
+    expect(stateOf(path, run.id)).toBe('finished')
+    expect(error).toHaveBeenCalled()
   })
 
   it('buildRunEndedTrigger names the exit, not the absence of one', () => {
     const { store } = temporaryStore()
     const run = launch(store, 'run-1', 'pty-1')
+    const subject = { ...run, projectId: 'p1' }
     expect(
-      buildRunEndedTrigger(run, 'inc1', {
+      buildRunEndedTrigger(subject, {
         id: 'pty-1',
         code: 137,
         cause: { kind: 'signaled', signal: 9 }
       })
     ).toMatchObject({
       kind: 'run-ended',
-      id: 'run:run-1:inc1:cause:signaled',
+      id: 'run:run-1:pty-1:cause:signaled',
+      projectId: 'p1',
+      runId: 'run-1',
       cause: 'signaled',
       exitCode: null
     })
     expect(
-      buildRunEndedTrigger(run, 'inc1', {
+      buildRunEndedTrigger(subject, {
         id: 'pty-1',
         code: 3,
         cause: { kind: 'exited', exitCode: 3 }
       })
-    ).toMatchObject({ id: 'run:run-1:inc1:exit:3', cause: 'exited', exitCode: 3 })
-    expect(buildRunEndedTrigger(run, '', { id: 'pty-1', code: 0 })).toMatchObject({
-      id: 'run:run-1::cause:unreported',
+    ).toMatchObject({ id: 'run:run-1:pty-1:exit:3', cause: 'exited', exitCode: 3 })
+    expect(buildRunEndedTrigger(subject, { id: 'pty-1', code: 0 })).toMatchObject({
+      id: 'run:run-1:pty-1:cause:unreported',
       cause: null,
       exitCode: null
     })
