@@ -40,7 +40,26 @@ export function endUnstartedRun(
     emitStewardChanged('run')
     return
   }
-  // Something already ended this run; the ending stands and the detail is recorded beside it.
+  // The rollback refused, so this caller's snapshot is stale in the one way that matters: the run
+  // gained a terminal (the launch took over after the snapshot was read) or someone ended it. In the
+  // first case the process is real and writing `failed` would make the ledger deny a run that is
+  // running; in the second the ending is someone else's to keep. Both leave the row as it is and
+  // record only a trace — the run's own ending is its card.
+  const current = store.getRun(run.id)
+  if (current === null || current.ptyId !== '' || current.state !== 'launching') {
+    if (current !== null) {
+      const text = `run ${run.id}: ${runFate(current)}; the unstarted-launch rollback was skipped`
+      try {
+        store.addProjectNote(current.projectId, text)
+        emitStewardChanged('project', current.projectId)
+      } catch (noteError) {
+        console.error(`[steward] ${text}; the note could not be written:`, noteError)
+      }
+    }
+    return
+  }
+  // Still launching with no terminal after the rollback refused: the launch really did produce
+  // nothing, so the ending is recorded with the caller's own detail.
   const at = Date.now()
   store.finishRun(run.id, 'failed', at, { kind: 'failed', payload: JSON.stringify(detail), at })
   emitStewardChanged('run')
