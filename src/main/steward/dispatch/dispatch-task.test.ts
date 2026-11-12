@@ -317,6 +317,14 @@ describe('dispatchTask: 先记账再启动', () => {
     expect(cards(s)).toHaveLength(1)
     expect(cards(s)[0].kind).toBe('launch-failed')
     expect(JSON.parse(cards(s)[0].payload)).toMatchObject({ reason: 'unclaimed-launch' })
+    // 退出记录也要说真话：这是「启动失败」，不是「被宿主排队」。写死成 admission-deferred 会让一次
+    // spawn 失败在 run 自己的历史里变成排队，真实原因与 handle 一起消失。
+    const [run] = s.listRuns()
+    const [failed] = s
+      .listEvents(run.id)
+      .filter((event) => event.kind === 'failed')
+      .slice(-1)
+    expect(JSON.parse(failed.payload)).toMatchObject({ reason: 'unclaimed-launch' })
   })
 
   it('gives the create a pre-allocated handle so a failure keeps a name to close', async () => {
