@@ -1,8 +1,9 @@
 import type { TerminalExitCause } from '../../shared/terminal/pty/lifecycle/terminal-exit-cause'
+import type { RouterTrigger } from '../../shared/steward-m3-types'
 import { emitStewardChanged } from './ledger/change-notifier'
 import { getLedger } from './ledger/ledger-singleton'
 import type { LedgerStore } from './ledger/store'
-import type { RunState } from './ledger/types'
+import type { RunState, StewardRun } from './ledger/types'
 
 /**
  * What an exiting daemon PTY reports that the ledger cares about. A structural subset of the
@@ -131,6 +132,69 @@ export function closeRunsForExitedPty(
 }
 
 /**
+ * The trigger that wakes the router for one ended run.
+ *
+ * The id names the exact fact the trigger carries — the incident and how the process ended — so a
+ * redelivered exit deduplicates against itself while the same run ending differently is a new
+ * question. `cause:unreported` covers daemons older than cause reporting.
+ */
+export function buildRunEndedTrigger(
+  run: Pick<StewardRun, 'id'> & { projectId?: string },
+  incidentId: string,
+  exit: RunExitFacts
+): RouterTrigger {
+  const cause = exit.cause
+  return {
+    kind: 'run-ended',
+    id: [
+      'run',
+      run.id,
+      incidentId,
+      cause === undefined
+        ? 'cause:unreported'
+        : cause.kind === 'exited'
+          ? `exit:${String(cause.exitCode)}`
+          : `cause:${cause.kind}`
+    ].join(':'),
+    projectId: run.projectId ?? '',
+    runId: run.id,
+    cause: cause?.kind ?? null,
+    exitCode: cause?.kind === 'exited' ? cause.exitCode : null
+  }
+}
+
+/** The router's handle on exits, installed at boot; null until the router exists. */
+let runExitNotifier: ((exit: RunExitFacts) => void) | null = null
+
+/** Install (or clear) the subscriber that turns one exit into a router trigger. */
+export function setRunExitNotifier(fn: ((exit: RunExitFacts) => void) | null): void {
+  runExitNotifier = fn
+}
+
+/**
+ * Wake the router for an exit the ledger recorded a run for. `signaled`/`unknown` exits notify too:
+ * the run staying open is exactly what the router has to be told about, since no later event will
+ * arrive to say it. A pty no run recorded is a plain shell and tells the router nothing.
+ */
+function notifyRunExit(ledger: LedgerStore, exit: RunExitFacts): void {
+  if (runExitNotifier === null || exit.id === '') {
+    return
+  }
+  const holdsRun = ledger
+    .listOpenRuns()
+    .some((run) => run.ptyId === exit.id && run.state !== 'recovering')
+  if (!holdsRun) {
+    return
+  }
+  try {
+    runExitNotifier(exit)
+  } catch (error) {
+    // The provider's exit fan-out must finish whatever the router does with the news.
+    console.error('[steward] run exit notifier failed:', error)
+  }
+}
+
+/**
  * Close the ledger for one exit event. Never throws: this runs inside the provider's exit fan-out,
  * where a ledger failure must not affect the renderer's own exit handling.
  */
@@ -141,6 +205,7 @@ export function observeRunExit(exit: RunExitFacts): void {
       // No ledger this run: nothing was recorded, so nothing needs an end.
       return
     }
+    notifyRunExit(ledger, exit)
     const state = runStateForExit(exit)
     if (state === null) {
       // The exit proves nothing about the agent, so nothing is closed and nothing is logged as if it

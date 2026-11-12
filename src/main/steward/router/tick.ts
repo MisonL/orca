@@ -1,0 +1,46 @@
+import type { RouterTrigger } from '../../../shared/steward-m3-types'
+import type { SubmitOutcome } from './runner-context'
+
+/**
+ * The clock-driven half of the router (design §2.2, §2.4): a wake-up with no event behind it, so a
+ * queued dispatch whose retry time arrived, and a deferral old enough to escalate, are noticed
+ * without anything else happening. The id carries the epoch minute, so two ticks in one minute are
+ * the same trigger and cannot be judged twice.
+ */
+
+/** One minute: the unit the tick id counts in, so a slower interval would still name minutes once. */
+export const TICK_INTERVAL_MS = 60_000
+
+export type TickInput = {
+  /** The projects to wake, read fresh on every tick: a project added mid-run starts ticking at once. */
+  projects: () => readonly { id: string }[]
+  submit: (trigger: RouterTrigger) => Promise<SubmitOutcome>
+  now: () => number
+  intervalMs?: number
+}
+
+/** Start the tick; the returned function stops it. */
+export function startTick(input: TickInput): () => void {
+  const handle = setInterval(() => {
+    const now = input.now()
+    const minute = Math.floor(now / TICK_INTERVAL_MS)
+    for (const project of input.projects()) {
+      const trigger: RouterTrigger = {
+        kind: 'tick',
+        id: `tick:${project.id}:${String(minute)}`,
+        projectId: project.id,
+        now
+      }
+      // One rejected judgement must not stop the projects after it or the ticks that follow: the
+      // next minute is the retry.
+      void input.submit(trigger).catch((error: unknown) => {
+        console.error(`[steward] tick submission failed for project ${project.id}:`, error)
+      })
+    }
+  }, input.intervalMs ?? TICK_INTERVAL_MS)
+  // A pending tick must not hold the process (or a test run) open.
+  handle.unref()
+  return () => {
+    clearInterval(handle)
+  }
+}

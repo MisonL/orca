@@ -1,0 +1,49 @@
+import type { LedgerStore } from '../ledger/store'
+import { STALL_MINUTES } from './rules'
+
+/**
+ * The silent half of the stall card (design §2.4): a run that has had no event for two hours is
+ * written as one project event per task, and the next tick lets the runner decide what to offer a
+ * person. Nothing here writes a run's state — a stall is a question, not a verdict, and the run may
+ * still be alive.
+ */
+
+export type StallScanInput = {
+  store: LedgerStore
+  now: number
+}
+
+/**
+ * One pass over the open runs; returns how many stalled events it newly wrote.
+ *
+ * A run that already has a `report` event is not stalled: the worker said what it did and the
+ * router judges that when the run ends, however long the agent then idles. The dedupe key is per
+ * task, so a task that stalls across two attempts asks its one question once.
+ */
+export function startStallScan(input: StallScanInput): number {
+  const cutoff = input.now - STALL_MINUTES * 60_000
+  let written = 0
+  for (const run of input.store.listRuns({ onlyOpen: true })) {
+    const events = input.store.listEvents(run.id)
+    if (events.some((event) => event.kind === 'report')) {
+      continue
+    }
+    const lastAt = events.at(-1)?.at ?? run.startedAt
+    if (lastAt > cutoff) {
+      continue
+    }
+    const minutes = Math.floor((input.now - lastAt) / 60_000)
+    const wrote = input.store.appendProjectEventOnce({
+      projectId: run.projectId,
+      kind: 'stalled',
+      dedupeKey: `stall:${run.taskId}`,
+      payload: JSON.stringify({ detail: `No event for ${String(minutes)} minutes.` }),
+      runId: run.id,
+      taskId: run.taskId
+    })
+    if (wrote) {
+      written += 1
+    }
+  }
+  return written
+}

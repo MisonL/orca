@@ -34,11 +34,13 @@ vi.mock('../ipc/pty/provider/local-provider-rebound', () => ({
 }))
 
 import {
+  buildRunEndedTrigger,
   closeRunsForExitedPty,
   observeRunExits,
   observeRunExit,
   resetRunLifecycleObserverForTests,
   runStateForExit,
+  setRunExitNotifier,
   startRunLifecycleObserver,
   terminalStateForExitCode,
   type RunExitFacts
@@ -145,6 +147,7 @@ const exit = (over: Partial<RunExitFacts> = {}): RunExitFacts => ({
 
 afterEach(() => {
   vi.restoreAllMocks()
+  setRunExitNotifier(null)
   setLedger(null)
   setStewardChangeNotifier(null)
   resetRunLifecycleObserverForTests()
@@ -570,6 +573,58 @@ describe('startRunLifecycleObserver', () => {
 
     await expect(startRunLifecycleObserver()).resolves.toBeUndefined()
     expect(error).toHaveBeenCalled()
+  })
+})
+
+describe('a flagged exit and the router', () => {
+  it('notifies for a signaled exit even though nothing is closed', () => {
+    const { store } = temporaryStore()
+    launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    const seen: RunExitFacts[] = []
+    setRunExitNotifier((e) => seen.push(e))
+    observeRunExit(exit({ code: 137, cause: { kind: 'signaled', signal: 9 } }))
+    expect(seen).toHaveLength(1)
+    setRunExitNotifier(null)
+  })
+
+  it('does not notify for a pty no run recorded', () => {
+    const { store } = temporaryStore()
+    setLedger(store)
+    const seen: unknown[] = []
+    setRunExitNotifier((e) => seen.push(e))
+    observeRunExit({ id: 'pty-unknown', code: 0, cause: { kind: 'exited', exitCode: 0 } })
+    expect(seen).toHaveLength(0)
+    setRunExitNotifier(null)
+  })
+
+  it('buildRunEndedTrigger names the exit, not the absence of one', () => {
+    const { store } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    expect(
+      buildRunEndedTrigger(run, 'inc1', {
+        id: 'pty-1',
+        code: 137,
+        cause: { kind: 'signaled', signal: 9 }
+      })
+    ).toMatchObject({
+      kind: 'run-ended',
+      id: 'run:run-1:inc1:cause:signaled',
+      cause: 'signaled',
+      exitCode: null
+    })
+    expect(
+      buildRunEndedTrigger(run, 'inc1', {
+        id: 'pty-1',
+        code: 3,
+        cause: { kind: 'exited', exitCode: 3 }
+      })
+    ).toMatchObject({ id: 'run:run-1:inc1:exit:3', cause: 'exited', exitCode: 3 })
+    expect(buildRunEndedTrigger(run, '', { id: 'pty-1', code: 0 })).toMatchObject({
+      id: 'run:run-1::cause:unreported',
+      cause: null,
+      exitCode: null
+    })
   })
 })
 
