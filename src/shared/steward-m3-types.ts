@@ -87,7 +87,7 @@ export function isStewardRouterVerdictKind(value: unknown): value is RouterVerdi
  * What woke the router. Each `id` is a stable key the ledger dedupes on, so a redelivered trigger
  * settles the decision it already claimed instead of dispatching a second time (design §5, R18):
  * `message` and `human-action` ids come from the caller, `tick` is `tick:<projectId>:<epochMinute>`,
- * and `run-ended` is `run:<runId>:<incarnationId ?? ''>:<exit:code|cause:cause>` — an exit event
+ * and `run-ended` is `run:<runId>:<ptyId>:<exit:code|cause:cause>` — an exit event
  * carries no time field, so the PTY identity is the stable key.
  */
 export type RouterTrigger =

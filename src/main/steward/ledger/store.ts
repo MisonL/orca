@@ -83,6 +83,11 @@ export type LedgerStore = {
   getRun(id: string): StewardRunSummary | null
   /** A run's events, oldest first. `limit` keeps only the most recent ones (still oldest first). */
   listEvents(runId: string, limit?: number): StewardEvent[]
+  /**
+   * Whether a run ever recorded an event of this kind. Asked on a timer, so it exists separately
+   * from `listEvents`: the caller needs one bit, not every payload the run ever wrote.
+   */
+  hasRunEvent(runId: string, kind: StewardEvent['kind']): boolean
   /** Every project, oldest first: what the view groups runs under. */
   listProjects(): StewardProject[]
   /**
@@ -352,6 +357,14 @@ class SqliteLedgerStore extends SerializedRouterDecisionWriter implements Ledger
     // Read newest-first to make LIMIT mean "the most recent ones", then hand back ledger order.
     const rows = limit === undefined ? statement.all(runId) : statement.all(runId, limit)
     return rows.map(toStewardEvent).toReversed()
+  }
+
+  hasRunEvent(runId: string, kind: StewardEvent['kind']): boolean {
+    this.assertOpen()
+    const row = this.db
+      .prepare('SELECT 1 AS present FROM steward_events WHERE runId = ? AND kind = ? LIMIT 1')
+      .get(runId, kind)
+    return row !== undefined
   }
 
   upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject {

@@ -184,6 +184,20 @@ describe('listEvents', () => {
     expect(store.listEvents('run-1')).toEqual([])
   })
 
+  it('answers whether a kind ever occurred without reading the run history', () => {
+    const store = seed(temporaryLedgerPath(), [
+      { id: 'run-1', state: 'running' },
+      { id: 'run-2', state: 'running' }
+    ])
+    store.appendEvent({ runId: 'run-1', kind: 'prompt', payload: '{}', at: 10 })
+
+    expect(store.hasRunEvent('run-1', 'report')).toBe(false)
+    store.appendEvent({ runId: 'run-1', kind: 'report', payload: '{}', at: 20 })
+    expect(store.hasRunEvent('run-1', 'report')).toBe(true)
+    // The answer is about one run: another run's report is not this run's.
+    expect(store.hasRunEvent('run-2', 'report')).toBe(false)
+  })
+
   it('refuses an event kind this build cannot represent', () => {
     const path = temporaryLedgerPath()
     const store = seed(path, [{ id: 'run-1', state: 'running' }])

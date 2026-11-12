@@ -27,11 +27,12 @@ export function startStallScan(input: StallScanInput): number {
   const cutoff = input.now - STALL_MINUTES * 60_000
   let written = 0
   for (const run of input.store.listRuns({ onlyOpen: true })) {
-    const events = input.store.listEvents(run.id)
-    if (events.some((event) => event.kind === 'report')) {
+    // Two cheap questions per run, not its whole history: this runs every minute for every open
+    // run, and a long-lived run's event log is not something to read to answer either of them.
+    if (input.store.hasRunEvent(run.id, 'report')) {
       continue
     }
-    const lastAt = events.at(-1)?.at ?? run.startedAt
+    const lastAt = input.store.listEvents(run.id, 1).at(-1)?.at ?? run.startedAt
     if (lastAt > cutoff) {
       continue
     }

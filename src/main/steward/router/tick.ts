@@ -35,23 +35,29 @@ export function startTick(input: TickInput): () => void {
       return
     }
     const minute = Math.floor(now / TICK_INTERVAL_MS)
-    for (const project of projects) {
-      const trigger: RouterTrigger = {
-        kind: 'tick',
-        id: `tick:${project.id}:${String(minute)}`,
-        projectId: project.id,
-        now
-      }
-      try {
-        // One rejected judgement must not stop the projects after it or the ticks that follow: the
-        // next minute is the retry. The synchronous half is guarded separately for the same reason:
-        // a submit that throws before returning its promise would otherwise end the whole pass.
-        void input.submit(trigger).catch((error: unknown) => {
+    try {
+      for (const project of projects) {
+        const trigger: RouterTrigger = {
+          kind: 'tick',
+          id: `tick:${project.id}:${String(minute)}`,
+          projectId: project.id,
+          now
+        }
+        try {
+          // One rejected judgement must not stop the projects after it or the ticks that follow:
+          // the next minute is the retry. The synchronous half is guarded separately for the same
+          // reason: a submit that throws before returning its promise would otherwise end the pass.
+          void input.submit(trigger).catch((error: unknown) => {
+            console.error(`[steward] tick submission failed for project ${project.id}:`, error)
+          })
+        } catch (error) {
           console.error(`[steward] tick submission failed for project ${project.id}:`, error)
-        })
-      } catch (error) {
-        console.error(`[steward] tick submission failed for project ${project.id}:`, error)
+        }
       }
+    } catch (error) {
+      // Iterating a list the caller owns runs caller code too (`[Symbol.iterator]`, a getter). The
+      // pass is already committed to running; nothing here may escape into the interval.
+      console.error('[steward] a tick pass failed partway; the next one still runs:', error)
     }
   }, input.intervalMs ?? TICK_INTERVAL_MS)
   // A pending tick must not hold the process (or a test run) open.
