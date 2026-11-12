@@ -1,0 +1,356 @@
+import { describe, expect, it, vi } from 'vitest'
+import { buildSnapshot } from './snapshot'
+import * as s from './runner.test-support'
+
+const { NOW, makeRunner, msg, seedProject, seedTask, seedRunningRun, seedCard, runEnded } = s
+
+describe('router runner: human answers', () => {
+  it('lets "approve this once" dispatch the rule a person vetoed', async () => {
+    const later = Date.now() + 31 * 60_000
+    const r = makeRunner({ snapshot: (t) => buildSnapshot(s.state.store, t, later) })
+    seedTask(s.state.store, 1)
+    s.state.store.appendOverride({ projectId: 'p1', rule: 'dispatch-task', taskId: 't1' })
+    const claim = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'seed-vetoed-deferral',
+      inputJson: '{}'
+    })
+    s.state.store.settleDecision(claim.id, {
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      reason: '',
+      producedJson: JSON.stringify({ taskId: 't1', retryAt: null }),
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    })
+    await r.submit({ kind: 'tick', id: 'tick:p1:1', projectId: 'p1', now: later })
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    await r.handleHumanAction({
+      action: 'approve-dispatch-once',
+      targetId: `event:${String(card?.id)}`
+    })
+    // The veto stops the rule running by itself; the approval is exactly the exception the card
+    // asks for, and the decision says so instead of looking like the veto never held (§2.4).
+    expect(s.state.dispatched).toHaveLength(1)
+    expect(s.state.store.listDecisions().at(-1)).toMatchObject({
+      rule: 'dispatch-task',
+      produced: { overrideBypassed: true }
+    })
+  })
+
+  it('does not record a bypass when no rule was vetoed', async () => {
+    const r = makeRunner()
+    seedProject('full')
+    await r.submit(msg('m6'))
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    await r.handleHumanAction({
+      action: 'approve-dispatch-once',
+      targetId: `event:${String(card?.id)}`
+    })
+    // The flag means "a person spent the exception a veto offers"; a plain approval has no exception
+    // to spend, and writing it anyway would make the replay claim a bypass that never happened.
+    expect(s.state.store.listDecisions().at(-1)?.produced).not.toHaveProperty('overrideBypassed')
+  })
+
+  it('refuses redo-output on a card about a run that is still in flight', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'interrupted' })
+    await expect(
+      r.handleHumanAction({ action: 'redo-output', targetId: `event:${String(card.eventId)}` })
+    ).rejects.toThrow(/not evidence-passed/)
+    // A `rejected` outcome here would leave the run in flight with a conclusion M1 cannot verify.
+    expect(s.state.store.getOutcome('r1')).toBeNull()
+  })
+
+  it('accept-output writes accepted and the accept decision in one commit', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    s.state.store.finishRun('r1', 'finished', NOW, { kind: 'finished', payload: '{}', at: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    // The run's own conclusion is what a person is answering: only `evidence-passed` may be accepted.
+    s.state.store.settleAcceptance({
+      decisionId: card.decisionId,
+      outcome: {
+        runId: 'r1',
+        taskId: 't1',
+        outcome: 'evidence-passed',
+        evidenceJson: '{}',
+        decidedBy: 'auto',
+        at: NOW
+      }
+    })
+    await r.handleHumanAction({
+      action: 'accept-output',
+      targetId: `event:${String(card.eventId)}`,
+      decisionId: card.decisionId
+    })
+    expect(s.state.store.getOutcome('r1')?.outcome).toBe('accepted')
+    expect(s.state.store.getDecision(card.decisionId)).toMatchObject({
+      stage: 'applied',
+      verdict: { kind: 'accept' }
+    })
+    // The answer is recorded where a person's answers live, and the card is consumed by it.
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(
+      true
+    )
+    expect(
+      s.state.store.listEvents('r1').filter((event) => event.kind === 'human-action')
+    ).toHaveLength(1)
+  })
+
+  it('refuses accept-output for a run that has not ended', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    await expect(
+      r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(card.eventId)}` })
+    ).rejects.toThrow(/has not ended/)
+    expect(s.state.store.getOutcome('r1')).toBeNull()
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(
+      false
+    )
+  })
+
+  it('refuses accept-output on a card that is not the evidence-passed one', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    s.state.store.finishRun('r1', 'finished', NOW, { kind: 'finished', payload: '{}', at: NOW })
+    const passed = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    s.state.store.settleAcceptance({
+      decisionId: passed.decisionId,
+      outcome: {
+        runId: 'r1',
+        taskId: 't1',
+        outcome: 'evidence-passed',
+        evidenceJson: '{}',
+        decidedBy: 'auto',
+        at: NOW
+      }
+    })
+    // An older card for the same run must not be the one that closes it: answering it would leave
+    // the evidence-passed card asking for an answer nobody can give twice.
+    const stale = seedCard({ runId: 'r1', kind: 'interrupted' })
+    await expect(
+      r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(stale.eventId)}` })
+    ).rejects.toThrow(/not evidence-passed/)
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === stale.eventId)?.handled).toBe(
+      false
+    )
+    expect(s.state.store.getOutcome('r1')?.outcome).toBe('evidence-passed')
+  })
+
+  it('refuses accept-output on a wrong-kind card before it looks for the card run', async () => {
+    const r = makeRunner()
+    // A card with no run at all: if the kind check came second, the error would be about the run.
+    s.state.store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'budget-stop',
+      dedupeKey: 'budget:p1:test',
+      payload: '{}'
+    })
+    const budget = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'budget-stop')
+    await expect(
+      r.handleHumanAction({
+        action: 'accept-output',
+        targetId: `event:${String(budget?.id)}`
+      })
+    ).rejects.toThrow(/it is a budget-stop card/)
+  })
+
+  it('refuses accept-output for a run whose evidence has not passed', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    s.state.store.finishRun('r1', 'finished', NOW, { kind: 'finished', payload: '{}', at: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    await expect(
+      r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(card.eventId)}` })
+    ).rejects.toThrow(/evidence has not passed/)
+    expect(s.state.store.getOutcome('r1')).toBeNull()
+  })
+
+  it('a stop-run on a live run kills the terminal and marks it needs-human', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'interrupted' })
+    await r.handleHumanAction({ action: 'stop-run', targetId: `event:${String(card.eventId)}` })
+    expect(s.state.stopRun).toHaveBeenCalledWith('r1')
+    expect(s.state.store.getRun('r1')?.state).toBe('needs-human')
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(
+      true
+    )
+  })
+
+  it('a stop-run on a run that ended meanwhile consumes the card and keeps the ending', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    s.state.store.finishRun('r1', 'finished', Date.now(), {
+      kind: 'finished',
+      payload: '{}',
+      at: Date.now()
+    })
+    const card = seedCard({ runId: 'r1', kind: 'interrupted' })
+    await r.handleHumanAction({ action: 'stop-run', targetId: `event:${String(card.eventId)}` })
+    expect(s.state.stopRun).not.toHaveBeenCalled()
+    expect(s.state.store.getRun('r1')?.state).toBe('finished')
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(
+      true
+    )
+  })
+
+  it('a stop-run the runtime could not perform throws and leaves the card asking', async () => {
+    const r = makeRunner({ stopRun: vi.fn(async () => 'failed' as const) })
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'interrupted' })
+    await expect(
+      r.handleHumanAction({ action: 'stop-run', targetId: `event:${String(card.eventId)}` })
+    ).rejects.toThrow(/could not stop run r1/)
+    expect(s.state.store.getRun('r1')?.state).toBe('running')
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(
+      false
+    )
+  })
+
+  it('a stop-run on a card that never offered it is refused by kind', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    await expect(
+      r.handleHumanAction({ action: 'stop-run', targetId: `event:${String(card.eventId)}` })
+    ).rejects.toThrow(/it is a evidence-passed card, not interrupted or stalled/)
+    expect(s.state.stopRun).not.toHaveBeenCalled()
+  })
+
+  it('acknowledge consumes the card without concluding anything about the run', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'router-error' })
+    await r.handleHumanAction({ action: 'acknowledge', targetId: `event:${String(card.eventId)}` })
+    const events = s.state.store.listProjectEvents('p1')
+    expect(events.find((e) => e.id === card.eventId)?.handled).toBe(true)
+    expect(s.state.store.getOutcome('r1')).toBeNull()
+    expect(s.state.dispatched).toHaveLength(0)
+  })
+
+  it('records the card’s task on the answer’s decision, not a run id read from the card address', async () => {
+    const r = makeRunner()
+    seedTask(s.state.store, 1)
+    s.state.store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'decision-pending',
+      dedupeKey: 'decision:seeded',
+      runId: null,
+      taskId: 't1',
+      payload: JSON.stringify({
+        detail: 'a seeded decision',
+        plan: {
+          goal: 'g',
+          acceptance: { criteria: ['pnpm test passes'], readonly: false },
+          agent: 'claude',
+          taskId: 't1',
+          attemptOf: null
+        }
+      })
+    })
+    const card = s.state.store.listProjectEvents('p1')[0]
+
+    await r.handleHumanAction({
+      action: 'approve-dispatch-once',
+      targetId: `event:${String(card.id)}`
+    })
+
+    // A card is addressed as `event:<id>`; reading that as a run id would leave the decision with no
+    // task, and a task-scoped veto would then have nothing to scope to.
+    const answered = s.state.store
+      .listDecisions()
+      .find((decision) => decision.triggerId === `human:${String(card.id)}:approve-dispatch-once`)
+    expect(answered).toMatchObject({ taskId: 't1', stage: 'applied' })
+  })
+
+  it('retry-once consumes the card and starts one more attempt at the run it names', async () => {
+    const r = makeRunner()
+    runEnded('r1')
+    const card = seedCard({ runId: 'r1', kind: 'router-error' })
+    await r.handleHumanAction({ action: 'retry-once', targetId: `event:${String(card.eventId)}` })
+    expect(s.state.dispatched).toHaveLength(1)
+    expect(s.state.dispatched[0]).toMatchObject({ attemptOf: 'r1', taskId: 't1' })
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(
+      true
+    )
+  })
+
+  it('approve-dispatch-once dispatches the plan the card carries, not a fresh draft', async () => {
+    const r = makeRunner()
+    seedProject('full')
+    await r.submit(msg('m3'))
+    expect(s.state.dispatched).toHaveLength(0)
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    await r.handleHumanAction({
+      action: 'approve-dispatch-once',
+      targetId: `event:${String(card?.id)}`
+    })
+    expect(s.state.dispatched).toHaveLength(1)
+    expect(s.state.dispatched[0]).toMatchObject({
+      goal: 'fix the build',
+      acceptance: { criteria: ['pnpm test passes'], readonly: false }
+    })
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card?.id)?.handled).toBe(true)
+  })
+
+  it('reject-dispatch closes a card about work that has no task, without vetoing the project', async () => {
+    const r = makeRunner()
+    seedProject('full')
+    await r.submit(msg('m4'))
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    await r.handleHumanAction({
+      action: 'reject-dispatch',
+      targetId: `event:${String(card?.id)}`
+    })
+    // A message that never became a task has no task scope, and `taskId: null` in the overrides table
+    // means the whole project — writing it would stop every later automatic dispatch in p1 (design
+    // §2.1 scopes a veto to "this task, this rule"). The answer is the closed card, nothing more.
+    expect(s.state.store.listOverrides('p1')).toEqual([])
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card?.id)?.handled).toBe(true)
+  })
+
+  it('reject-dispatch records the answer on a card that has a run, vetoing the retry it offered', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'router-error' })
+    await r.handleHumanAction({
+      action: 'reject-dispatch',
+      targetId: `event:${String(card.eventId)}`
+    })
+    // One commit: the veto, the closed card and the answer event all landed together (design §2.4).
+    // A failure card's "give up" stops the task being retried, not the next dispatch: §2.4 says so.
+    expect(s.state.store.listOverrides('p1')).toEqual([
+      expect.objectContaining({ rule: 'retry-run', taskId: 't1' })
+    ])
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(
+      true
+    )
+    expect(s.state.store.listEvents('r1').map((e) => e.kind)).toContain('human-action')
+  })
+
+  it('redo-output rejects the old run with the feedback and dispatches the next attempt', async () => {
+    const r = makeRunner()
+    runEnded('r1')
+    const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    await r.handleHumanAction({
+      action: 'redo-output',
+      targetId: `event:${String(card.eventId)}`,
+      decisionId: card.decisionId,
+      feedback: 'the retry never ran'
+    })
+    expect(s.state.store.getOutcome('r1')).toMatchObject({
+      outcome: 'rejected',
+      decidedBy: 'human:redo-output'
+    })
+    expect(s.state.dispatched).toHaveLength(1)
+    expect(s.state.dispatched[0].goal).toContain('the retry never ran')
+    expect(s.state.dispatched[0]).toMatchObject({ attemptOf: 'r1' })
+  })
+})

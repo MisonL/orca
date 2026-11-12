@@ -206,6 +206,12 @@ export type ProducedJson = {
      * text, so the CLI masks it; `readonly` is the same fact `readonly` above carries and stays.
      */
     acceptance?: { criteria: string[]; readonly: boolean }
+    /**
+     * The rejected run this attempt replaces (design §2.2), null for a task's first attempt. Recorded
+     * with the dispatch because it describes it — the run row carries the same fact, and a replay
+     * that reads only decisions must be able to see the chain.
+     */
+    attemptOf?: string | null
   }
   escalation?: { projectEventId: number; kind: string }
   outcome?: string

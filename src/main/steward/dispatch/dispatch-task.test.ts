@@ -498,6 +498,9 @@ describe('dispatchTask: 准入', () => {
     expect(s.listOpenRuns()).toHaveLength(0)
     // 静默：排队不是待拍板，不出卡、也不写可见的 launch-failed
     expect(cardKinds(s)).toHaveLength(0)
+    // 排队没花掉这次尝试：booked 的那一个被同一笔事务退回（否则一次满负荷的宿主会烧光
+    // MAX_ATTEMPTS，让任务看上去"重试用尽"）。
+    expect(s.listTasks().find((t) => t.id === base.taskId)?.attemptCount).toBe(0)
     // 但账本里有那次排队（payload 带 retryAt），重试由它驱动
     const [deferredEvent] = s.listProjectEvents('p1')
     expect(deferredEvent.kind).toBe('admission-deferred')

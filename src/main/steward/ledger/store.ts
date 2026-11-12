@@ -205,6 +205,16 @@ export type LedgerStore = {
     outcome: StewardRunOutcome
     evidenceJson?: string
   }): void
+  /**
+   * One commit: the run's outcome (when there is one) and the decision's full conclusion. The router
+   * writes conclusions through this, so a decision is never `applied` with a placeholder instead of
+   * what was judged.
+   */
+  settleConclusion(input: {
+    decisionId: number
+    outcome?: StewardRunOutcome
+    decision: SettleDecisionInput
+  }): void
   /** One commit: the task (created on its first attempt, counted on every one) and a `launching` run. */
   beginAttemptRun(input: BeginAttemptRunInput): { runId: string }
   /** Write a project event at most once per `(projectId, dedupeKey)`; `true` when it wrote a new row. */
@@ -219,8 +229,19 @@ export type LedgerStore = {
   attachLaunchPty(runId: string, ptyId: string): boolean
   /** The launch claiming the run a dispatch recorded, with what actually started; `false` = missed. */
   takeoverLaunch(runId: string, facts: TakeoverLaunchFacts): boolean
-  /** How many runs started at or after `since`, optionally only one project's: the budget's fact source. */
+  /**
+   * How many runs started at or after `since`, optionally only one project's: the budget's fact
+   * source. A run that never got a terminal (`ptyId` empty) does not count — nothing ran, so it spent
+   * nothing. That is exactly the run an admission deferral leaves behind, which would otherwise make
+   * a host at its cap look like a spent budget after a handful of queued ticks.
+   */
   countRunsSince(since: number, projectId?: string): number
+  /**
+   * Undo an attempt a dispatch booked and never spent (the host deferred before anything spawned):
+   * the run ends `failed` and the task's `attemptCount` goes back, in one commit. `false` when the
+   * run has a terminal already — a real process fact is not undone here.
+   */
+  rollbackUnstartedAttempt(runId: string): boolean
   /** The run a session holds; an empty pty id names no session and never matches. */
   findRunByPtyId(ptyId: string): StewardRun | null
   /** The run a decision produced: the one whose `started` event names it, or null. */

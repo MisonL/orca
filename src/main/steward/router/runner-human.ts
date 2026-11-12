@@ -88,11 +88,17 @@ async function redoOutput(input: HumanActionCall): Promise<void> {
   await submitAgain(input, card, run, 'redo-output')
 }
 
-/** "Mark handled": the card is consumed and nothing is concluded about the run. */
+/**
+ * "Mark handled": the card is consumed and nothing is concluded about the run. Three cards offer it
+ * (design §2.4): the two failure cards and the stall card. The other three ask something only an
+ * accept/redo/approve/stop answer settles, so acknowledging them would close a question unanswered.
+ */
 function acknowledge(input: HumanActionCall): void {
+  const card = requireCardOfKinds(input, 'acknowledge', ['router-error', 'interrupted', 'stalled'])
   input.deps.store.answerPending({
-    eventId: requireCard(input.deps.store, input.targetId).id,
-    action: 'acknowledge'
+    eventId: card.id,
+    action: 'acknowledge',
+    ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId })
   })
 }
 
@@ -108,20 +114,27 @@ async function retryOnce(input: HumanActionCall): Promise<void> {
   await submitAgain(input, card, run, 'retry-once')
 }
 
-/** "Approve this one dispatch": the plan on the card is dispatched as it stands, never re-drafted. */
+/**
+ * "Approve this one dispatch": the plan on the card is dispatched as it stands, never re-drafted.
+ *
+ * The dispatch is submitted first and the card answered second. This order is what makes a crash
+ * between the two harmless: the trigger is claimed under a stable id, so clicking again is a
+ * deduplicated no-op that only closes the card. Answering first would consume the card and leave
+ * nothing to replay, losing an approval a person already gave.
+ */
 async function approveDispatch(input: HumanActionCall): Promise<void> {
   const card = requireCardOfKind(input, 'approve-dispatch-once', 'decision-pending')
-  input.deps.store.answerPending({
-    eventId: card.id,
-    action: 'approve-dispatch-once',
-    ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId })
-  })
   await input.submit({
     kind: 'human-action',
     id: `human:${String(card.id)}:approve-dispatch-once`,
     projectId: card.projectId,
     action: 'approve-dispatch-once',
     targetId: `event:${String(card.id)}`
+  })
+  input.deps.store.answerPending({
+    eventId: card.id,
+    action: 'approve-dispatch-once',
+    ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId })
   })
 }
 
@@ -132,6 +145,12 @@ async function approveDispatch(input: HumanActionCall): Promise<void> {
  * a failure card asks "pick this up?", and giving up means the task stops being retried — it vetoes
  * `retry-run`. Both land in one commit (`rejectOnce`): a veto without a closed card would keep
  * asking the same question, and a closed card without the veto would let the rule run again.
+ *
+ * The veto is written for the card's task only. A card about work that was never turned into a task
+ * (a full-access message) has no task to scope it to, and `taskId: null` in the overrides table means
+ * *the whole project* — writing that would stop every later automatic dispatch in it, far beyond the
+ * one judgement the person refused. Such an answer still closes the card; there is simply no rule in
+ * scope to veto.
  */
 const REJECTION_RULE: Readonly<Partial<Record<CardKind, RouterRule>>> = {
   'decision-pending': 'dispatch-task',
@@ -146,6 +165,15 @@ function rejectDispatch(input: HumanActionCall): void {
       `steward router refuses reject-dispatch for card ${String(card.id)}: no rule to veto`
     )
   }
+  if (card.taskId === null) {
+    // Nothing to scope the veto to: closing the card is the whole answer (see the note above).
+    input.deps.store.answerPending({
+      eventId: card.id,
+      action: 'reject-dispatch',
+      ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId })
+    })
+    return
+  }
   input.deps.store.rejectOnce({
     projectId: card.projectId,
     rule,
@@ -155,29 +183,36 @@ function rejectDispatch(input: HumanActionCall): void {
 }
 
 /**
- * "Stop": only a run that is still in flight has anything to stop (an ended run's process fact is
- * nobody's to rewrite). The terminal is asked to stop first — a consumed card over a live process
- * would be worse than a stop whose card still asks.
+ * "Stop": only the two cards about a possibly-live run offer it (`interrupted`, `stalled`); any other
+ * card asking for a stop is a mistake, not a command. The card names the run.
+ *
+ * The terminal is asked to stop before the card is consumed — a consumed card over a live process
+ * would be worse than a stop whose card still asks — and a stop the runtime could not perform throws
+ * rather than closing the card, so the person learns the run is still running.
+ *
+ * The run's `needs-human` is written before the answer: it is a process fact, and the answer's
+ * `human-action` event is the record of who asked for it. A run that ended on its own while the card
+ * was on screen reaches the same answer — satisfied by fact — and keeps the ending it has.
  */
 async function stopRun(input: HumanActionCall): Promise<void> {
-  const run = input.deps.store.getRun(input.targetId)
-  if (run === null || !IN_FLIGHT_RUN_STATES.has(run.state)) {
-    return
+  const card = requireCardOfKinds(input, 'stop-run', ['interrupted', 'stalled'])
+  const run = runOfCard(input, card)
+  if (IN_FLIGHT_RUN_STATES.has(run.state)) {
+    const stopped = await input.deps.stopRun(run.id)
+    if (stopped === 'failed') {
+      throw new Error(
+        `steward router could not stop run ${run.id}: the runtime did not accept the stop, so the card still asks`
+      )
+    }
+    if (stopped === 'stopped') {
+      input.deps.store.finishRun(run.id, 'needs-human', Date.now())
+    }
   }
-  const stopped = await input.deps.stopRun(run.id)
-  if (stopped !== 'stopped') {
-    return
-  }
-  const at = Date.now()
-  input.deps.store.finishRun(run.id, 'needs-human', at, {
-    kind: 'human-action',
-    payload: JSON.stringify({ action: 'stop-run', targetId: run.id }),
-    at
+  input.deps.store.answerPending({
+    eventId: card.id,
+    action: 'stop-run',
+    ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId })
   })
-  const card = cardOf(input.deps.store, input.targetId)
-  if (card !== null) {
-    input.deps.store.setProjectEventHandled(card.id, true)
-  }
 }
 
 /** The trigger an answer becomes: the same card, one stable id, and the run it is about. */

@@ -124,6 +124,21 @@ function escalationOf({ snapshot, trigger, draft }: RuleContext): EscalationInte
   if (trigger.kind !== 'tick') {
     return null
   }
+  // A full-access project is never dispatched automatically (design §2.2) — a queued dispatch is no
+  // exception: the permission changed after the queue entry was written, and starting it on a tick
+  // would run the rule the person's approval exists for. It becomes their decision instead, and the
+  // queue position goes with the card, so the work is not dispatched twice.
+  const due = dispatchableDeferred(snapshot)
+  if (due !== null && snapshot.projectPermission === 'full') {
+    return {
+      card: 'decision-pending',
+      taskId: due.taskId,
+      runId: null,
+      detail:
+        'a queued dispatch is due, but a full-access project is never dispatched automatically',
+      consumesQueue: due.taskId
+    }
+  }
   return deferredEscalation(snapshot)
 }
 
@@ -172,10 +187,10 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
   {
     rule: 'retry-run',
     applies: ({ snapshot, trigger }) => {
-      // A retry starts a run, so a spent budget stops it just as it stops a first attempt.
-      if (budgetReached(snapshot) !== null) {
-        return false
-      }
+      // The budget is deliberately not checked here: whether a retry may run is the action's question,
+      // and a spent budget must still conclude the ended run and keep its replacement in the queue
+      // (design §2.3, §5). Returning false here would hand the trigger to `budget-stop`, which writes
+      // a card and nothing else — the run would end with no conclusion and no retry to pick up.
       if (trigger.kind === 'human-action') {
         return trigger.action === 'retry-once' || trigger.action === 'redo-output'
       }

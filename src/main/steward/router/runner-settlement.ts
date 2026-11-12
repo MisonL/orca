@@ -7,9 +7,12 @@ import {
   dispatchPermission,
   hasEnded,
   planOf,
+  queueRetryAt,
   reportOf,
   taskOf,
-  type DispatchIntent
+  vetoed,
+  type DispatchIntent,
+  type DraftPlan
 } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
 import { outcomeOf } from './runner-context'
@@ -81,6 +84,10 @@ export async function settleRun(ctx: ActionContext, reason: string): Promise<Sub
 /**
  * The report does not count. One more attempt while the task has one left, otherwise the run is a
  * failure a person has to pick up (design §2.3).
+ *
+ * The rejection is recorded with whatever the replacement did, in one conclusion: a settled
+ * settlement followed by a separate start would leave a crash window where the rejection is written
+ * and the replacement never started, with nothing left to retry from.
  */
 async function refuse(
   ctx: ActionContext,
@@ -88,6 +95,7 @@ async function refuse(
   reasons: string[]
 ): Promise<SubmitOutcome> {
   const detail = reasons.join('; ')
+  const outcome = outcomeOf(judge.run, 'rejected', 'auto', detail)
   if (!attemptsRemain(judge.task)) {
     const card = ctx.card({
       kind: 'router-error',
@@ -104,28 +112,25 @@ async function refuse(
     })
     return { handled: true, decisionId: ctx.decisionId, rule: 'accept-report', stage: 'applied' }
   }
+  // A vetoed `retry-run` is a person saying "do not start another attempt on this task by
+  // yourselves". It still stops the replacement here — this path is the automatic retry's other
+  // entrance, and `evaluate` only guards the rule table's.
+  if (vetoed(ctx.snapshot, 'retry-run', judge.task.id)) {
+    return escalateVetoedRetry(ctx, judge, detail, outcome)
+  }
   // Settlement comes before the gates, but the replacement start does not: a spent budget stops it
   // just as it stops a first attempt (design §5). The judgement is one conclusion either way — the
-  // settlement — and, when the budget says no, the queue position rides in its produced. Writing the
-  // settlement first and the queue second would leave a crash window where the decision is settled
-  // with neither a queue entry nor a start, and the replacement is lost without a trace.
-  const queued = budgetReached(ctx.snapshot) !== null
-  const outcome = outcomeOf(judge.run, 'rejected', 'auto', detail)
-  if (queued) {
-    ctx.silentDeferral({ taskId: judge.task.id, retryAt: null, runId: judge.run.id })
-  }
-  ctx.conclude({
-    rule: 'accept-report',
-    verdictKind: 'accept',
-    reason: queued
-      ? `${detail}; the replacement attempt waits in the queue until the budget allows it`
-      : detail,
-    produced: queued
-      ? { outcome: 'rejected', taskId: judge.task.id, retryAt: null, attemptOf: judge.run.id }
-      : { outcome: 'rejected' },
-    outcome
-  })
-  if (queued) {
+  // settlement — and, when the budget says no, the queue position rides in its produced.
+  if (budgetReached(ctx.snapshot) !== null) {
+    const retryAt = queueRetryAt(ctx.snapshot, null)
+    ctx.silentDeferral({ taskId: judge.task.id, retryAt, runId: judge.run.id })
+    ctx.conclude({
+      rule: 'accept-report',
+      verdictKind: 'accept',
+      reason: `${detail}; the replacement attempt waits in the queue until the budget allows it`,
+      produced: { outcome: 'rejected', taskId: judge.task.id, retryAt, attemptOf: judge.run.id },
+      outcome
+    })
     return { handled: true, decisionId: ctx.decisionId, rule: 'accept-report', stage: 'applied' }
   }
   // The next attempt is what makes `rejected` useful; it runs under this same decision, because
@@ -134,8 +139,55 @@ async function refuse(
     ctx,
     retryIntent(ctx, judge.task, judge.run),
     'retry-run',
-    'the rejected report is replaced by one more attempt'
+    'the rejected report is replaced by one more attempt',
+    outcome
   )
+}
+
+/**
+ * The replacement a person vetoed, offered back as the thing a veto always offers: one dispatch they
+ * approve themselves (design §2.1, §2.4 — the same hand-off `evaluate` makes for a vetoed rule). The
+ * rejection is recorded either way: the report did not count.
+ */
+function escalateVetoedRetry(
+  ctx: ActionContext,
+  judge: JudgeInput,
+  detail: string,
+  outcome: StewardRunOutcome
+): SubmitOutcome {
+  const card = ctx.card({
+    kind: 'decision-pending',
+    taskId: judge.task.id,
+    runId: judge.run.id,
+    detail: `${detail}; automatic retries are vetoed for this task, so approve one attempt to start the replacement`,
+    plan: retryPlanOf(judge)
+  })
+  ctx.conclude({
+    rule: 'accept-report',
+    verdictKind: 'accept',
+    reason: `${detail}; the replacement waits for a person because retry-run is vetoed`,
+    produced: {
+      escalation: { projectEventId: card, kind: 'decision-pending' },
+      outcome: 'rejected',
+      taskId: judge.task.id
+    },
+    outcome
+  })
+  return { handled: true, decisionId: ctx.decisionId, rule: 'accept-report', stage: 'applied' }
+}
+
+/** The plan the veto card offers: the replacement exactly as `retryIntent` would have dispatched it. */
+function retryPlanOf(judge: JudgeInput): DraftPlan | null {
+  const acceptance = planOf(judge.task)
+  return acceptance === null
+    ? null
+    : {
+        goal: judge.task.goal,
+        acceptance,
+        agent: 'claude',
+        taskId: judge.task.id,
+        attemptOf: judge.run.id
+      }
 }
 
 /** What the next attempt is told: the same task, the same criteria, replacing the rejected run. */

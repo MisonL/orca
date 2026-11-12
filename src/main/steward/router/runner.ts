@@ -4,7 +4,7 @@ import type { StewardRunSummary } from '../ledger/types'
 import { permissionEffectiveFromArgv } from '../dispatch/dispatch-plan'
 import { splitAgentArgs } from '../recovery/plan-recovery'
 import { evaluate } from './evaluate'
-import { planOf, type DraftPlan, type RouterSnapshot } from './rules'
+import { planOf, queueRetryAt, type DraftPlan, type RouterSnapshot } from './rules'
 import { performVerdict } from './runner-actions'
 import {
   cardIdOf,
@@ -70,8 +70,14 @@ async function runTrigger(deps: RouterDeps, trigger: RouterTrigger): Promise<Sub
   }
   try {
     const produced = deps.store.findRunByDecisionId(claim.id)
-    if (produced !== null) {
+    if (produced !== null && produced.ptyId !== '') {
       return completeClaim(deps, claim.id, trigger, produced)
+    }
+    // A run the dispatch booked and never spawned is not a dispatch: completing it as one would tell
+    // the replay a run started and lose the queue position the host deferred. What the ledger holds
+    // about that attempt is what gets recorded.
+    if (produced !== null) {
+      return completeUnstarted(deps, claim.id, trigger, produced)
     }
     const draft = await draftOf(deps, trigger)
     const snapshot = deps.snapshot(trigger)
@@ -101,15 +107,21 @@ function claimOf(
   })
 }
 
-/** The task a decision is about: the one the trigger's run belongs to, when the run is known. */
+/**
+ * The task a decision is about: the run's task for a run-ended trigger, and for a person's answer
+ * the card's own subject — a card is addressed as `event:<id>`, so reading its `targetId` as a run id
+ * would find nothing and leave the decision without the task it judged.
+ */
 function claimTaskId(store: LedgerStore, trigger: RouterTrigger): string | null {
-  const runId =
-    trigger.kind === 'run-ended'
-      ? trigger.runId
-      : trigger.kind === 'human-action'
-        ? trigger.targetId
-        : null
-  return runId === null ? null : (store.getRun(runId)?.taskId ?? null)
+  if (trigger.kind === 'run-ended') {
+    return store.getRun(trigger.runId)?.taskId ?? null
+  }
+  if (trigger.kind !== 'human-action') {
+    return null
+  }
+  const cardId = cardIdOf(trigger.targetId)
+  const card = cardId === null ? null : store.getProjectEvent(cardId)
+  return card === null ? (store.getRun(trigger.targetId)?.taskId ?? null) : card.taskId
 }
 
 /** What the trigger carried, copied into the decision so a replay needs no other row. */
@@ -179,16 +191,98 @@ function planOfCard(store: LedgerStore, targetId: string): DraftPlan | null {
 }
 
 /**
+ * A claim whose dispatch booked a run that never spawned. Nothing is dispatched a second time, and the
+ * attempt is not reported as a start: the two honest endings are "the host deferred it" — read from the
+ * silence-marked project event the dispatch wrote, and recorded as the queue position it is — and
+ * "the launch failed", which is a person's question about the run, not a dispatch.
+ */
+function completeUnstarted(
+  deps: RouterDeps,
+  decisionId: number,
+  trigger: RouterTrigger,
+  run: Pick<StewardRunSummary, 'id' | 'taskId' | 'attemptOf'>
+): SubmitOutcome {
+  const claim: ClaimFacts = {
+    deps,
+    decisionId,
+    trigger,
+    snapshot: snapshotOf(deps, trigger),
+    draft: null
+  }
+  const deferred = admissionDeferralOf(deps.store, trigger.projectId, run.id)
+  if (deferred === undefined) {
+    failClaim(
+      claim,
+      'the dispatch booked this run and never started it; the launch recorded no reason',
+      run.id,
+      run.taskId
+    )
+    return { handled: true, decisionId, rule: 'escalate-ambiguous', stage: 'failed' }
+  }
+  const retryAt = queueRetryAt(claim.snapshot ?? { now: Date.now() }, deferred)
+  // Written again only for its dedupe: the dispatch wrote it before the crash, and a second call for
+  // the same task is a no-op. What the next tick reads is the decision's `produced`, below.
+  claim.deps.store.appendProjectEventOnce({
+    projectId: trigger.projectId,
+    kind: 'admission-deferred',
+    dedupeKey: `admission:${run.taskId}`,
+    payload: JSON.stringify({ retryAt }),
+    runId: run.id,
+    taskId: run.taskId
+  })
+  conclude(claim, {
+    rule: 'admission-deferred',
+    verdictKind: 'defer',
+    reason: 'the host deferred the dispatch before anything spawned; it stays in the queue',
+    produced: { taskId: run.taskId, retryAt, attemptOf: run.attemptOf }
+  })
+  return { handled: true, decisionId, rule: 'admission-deferred', stage: 'applied' }
+}
+
+/**
+ * The retry time the dispatch recorded for a run it deferred. `undefined` means the run was never
+ * deferred (no `admission-deferred` event for it); `null` means it was, and the host named no time —
+ * the two must not collapse, or a deferred launch reads as a launch with no reason at all.
+ */
+function admissionDeferralOf(
+  store: LedgerStore,
+  projectId: string,
+  runId: string
+): number | null | undefined {
+  const event = store
+    .listProjectEvents(projectId)
+    .toReversed()
+    .find((candidate) => candidate.kind === 'admission-deferred' && candidate.runId === runId)
+  if (event === undefined) {
+    return undefined
+  }
+  try {
+    const retryAt = (JSON.parse(event.payload) as { retryAt?: unknown }).retryAt
+    return retryAt === null || typeof retryAt === 'number' ? retryAt : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * A claim whose dispatch already produced its run: the ledger says the action happened, so the
- * decision is completed from that run rather than dispatched a second time.
+ * decision is completed from that run rather than dispatched a second time. The snapshot is read
+ * again rather than left empty: the decision's recorded input must be the one that was judged, and an
+ * empty one would make `--verify` report a mismatch for a snapshot that was in fact readable.
  */
 function completeClaim(
   deps: RouterDeps,
   decisionId: number,
   trigger: RouterTrigger,
-  run: Pick<StewardRunSummary, 'id' | 'taskId' | 'agent' | 'agentArgs' | 'worktreeId'>
+  run: Pick<StewardRunSummary, 'id' | 'taskId' | 'agent' | 'agentArgs' | 'worktreeId' | 'attemptOf'>
 ): SubmitOutcome {
-  const claim: Claim = { deps, decisionId, trigger, snapshot: null, draft: null }
+  const claim: ClaimFacts = {
+    deps,
+    decisionId,
+    trigger,
+    snapshot: snapshotOf(deps, trigger),
+    draft: null
+  }
   const task = deps.store.listTasks().find((candidate) => candidate.id === run.taskId) ?? null
   const acceptance = task === null ? null : planOf(task)
   const argv = splitAgentArgs(run.agentArgs)
@@ -211,7 +305,8 @@ function completeClaim(
           effective,
           enforced: false
         },
-        ...(acceptance === null ? {} : { acceptance })
+        ...(acceptance === null ? {} : { acceptance }),
+        attemptOf: run.attemptOf
       }
     }
   })

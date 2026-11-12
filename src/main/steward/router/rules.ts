@@ -19,6 +19,12 @@ export const MAX_ATTEMPTS = 1
 export const STALL_MINUTES = 120
 /** A silent admission deferral older than this escalates to a person (design §2.2, step 1). */
 export const DEFERRED_ESCALATE_MINUTES = 30
+/**
+ * How long a queue position waits before the router tries it again, when the host names no time
+ * (an admission cap has none). Without a time of its own a queue entry is *immediately* due — every
+ * tick would re-dispatch it, be deferred again and book another attempt — so the router supplies one.
+ */
+export const DEFERRED_RETRY_MINUTES = 5
 /** Runs started today in one project; at or above this the project stops dispatching. */
 export const PROJECT_RUN_CAP = 20
 /** Runs started today across every project; at or above this nothing dispatches. */
@@ -186,6 +192,16 @@ export function dispatchPermission(snapshot: RouterSnapshot): 'standard' | 'rest
 /** The report to settle: the snapshot's copy, falling back to the one the evidence read. */
 export function reportOf(snapshot: RouterSnapshot): WorkerReport | null {
   return snapshot.report ?? snapshot.evidence?.report ?? null
+}
+
+/**
+ * The retry time a queue position carries: the one the host named, or — when it named none, as an
+ * admission cap never does — the router's own backoff. A position left with `retryAt: null` is due
+ * immediately (`canStartNow`), so leaving it null would re-dispatch the same task on every tick and
+ * book an attempt each time.
+ */
+export function queueRetryAt(snapshot: Pick<RouterSnapshot, 'now'>, named: number | null): number {
+  return named ?? snapshot.now + DEFERRED_RETRY_MINUTES * 60_000
 }
 
 /** Deferred entries still waiting for a retry time that has not arrived yet. */

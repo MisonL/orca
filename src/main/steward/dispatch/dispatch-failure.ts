@@ -22,6 +22,10 @@ export type LaunchPlan = {
  * runs something started: leaving it `launching` would make boot try to recover a run whose process
  * never existed, and `needs-human` would ask a person about nothing.
  *
+ * The attempt the run was booked with is given back in the same commit (`rollbackUnstartedAttempt`):
+ * booking counts against `MAX_ATTEMPTS` (design §2.2), so a host that defers must not spend the
+ * task's only retry on a run that never existed.
+ *
  * A run whose fate someone already decided is left alone: this dispatch does not rewrite it.
  */
 export function endUnstartedRun(
@@ -32,6 +36,11 @@ export function endUnstartedRun(
   if (run === null || run.state !== 'launching') {
     return
   }
+  if (store.rollbackUnstartedAttempt(run.id)) {
+    emitStewardChanged('run')
+    return
+  }
+  // Something already ended this run; the ending stands and the detail is recorded beside it.
   const at = Date.now()
   store.finishRun(run.id, 'failed', at, { kind: 'failed', payload: JSON.stringify(detail), at })
   emitStewardChanged('run')

@@ -4,7 +4,7 @@ import type { DispatchAcceptance, DispatchTaskInput } from '../dispatch/dispatch
 import type { DispatchDeferral, DispatchResult } from '../dispatch/dispatch-task'
 import type { LedgerStore } from '../ledger/store'
 import { readResultSha } from './git-evidence'
-import { planOf, vetoed, type DispatchIntent } from './rules'
+import { planOf, queueRetryAt, vetoed, type DispatchIntent } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
 
 /**
@@ -180,7 +180,9 @@ function recordDispatch(
           agent: 'claude',
           worktreeId: planned.worktreeId,
           permission: result.permission,
-          acceptance: planned.acceptance
+          acceptance: planned.acceptance,
+          // The chain the attempt belongs to (design §2.2), recorded with the dispatch it describes.
+          attemptOf: planned.input.attemptOf ?? null
         },
         // A dispatch a person approved over a veto is a fact the replay must keep: it is the one
         // place a vetoed rule ran, and only because someone said "just this once" (design §2.4).
@@ -216,7 +218,10 @@ function recordDeferral(
   outcome?: StewardRunOutcome
 ): SubmitOutcome {
   const run = ctx.deps.store.findRunByDecisionId(ctx.decisionId)
-  const retryAt = retryAtOf(ctx.deps.store, ctx.trigger.projectId, run?.id ?? null, result.retryAt)
+  const retryAt = queueRetryAt(
+    ctx.snapshot,
+    retryAtOf(ctx.deps.store, ctx.trigger.projectId, run?.id ?? null, result.retryAt)
+  )
   ctx.silentDeferral({ taskId: planned.taskId, retryAt, runId: run?.id ?? null })
   ctx.conclude({
     rule: 'admission-deferred',

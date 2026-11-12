@@ -28,24 +28,31 @@ import { outcomeOf } from './runner-context'
 const RULE_VERSION = 1
 
 /**
- * Record a conclusion. When it settles a run, the outcome goes first — in the one commit the ledger
- * offers for "outcome + the decision that produced it" — so a settled decision never sits above a
- * missing conclusion, and the full record (rule, produced, snapshot) is written right after.
+ * Record a conclusion. When it settles a run, the outcome and the decision go together — one commit,
+ * `settleConclusion` — so a settled decision never carries the claim's placeholder instead of what was
+ * judged: a redelivered trigger would answer `already-settled` and lose the rule and the snapshot.
  */
 export function conclude(claim: ClaimFacts, conclusion: Conclusion): void {
   const { deps, decisionId, snapshot } = claim
   const record = recordOf(snapshot)
-  if (conclusion.outcome !== undefined && canRecord(deps.store, conclusion.outcome)) {
-    deps.store.settleAcceptance({ decisionId, outcome: conclusion.outcome })
-  }
-  deps.store.settleDecision(decisionId, {
-    rule: conclusion.rule,
-    verdictKind: conclusion.verdictKind,
-    reason: conclusion.reason,
-    producedJson: producedJsonOf(conclusion.produced),
-    snapshotJson: record.snapshotJson,
-    snapshotDigest: record.snapshotDigest,
-    ruleVersion: RULE_VERSION
+  // A step the outcome table refuses is not taken: the decision still settles, and the run keeps the
+  // conclusion it already has (the one downgrade that exists belongs to a person's redo, not this loop).
+  const outcome =
+    conclusion.outcome !== undefined && canRecord(deps.store, conclusion.outcome)
+      ? conclusion.outcome
+      : undefined
+  deps.store.settleConclusion({
+    decisionId,
+    ...(outcome === undefined ? {} : { outcome }),
+    decision: {
+      rule: conclusion.rule,
+      verdictKind: conclusion.verdictKind,
+      reason: conclusion.reason,
+      producedJson: producedJsonOf(conclusion.produced),
+      snapshotJson: record.snapshotJson,
+      snapshotDigest: record.snapshotDigest,
+      ruleVersion: RULE_VERSION
+    }
   })
 }
 
@@ -129,6 +136,10 @@ function dedupeKeyOf(
       return `budget:${where.trigger.projectId}:${dayKey(where.now)}`
     case 'router-error':
       return cardKeyForFailure(input.runId, where.taskId, where.decisionId)
+    case 'stalled':
+      // One stall card per task, not per run: a task that stalls across two attempts is one question
+      // (design §2.4), and the second attempt's stall must not ask it again.
+      return `stall:${input.taskId ?? String(where.decisionId)}`
   }
 }
 

@@ -500,12 +500,59 @@ describe('countRunsSince', () => {
     expect(s.countRunsSince(0)).toBe(2)
   })
 
-  it('counts a run a dispatch recorded, and attributes it to its project', () => {
+  it('counts a run only once a terminal is attached, and attributes it to its project', () => {
     const s = makeStore()
-    begin(s)
+    const { runId } = begin(s)
+    // Booked but never spawned: nothing ran, so nothing was spent (and an admission deferral would
+    // otherwise spend a project's whole daily budget on queued ticks).
+    expect(s.countRunsSince(0)).toBe(0)
+
+    s.attachLaunchPty(runId, 'pty-1')
 
     expect(s.countRunsSince(0)).toBe(1)
     expect(s.countRunsSince(0, 'p1')).toBe(1)
     expect(s.countRunsSince(Date.now() + 60_000)).toBe(0)
+  })
+})
+
+describe('rollbackUnstartedAttempt', () => {
+  it('gives the attempt back and ends the run in one commit when nothing spawned', () => {
+    const s = makeStore()
+    const { runId } = begin(s)
+    expect(s.listTasks().find((t) => t.id === 't1')?.attemptCount).toBe(1)
+
+    expect(s.rollbackUnstartedAttempt(runId)).toBe(true)
+
+    expect(s.getRun(runId)?.state).toBe('failed')
+    expect(s.listTasks().find((t) => t.id === 't1')?.attemptCount).toBe(0)
+    // The undo is recorded, so the queue position can be traced back to the attempt it did not spend.
+    expect(s.listEvents(runId).at(-1)).toMatchObject({
+      kind: 'failed',
+      payload: JSON.stringify({ reason: 'admission-deferred' })
+    })
+    // It is spent: a second rollback of the same run finds an ending and refuses to undo it again.
+    expect(s.rollbackUnstartedAttempt(runId)).toBe(false)
+    expect(s.listTasks().find((t) => t.id === 't1')?.attemptCount).toBe(0)
+  })
+
+  it('refuses to undo a run that got a terminal — a real process fact is not rewritten', () => {
+    const s = makeStore()
+    const { runId } = begin(s)
+    s.attachLaunchPty(runId, 'pty-1')
+
+    expect(s.rollbackUnstartedAttempt(runId)).toBe(false)
+
+    expect(s.getRun(runId)).toMatchObject({ state: 'running', ptyId: 'pty-1' })
+    expect(s.listTasks().find((t) => t.id === 't1')?.attemptCount).toBe(1)
+  })
+
+  it('never drives attemptCount below zero', () => {
+    const s = makeStore()
+    const { runId } = begin(s)
+    s.setTaskState('t1', 'running')
+
+    expect(s.rollbackUnstartedAttempt(runId)).toBe(true)
+    // A task whose counter was already at 0 (a row written by an older build) stays at 0.
+    expect(s.listTasks().find((t) => t.id === 't1')?.attemptCount).toBe(0)
   })
 })

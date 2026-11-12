@@ -287,7 +287,8 @@ describe('answerPending', () => {
     for (const [action, kind] of cases) {
       const { id } = claim(s, `m-${action}`)
       s.appendProjectEvent('p1', 'decision-pending', '{}', 10)
-      const eventId = s.listProjectEvents('p1')[0].id
+      // The newest card: the ones the earlier iterations answered are spent, and a card is answered once.
+      const eventId = s.listProjectEvents('p1').at(-1)?.id ?? 0
       s.answerPending({ eventId, action, decisionId: id, runId: 'r1' })
       expect([action, s.getDecision(id)?.verdict.kind]).toEqual([action, kind])
     }
@@ -461,6 +462,110 @@ describe('answerPending', () => {
 
     expect(s.getDecision(id)?.stage).toBe('pending')
     expect(s.listProjectEvents('p1')).toMatchObject([{ id: eventId, handled: false }])
+  })
+
+  it('refuses a card that has already been answered, so a rejected card cannot be approved after it', () => {
+    const s = makeStore()
+    const { id } = claim(s)
+    s.appendProjectEvent('p1', 'decision-pending', '{}', 10)
+    const eventId = s.listProjectEvents('p1')[0].id
+    s.answerPending({ eventId, action: 'reject-dispatch', decisionId: id })
+
+    // The card is spent. A second answer — an approval, above all — must not reach the decision:
+    // it would re-apply its verdict and spend the "just this once" a rejected card never got.
+    expect(() =>
+      s.answerPending({ eventId, action: 'approve-dispatch-once', decisionId: id })
+    ).toThrow(/the card has already been answered/)
+    expect(s.getDecision(id)?.verdict.kind).toBe('escalate')
+  })
+
+  it('refuses a decision that is not the one this card asked', () => {
+    const s = makeStore()
+    seedRun(s, 'r1')
+    seedRun(s, 'r2')
+    // Two decisions about the same project and task, one per run — the shape a retry leaves behind.
+    const asked = s.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: 'r1',
+      triggerId: 'run:r1',
+      inputJson: '{}'
+    })
+    const other = s.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: 'r2',
+      triggerId: 'run:r2',
+      inputJson: '{}'
+    })
+    s.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'router-error',
+      dedupeKey: 'failure:r1',
+      payload: '{}',
+      runId: 'r1',
+      taskId: 't1'
+    })
+    const eventId = s.listProjectEvents('p1')[0].id
+
+    expect(() =>
+      s.answerPending({ eventId, action: 'accept-output', decisionId: other.id })
+    ).toThrow(/its run is r2, but the card's is r1/)
+
+    // Nothing landed: the card still asks, and neither decision was answered.
+    expect(s.listProjectEvents('p1').find((e) => e.id === eventId)?.handled).toBe(false)
+    expect(s.getDecision(asked.id)?.stage).toBe('pending')
+    expect(s.getDecision(other.id)?.stage).toBe('pending')
+
+    // The decision the card actually asked is the one that answers it.
+    s.answerPending({ eventId, action: 'accept-output', decisionId: asked.id })
+    expect(s.getDecision(asked.id)?.stage).toBe('applied')
+  })
+
+  it('refuses a decision from another project, whatever the card names', () => {
+    const s = makeStore()
+    const foreign = s.claimTrigger({
+      projectId: 'p2',
+      taskId: null,
+      runId: null,
+      triggerId: 'm:p2',
+      inputJson: '{}'
+    })
+    s.appendProjectEvent('p1', 'router-error', '{}', 10)
+    const eventId = s.listProjectEvents('p1')[0].id
+
+    expect(() =>
+      s.answerPending({ eventId, action: 'acknowledge', decisionId: foreign.id })
+    ).toThrow(/its project is p2, but the card's is p1/)
+
+    expect(s.listProjectEvents('p1').find((e) => e.id === eventId)?.handled).toBe(false)
+    expect(s.getDecision(foreign.id)?.stage).toBe('pending')
+  })
+
+  it('refuses a decision about another task', () => {
+    const s = makeStore()
+    const otherTask = s.claimTrigger({
+      projectId: 'p1',
+      taskId: 't2',
+      runId: null,
+      triggerId: 'other-task',
+      inputJson: '{}'
+    })
+    s.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'router-error',
+      dedupeKey: 'failure:t1',
+      payload: '{}',
+      runId: null,
+      taskId: 't1'
+    })
+    const eventId = s.listProjectEvents('p1')[0].id
+
+    expect(() =>
+      s.answerPending({ eventId, action: 'acknowledge', decisionId: otherTask.id })
+    ).toThrow(/its task is t2, but the card's is t1/)
+
+    expect(s.getDecision(otherTask.id)?.stage).toBe('pending')
   })
 })
 

@@ -30,7 +30,10 @@ export const OUTCOME_COLUMNS = 'runId, taskId, outcome, evidenceJson, decidedBy,
  *   explicitly. No automatic downgrade of passed evidence: `failed` and `not-verified` are not
  *   reachable from `evidence-passed`.
  * - `rejected` is not terminal (design §2.3): a retried attempt that succeeds moves it to
- *   `evidence-passed`, and giving up on the retry moves it to `failed`.
+ *   `evidence-passed`, and giving up on the retry moves it to `failed`. Stating the same conclusion
+ *   again is allowed, because a person's answer is written before the trigger it asks for is
+ *   claimed: a crash in between leaves a `rejected` run whose redo was never dispatched, and asking
+ *   again must be able to say "rejected" a second time rather than be refused as a step backwards.
  * - `accepted`, `failed` and `not-verified` are terminal: an acceptance is never undone by a later
  *   report, and a failure is not silently promoted.
  */
@@ -38,7 +41,7 @@ export const OUTCOME_SUCCESSORS: Readonly<
   Record<StewardRunOutcome['outcome'], readonly StewardRunOutcome['outcome'][]>
 > = {
   'evidence-passed': ['evidence-passed', 'accepted', 'rejected'],
-  rejected: ['evidence-passed', 'failed'],
+  rejected: ['evidence-passed', 'failed', 'rejected'],
   accepted: ['accepted'],
   'not-verified': ['not-verified'],
   failed: ['failed']

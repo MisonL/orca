@@ -1,6 +1,6 @@
 import type { StewardRunOutcome } from '../../../shared/steward-m3-types'
-import type { DraftPlan, EscalationIntent, RouterVerdict } from './rules'
-import { hasEnded, planOf, reportOf } from './rules'
+import type { DispatchIntent, DraftPlan, EscalationIntent, RouterVerdict } from './rules'
+import { budgetReached, hasEnded, planOf, queueRetryAt, reportOf } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
 import { outcomeOf } from './runner-context'
 import { startAttempt } from './runner-dispatch'
@@ -18,8 +18,16 @@ export async function performVerdict(
   switch (verdict.kind) {
     case 'dispatch':
       return await startAttempt(ctx, verdict.dispatch, 'dispatch-task', verdict.reason)
-    case 'retry':
+    case 'retry': {
+      // A spent budget stops the start, not the conclusion: the ended run still gets its rejection
+      // recorded, and its replacement keeps a queue position for when the budget allows it (design
+      // §2.3, §5). Dropping the verdict here — as a budget card alone would — would leave the run
+      // unconcluded and the retry lost.
+      if (budgetReached(ctx.snapshot) !== null) {
+        return queueRetry(ctx, verdict.retry, verdict.reason)
+      }
       return await startAttempt(ctx, verdict.retry, 'retry-run', verdict.reason, rejectionOf(ctx))
+    }
     case 'accept':
       return await settleRun(ctx, verdict.reason)
     case 'budget':
@@ -31,6 +39,38 @@ export async function performVerdict(
     case 'wait':
       return recordWait(ctx, verdict.reason)
   }
+}
+
+/**
+ * A retry the budget cannot start yet: the replacement is queued for when it can, and the run it
+ * replaces is recorded as rejected in the same conclusion — the same shape a refused report leaves
+ * (design §2.3), so the two entrance points of the automatic retry cannot disagree.
+ */
+function queueRetry(ctx: ActionContext, retry: DispatchIntent, reason: string): SubmitOutcome {
+  const taskId = retry.taskId
+  if (taskId === null) {
+    return ctx.fail(
+      'the retry names no task, so there is no queue position to keep it',
+      retry.attemptOf,
+      null
+    )
+  }
+  const retryAt = queueRetryAt(ctx.snapshot, null)
+  const rejection = rejectionOf(ctx)
+  ctx.silentDeferral({ taskId, retryAt, runId: retry.attemptOf })
+  ctx.conclude({
+    rule: 'retry-run',
+    verdictKind: 'retry',
+    reason: `${reason}; the retry waits in the queue until the budget allows it`,
+    produced: {
+      taskId,
+      retryAt,
+      attemptOf: retry.attemptOf,
+      ...(rejection === undefined ? {} : { outcome: rejection.outcome })
+    },
+    ...(rejection === undefined ? {} : { outcome: rejection })
+  })
+  return { handled: true, decisionId: ctx.decisionId, rule: 'retry-run', stage: 'applied' }
 }
 
 /**

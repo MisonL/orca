@@ -54,7 +54,8 @@ const dayStart = (at: number): number => {
 
 /**
  * Run rows with pinned start times and one task per project, through a second connection: no write
- * method takes a start time, and the budget is a count over `startedAt`.
+ * method takes a start time, and the budget is a count over `startedAt`. Each run gets a `pty_id`
+ * because only runs that actually got a terminal count against the budget.
  */
 function seedRuns(path: string, runs: { id: string; project: string; at: number }[]): void {
   const db = new SyncDatabase(path)
@@ -63,11 +64,11 @@ function seedRuns(path: string, runs: { id: string; project: string; at: number 
       "INSERT INTO steward_tasks (id, projectId, goal, acceptance, state, createdAt) VALUES (?, ?, 'g', '', 'running', 0)"
     )
     const run = db.prepare(
-      "INSERT INTO steward_runs (id, taskId, agent, launchCommand, cwd, environmentId, state, startedAt) VALUES (?, ?, 'claude', 'claude', '/w', '/w', 'running', ?)"
+      "INSERT INTO steward_runs (id, taskId, agent, launchCommand, cwd, environmentId, state, startedAt, pty_id) VALUES (?, ?, 'claude', 'claude', '/w', '/w', 'running', ?, ?)"
     )
     for (const row of runs) {
       task.run(`task-${row.id}`, row.project)
-      run.run(row.id, `task-${row.id}`, row.at)
+      run.run(row.id, `task-${row.id}`, row.at, `pty-${row.id}`)
     }
   } finally {
     db.close()

@@ -2,9 +2,6 @@ import {
   isStewardHumanAction,
   isStewardRouterRule,
   isStewardRouterVerdictKind,
-  type HumanAction,
-  type RouterRule,
-  type RouterVerdictKind,
   type StewardDecision,
   type StewardRunOutcome
 } from '../../../shared/steward-m3-types'
@@ -13,83 +10,29 @@ import {
   cardTargetId,
   toDecisionStage,
   toNullableString,
-  toRouterRule,
-  toStewardDecision,
-  toVerdictKind
+  toStewardDecision
 } from './router-rows'
 import { requireRow } from './rows'
-import { SerializedRouterDispatchWriter } from './store-router-dispatch'
+import {
+  SerializedRouterAnswerWriter,
+  verdictOfHumanAction,
+  type AnswerPendingInput,
+  type SettleDecisionInput
+} from './store-router-answers'
+
+export type { AnswerPendingInput, SettleDecisionInput } from './store-router-answers'
 
 /**
  * The M3 decision surface: claims and settlements, the overrides that veto a rule, and the human
- * answer that consumes a card. The dispatch write and the run lookups are one step down the chain
- * (`store-router-dispatch.ts`).
+ * answer that consumes a card. The answer's own records and checks are one step down the chain
+ * (`store-router-answers.ts`), and the dispatch write and run lookups below that.
  *
  * Every composite here is ONE `runSerializedWrite` calling the private SQL helpers in this chain.
  * They must never call another public store method: `runSerializedWrite` refuses a nested write, and
  * two public calls are two transactions — exactly the "accepted but the card still waits for you"
  * state design §0#29 forbids.
  */
-
-/** The verdict columns `settleDecision` writes: the rule that decided, and what it concluded. */
-export type SettleDecisionInput = {
-  rule: RouterRule
-  verdictKind: RouterVerdictKind
-  /** The verdict's reason; an empty one is stored as the empty string. */
-  reason: string | null
-  /** Caller-serialized `ProducedJson`, or null when the verdict produced nothing. */
-  producedJson: string | null
-  snapshotJson: string
-  snapshotDigest: string
-  ruleVersion: number
-}
-
-/** A person's answer to a card, as `answerPending` records it. */
-export type AnswerPendingInput = {
-  eventId: number
-  action: HumanAction
-  decisionId?: number
-  /** The caller's own text; recorded on the `human-action` event as given. */
-  feedback?: string
-  outcome?: StewardRunOutcome
-  /** The run to record the answer on. Defaults to the outcome's run, then the card's own run. */
-  runId?: string
-}
-
-/** What a composite inherits from the decision it settles: the conclusion as it was recorded. */
-type DecisionConclusion = {
-  rule: RouterRule
-  verdictKind: RouterVerdictKind
-  reason: string
-  producedJson: string | null
-  snapshotJson: string
-  snapshotDigest: string
-  ruleVersion: number
-}
-
-/**
- * The verdict a person's answer records. The answer decides the verdict's kind; the router's `rule`,
- * `reason`, `ruleVersion` and snapshot stay exactly as the router recorded them — a human answering
- * does not rewrite how the router judged. `acknowledge` and `stop-run` decide nothing that is a
- * verdict (there is no "stop" kind), so they leave the kind in place and only consume the card.
- */
-const HUMAN_ACTION_VERDICT: Readonly<Partial<Record<HumanAction, RouterVerdictKind>>> = {
-  'accept-output': 'accept',
-  'redo-output': 'retry',
-  'retry-once': 'retry',
-  'approve-dispatch-once': 'dispatch',
-  'reject-dispatch': 'escalate'
-}
-
-/** Answers that are about a run: without one there is nowhere to record the action. */
-const RUN_SCOPED_ACTIONS: ReadonlySet<HumanAction> = new Set([
-  'accept-output',
-  'redo-output',
-  'retry-once',
-  'stop-run'
-])
-
-export abstract class SerializedRouterDecisionWriter extends SerializedRouterDispatchWriter {
+export abstract class SerializedRouterDecisionWriter extends SerializedRouterAnswerWriter {
   /**
    * Claim a trigger: one row per `triggerId`, written `pending`. A second caller learns what the
    * first one did (`claimed: false` and the stage it is in) instead of writing a second decision,
@@ -169,6 +112,33 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
    * transition is checked first, through the same predicate the write uses, so there is one table
    * of legal moves and not two.
    */
+  /**
+   * A conclusion recorded whole: the run's outcome and the decision that reached it, in one commit
+   * (design §2.1 — a conclusion, once reached, is never left half-written).
+   *
+   * `settleAcceptance` and `settleDecision` are the same two writes; running them as two transactions
+   * leaves a window where the decision already says `applied` while still carrying the claim's
+   * placeholder conclusion. A redelivery then answers `already-settled` and the real rule, produced
+   * record and snapshot are lost for good — the replay cannot even tell what was judged.
+   */
+  settleConclusion(input: {
+    decisionId: number
+    outcome?: StewardRunOutcome
+    decision: SettleDecisionInput
+  }): void {
+    this.runSerializedWrite(() => {
+      requireRow(
+        this.db.prepare('SELECT id FROM steward_decisions WHERE id = ?').get(input.decisionId),
+        `decision ${input.decisionId}`
+      )
+      const at = Date.now()
+      if (input.outcome !== undefined) {
+        this.advanceOutcome(input.outcome, at)
+      }
+      this.writeDecisionRow(input.decisionId, input.decision, at)
+    })
+  }
+
   settleAcceptance(input: {
     decisionId: number
     outcome: StewardRunOutcome
@@ -247,13 +217,39 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
         throw new Error(`steward ledger refuses action ${String(action)}: not a human action`)
       }
       const card = requireRow(
-        this.db.prepare('SELECT runId FROM steward_project_events WHERE id = ?').get(input.eventId),
+        this.db
+          .prepare(
+            'SELECT runId, taskId, projectId, handledAt FROM steward_project_events WHERE id = ?'
+          )
+          .get(input.eventId),
         `event ${input.eventId}`
       )
-      if (input.decisionId !== undefined) {
-        this.readConclusion(input.decisionId)
+      // A card is answered once. Answering it again would re-apply the answer's verdict to the
+      // decision and, for an approval, spend the "just this once" a second time — a card rejected a
+      // moment ago would dispatch anyway. `handledAt` is the ledger's own word for "already answered",
+      // including an answer a person gave through the M2 marker.
+      if (card.handledAt !== null && card.handledAt !== undefined) {
+        throw new Error(
+          `steward ledger refuses action ${action} for event ${String(input.eventId)}: the card has already been answered`
+        )
       }
-      const runId = input.runId ?? input.outcome?.runId ?? toNullableString(card.runId)
+      const cardRunId = toNullableString(card.runId)
+      if (input.decisionId !== undefined) {
+        this.checkAnswerDecision(input.decisionId, {
+          projectId: String(card.projectId),
+          runId: cardRunId,
+          taskId: toNullableString(card.taskId)
+        })
+      }
+      // The card is the answer's subject: a caller naming a different run is answering a question
+      // nobody asked of it, and the answer would land on a run the card never talked about.
+      const namedRunId = input.runId ?? input.outcome?.runId ?? null
+      if (namedRunId !== null && cardRunId !== null && namedRunId !== cardRunId) {
+        throw new Error(
+          `steward ledger refuses action ${action} for event ${String(input.eventId)}: it names run ${namedRunId}, but the card is about ${cardRunId}`
+        )
+      }
+      const runId = namedRunId ?? cardRunId
       this.checkAnswerRun(action, runId)
       if (input.outcome !== undefined) {
         // `evidence-passed → rejected` exists for one answer only: "redo with feedback", which needs
@@ -289,112 +285,11 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterDis
         .run(at, input.eventId)
       if (input.decisionId !== undefined) {
         // Only the verdict kind moves: the rule and the evidence stay as the router recorded them.
-        this.applyConclusion(input.decisionId, { verdictKind: HUMAN_ACTION_VERDICT[action] }, at)
+        this.applyConclusion(input.decisionId, { verdictKind: verdictOfHumanAction(action) }, at)
       }
       if (input.outcome !== undefined) {
         this.advanceOutcome(input.outcome, at)
       }
     })
-  }
-
-  /** Whether the run's stored conclusion is `evidence-passed` — the state only a person may leave. */
-  private passedEvidence(runId: string): boolean {
-    return this.getOutcome(runId)?.outcome === 'evidence-passed'
-  }
-
-  /**
-   * Refuse an outcome the state table does not allow, before anything is written. Reads through the
-   * same predicate the write uses (`OUTCOME_SUCCESSORS`), so a composite and a direct write cannot
-   * disagree on what is legal.
-   */
-  private checkOutcomeTransition(outcome: StewardRunOutcome): void {
-    this.checkOutcome(outcome)
-    if (this.outcomeTransitionAllowed(outcome.runId, outcome.outcome)) {
-      return
-    }
-    const current = this.getOutcome(outcome.runId)
-    throw new Error(
-      `steward_outcome_transition: outcome for run ${outcome.runId} is terminal: ${String(current?.outcome)} cannot become ${outcome.outcome}`
-    )
-  }
-
-  /**
-   * The run an answer needs: a run-scoped action cannot proceed without one, and a run it names must
-   * be one the ledger holds — writing a `human-action` event onto a phantom run id would leave an
-   * answer nothing can attribute.
-   */
-  private checkAnswerRun(action: HumanAction, runId: string | null): void {
-    if (runId === null) {
-      if (RUN_SCOPED_ACTIONS.has(action)) {
-        throw new Error(`steward ledger answer ${action} names no run`)
-      }
-      return
-    }
-    requireRow(
-      this.db.prepare('SELECT id FROM steward_runs WHERE id = ?').get(runId),
-      `run ${runId}`
-    )
-  }
-
-  /**
-   * Read the decision a composite is settling, refusing an id the ledger does not hold. The row is
-   * answered as recorded: a still-`pending` claim carries the placeholder its claim wrote, and a
-   * composite keeps it rather than inventing a conclusion the router never reached.
-   */
-  private readConclusion(id: number): DecisionConclusion {
-    const row = requireRow(
-      this.db
-        .prepare(
-          'SELECT rule, verdictKind, reason, producedJson, snapshotJson, snapshotDigest, ruleVersion FROM steward_decisions WHERE id = ?'
-        )
-        .get(id),
-      `decision ${id}`
-    )
-    return {
-      rule: toRouterRule(row.rule),
-      verdictKind: toVerdictKind(row.verdictKind),
-      reason: String(row.reason),
-      producedJson: toNullableString(row.producedJson),
-      snapshotJson: String(row.snapshotJson),
-      snapshotDigest: String(row.snapshotDigest),
-      ruleVersion: Number(row.ruleVersion)
-    }
-  }
-
-  /**
-   * Settle a decision from a composite: keep the conclusion it recorded and apply the verdict this
-   * path reached. `{}` means "consume it, keep everything" — what `acknowledge` does to a card.
-   */
-  private applyConclusion(
-    id: number,
-    change: { verdictKind?: RouterVerdictKind },
-    at: number
-  ): void {
-    const previous = this.readConclusion(id)
-    // An action with no verdict of its own (`acknowledge`) keeps the kind it found.
-    const verdict = change.verdictKind === undefined ? {} : { verdictKind: change.verdictKind }
-    this.writeDecisionRow(id, { ...previous, ...verdict }, at)
-  }
-
-  /** The one UPDATE that applies a verdict to a claimed row. Nothing here decides what to write. */
-  private writeDecisionRow(id: number, input: SettleDecisionInput, at: number): void {
-    this.db
-      .prepare(
-        `UPDATE steward_decisions
-            SET stage = 'applied', rule = ?, verdictKind = ?, reason = ?, producedJson = ?,
-                snapshotJson = ?, snapshotDigest = ?, ruleVersion = ?, at = ?
-          WHERE id = ?`
-      )
-      .run(
-        input.rule,
-        input.verdictKind,
-        input.reason ?? '',
-        input.producedJson,
-        input.snapshotJson,
-        input.snapshotDigest,
-        input.ruleVersion,
-        at,
-        id
-      )
   }
 }

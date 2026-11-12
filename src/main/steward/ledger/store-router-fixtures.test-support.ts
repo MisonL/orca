@@ -90,7 +90,7 @@ export function seedOutcome(
 /**
  * Run rows through a second connection. Each run gets its own task `task-<runId>` in `project`, so
  * `countRunsSince(since, project)` can be exercised; `startedAt` is pinned because no write method
- * takes a start time.
+ * takes a start time. A `pty_id` is set because the budget only counts runs that got a terminal.
  */
 export function seedRuns(path: string, runs: { id: string; project: string; at: number }[]): void {
   const db = new SyncDatabase(path)
@@ -99,11 +99,11 @@ export function seedRuns(path: string, runs: { id: string; project: string; at: 
       "INSERT INTO steward_tasks (id, projectId, goal, acceptance, state, createdAt) VALUES (?, ?, 'g', '', 'running', 0)"
     )
     const run = db.prepare(
-      "INSERT INTO steward_runs (id, taskId, agent, launchCommand, cwd, environmentId, state, startedAt) VALUES (?, ?, 'claude', 'claude', '/w', '/w', 'running', ?)"
+      "INSERT INTO steward_runs (id, taskId, agent, launchCommand, cwd, environmentId, state, startedAt, pty_id) VALUES (?, ?, 'claude', 'claude', '/w', '/w', 'running', ?, ?)"
     )
     for (const row of runs) {
       task.run(`task-${row.id}`, row.project)
-      run.run(row.id, `task-${row.id}`, row.at)
+      run.run(row.id, `task-${row.id}`, row.at, `pty-${row.id}`)
     }
   } finally {
     db.close()

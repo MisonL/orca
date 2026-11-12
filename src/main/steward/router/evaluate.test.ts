@@ -293,6 +293,30 @@ describe('evaluate boundaries', () => {
     expect(verdict.rule === 'dispatch-task' && verdict.dispatch.goal).toBe('queued work')
   })
 
+  it('never starts a due queued dispatch on a full-access project, and hands it to a person', () => {
+    const s = snap({
+      projectPermission: 'full',
+      tasks: [
+        task({
+          id: 't1',
+          goal: 'queued work',
+          acceptanceJson: JSON.stringify({ criteria: ['pnpm test passes'], readonly: false })
+        })
+      ],
+      deferred: [{ taskId: 't1', retryAt: NOW - 1, since: NOW - 60_000 }]
+    })
+    const verdict = evaluate(s, tick(1), draft())
+    // The permission changed after the queue entry was written; a tick must not run what the
+    // approval exists for, and the card takes the queue position so nothing dispatches twice.
+    expect(verdict.rule).toBe('escalate-ambiguous')
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.card : null).toBe(
+      'decision-pending'
+    )
+    expect(verdict.rule === 'escalate-ambiguous' ? verdict.escalation.consumesQueue : null).toBe(
+      't1'
+    )
+  })
+
   it('downgrades a project-wide override of the rule that would fire', () => {
     const s = snap({ overrides: [{ rule: 'dispatch-task', taskId: null }] })
     expect(evaluate(s, msg('m1'), draft()).rule).toBe('escalate-ambiguous')
@@ -383,7 +407,7 @@ describe('evaluate boundaries', () => {
     )
   })
 
-  it('reports the budget instead of swallowing a retry it cannot start', () => {
+  it('keeps the retry verdict under a spent budget, so the run is concluded and the retry queued', () => {
     const s = snap({
       budget: { projectRunsToday: 20, globalRunsToday: 0 },
       targetRun: endedRun(),
@@ -391,8 +415,11 @@ describe('evaluate boundaries', () => {
       evidence: null
     })
     const verdict = evaluate(s, runEnded('r1'), draft())
-    expect(verdict.rule).toBe('budget-stop')
-    expect(verdict.rule === 'budget-stop' ? verdict.budget.reached : null).toBe('project')
+    // The budget stops the start, not the conclusion: `budget-stop` here would write a card and
+    // nothing else — the run would end with no outcome and no retry for the next day to pick up.
+    // The action queues it instead (`runner-actions`), which records the rejection too.
+    expect(verdict.rule).toBe('retry-run')
+    expect(verdict.kind).toBe('retry')
   })
 
   it('escalates a report whose evidence could not be read instead of retrying it', () => {

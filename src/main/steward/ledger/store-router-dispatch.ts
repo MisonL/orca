@@ -1,11 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { isStewardRouterRule, type RouterRule } from '../../../shared/steward-m3-types'
 import { cardTargetId, toNullableString, toRouterRule } from './router-rows'
-import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
-import { requireRow, RUN_COLUMNS_JOINED, RUN_SELECT_COLUMNS, toStewardRun } from './rows'
-import { SerializedRouterOutcomeWriter } from './store-router-outcomes'
+import { requireRow } from './rows'
+import { SerializedRouterRunReader } from './store-router-run-reads'
 import type { ProjectEventInsert } from './store-inputs'
-import type { StewardRun } from './types'
 
 /** The rule that exists to dispatch. Every other rule may spend its claim on at most one run. */
 const DISPATCH_RULES: ReadonlySet<string> = new Set(['dispatch-task'])
@@ -62,7 +60,7 @@ export type TakeoverLaunchFacts = {
  * `beginAttemptRun` is one transaction over the task, the run and the run's `started` event: a
  * dispatch that crashed between them would leave a run nobody can attribute (design §2.2 step 2).
  */
-export abstract class SerializedRouterDispatchWriter extends SerializedRouterOutcomeWriter {
+export abstract class SerializedRouterDispatchWriter extends SerializedRouterRunReader {
   /**
    * A dispatch's ledger write, before anything is spawned: the task (created on its first attempt,
    * counted on every one), the run in `launching`, and a `started` event naming the decision.
@@ -260,25 +258,63 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
   }
 
   /**
-   * How many runs started at or after `since`: the budget's fact source (design §2.4). With a
-   * `projectId`, only that project's runs — a run belongs to its task's project.
+   * The budget's fact source. `pty_id != ''` is "a terminal was actually attached": a run the
+   * dispatch booked and never spent (the host deferred before anything spawned,
+   * `rollbackUnstartedAttempt` ends it `failed` with no pty) spent nothing, and counting it would let
+   * a host at its cap spend a project's whole daily budget on queued ticks that never ran.
    */
   countRunsSince(since: number, projectId?: string): number {
     this.assertOpen()
     const row =
       projectId === undefined
         ? this.db
-            .prepare('SELECT count(*) AS count FROM steward_runs WHERE startedAt >= ?')
+            .prepare(
+              "SELECT count(*) AS count FROM steward_runs WHERE startedAt >= ? AND pty_id != ''"
+            )
             .get(since)
         : this.db
             .prepare(
               `SELECT count(*) AS count
                  FROM steward_runs r
                  JOIN steward_tasks t ON t.id = r.taskId
-                WHERE r.startedAt >= ? AND t.projectId = ?`
+                WHERE r.startedAt >= ? AND t.projectId = ? AND r.pty_id != ''`
             )
             .get(since, projectId)
     return Number(row?.count ?? 0)
+  }
+
+  /**
+   * Undo the attempt a dispatch booked and never spent: the run ends `failed` (nothing ran) and the
+   * task's `attemptCount` goes back to where it was — one commit, so a task cannot lose an attempt to
+   * a host that deferred, and cannot keep a failure nothing observed.
+   *
+   * Only a run still `launching` with no terminal can be rolled back: once a terminal exists, the
+   * process fact is real and this is not the way to undo it.
+   */
+  rollbackUnstartedAttempt(runId: string): boolean {
+    return this.runSerializedWrite(() => {
+      const run = requireRow(
+        this.db.prepare('SELECT taskId, state, pty_id FROM steward_runs WHERE id = ?').get(runId),
+        `run ${runId}`
+      )
+      if (String(run.state) !== 'launching' || String(run.pty_id) !== '') {
+        return false
+      }
+      const at = Date.now()
+      this.db
+        .prepare('UPDATE steward_runs SET state = ?, endedAt = ? WHERE id = ?')
+        .run('failed', at, runId)
+      this.insertEvent({
+        runId,
+        kind: 'failed',
+        payload: JSON.stringify({ reason: 'admission-deferred' }),
+        at
+      })
+      this.db
+        .prepare('UPDATE steward_tasks SET attemptCount = MAX(attemptCount - 1, 0) WHERE id = ?')
+        .run(String(run.taskId))
+      return true
+    })
   }
 
   /**
@@ -328,45 +364,6 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOut
         )
       return Number(changes) === 1
     })
-  }
-
-  /**
-   * The live run a session holds, or null. Only in-flight runs match: attribution is about what is
-   * running now, and a terminal run's pty names a process that is gone. An empty pty id names no
-   * session (it is what an unattached run carries), so it never matches either.
-   */
-  findRunByPtyId(ptyId: string): StewardRun | null {
-    this.assertOpen()
-    if (ptyId === '') {
-      return null
-    }
-    const row = this.db
-      .prepare(
-        `SELECT ${RUN_SELECT_COLUMNS} FROM steward_runs
-          WHERE pty_id = ? AND state IN ${IN_FLIGHT_RUN_STATES_SQL}
-          ORDER BY startedAt ASC, id ASC LIMIT 1`
-      )
-      .get(ptyId)
-    return row ? toStewardRun(row) : null
-  }
-
-  /** The run a decision produced: the one whose `started` event names it, or null. */
-  findRunByDecisionId(decisionId: number): StewardRun | null {
-    this.assertOpen()
-    const row = this.db
-      .prepare(
-        `SELECT ${RUN_COLUMNS_JOINED}
-           FROM steward_runs r
-          WHERE EXISTS (
-                  SELECT 1 FROM steward_events e
-                   WHERE e.runId = r.id AND e.kind = 'started'
-                     AND json_extract(e.payload, '$.decisionId') = ?
-                )
-          ORDER BY r.startedAt ASC, r.id ASC
-          LIMIT 1`
-      )
-      .get(decisionId)
-    return row ? toStewardRun(row) : null
   }
 
   /** The run row a dispatch records before it spawns: `launching`, no pty, the recipe as given. */

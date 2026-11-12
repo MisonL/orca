@@ -178,3 +178,39 @@ describe('settleAcceptance', () => {
     expect(s.getOutcome('r1')).toBeNull()
   })
 })
+
+describe('settleConclusion', () => {
+  it('writes the outcome and the full decision in one commit — or neither', () => {
+    const { store: s, path } = freshFileLedger()
+    const { id } = claim(s)
+    // The decision row is the last write; a failure there must take the outcome with it, or the run
+    // would carry a conclusion its decision never recorded (design §2.1).
+    const db = new SyncDatabase(path)
+    try {
+      db.exec(
+        "CREATE TRIGGER refuse_decision BEFORE UPDATE ON steward_decisions BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+      )
+    } finally {
+      db.close()
+    }
+
+    expect(() =>
+      s.settleConclusion({
+        decisionId: id,
+        outcome: OUTCOME('evidence-passed'),
+        decision: {
+          rule: 'accept-report',
+          verdictKind: 'accept',
+          reason: 'the report and the evidence agree',
+          producedJson: null,
+          snapshotJson: '{}',
+          snapshotDigest: 'd',
+          ruleVersion: 1
+        }
+      })
+    ).toThrow(/disk full/)
+
+    expect(s.getDecision(id)?.stage).toBe('pending')
+    expect(s.getOutcome('r1')).toBeNull()
+  })
+})
