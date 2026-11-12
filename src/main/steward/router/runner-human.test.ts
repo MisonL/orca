@@ -5,6 +5,51 @@ import * as s from './runner.test-support'
 const { NOW, makeRunner, msg, seedProject, seedTask, seedRunningRun, seedCard, runEnded } = s
 
 describe('router runner: human answers', () => {
+  it('refuses "approve this once" on a card already answered, before anything is dispatched', async () => {
+    const r = makeRunner()
+    seedProject('full')
+    await r.submit(msg('m7'))
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    const target = `event:${String(card?.id)}`
+    await r.handleHumanAction({ action: 'reject-dispatch', targetId: target })
+    const overridesAfterReject = s.state.store.listOverrides('p1')
+    await expect(
+      r.handleHumanAction({ action: 'approve-dispatch-once', targetId: target })
+    ).rejects.toThrow(/already been answered/)
+    // The rejection has to stand. An approval that dispatched first and only then found the card
+    // answered would run the very dispatch a person refused, and record them as having approved it.
+    expect(s.state.dispatched).toHaveLength(0)
+    expect(s.state.store.listOverrides('p1')).toEqual(overridesAfterReject)
+  })
+
+  it('refuses a rejection on a card already answered, so a stale click cannot veto the task', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'router-error' })
+    const target = `event:${String(card.eventId)}`
+    await r.handleHumanAction({ action: 'acknowledge', targetId: target })
+    await expect(
+      r.handleHumanAction({ action: 'reject-dispatch', targetId: target })
+    ).rejects.toThrow(/already been answered/)
+    // A veto written by a second click would stop every later automatic retry of the task, silently.
+    expect(s.state.store.listOverrides('p1')).toEqual([])
+  })
+
+  it('refuses a stop on a card already answered, before the process is touched', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'interrupted' })
+    const target = `event:${String(card.eventId)}`
+    await r.handleHumanAction({ action: 'acknowledge', targetId: target })
+    await expect(r.handleHumanAction({ action: 'stop-run', targetId: target })).rejects.toThrow(
+      /already been answered/
+    )
+    // Killing the process first and only then refusing the answer would leave a dead run with no
+    // record of who asked for it.
+    expect(s.state.stopRun).not.toHaveBeenCalled()
+    expect(s.state.store.getRun('r1')?.state).toBe('running')
+  })
+
   it('lets "approve this once" dispatch the rule a person vetoed', async () => {
     const later = Date.now() + 31 * 60_000
     const r = makeRunner({ snapshot: (t) => buildSnapshot(s.state.store, t, later) })

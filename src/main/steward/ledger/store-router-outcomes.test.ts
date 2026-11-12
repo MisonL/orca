@@ -213,4 +213,37 @@ describe('settleConclusion', () => {
     expect(s.getDecision(id)?.stage).toBe('pending')
     expect(s.getOutcome('r1')).toBeNull()
   })
+
+  it('refuses a rule or verdict outside the enum, before either write', () => {
+    const s = makeStore()
+    const { id } = claim(s)
+    const decision = {
+      rule: 'accept-report' as const,
+      verdictKind: 'accept' as const,
+      reason: '',
+      producedJson: null,
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    }
+
+    // One conclusion, two entrances: the checks `settleDecision` makes cannot be skipped here.
+    expect(() =>
+      s.settleConclusion({
+        decisionId: id,
+        outcome: OUTCOME('evidence-passed'),
+        decision: { ...decision, rule: 'made-up' as never }
+      })
+    ).toThrow(/rule/)
+    expect(() =>
+      s.settleConclusion({
+        decisionId: id,
+        outcome: OUTCOME('evidence-passed'),
+        decision: { ...decision, verdictKind: 'maybe' as never }
+      })
+    ).toThrow(/verdict/)
+
+    expect(s.getDecision(id)?.stage).toBe('pending')
+    expect(s.getOutcome('r1')).toBeNull()
+  })
 })

@@ -36,7 +36,7 @@ export function endUnstartedRun(
   if (run === null || run.state !== 'launching') {
     return
   }
-  if (store.rollbackUnstartedAttempt(run.id)) {
+  if (store.rollbackUnstartedAttempt(run.id, detail)) {
     emitStewardChanged('run')
     return
   }

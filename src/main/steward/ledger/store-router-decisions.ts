@@ -126,6 +126,18 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterAns
     outcome?: StewardRunOutcome
     decision: SettleDecisionInput
   }): void {
+    // The same two checks `settleDecision` makes, and for the same reason: one conclusion cannot be
+    // written through an entrance that validates and another that does not.
+    if (!isStewardRouterRule(input.decision.rule)) {
+      throw new Error(
+        `steward ledger refuses rule ${String(input.decision.rule)}: not a router rule`
+      )
+    }
+    if (!isStewardRouterVerdictKind(input.decision.verdictKind)) {
+      throw new Error(
+        `steward ledger refuses verdict ${String(input.decision.verdictKind)}: not a verdict kind`
+      )
+    }
     this.runSerializedWrite(() => {
       requireRow(
         this.db.prepare('SELECT id FROM steward_decisions WHERE id = ?').get(input.decisionId),

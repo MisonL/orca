@@ -658,4 +658,26 @@ describe('rejectOnce', () => {
     // The override is inserted first inside the transaction; a refusal after it must take it back.
     expect(s.listOverrides('p1')).toEqual([])
   })
+
+  it('refuses a card someone already answered, and writes no veto for it', () => {
+    const s = makeStore()
+    seedRun(s, 'r1')
+    s.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'router-error',
+      dedupeKey: 'failure:r1',
+      runId: 'r1',
+      taskId: 't1',
+      payload: '{}'
+    })
+    const card = s.listProjectEvents('p1').find((event) => event.kind === 'router-error')
+    s.answerPending({ eventId: card?.id ?? 0, action: 'acknowledge' })
+
+    expect(() =>
+      s.rejectOnce({ projectId: 'p1', rule: 'retry-run', taskId: 't1', eventId: card?.id ?? 0 })
+    ).toThrow(/already been answered/)
+
+    // A stale click must not stop every later automatic retry of the task.
+    expect(s.listOverrides('p1')).toEqual([])
+  })
 })

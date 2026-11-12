@@ -271,6 +271,14 @@ function requireCardOfKinds(
       `steward router refuses ${action} for card ${String(card.id)}: it is a ${card.kind} card, not ${kinds.join(' or ')}`
     )
   }
+  // A card is answered once, and the refusal has to come before any side effect: an approval that
+  // dispatched first and only then found the card already rejected would run the very dispatch a
+  // person refused, and a stop that killed the process first would leave a dead run with no answer.
+  if (card.handled) {
+    throw new Error(
+      `steward router refuses ${action} for card ${String(card.id)}: it has already been answered`
+    )
+  }
   return card
 }
 

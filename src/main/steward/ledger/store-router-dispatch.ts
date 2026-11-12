@@ -178,14 +178,26 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterRun
   }
 
   /**
-   * The answer half of `rejectOnce`, in the caller's transaction: the card must exist, it closes,
-   * and — like every answer about a run — a `human-action` event lands on the run it was about.
+   * The answer half of `rejectOnce`, in the caller's transaction: the card must exist and be
+   * unanswered, it closes, and — like every answer about a run — a `human-action` event lands on the
+   * run it was about.
+   *
+   * The handled check is the same one `answerPending` makes, for the same reason: a stale click on a
+   * card someone already answered must not write a veto that silently stops every later automatic
+   * dispatch of the task.
    */
   private recordRejection(eventId: number): void {
     const card = requireRow(
-      this.db.prepare('SELECT runId FROM steward_project_events WHERE id = ?').get(eventId),
+      this.db
+        .prepare('SELECT runId, handledAt FROM steward_project_events WHERE id = ?')
+        .get(eventId),
       `event ${eventId}`
     )
+    if (card.handledAt !== null && card.handledAt !== undefined) {
+      throw new Error(
+        `steward ledger refuses action reject-dispatch for event ${eventId}: the card has already been answered`
+      )
+    }
     const at = Date.now()
     const runId = toNullableString(card.runId)
     if (runId !== null) {
@@ -288,10 +300,17 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterRun
    * task's `attemptCount` goes back to where it was — one commit, so a task cannot lose an attempt to
    * a host that deferred, and cannot keep a failure nothing observed.
    *
+   * `detail` is the caller's own account of why nothing ran — a deferral, a spawn that failed, a
+   * terminal that could not be claimed. It is recorded verbatim: the run's history must say what
+   * actually happened, not the one reason this method happens to know about.
+   *
    * Only a run still `launching` with no terminal can be rolled back: once a terminal exists, the
    * process fact is real and this is not the way to undo it.
    */
-  rollbackUnstartedAttempt(runId: string): boolean {
+  rollbackUnstartedAttempt(
+    runId: string,
+    detail: Record<string, unknown> = { reason: 'admission-deferred' }
+  ): boolean {
     return this.runSerializedWrite(() => {
       const run = requireRow(
         this.db.prepare('SELECT taskId, state, pty_id FROM steward_runs WHERE id = ?').get(runId),
@@ -307,7 +326,7 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterRun
       this.insertEvent({
         runId,
         kind: 'failed',
-        payload: JSON.stringify({ reason: 'admission-deferred' }),
+        payload: JSON.stringify(detail),
         at
       })
       this.db

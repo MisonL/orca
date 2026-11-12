@@ -241,7 +241,7 @@ export type LedgerStore = {
    * the run ends `failed` and the task's `attemptCount` goes back, in one commit. `false` when the
    * run has a terminal already — a real process fact is not undone here.
    */
-  rollbackUnstartedAttempt(runId: string): boolean
+  rollbackUnstartedAttempt(runId: string, detail?: Record<string, unknown>): boolean
   /** The run a session holds; an empty pty id names no session and never matches. */
   findRunByPtyId(ptyId: string): StewardRun | null
   /** The run a decision produced: the one whose `started` event names it, or null. */

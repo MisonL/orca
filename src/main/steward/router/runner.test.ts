@@ -48,7 +48,7 @@ describe('router runner', () => {
     expect(s.state.store.listRuns()).toHaveLength(n)
   })
 
-  it('a pending claim whose run already exists is completed instead of re-s.state.dispatched', async () => {
+  it('a pending claim whose run already exists is completed instead of re-dispatched', async () => {
     const r = makeRunner()
     const c = s.state.store.claimTrigger({
       projectId: 'p1',
@@ -347,7 +347,7 @@ describe('router runner', () => {
 
     await r.submit({ kind: 'message', id: 'm-resume', projectId: 'p1', text: 'fix the build' })
 
-    // Nothing is s.state.dispatched a second time: the run the first attempt produced is the answer.
+    // Nothing is dispatched a second time: the run the first attempt produced is the answer.
     expect(s.state.dispatched).toHaveLength(0)
     const decision = s.state.store.getDecision(id)
     expect(decision).toMatchObject({ stage: 'applied', rule: 'dispatch-task' })
@@ -406,5 +406,86 @@ describe('router runner', () => {
       attemptOf: 'r0'
     })
     expect(buildSnapshot(s.state.store, tick(1), NOW).deferred).toMatchObject([{ taskId: 't1' }])
+  })
+
+  it('ends a booked run that recorded no reason, so boot never restarts a process that never existed', async () => {
+    const r = makeRunner()
+    seedTask(s.state.store, 1)
+    const { id } = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'm-unrecorded',
+      inputJson: '{}'
+    })
+    const { runId } = s.state.store.beginAttemptRun({
+      decisionId: id,
+      taskId: 't1',
+      projectId: 'p1',
+      goal: 'g',
+      acceptanceJson: JSON.stringify({ criteria: ['pnpm test passes'], readonly: false }),
+      worktreeId: 'w1',
+      cwd: '/w',
+      agentArgs: '',
+      agentEnv: '{}',
+      launchCommand: 'claude'
+    })
+
+    await r.submit({ kind: 'message', id: 'm-unrecorded', projectId: 'p1', text: 'fix the build' })
+
+    // A `launching` row with no pty is a process that never existed; boot would plan a restart for it.
+    expect(s.state.store.getRun(runId)?.state).toBe('failed')
+    expect(s.state.store.listEvents(runId).at(-1)).toMatchObject({
+      kind: 'failed',
+      payload: JSON.stringify({ reason: 'unrecorded-launch' })
+    })
+    // The person is still asked: the card is what makes the failure visible.
+    expect(s.state.store.listProjectEvents('p1').some((e) => e.kind === 'router-error')).toBe(true)
+    expect(s.state.store.getDecision(id)).toMatchObject({ stage: 'applied' })
+  })
+
+  it('repairs a settled claim whose run was left launching, on redelivery', async () => {
+    const r = makeRunner()
+    seedTask(s.state.store, 1)
+    const { id } = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'm-crashed',
+      inputJson: '{}'
+    })
+    const { runId } = s.state.store.beginAttemptRun({
+      decisionId: id,
+      taskId: 't1',
+      projectId: 'p1',
+      goal: 'g',
+      acceptanceJson: '{}',
+      worktreeId: 'w1',
+      cwd: '/w',
+      agentArgs: '',
+      agentEnv: '{}',
+      launchCommand: 'claude'
+    })
+    // The process died between the conclusion and the rollback: the claim is settled, the run is not.
+    s.state.store.settleDecision(id, {
+      rule: 'escalate-ambiguous',
+      verdictKind: 'escalate',
+      reason: 'the dispatch booked this run and never started it',
+      producedJson: null,
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    })
+
+    const outcome = await r.submit({
+      kind: 'message',
+      id: 'm-crashed',
+      projectId: 'p1',
+      text: 'fix the build'
+    })
+
+    expect(outcome).toMatchObject({ handled: false, reason: 'already-settled' })
+    expect(s.state.store.getRun(runId)?.state).toBe('failed')
+    expect(s.state.dispatched).toHaveLength(0)
   })
 })

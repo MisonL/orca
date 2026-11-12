@@ -535,6 +535,21 @@ describe('rollbackUnstartedAttempt', () => {
     expect(s.listTasks().find((t) => t.id === 't1')?.attemptCount).toBe(0)
   })
 
+  it('records the caller’s own reason, not the deferral it happens to know about', () => {
+    const s = makeStore()
+    const { runId } = begin(s)
+
+    expect(
+      s.rollbackUnstartedAttempt(runId, { reason: 'unclaimed-launch', handle: 'term-1' })
+    ).toBe(true)
+
+    // A spawn that failed is not a deferral: the run's history has to say what actually happened.
+    expect(s.listEvents(runId).at(-1)).toMatchObject({
+      kind: 'failed',
+      payload: JSON.stringify({ reason: 'unclaimed-launch', handle: 'term-1' })
+    })
+  })
+
   it('refuses to undo a run that got a terminal — a real process fact is not rewritten', () => {
     const s = makeStore()
     const { runId } = begin(s)
