@@ -21,8 +21,6 @@
     "../src/cli/runtime/types.ts",
     "../src/cli/runtime/runtime-access-denied.ts",
     "../src/cli/runtime/runtime-pid-liveness.ts",
-    "../src/cli/handlers/steward-ledger-format.ts",
-    "../src/cli/handlers/steward-decision-format.ts",
     "../src/renderer/src/store/slices/worktrees/create/worktree-create-payload.ts",
     "../src/renderer/src/components/native-chat/native-chat-resolution-receipt.ts",
     "../src/renderer/src/components/native-chat/structured-agent-question-projection.ts",

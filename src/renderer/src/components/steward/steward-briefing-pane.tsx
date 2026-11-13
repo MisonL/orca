@@ -145,13 +145,16 @@ function PositioningNotice({
   const minutes = now === null ? null : minutesAgo(log.latestAt, now)
   const judged =
     log.latestAt === null
-      ? translate('auto.components.steward.steward.briefing.neverJudged', '管家还没有做过判断')
+      ? translate(
+          'auto.components.steward.steward.briefing.neverJudged',
+          'The steward has not judged anything yet'
+        )
       : minutes === null
         ? // The clock has not settled yet; say nothing rather than "never".
           ''
         : translate(
             'auto.components.steward.steward.briefing.lastJudged',
-            '最近一次判断在 {{value0}} 分钟前',
+            'Last judgement {{value0}} minutes ago',
             { value0: String(minutes) }
           )
   return (
@@ -166,7 +169,7 @@ function PositioningNotice({
       <li className="text-xs leading-5 text-muted-foreground">
         {translate(
           'auto.components.steward.steward.briefing.onlyWhileRunning',
-          '管家只在 Orca 运行时推进；关闭即停（M4）'
+          'The steward only moves while Orca runs; closing it stops it (M4).'
         )}
       </li>
       <li className="text-xs leading-5 text-muted-foreground">{judged}</li>

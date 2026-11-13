@@ -239,9 +239,8 @@ export type StewardWriteResult = { ok: true } | StewardError
  * recorded text masked unless the caller opts in. `snapshotJson` is deliberately absent — it is the
  * canonical input `--verify` re-digests, and a display read has no use for it.
  *
- * The shape is the CLI's `DecisionView`, declared here so main, preload and the renderer share it and
- * the CLI's formatter aliases it (`src/cli/handlers/steward-decision-format.ts`). One declaration, so
- * the output layer and the screen cannot drift.
+ * Declared here so main, preload and the renderer share it, and so the masking rule
+ * (`shared/steward-decision-view.ts`) and the screen cannot drift. The CLI's formatter aliases it.
  */
 export type StewardDecisionView = {
   id: number

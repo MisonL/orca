@@ -474,20 +474,29 @@ describe('StewardDecisionsPane M3 cards', () => {
     await renderDecisions()
 
     expect(pendingItems()).toHaveLength(6)
-    expect(actionButtons(cardFor('需要你拍板'))).toEqual(['批准这一次并派发', '驳回'])
-    expect(actionButtons(cardFor('证据通过，等你过目'))).toEqual(['接受产出', '带反馈重做'])
-    expect(actionButtons(cardFor('这一轮失败，需要处置'))).toEqual([
-      '标记已处理',
-      '重试一次',
-      '放弃'
+    expect(actionButtons(cardFor('Needs your call'))).toEqual([
+      'Approve this one dispatch',
+      'Reject'
     ])
-    expect(actionButtons(cardFor('进程状态未知（可能仍在跑）'))).toEqual([
-      '标记已处理',
-      '重试一次',
-      '停止'
+    expect(actionButtons(cardFor('Evidence passed, ready for you'))).toEqual([
+      'Accept the output',
+      'Redo with feedback'
     ])
-    expect(actionButtons(cardFor('今天的预算用完了'))).toEqual([])
-    expect(actionButtons(cardFor('2 小时没有新进展'))).toEqual(['标记已处理', '要求停止'])
+    expect(actionButtons(cardFor('This round failed and needs handling'))).toEqual([
+      'Mark as handled',
+      'Retry once',
+      'Give up'
+    ])
+    expect(actionButtons(cardFor('Process state unknown (it may still be running)'))).toEqual([
+      'Mark as handled',
+      'Retry once',
+      'Stop'
+    ])
+    expect(actionButtons(cardFor('Today’s budget is used up'))).toEqual([])
+    expect(actionButtons(cardFor('No progress for 2 hours'))).toEqual([
+      'Mark as handled',
+      'Ask it to stop'
+    ])
   })
 
   it('answers “reject” through the router, addressed to the card', async () => {
@@ -498,7 +507,7 @@ describe('StewardDecisionsPane M3 cards', () => {
     window.api = harness.api as unknown as Window['api']
     await renderDecisions()
 
-    fireEvent.click(buttonNamed(cardFor('需要你拍板'), '驳回'))
+    fireEvent.click(buttonNamed(cardFor('Needs your call'), 'Reject'))
 
     await waitFor(() => {
       expect(harness.api.steward.humanAction).toHaveBeenCalledWith({
@@ -518,9 +527,9 @@ describe('StewardDecisionsPane M3 cards', () => {
     window.api = harness.api as unknown as Window['api']
     await renderDecisions()
 
-    const card = cardFor('今天的预算用完了')
+    const card = cardFor('Today’s budget is used up')
     expect(actionButtons(card)).toEqual([])
-    expect(card.textContent).toContain('今天不再派新任务，明天 00:00 恢复')
+    expect(card.textContent).toContain('No new tasks today; dispatch resumes tomorrow at 00:00')
   })
 
   it('routes accept, redo, retry and stop with their own action and target', async () => {
@@ -537,7 +546,7 @@ describe('StewardDecisionsPane M3 cards', () => {
     window.api = harness.api as unknown as Window['api']
     await renderDecisions()
 
-    fireEvent.click(buttonNamed(cardFor('证据通过，等你过目'), '接受产出'))
+    fireEvent.click(buttonNamed(cardFor('Evidence passed, ready for you'), 'Accept the output'))
     await waitFor(() => {
       expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
         action: 'accept-output',
@@ -547,10 +556,13 @@ describe('StewardDecisionsPane M3 cards', () => {
     await act(async () => {})
 
     // The redo needs a reason; the card asks for it before it answers.
-    fireEvent.change(cardFor('证据通过，等你过目').querySelector('input') as HTMLElement, {
-      target: { value: '排错日志说明一下' }
-    })
-    fireEvent.click(buttonNamed(cardFor('证据通过，等你过目'), '带反馈重做'))
+    fireEvent.change(
+      cardFor('Evidence passed, ready for you').querySelector('input') as HTMLElement,
+      {
+        target: { value: '排错日志说明一下' }
+      }
+    )
+    fireEvent.click(buttonNamed(cardFor('Evidence passed, ready for you'), 'Redo with feedback'))
     await waitFor(() => {
       expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
         action: 'redo-output',
@@ -560,7 +572,7 @@ describe('StewardDecisionsPane M3 cards', () => {
     })
     await act(async () => {})
 
-    fireEvent.click(buttonNamed(cardFor('这一轮失败，需要处置'), '重试一次'))
+    fireEvent.click(buttonNamed(cardFor('This round failed and needs handling'), 'Retry once'))
     await waitFor(() => {
       expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
         action: 'retry-once',
@@ -569,7 +581,7 @@ describe('StewardDecisionsPane M3 cards', () => {
     })
     await act(async () => {})
 
-    fireEvent.click(buttonNamed(cardFor('进程状态未知（可能仍在跑）'), '停止'))
+    fireEvent.click(buttonNamed(cardFor('Process state unknown (it may still be running)'), 'Stop'))
     await waitFor(() => {
       expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
         action: 'stop-run',
@@ -578,7 +590,7 @@ describe('StewardDecisionsPane M3 cards', () => {
     })
     await act(async () => {})
 
-    fireEvent.click(buttonNamed(cardFor('2 小时没有新进展'), '要求停止'))
+    fireEvent.click(buttonNamed(cardFor('No progress for 2 hours'), 'Ask it to stop'))
     await waitFor(() => {
       expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
         action: 'stop-run',
@@ -617,7 +629,7 @@ describe('StewardDecisionsPane M3 cards', () => {
     window.api = harness.api as unknown as Window['api']
     await renderDecisions()
 
-    fireEvent.click(buttonNamed(cardFor('2 小时没有新进展'), '标记已处理'))
+    fireEvent.click(buttonNamed(cardFor('No progress for 2 hours'), 'Mark as handled'))
 
     await waitFor(() => {
       expect(document.querySelector('[role="alert"]')?.textContent).toBe(

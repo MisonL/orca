@@ -89,7 +89,9 @@ describe('StewardBriefingPane', () => {
       />
     )
 
-    expect(container.textContent).toContain('管家只在 Orca 运行时推进；关闭即停（M4）')
+    expect(container.textContent).toContain(
+      'The steward only moves while Orca runs; closing it stops it (M4).'
+    )
     // Health is still silence: no heading and no "all clear" sentence.
     expect(container.querySelector('h2')).toBeNull()
   })
@@ -123,7 +125,9 @@ describe('StewardBriefingPane', () => {
       />
     )
 
-    expect(container.textContent).toContain('管家只在 Orca 运行时推进；关闭即停（M4）')
+    expect(container.textContent).toContain(
+      'The steward only moves while Orca runs; closing it stops it (M4).'
+    )
     // Without the anchor there is no gap to narrate yet.
     expect(container.querySelector('h2')).toBeNull()
   })
@@ -236,8 +240,10 @@ describe('StewardBriefingPane M3 positioning and log', () => {
       />
     )
 
-    expect(container.textContent).toContain('管家只在 Orca 运行时推进；关闭即停（M4）')
-    expect(container.textContent).toContain('最近一次判断在 5 分钟前')
+    expect(container.textContent).toContain(
+      'The steward only moves while Orca runs; closing it stops it (M4).'
+    )
+    expect(container.textContent).toContain('Last judgement 5 minutes ago')
   })
 
   it('says the steward has not judged yet when the ledger holds no decision', () => {
@@ -251,7 +257,7 @@ describe('StewardBriefingPane M3 positioning and log', () => {
         decisions={[]}
       />
     )
-    expect(container.textContent).toContain('管家还没有做过判断')
+    expect(container.textContent).toContain('The steward has not judged anything yet')
   })
 
   it('lists only dispatch/accept/escalate/retry and folds waits into one line', () => {
@@ -277,12 +283,12 @@ describe('StewardBriefingPane M3 positioning and log', () => {
     )
 
     const text = container.textContent ?? ''
-    expect(text).toContain('派发了一次任务')
-    expect(text).toContain('接受了产出')
-    expect(text).toContain('交给你拍板')
-    expect(text).toContain('将重试一次')
+    expect(text).toContain('Dispatched a task')
+    expect(text).toContain('Accepted the output')
+    expect(text).toContain('Handed to you to decide')
+    expect(text).toContain('Will retry once')
     // The waits, budget and deferrals are one summary line, never rows of their own.
-    expect(text).toContain('另有 3 次等待，1 次预算停止，1 次排队')
+    expect(text).toContain('Also: 3 waits, 1 budget stops, 1 queued')
     expect(container.querySelectorAll('[data-steward-log-row]')).toHaveLength(4)
     expect(container.querySelector('[data-steward-log-folded]')).not.toBeNull()
     expect(text).not.toContain('the rule table named no rule')
@@ -302,7 +308,7 @@ describe('StewardBriefingPane M3 positioning and log', () => {
         ]}
       />
     )
-    expect(container.textContent).toContain('派发了一次任务')
+    expect(container.textContent).toContain('Dispatched a task')
     // One row either way; the one before the anchor is not narrated as news.
     const logRows = [...container.querySelectorAll('[data-steward-log-row]')]
     expect(logRows).toHaveLength(1)

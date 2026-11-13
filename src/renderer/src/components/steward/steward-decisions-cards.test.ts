@@ -42,28 +42,28 @@ describe('cardSpecOf', () => {
   it('words each of the six kinds with the table’s own title', () => {
     expect(cardSpecOf('decision-pending')).toMatchObject({
       category: 'decision',
-      title: '需要你拍板'
+      title: 'Needs your call'
     })
     expect(cardSpecOf('evidence-passed')).toMatchObject({
       category: 'evidence',
-      title: '证据通过，等你过目'
+      title: 'Evidence passed, ready for you'
     })
     expect(cardSpecOf('router-error')).toMatchObject({
       category: 'failure',
-      title: '这一轮失败，需要处置'
+      title: 'This round failed and needs handling'
     })
     expect(cardSpecOf('interrupted')).toMatchObject({
       category: 'failure',
-      title: '进程状态未知（可能仍在跑）'
+      title: 'Process state unknown (it may still be running)'
     })
     expect(cardSpecOf('budget-stop')).toMatchObject({
       category: 'budget',
-      title: '今天的预算用完了',
-      note: '今天不再派新任务，明天 00:00 恢复'
+      title: 'Today’s budget is used up',
+      note: 'No new tasks today; dispatch resumes tomorrow at 00:00'
     })
     expect(cardSpecOf('stalled')).toMatchObject({
       category: 'stalled',
-      title: '2 小时没有新进展'
+      title: 'No progress for 2 hours'
     })
   })
 
@@ -90,7 +90,7 @@ describe('cardSpecOf', () => {
   })
 
   it('can word just the title, and says so when there is no card', () => {
-    expect(cardTitle('budget-stop')).toBe('今天的预算用完了')
+    expect(cardTitle('budget-stop')).toBe('Today’s budget is used up')
     expect(cardTitle('admission-deferred')).toBeNull()
   })
 })
@@ -102,8 +102,8 @@ describe('cardActions', () => {
 
   it('offers approve-once and reject on a pending decision', () => {
     expect(actions('decision-pending')).toEqual([
-      { action: 'approve-dispatch-once', label: '批准这一次并派发', targetId: 'event:7' },
-      { action: 'reject-dispatch', label: '驳回', targetId: 'event:7' }
+      { action: 'approve-dispatch-once', label: 'Approve this one dispatch', targetId: 'event:7' },
+      { action: 'reject-dispatch', label: 'Reject', targetId: 'event:7' }
     ])
   })
 
@@ -111,25 +111,25 @@ describe('cardActions', () => {
     expect(
       actions('evidence-passed').map((entry) => [entry.action, entry.label, entry.targetId])
     ).toEqual([
-      ['accept-output', '接受产出', 'event:7'],
-      ['redo-output', '带反馈重做', 'event:7']
+      ['accept-output', 'Accept the output', 'event:7'],
+      ['redo-output', 'Redo with feedback', 'event:7']
     ])
     expect(actions('evidence-passed')[1]?.takesFeedback).toBe(true)
   })
 
   it('offers handle, retry and give-up on a plain failure', () => {
     expect(actions('router-error').map((entry) => [entry.action, entry.label])).toEqual([
-      ['acknowledge', '标记已处理'],
-      ['retry-once', '重试一次'],
-      ['reject-dispatch', '放弃']
+      ['acknowledge', 'Mark as handled'],
+      ['retry-once', 'Retry once'],
+      ['reject-dispatch', 'Give up']
     ])
   })
 
   it('offers handle, retry and stop on an interrupted run, never give-up', () => {
     expect(actions('interrupted').map((entry) => [entry.action, entry.label])).toEqual([
-      ['acknowledge', '标记已处理'],
-      ['retry-once', '重试一次'],
-      ['stop-run', '停止']
+      ['acknowledge', 'Mark as handled'],
+      ['retry-once', 'Retry once'],
+      ['stop-run', 'Stop']
     ])
   })
 
@@ -223,8 +223,8 @@ describe('summarizeDecisions', () => {
       0
     )
     expect(log.rows.map((row) => [row.kind, row.vetoed, row.headline])).toEqual([
-      ['escalate', true, '你否决了一条自动规则，交由你拍板'],
-      ['retry', false, '将重试一次']
+      ['escalate', true, 'You vetoed an automatic rule, so it is yours to decide'],
+      ['retry', false, 'Will retry once']
     ])
   })
 

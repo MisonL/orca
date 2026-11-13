@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { ipcMain } from 'electron'
-import { toDecisionView } from '../../cli/handlers/steward-decision-format'
+import { toDecisionView } from '../../shared/steward-decision-view'
 import { isStewardHumanAction } from '../../shared/steward-m3-types'
 import { emitStewardChanged } from '../steward/ledger/change-notifier'
 import { getLedger } from '../steward/ledger/ledger-singleton'

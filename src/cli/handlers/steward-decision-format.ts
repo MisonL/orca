@@ -1,114 +1,29 @@
 import { snapshotDigestOf } from '../../shared/steward-m3-digest'
-import type { ProducedJson, StewardDecision } from '../../shared/steward-m3-types'
+import type { StewardDecision } from '../../shared/steward-m3-types'
 import type { StewardDecisionView } from '../../shared/steward-view-types'
 import { formatTimestamp } from './steward-ledger-format'
 
 /**
  * The output layer of `steward ledger decisions`: what a decision looks like when it is printed.
  *
- * Design §5: masking happens here and only here. The ledger keeps `message`, `reason`, the dispatch
- * goal and the acceptance criteria verbatim, and `--verify` digests them verbatim too — so none of
- * the masking below may creep into what is stored or what is hashed. The digest itself comes from
- * `snapshotDigestOf` in `shared/steward-m3-digest.ts`: imported, never re-implemented.
+ * Design §5: masking happens in one place, `shared/steward-decision-view.ts`, so the terminal and
+ * the steward screen read one rule; this file only says how the masked view is printed. The digest
+ * itself comes from `snapshotDigestOf` in `shared/steward-m3-digest.ts`: imported, never
+ * re-implemented.
  */
 
-/** What stands in for a recorded text when it is not printed. */
-export const SENSITIVE_PLACEHOLDER = '…（含提示词，已隐藏）'
-
-/** The first line of every `--verify` report: the snapshot below it is printed unmasked. */
-export const UNMASKED_SNAPSHOT_NOTICE = '⚠ 以下为未脱敏快照（用于复算，请勿外传）'
-
-/**
- * The `produced` paths that are facts rather than recorded text: ids, enum values, the dispatch's
- * agent, worktree and `readonly` flag, and the permission actually in force. A path is matched
- * exactly, so a fact under `dispatch` (its permission included) is kept while a sibling — or a path
- * nobody anticipated — is masked. Arrays normalize to `a[]`.
- */
-export const ALLOWED_PRODUCED_PATHS: readonly string[] = [
-  'dispatch.agent',
-  'dispatch.worktreeId',
-  'dispatch.runId',
-  'dispatch.taskId',
-  'dispatch.readonly',
-  'dispatch.permission.requested',
-  'dispatch.permission.effective',
-  'dispatch.permission.enforced',
-  'outcome',
-  'escalation.kind',
-  'escalation.projectEventId',
-  // Which task a decision was about and which queue position it took out. For a tick the decision's
-  // own `taskId` column is null, so these are the only place the subject is recorded — and §5 keeps
-  // recorded facts visible while masking recorded text.
-  'taskId',
-  'consumedQueue',
-  // A queued attempt's predecessor: a run id, not recorded text.
-  'attemptOf'
-]
-
-const ALLOWED_PRODUCED_PATH_SET: ReadonlySet<string> = new Set(ALLOWED_PRODUCED_PATHS)
+// The view and its masking are shared with the renderer: re-exported so CLI callers keep one import.
+export {
+  ALLOWED_PRODUCED_PATHS,
+  SENSITIVE_PLACEHOLDER,
+  toDecisionView
+} from '../../shared/steward-decision-view'
 
 /** One decision as the CLI prints it: the recorded facts, with the recorded text masked. */
 export type DecisionView = StewardDecisionView
 
-/**
- * The default listing: the facts a replay works from (ids, rule, kind, digest) with every recorded
- * text masked. The snapshot copy is left out on purpose — `--verify` prints it, and the digest
- * beside it already says whether that copy would still match.
- */
-export function toDecisionView(decision: StewardDecision, includeSensitive: boolean): DecisionView {
-  return {
-    id: decision.id,
-    at: decision.at,
-    projectId: decision.projectId,
-    taskId: decision.taskId,
-    runId: decision.runId,
-    triggerId: decision.triggerId,
-    stage: decision.stage,
-    rule: decision.rule,
-    verdict: includeSensitive
-      ? decision.verdict
-      : { kind: decision.verdict.kind, reason: mask(decision.verdict.reason) },
-    input: includeSensitive
-      ? decision.input
-      : { ...decision.input, message: mask(decision.input.message) },
-    produced: includeSensitive
-      ? decision.produced
-      : (maskStringLeaves(decision.produced, '') as ProducedJson | null),
-    ruleVersion: decision.ruleVersion,
-    snapshotDigest: decision.snapshotDigest
-  }
-}
-
-/** An empty text stays empty: there is nothing to hide, and an empty reason means "no reason". */
-function mask(text: string): string {
-  return text === '' ? '' : SENSITIVE_PLACEHOLDER
-}
-
-/**
- * `value` with every string leaf masked unless its full path is an allowed fact. The path is judged,
- * not the leaf's own key: `dispatch.agent` is a fact while any other `agent` is not, and
- * `dispatch.permission.effective` is kept while its siblings' strings are not. Arrays extend the
- * path with `[]`, so an element of `acceptance.criteria` is `acceptance.criteria[]` — never matched,
- * hence masked. Booleans and numbers (`readonly`, `enforced`, `projectEventId`) pass untouched:
- * they are not text and cannot carry a prompt.
- */
-function maskStringLeaves(value: unknown, path: string): unknown {
-  if (typeof value === 'string') {
-    return ALLOWED_PRODUCED_PATH_SET.has(path) ? value : mask(value)
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => maskStringLeaves(item, `${path}[]`))
-  }
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value).map(([childKey, child]) => [
-        childKey,
-        maskStringLeaves(child, path === '' ? childKey : `${path}.${childKey}`)
-      ])
-    )
-  }
-  return value
-}
+/** The first line of every `--verify` report: the snapshot below it is printed unmasked. */
+export const UNMASKED_SNAPSHOT_NOTICE = '⚠ 以下为未脱敏快照（用于复算，请勿外传）'
 
 /** Why a snapshot did not verify. `null` with `matched: true` — a match has nothing to explain. */
 export type SnapshotMismatchReason = 'content-changed' | 'missing-digest' | 'malformed-digest'

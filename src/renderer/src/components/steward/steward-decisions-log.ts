@@ -51,23 +51,32 @@ const VETO_PREFIX = 'a person vetoed the '
 function headlineOf(kind: StewardDecisionLogKind, vetoed: boolean): string {
   switch (kind) {
     case 'dispatch':
-      return translate('auto.components.steward.steward.decisions.log.dispatch', '派发了一次任务')
+      return translate(
+        'auto.components.steward.steward.decisions.log.dispatch',
+        'Dispatched a task'
+      )
     case 'accept':
-      return translate('auto.components.steward.steward.decisions.log.accept', '接受了产出')
+      return translate(
+        'auto.components.steward.steward.decisions.log.accept',
+        'Accepted the output'
+      )
     case 'escalate':
       return vetoed
         ? translate(
             'auto.components.steward.steward.decisions.log.escalateVetoed',
-            '你否决了一条自动规则，交由你拍板'
+            'You vetoed an automatic rule, so it is yours to decide'
           )
-        : translate('auto.components.steward.steward.decisions.log.escalate', '交给你拍板')
+        : translate(
+            'auto.components.steward.steward.decisions.log.escalate',
+            'Handed to you to decide'
+          )
     case 'retry':
       return vetoed
         ? translate(
             'auto.components.steward.steward.decisions.log.retryVetoed',
-            '你否决了一条自动规则，将按新方式处理'
+            'You vetoed an automatic rule, so it was handled differently'
           )
-        : translate('auto.components.steward.steward.decisions.log.retry', '将重试一次')
+        : translate('auto.components.steward.steward.decisions.log.retry', 'Will retry once')
   }
 }
 
@@ -134,7 +143,7 @@ export function foldedLine(folded: StewardDecisionLogFolded): string | null {
   const parts: string[] = []
   if (folded.waits > 0) {
     parts.push(
-      translate('auto.components.steward.steward.decisions.log.foldedWaits', '{{value0}} 次等待', {
+      translate('auto.components.steward.steward.decisions.log.foldedWaits', '{{value0}} waits', {
         value0: String(folded.waits)
       })
     )
@@ -143,7 +152,7 @@ export function foldedLine(folded: StewardDecisionLogFolded): string | null {
     parts.push(
       translate(
         'auto.components.steward.steward.decisions.log.foldedBudget',
-        '{{value0}} 次预算停止',
+        '{{value0}} budget stops',
         {
           value0: String(folded.budget)
         }
@@ -152,15 +161,15 @@ export function foldedLine(folded: StewardDecisionLogFolded): string | null {
   }
   if (folded.defer > 0) {
     parts.push(
-      translate('auto.components.steward.steward.decisions.log.foldedDefer', '{{value0}} 次排队', {
+      translate('auto.components.steward.steward.decisions.log.foldedDefer', '{{value0}} queued', {
         value0: String(folded.defer)
       })
     )
   }
   return parts.length === 0
     ? null
-    : translate('auto.components.steward.steward.decisions.log.folded', '另有 {{value0}}', {
-        value0: parts.join('，')
+    : translate('auto.components.steward.steward.decisions.log.folded', 'Also: {{value0}}', {
+        value0: parts.join(', ')
       })
 }
 

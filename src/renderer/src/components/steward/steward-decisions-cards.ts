@@ -64,7 +64,7 @@ const CARD_SPECS: Readonly<Record<StewardProjectEventKind, StewardCardSpec | nul
     category: 'decision',
     title: translate(
       'auto.components.steward.steward.decisions.cards.titleDecisionPending',
-      '需要你拍板'
+      'Needs your call'
     ),
     actions: ['approve-dispatch-once', 'reject-dispatch']
   },
@@ -72,7 +72,7 @@ const CARD_SPECS: Readonly<Record<StewardProjectEventKind, StewardCardSpec | nul
     category: 'evidence',
     title: translate(
       'auto.components.steward.steward.decisions.cards.titleEvidencePassed',
-      '证据通过，等你过目'
+      'Evidence passed, ready for you'
     ),
     actions: ['accept-output', 'redo-output']
   },
@@ -80,7 +80,7 @@ const CARD_SPECS: Readonly<Record<StewardProjectEventKind, StewardCardSpec | nul
     category: 'failure',
     title: translate(
       'auto.components.steward.steward.decisions.cards.titleRouterError',
-      '这一轮失败，需要处置'
+      'This round failed and needs handling'
     ),
     actions: ['acknowledge', 'retry-once', 'reject-dispatch']
   },
@@ -88,7 +88,7 @@ const CARD_SPECS: Readonly<Record<StewardProjectEventKind, StewardCardSpec | nul
     category: 'failure',
     title: translate(
       'auto.components.steward.steward.decisions.cards.titleInterrupted',
-      '进程状态未知（可能仍在跑）'
+      'Process state unknown (it may still be running)'
     ),
     actions: ['acknowledge', 'retry-once', 'stop-run']
   },
@@ -96,11 +96,11 @@ const CARD_SPECS: Readonly<Record<StewardProjectEventKind, StewardCardSpec | nul
     category: 'budget',
     title: translate(
       'auto.components.steward.steward.decisions.cards.titleBudgetStop',
-      '今天的预算用完了'
+      'Today’s budget is used up'
     ),
     note: translate(
       'auto.components.steward.steward.decisions.cards.budgetResume',
-      '今天不再派新任务，明天 00:00 恢复'
+      'No new tasks today; dispatch resumes tomorrow at 00:00'
     ),
     actions: []
   },
@@ -108,7 +108,7 @@ const CARD_SPECS: Readonly<Record<StewardProjectEventKind, StewardCardSpec | nul
     category: 'stalled',
     title: translate(
       'auto.components.steward.steward.decisions.cards.titleStalled',
-      '2 小时没有新进展'
+      'No progress for 2 hours'
     ),
     actions: ['acknowledge', 'stop-run']
   },
@@ -141,26 +141,32 @@ function actionLabel(kind: StewardProjectEventKind, action: StewardCardActionId)
     case 'approve-dispatch-once':
       return translate(
         'auto.components.steward.steward.decisions.cards.approveOnce',
-        '批准这一次并派发'
+        'Approve this one dispatch'
       )
     case 'reject-dispatch':
       // The same router action asks two different questions: a pending decision is rejected, a
       // failed run is given up on (design §2.4).
       return kind === 'router-error'
-        ? translate('auto.components.steward.steward.decisions.cards.giveUp', '放弃')
-        : translate('auto.components.steward.steward.decisions.cards.reject', '驳回')
+        ? translate('auto.components.steward.steward.decisions.cards.giveUp', 'Give up')
+        : translate('auto.components.steward.steward.decisions.cards.reject', 'Reject')
     case 'accept-output':
-      return translate('auto.components.steward.steward.decisions.cards.accept', '接受产出')
+      return translate(
+        'auto.components.steward.steward.decisions.cards.accept',
+        'Accept the output'
+      )
     case 'redo-output':
-      return translate('auto.components.steward.steward.decisions.cards.redo', '带反馈重做')
+      return translate('auto.components.steward.steward.decisions.cards.redo', 'Redo with feedback')
     case 'acknowledge':
-      return translate('auto.components.steward.steward.decisions.cards.acknowledge', '标记已处理')
+      return translate(
+        'auto.components.steward.steward.decisions.cards.acknowledge',
+        'Mark as handled'
+      )
     case 'retry-once':
-      return translate('auto.components.steward.steward.decisions.cards.retry', '重试一次')
+      return translate('auto.components.steward.steward.decisions.cards.retry', 'Retry once')
     case 'stop-run':
       return translate(
         'auto.components.steward.steward.decisions.cards.stop',
-        kind === 'stalled' ? '要求停止' : '停止'
+        kind === 'stalled' ? 'Ask it to stop' : 'Stop'
       )
     case 'mark-handled':
       return translate(
