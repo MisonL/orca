@@ -287,7 +287,9 @@ function toRunView(
     startedAt: run.startedAt,
     endedAt: run.endedAt,
     handled: run.handled,
-    exit
+    exit,
+    // Schema v8; the view builder's return type keeps the two honest, so nothing is coerced here.
+    attemptOf: run.attemptOf
   }
   return includeSensitive
     ? {

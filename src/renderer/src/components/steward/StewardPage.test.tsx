@@ -47,6 +47,7 @@ function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
     endedAt: null,
     exit: null,
     handled: false,
+    attemptOf: null,
     ...overrides
   }
 }
@@ -84,6 +85,8 @@ function createHarness() {
       listProjects: vi.fn().mockResolvedValue({ projects: [] }),
       listProjectEvents: vi.fn().mockResolvedValue({ events: [] }),
       listRuns: vi.fn().mockResolvedValue({ runs: [] }),
+      listTasks: vi.fn(async () => ({ tasks: [] })),
+      listOutcomes: vi.fn(async () => ({ outcomes: [] })),
       getRun: vi.fn(),
       setProjectPermission: vi.fn(),
       addNote: vi.fn(),

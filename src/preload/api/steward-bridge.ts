@@ -8,11 +8,15 @@ import type {
   StewardHumanActionArgs,
   StewardListDecisionsArgs,
   StewardListDecisionsResult,
+  StewardListOutcomesArgs,
+  StewardListOutcomesResult,
   StewardListProjectEventsArgs,
   StewardListProjectEventsResult,
   StewardListProjectsResult,
   StewardListRunsArgs,
   StewardListRunsResult,
+  StewardListTasksArgs,
+  StewardListTasksResult,
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardSubmitMessageArgs,
@@ -42,6 +46,15 @@ export const stewardApi = {
     ipcRenderer.invoke('steward:submitMessage', args),
   humanAction: (args: StewardHumanActionArgs): Promise<StewardWriteResult> =>
     ipcRenderer.invoke('steward:humanAction', args),
+  /**
+   * M3 (R11B-1): the ledger's tasks, optionally one project's. `summary` is masked unless the caller
+   * opts in; the acceptance text never crosses IPC.
+   */
+  listTasks: (args?: StewardListTasksArgs): Promise<StewardListTasksResult> =>
+    ipcRenderer.invoke('steward:listTasks', args),
+  /** M3 (R11B-2): the conclusions of the given runs; a run without one is absent. */
+  listOutcomes: (args: StewardListOutcomesArgs): Promise<StewardListOutcomesResult> =>
+    ipcRenderer.invoke('steward:listOutcomes', args),
   onChanged: (callback: (payload: StewardChangedPayload) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: StewardChangedPayload) =>
       callback(payload)

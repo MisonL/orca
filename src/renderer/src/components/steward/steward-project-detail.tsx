@@ -4,174 +4,54 @@ import { cn } from '@/lib/utils'
 import { useEffect, useId, useMemo, useState } from 'react'
 import type React from 'react'
 import type {
+  StewardDecisionView,
   StewardProjectEventView,
   StewardProjectView,
-  StewardRunView
+  StewardRunOutcomeView,
+  StewardRunView,
+  StewardTaskView
 } from '../../../../shared/steward-view-types'
 import { timelineEntryDetail, timelineEntryLabel } from './steward-history-copy'
-import {
-  buildProjectTimeline,
-  exitReasonLabel,
-  formatLedgerRunAnchor,
-  formatLedgerTime,
-  runStateLabel
-} from './steward-ledger-model'
+import { buildProjectTimeline, formatLedgerTime } from './steward-ledger-model'
 import { StewardPermissionSelect } from './steward-permission-select'
 import { StewardProjectNote } from './steward-project-note'
+import { StewardTaskSessions } from './steward-task-sessions'
 
 const EMPTY_SENSITIVE_RUNS: ReadonlyMap<string, StewardRunView> = new Map()
 
-/** The ledger writes `endedAt` whenever a run ends, so it — not a state list — proves an exit. */
-function runExitLine(run: StewardRunView): string {
-  if (run.endedAt !== null) {
-    return exitReasonLabel(run.exit)
-  }
-  if (run.state === 'needs-human') {
-    return translate(
-      'auto.components.steward.steward.project.detail.exitJudged',
-      'The ledger stopped this session and recorded no exit'
-    )
-  }
-  return translate(
-    'auto.components.steward.steward.project.detail.exitPending',
-    'Still running; no exit yet'
-  )
-}
-
-function runStateChipClass(state: StewardRunView['state']): string {
-  if (state === 'failed' || state === 'needs-human') {
-    return 'bg-destructive/10 text-destructive'
-  }
-  if (state === 'running' || state === 'recovering' || state === 'launching') {
-    return 'bg-primary/10 text-primary'
-  }
-  return 'bg-muted text-muted-foreground'
-}
-
-/** Only ever fed the opt-in read; the hook's rows carry no sensitive fields by contract (D-M2-4). */
-function SensitiveRunFields({ run }: { run: StewardRunView | undefined }): React.JSX.Element {
-  if (!run) {
-    return (
-      <p className="text-[11px] text-muted-foreground">
-        {translate(
-          'auto.components.steward.steward.project.detail.sensitivePending',
-          'Commands and environment not loaded for this session.'
-        )}
-      </p>
-    )
-  }
-  const environment = Object.entries(run.agentEnv ?? {})
-  if (!run.agentCommand && !run.agentArgs && environment.length === 0) {
-    return (
-      <p className="text-[11px] text-muted-foreground">
-        {translate(
-          'auto.components.steward.steward.project.detail.sensitiveEmpty',
-          'No command or environment recorded for this session.'
-        )}
-      </p>
-    )
-  }
-  return (
-    <dl className="space-y-1 rounded-md bg-muted/40 p-2 font-mono text-[11px] leading-4">
-      {run.agentCommand ? (
-        <div className="flex gap-2">
-          <dt className="shrink-0 text-muted-foreground">
-            {translate('auto.components.steward.steward.project.detail.command', 'Command')}
-          </dt>
-          <dd className="min-w-0 break-all">
-            <code>{run.agentCommand}</code>
-          </dd>
-        </div>
-      ) : null}
-      {run.agentArgs ? (
-        <div className="flex gap-2">
-          <dt className="shrink-0 text-muted-foreground">
-            {translate('auto.components.steward.steward.project.detail.arguments', 'Arguments')}
-          </dt>
-          <dd className="min-w-0 break-all">
-            <code>{run.agentArgs}</code>
-          </dd>
-        </div>
-      ) : null}
-      {environment.length > 0 ? (
-        <div className="flex gap-2">
-          <dt className="shrink-0 text-muted-foreground">
-            {translate('auto.components.steward.steward.project.detail.environment', 'Environment')}
-          </dt>
-          <dd className="min-w-0 space-y-0.5">
-            {environment.map(([name, value]) => (
-              <div key={name} className="break-all">
-                <code>
-                  {name}={value}
-                </code>
-              </div>
-            ))}
-          </dd>
-        </div>
-      ) : null}
-    </dl>
-  )
-}
-
-function RunRow({
-  run,
-  showSensitive,
-  sensitiveRun
-}: {
-  run: StewardRunView
-  showSensitive: boolean
-  sensitiveRun: StewardRunView | undefined
-}): React.JSX.Element {
-  return (
-    <li className="space-y-1 rounded-md border border-border/60 px-3 py-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span
-          className={cn(
-            'rounded-full px-2 py-0.5 text-[11px] font-medium',
-            runStateChipClass(run.state)
-          )}
-        >
-          {runStateLabel(run.state)}
-        </span>
-        <span className="text-xs text-muted-foreground">
-          {translate(
-            'auto.components.steward.steward.project.detail.startedAt',
-            'Started {{value0}}',
-            { value0: formatLedgerTime(run.startedAt) }
-          )}
-        </span>
-      </div>
-      <p className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
-        <span>{formatLedgerRunAnchor(run)}</span>
-        <span>
-          {translate(
-            'auto.components.steward.steward.project.detail.lastActivity',
-            'Last activity {{value0}}',
-            { value0: formatLedgerTime(run.updatedAt) }
-          )}
-        </span>
-      </p>
-      <p className="text-xs text-muted-foreground">
-        {translate('auto.components.steward.steward.project.detail.exitLine', 'Exit: {{value0}}', {
-          value0: runExitLine(run)
-        })}
-      </p>
-      {showSensitive ? <SensitiveRunFields run={sensitiveRun} /> : null}
-    </li>
-  )
-}
-
+/**
+ * One project (§6.3): its own level and note, its sessions by task, and its history.
+ *
+ * R11B-9: `tasks` and `outcomes` arrive through props from the one ledger read the page performs —
+ * this component never reads the ledger for them itself, so a refresh renders every section from one
+ * snapshot. The only read it starts is the explicit sensitive opt-in (D-M2-4).
+ */
 export function StewardProjectDetail({
   project,
   displayName,
   runs,
   events,
+  tasks,
+  outcomes,
+  decisions,
+  tasksFailed,
+  outcomesFailed,
   onChanged
 }: {
   project: StewardProjectView
   displayName: string
   runs: readonly StewardRunView[]
   events: readonly StewardProjectEventView[]
+  /** R11B-1: every task of this project, as the page's read returned them. */
+  tasks: readonly StewardTaskView[]
+  /** R11B-2: the conclusions of `runs`, by run id. */
+  outcomes: ReadonlyMap<string, StewardRunOutcomeView>
+  /** R11B-5: the recent judgements, the only source of a run's real permission. */
+  decisions: readonly StewardDecisionView[]
+  /** The task read failed; the sessions are still listed. */
+  tasksFailed: boolean
+  /** The outcome read failed; no run is called done from an unreadable conclusion. */
+  outcomesFailed: boolean
   /** Re-read the ledger after a write so the pane shows what was recorded. */
   onChanged: () => void
 }): React.JSX.Element {
@@ -180,42 +60,8 @@ export function StewardProjectDetail({
   const sensitiveLabelId = useId()
   const sensitiveWarningId = useId()
   const [showSensitive, setShowSensitive] = useState(false)
-  const [sensitiveRuns, setSensitiveRuns] =
-    useState<ReadonlyMap<string, StewardRunView>>(EMPTY_SENSITIVE_RUNS)
+  const sensitiveRuns = useStewardSensitiveRuns(project.id, runs, showSensitive)
   const timeline = useMemo(() => buildProjectTimeline(runs, events), [runs, events])
-  // A signature, not the array identity: the hook hands back a fresh array on every read, but only a
-  // changed set of sessions needs the opt-in read repeated.
-  const runsSignature = runs.map((run) => `${run.id}:${String(run.updatedAt)}`).join('|')
-
-  // R12: the hook's rows never carry command/env; only this explicit opt-in does (D-M2-4).
-  useEffect(() => {
-    if (!showSensitive) {
-      setSensitiveRuns(EMPTY_SENSITIVE_RUNS)
-      return
-    }
-    let cancelled = false
-    window.api.steward
-      .listRuns({ projectId: project.id, includeSensitive: true })
-      .then((result) => {
-        if (cancelled) {
-          return
-        }
-        // A failed read leaves the map empty: each row then says it has no data, never blank space.
-        if ('error' in result) {
-          setSensitiveRuns(EMPTY_SENSITIVE_RUNS)
-          return
-        }
-        setSensitiveRuns(new Map(result.runs.map((run) => [run.id, run])))
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSensitiveRuns(EMPTY_SENSITIVE_RUNS)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [showSensitive, project.id, runsSignature])
 
   return (
     <article className="flex min-w-0 flex-1 flex-col gap-4">
@@ -268,7 +114,7 @@ export function StewardProjectDetail({
             'May contain prompts and secrets'
           )}
         </p>
-        {runs.length === 0 ? (
+        {runs.length === 0 && tasks.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             {translate(
               'auto.components.steward.steward.project.detail.noSessions',
@@ -276,16 +122,16 @@ export function StewardProjectDetail({
             )}
           </p>
         ) : (
-          <ul role="list" className="space-y-1.5">
-            {runs.map((run) => (
-              <RunRow
-                key={run.id}
-                run={run}
-                showSensitive={showSensitive}
-                sensitiveRun={sensitiveRuns.get(run.id)}
-              />
-            ))}
-          </ul>
+          <StewardTaskSessions
+            runs={runs}
+            tasks={tasks}
+            outcomes={outcomes}
+            decisions={decisions}
+            tasksFailed={tasksFailed}
+            outcomesFailed={outcomesFailed}
+            showSensitive={showSensitive}
+            sensitiveRuns={sensitiveRuns}
+          />
         )}
       </section>
 
@@ -333,4 +179,44 @@ export function StewardProjectDetail({
       </section>
     </article>
   )
+}
+
+function useStewardSensitiveRuns(
+  projectId: string,
+  runs: readonly StewardRunView[],
+  showSensitive: boolean
+): ReadonlyMap<string, StewardRunView> {
+  const [rows, setRows] = useState<ReadonlyMap<string, StewardRunView>>(EMPTY_SENSITIVE_RUNS)
+  // A signature, not the array identity: the hook hands back a fresh array on every read, but only a
+  // changed set of sessions needs the opt-in read repeated.
+  const runsSignature = runs.map((run) => `${run.id}:${String(run.updatedAt)}`).join('|')
+  useEffect(() => {
+    if (!showSensitive) {
+      setRows(EMPTY_SENSITIVE_RUNS)
+      return
+    }
+    let cancelled = false
+    window.api.steward
+      .listRuns({ projectId, includeSensitive: true })
+      .then((result) => {
+        if (cancelled) {
+          return
+        }
+        // A failed read leaves the map empty: each row then says it has no data, never blank space.
+        if ('error' in result) {
+          setRows(EMPTY_SENSITIVE_RUNS)
+          return
+        }
+        setRows(new Map(result.runs.map((run) => [run.id, run])))
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRows(EMPTY_SENSITIVE_RUNS)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [showSensitive, projectId, runsSignature])
+  return rows
 }

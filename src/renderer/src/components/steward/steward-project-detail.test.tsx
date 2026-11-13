@@ -13,9 +13,12 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type {
+  StewardDecisionView,
   StewardProjectEventView,
   StewardProjectView,
+  StewardRunOutcomeView,
   StewardRunView,
+  StewardTaskView,
   StewardWriteResult
 } from '../../../../shared/steward-view-types'
 import { StewardProjectDetail } from './steward-project-detail'
@@ -31,12 +34,78 @@ function makeProject(overrides: Partial<StewardProjectView> = {}): StewardProjec
   }
 }
 
+function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
+  return {
+    id: 'run-1',
+    state: 'running',
+    taskId: 'task-1',
+    projectId: 'project-1',
+    ptyId: 'pty-1',
+    worktreeId: 'repo::/work/orca',
+    cwd: '/work/orca',
+    updatedAt: 100,
+    startedAt: 50,
+    endedAt: null,
+    exit: null,
+    handled: false,
+    attemptOf: null,
+    ...overrides
+  }
+}
+
+function makeTask(overrides: Partial<StewardTaskView> = {}): StewardTaskView {
+  return {
+    id: 'task-1',
+    projectId: 'project-1',
+    state: 'running',
+    createdAt: 1,
+    attemptCount: 1,
+    summary: 'Ship the migration',
+    ...overrides
+  }
+}
+
+function dispatchDecision(runId: string, effective: string): StewardDecisionView {
+  return {
+    id: 1,
+    at: 100,
+    projectId: 'project-1',
+    taskId: 'task-1',
+    runId,
+    triggerId: `message:${runId}`,
+    stage: 'applied',
+    rule: 'dispatch-task',
+    verdict: { kind: 'dispatch', reason: '…' },
+    vetoed: false,
+    escalated: false,
+    input: { message: '…', runIds: [runId], taskIds: ['task-1'] },
+    produced: {
+      dispatch: {
+        runId,
+        taskId: 'task-1',
+        goal: '…',
+        readonly: false,
+        agent: 'claude',
+        worktreeId: 'repo::/work/orca',
+        permission: {
+          requested: 'standard',
+          effective: effective as 'default' | 'acceptEdits' | 'full-access' | 'unknown',
+          enforced: false
+        }
+      }
+    },
+    ruleVersion: 1,
+    snapshotDigest: 'a'.repeat(64)
+  }
+}
+
 function createHarness() {
   const addNote = vi.fn(async (): Promise<StewardWriteResult> => ({ ok: true as const }))
   const api = {
     steward: {
       addNote,
       listRuns: vi.fn(async () => ({ runs: [] })),
+      listTasks: vi.fn(async () => ({ tasks: [] })),
       setProjectPermission: vi.fn(async () => ({ ok: true as const }))
     }
   }
@@ -59,13 +128,36 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function renderDetail() {
+/** The attempt rows of the Sessions section: the first section carrying an `aria-labelledby`. */
+function attemptRows(container: HTMLElement): string[] {
+  const sessions = container.querySelector('section[aria-labelledby]')
+  return [...(sessions?.querySelectorAll('ol[class] > li') ?? [])].map(
+    (row) => row.textContent ?? ''
+  )
+}
+
+function renderDetail({
+  runs = [],
+  tasks = [],
+  outcomes = new Map<string, StewardRunOutcomeView>(),
+  decisions = []
+}: {
+  runs?: StewardRunView[]
+  tasks?: StewardTaskView[]
+  outcomes?: ReadonlyMap<string, StewardRunOutcomeView>
+  decisions?: StewardDecisionView[]
+} = {}) {
   return render(
     <StewardProjectDetail
       project={makeProject()}
       displayName="orca"
-      runs={[] as StewardRunView[]}
+      runs={runs}
       events={[] as StewardProjectEventView[]}
+      tasks={tasks}
+      outcomes={outcomes}
+      decisions={decisions}
+      tasksFailed={false}
+      outcomesFailed={false}
       onChanged={onChanged}
     />
   )
@@ -162,5 +254,107 @@ describe('StewardProjectDetail note', () => {
     expect(container.textContent).toContain('The note could not be recorded.')
     expect(noteField(container).value).toBe('hello')
     expect(onChanged).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * Task 11B (§6.3): the sessions section split into the ledger by task and the sessions nobody
+ * dispatched. The two blocks never mix, and "Done" only ever comes from an accepted outcome
+ * (§6.5, R11B-6).
+ */
+describe('StewardProjectDetail by task', () => {
+  it('shows the task chain and the undispatched sessions as two separate blocks', () => {
+    const { container } = renderDetail({
+      runs: [
+        makeRun({ id: 'run-1', startedAt: 100, updatedAt: 300 }),
+        makeRun({
+          id: 'run-2',
+          startedAt: 200,
+          updatedAt: 400,
+          attemptOf: 'run-1',
+          state: 'finished'
+        }),
+        makeRun({ id: 'manual-1', taskId: 'task-manual', updatedAt: 500 })
+      ],
+      tasks: [makeTask({ attemptCount: 2 })]
+    })
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('By task')
+    expect(text).toContain('Undispatched sessions')
+    expect(text).toContain('Ship the migration')
+
+    const blocks = [...container.querySelectorAll('section > div')]
+    const byTask = blocks.find((block) =>
+      block.firstElementChild?.textContent?.startsWith('By task')
+    )
+    const undispatched = blocks.find((block) =>
+      block.firstElementChild?.textContent?.startsWith('Undispatched sessions')
+    )
+    // The manual session is in its own block; it never appears beside a real task's attempts.
+    expect(byTask?.textContent).toContain('Attempt 1')
+    expect(byTask?.textContent).toContain('Attempt 2')
+    expect(byTask?.textContent).not.toContain('task-manual')
+    expect(undispatched?.textContent).not.toContain('Ship the migration')
+    expect(undispatched?.querySelectorAll('li')).toHaveLength(1)
+  })
+
+  it('says Done only for an accepted run, and the process exited otherwise', () => {
+    const { container } = renderDetail({
+      runs: [
+        makeRun({ id: 'accepted', startedAt: 100, updatedAt: 900, state: 'finished' }),
+        makeRun({ id: 'exited', startedAt: 200, updatedAt: 800, state: 'finished' })
+      ],
+      tasks: [makeTask({ attemptCount: 2 })],
+      outcomes: new Map<string, StewardRunOutcomeView>([
+        ['accepted', { runId: 'accepted', outcome: 'accepted', decidedBy: 'human', at: 1 }],
+        ['exited', { runId: 'exited', outcome: 'evidence-passed', decidedBy: 'auto', at: 2 }]
+      ])
+    })
+
+    const rows = attemptRows(container)
+    expect(rows).toHaveLength(2)
+    expect(rows.map((row) => row.includes('Done'))).toEqual([true, false])
+    expect(rows[0]).not.toContain('Process exited')
+    expect(rows[1]).toContain('Process exited')
+    expect(container.textContent).toContain('Evidence passed, awaiting you')
+  })
+
+  it('shows the permission each run actually ran with, beside the project’s own level', () => {
+    const { container } = renderDetail({
+      runs: [makeRun({ id: 'run-1' })],
+      tasks: [makeTask()],
+      decisions: [dispatchDecision('run-1', 'default')]
+    })
+
+    expect(attemptRows(container)[0]).toContain('This run ran with: Default · asked for Standard')
+    expect(container.textContent).toContain('Project permission')
+  })
+
+  it('says the run permission was not recorded instead of leaving the line out', () => {
+    const { container } = renderDetail({ runs: [makeRun()], tasks: [makeTask()] })
+
+    expect(attemptRows(container)[0]).toContain('This run ran with: Not recorded')
+  })
+
+  it('says the task information could not be read without hiding the sessions', () => {
+    const { container } = render(
+      <StewardProjectDetail
+        project={makeProject()}
+        displayName="orca"
+        runs={[makeRun({ id: 'run-1', state: 'failed', endedAt: 200 })]}
+        events={[]}
+        tasks={[]}
+        outcomes={new Map()}
+        decisions={[]}
+        tasksFailed={true}
+        outcomesFailed={false}
+        onChanged={onChanged}
+      />
+    )
+
+    expect(container.textContent).toContain('Task information could not be read')
+    // The sessions are still listed; a failed task read never blanks the ledger.
+    expect(container.textContent).toContain('Undispatched sessions')
   })
 })

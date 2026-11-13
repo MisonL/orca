@@ -19,7 +19,9 @@
 import type {
   StewardProjectEventView,
   StewardProjectView,
-  StewardRunView
+  StewardRunOutcomeView,
+  StewardRunView,
+  StewardTaskView
 } from '../../../../shared/steward-view-types'
 import type { StewardViewErrorCode } from './steward-view-types'
 
@@ -43,11 +45,48 @@ export type StewardLedgerData = {
   pendingRuns: StewardRunView[]
   /** §2.1: every pending project event per project, uncapped. */
   pendingProjectEvents: Record<string, StewardProjectEventView[]>
+  /** R11B-1: every task the ledger holds, masked goals. Empty when the read failed. */
+  tasks: StewardTaskView[]
+  /**
+   * R11B-9: the task read failed. The sessions are still listed; the task view says it could not be
+   * read rather than rendering an empty task list as "no tasks".
+   */
+  tasksFailed: boolean
+  /**
+   * R11B-2: the conclusions of the runs in `runs`, by run id. A failed read is an empty map plus
+   * `outcomesFailed`, so a session never reads as "not done" because its conclusion was unreadable.
+   */
+  outcomes: Record<string, StewardRunOutcomeView>
+  outcomesFailed: boolean
 }
 
 export type StewardLedgerRead =
   | { ok: true; data: StewardLedgerData }
   | { ok: false; code: StewardViewErrorCode }
+
+/**
+ * R11B-2: the conclusions of the runs just read. A failure is an empty answer, never a throw: the
+ * task view then says conclusions could not be read instead of calling every run "not done".
+ */
+async function readOutcomes(
+  runs: readonly StewardRunView[]
+): Promise<{ outcomes: Record<string, StewardRunOutcomeView>; failed: boolean }> {
+  if (runs.length === 0) {
+    return { outcomes: {}, failed: false }
+  }
+  try {
+    const result = await window.api.steward.listOutcomes({ runIds: runs.map((run) => run.id) })
+    if ('error' in result) {
+      return { outcomes: {}, failed: true }
+    }
+    return {
+      outcomes: Object.fromEntries(result.outcomes.map((outcome) => [outcome.runId, outcome])),
+      failed: false
+    }
+  } catch {
+    return { outcomes: {}, failed: true }
+  }
+}
 
 export async function readStewardLedger(): Promise<StewardLedgerRead> {
   try {
@@ -56,9 +95,12 @@ export async function readStewardLedger(): Promise<StewardLedgerRead> {
       return { ok: false, code: projectsResult.error.code }
     }
     const projects = projectsResult.projects
-    const [runsResult, pendingRunsResult, ...eventResults] = await Promise.all([
+    // R11B-9: the tasks ride the same refresh cycle as the projects and sessions. A task read that
+    // refuses is a value here, not a reason to blank the ledger.
+    const [runsResult, pendingRunsResult, tasksResult, ...eventResults] = await Promise.all([
       window.api.steward.listRuns({ limit: RUNS_LIMIT }),
       window.api.steward.listRuns({ onlyPending: true }),
+      window.api.steward.listTasks().catch(() => null),
       ...projects.flatMap((project) => [
         window.api.steward.listProjectEvents({
           projectId: project.id,
@@ -90,6 +132,8 @@ export async function readStewardLedger(): Promise<StewardLedgerRead> {
       projectEvents[project.id] = eventsResult.events
       pendingProjectEvents[project.id] = pendingEventsResult.events
     }
+    // Asked about the runs just read, so the two never describe different windows (R11B-2).
+    const outcomeRead = await readOutcomes(runsResult.runs)
     return {
       ok: true,
       data: {
@@ -97,7 +141,11 @@ export async function readStewardLedger(): Promise<StewardLedgerRead> {
         projectEvents,
         runs: runsResult.runs,
         pendingRuns: pendingRunsResult.runs,
-        pendingProjectEvents
+        pendingProjectEvents,
+        tasks: tasksResult !== null && !('error' in tasksResult) ? tasksResult.tasks : [],
+        tasksFailed: tasksResult === null || 'error' in tasksResult,
+        outcomes: outcomeRead.outcomes,
+        outcomesFailed: outcomeRead.failed
       }
     }
   } catch {

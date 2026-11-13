@@ -36,6 +36,11 @@ const INITIAL_SNAPSHOT: LedgerSnapshot = {
   // §2.1: the pending copies start empty like the window does — "not read yet", not "nothing waits".
   pendingRuns: [],
   pendingProjectEvents: {},
+  // R11B-9: the task view's rows ride the same cycle; "empty and not failed" until the first read.
+  tasks: [],
+  tasksFailed: false,
+  outcomes: {},
+  outcomesFailed: false,
   loading: true,
   error: null
 }

@@ -42,6 +42,7 @@ function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
     endedAt: null,
     exit: null,
     handled: false,
+    attemptOf: null,
     ...overrides
   }
 }
@@ -66,6 +67,8 @@ function createHarness() {
       listProjects: vi.fn().mockResolvedValue({ projects: [] }),
       listProjectEvents: vi.fn().mockResolvedValue({ events: [] }),
       listRuns: vi.fn().mockResolvedValue({ runs: [] }),
+      listTasks: vi.fn(async () => ({ tasks: [] })),
+      listOutcomes: vi.fn(async () => ({ outcomes: [] })),
       getRun: vi.fn(),
       setProjectPermission: vi.fn().mockResolvedValue({ ok: true }),
       addNote: vi.fn(),
@@ -543,6 +546,7 @@ describe('StewardProjectDetail', () => {
     await waitFor(() => {
       const rows = [...container.querySelectorAll('section ul[role="list"] > li')]
       expect(rows).toHaveLength(2)
+      // The block keeps the pane's own order (most recently touched first).
       expect(rows[0]?.textContent).toContain('codex')
       expect(rows[0]?.textContent).toContain('B=2')
     })

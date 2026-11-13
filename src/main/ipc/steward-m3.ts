@@ -1,17 +1,25 @@
 import { randomUUID } from 'node:crypto'
 import { ipcMain } from 'electron'
-import { toDecisionView } from '../../shared/steward-decision-view'
+import { SENSITIVE_PLACEHOLDER, toDecisionView } from '../../shared/steward-decision-view'
 import { isStewardHumanAction } from '../../shared/steward-m3-types'
+import type { StewardTask } from '../steward/ledger/types'
 import { emitStewardChanged } from '../steward/ledger/change-notifier'
 import { getLedger } from '../steward/ledger/ledger-singleton'
 import { getRouterActions } from '../steward/router/router-actions'
-import type {
-  StewardError,
-  StewardHumanActionArgs,
-  StewardListDecisionsArgs,
-  StewardListDecisionsResult,
-  StewardSubmitMessageArgs,
-  StewardWriteResult
+import {
+  OUTCOMES_READ_LIMIT,
+  type StewardError,
+  type StewardHumanActionArgs,
+  type StewardListDecisionsArgs,
+  type StewardListDecisionsResult,
+  type StewardListOutcomesArgs,
+  type StewardListOutcomesResult,
+  type StewardListTasksArgs,
+  type StewardListTasksResult,
+  type StewardRunOutcomeView,
+  type StewardSubmitMessageArgs,
+  type StewardTaskView,
+  type StewardWriteResult
 } from '../../shared/steward-view-types'
 import {
   INVALID_INPUT,
@@ -26,10 +34,11 @@ import {
 } from './steward-ipc-support'
 
 /**
- * M3's three channels (R11-7, R11-8): the decisions read, the message entry and the one answer path
- * every card action goes through. They live apart from the M2 handlers only because the registrar
- * would otherwise exceed the file-size ratchet; the contract is `registerStewardHandlers`, which
- * installs both halves.
+ * M3's channels: the decisions read, the message entry and the one answer path every card action
+ * goes through (R11-7, R11-8), plus the two read-only projections the project ledger's task view
+ * needs — tasks and run outcomes (R11B-1, R11B-2). They live apart from the M2 handlers only because
+ * the registrar would otherwise exceed the file-size ratchet; the contract is
+ * `registerStewardHandlers`, which installs both halves.
  */
 
 /** The decisions listing's default and its cap (R11-8). */
@@ -136,6 +145,84 @@ export function registerStewardM3Handlers(): void {
       emitStewardChanged(projectId === null ? 'run' : 'project', projectId ?? undefined)
       return { ok: true }
     }
+  )
+
+  registerStewardTaskReadHandlers()
+}
+
+/**
+ * The ledger read by task (R11B-1) and the run outcomes (R11B-2): the two reads the project ledger's
+ * task view needs, and nothing that writes. They live here rather than in the M2 registrar because
+ * they are M3's window on the ledger, and both are pure projections of rows the ledger already holds.
+ */
+function registerStewardTaskReadHandlers(): void {
+  ipcMain.handle(
+    'steward:listTasks',
+    (_event, args?: StewardListTasksArgs): StewardListTasksResult => {
+      const projectId = args?.projectId
+      if (!isOptionalNonBlankString(projectId) || !isOptionalBoolean(args?.includeSensitive)) {
+        return INVALID_INPUT
+      }
+      const includeSensitive = args?.includeSensitive === true
+      return withLedger((ledger) => {
+        // The store lists every task; a project-scoped read is filtered here, like `listRuns`.
+        const tasks = ledger.listTasks()
+        const scoped =
+          projectId === undefined ? tasks : tasks.filter((task) => task.projectId === projectId)
+        return { tasks: scoped.map((task) => toTaskView(task, includeSensitive)) }
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'steward:listOutcomes',
+    (_event, args?: StewardListOutcomesArgs): StewardListOutcomesResult => {
+      const runIds = args?.runIds
+      if (!isRunIds(runIds)) {
+        return INVALID_INPUT
+      }
+      return withLedger((ledger) => {
+        // One row per run: a repeated id is one question, and a run the ledger has no conclusion for
+        // is simply absent, which the view reads as "no conclusion yet" (R11B-2).
+        const outcomes: StewardRunOutcomeView[] = []
+        for (const runId of new Set(runIds)) {
+          const outcome = ledger.getOutcome(runId)
+          if (outcome !== null) {
+            outcomes.push({
+              runId: outcome.runId,
+              outcome: outcome.outcome,
+              decidedBy: outcome.decidedBy,
+              at: outcome.at
+            })
+          }
+        }
+        return { outcomes }
+      })
+    }
+  )
+}
+
+/** A task row as the view reads it: `goal` becomes `summary`, masked unless the caller opted in. */
+function toTaskView(task: StewardTask, includeSensitive: boolean): StewardTaskView {
+  return {
+    id: task.id,
+    projectId: task.projectId,
+    state: task.state,
+    createdAt: task.createdAt,
+    attemptCount: task.attemptCount,
+    summary: includeSensitive ? task.goal : task.goal === '' ? '' : SENSITIVE_PLACEHOLDER
+  }
+}
+
+/**
+ * At most `OUTCOMES_READ_LIMIT` non-blank run ids. The cap is a request bound, not a display window:
+ * the caller can ask again for the rest, and every id is an exact key rather than a filter.
+ */
+function isRunIds(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= OUTCOMES_READ_LIMIT &&
+    value.every((runId) => isNonBlankString(runId))
   )
 }
 

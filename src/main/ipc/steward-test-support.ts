@@ -47,7 +47,9 @@ export const CHANNELS = [
   'steward:setDecisionHandled',
   'steward:listDecisions',
   'steward:submitMessage',
-  'steward:humanAction'
+  'steward:humanAction',
+  'steward:listTasks',
+  'steward:listOutcomes'
 ]
 
 export function runSummary(overrides: Partial<StewardRunSummary> = {}): StewardRunSummary {
@@ -127,6 +129,8 @@ export function makeLedger(overrides: Record<string, unknown> = {}): Record<stri
     setRunHandled: vi.fn(),
     setProjectEventHandled: vi.fn(),
     listDecisions: vi.fn(() => []),
+    listTasks: vi.fn(() => []),
+    getOutcome: vi.fn(() => null),
     ...overrides
   }
 }

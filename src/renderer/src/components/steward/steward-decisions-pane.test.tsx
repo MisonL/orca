@@ -45,6 +45,7 @@ function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
     endedAt: 400,
     exit: { code: 3, cause: { kind: 'exited', exitCode: 3 } },
     handled: false,
+    attemptOf: null,
     ...overrides
   }
 }
@@ -83,6 +84,8 @@ function createHarness(initial: Partial<LedgerState> = {}) {
       listProjects: vi.fn(async () => ({ projects: state.projects })),
       listProjectEvents: vi.fn(async () => ({ events: state.events })),
       listRuns: vi.fn(async () => ({ runs: state.runs })),
+      listTasks: vi.fn(async () => ({ tasks: [] })),
+      listOutcomes: vi.fn(async () => ({ outcomes: [] })),
       getRun: vi.fn(async (): Promise<StewardGetRunResult> => ({
         run: state.runs[0],
         events: [

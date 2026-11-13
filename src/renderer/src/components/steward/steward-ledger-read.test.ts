@@ -33,6 +33,7 @@ function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
     endedAt: 90,
     exit: null,
     handled: false,
+    attemptOf: null,
     ...overrides
   }
 }
@@ -67,7 +68,14 @@ function stubApi(overrides: {
   pendingRuns?: unknown
   events?: unknown
   pendingEvents?: unknown
-}): { listRuns: ReturnType<typeof vi.fn>; listProjectEvents: ReturnType<typeof vi.fn> } {
+  tasks?: unknown
+  outcomes?: unknown
+}): {
+  listRuns: ReturnType<typeof vi.fn>
+  listProjectEvents: ReturnType<typeof vi.fn>
+  listTasks: ReturnType<typeof vi.fn>
+  listOutcomes: ReturnType<typeof vi.fn>
+} {
   const listRuns = vi.fn(async (args: { onlyPending?: boolean } = {}) =>
     args.onlyPending === true
       ? (overrides.pendingRuns ?? { runs: [] })
@@ -79,15 +87,19 @@ function stubApi(overrides: {
         ? (overrides.pendingEvents ?? { events: [] })
         : (overrides.events ?? { events: [] })
   )
+  const listTasks = vi.fn(async () => overrides.tasks ?? { tasks: [] })
+  const listOutcomes = vi.fn(async () => overrides.outcomes ?? { outcomes: [] })
   const api = {
     steward: {
       listProjects: vi.fn(async () => ({ projects: overrides.projects ?? [] })),
       listProjectEvents,
-      listRuns
+      listRuns,
+      listTasks,
+      listOutcomes
     }
   }
   vi.stubGlobal('window', { api })
-  return { listRuns, listProjectEvents }
+  return { listRuns, listProjectEvents, listTasks, listOutcomes }
 }
 
 afterEach(() => {
@@ -156,6 +168,63 @@ describe('readStewardLedger', () => {
     })
 
     expect(await readStewardLedger()).toEqual({ ok: false, code: 'steward_read_failed' })
+  })
+
+  it('reads tasks and the window runs’ outcomes in the same pass (R11B-9)', async () => {
+    const { listTasks, listOutcomes } = stubApi({
+      projects: [makeProject()],
+      runs: { runs: [makeRun({ id: 'run-1' }), makeRun({ id: 'run-2' })] },
+      tasks: {
+        tasks: [
+          {
+            id: 'task-1',
+            projectId: 'project-1',
+            state: 'running',
+            createdAt: 1,
+            attemptCount: 1,
+            summary: '…'
+          }
+        ]
+      },
+      outcomes: {
+        outcomes: [{ runId: 'run-1', outcome: 'accepted', decidedBy: 'human', at: 1 }]
+      }
+    })
+
+    const result = await readStewardLedger()
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      return
+    }
+    expect(result.data.tasks.map((task) => task.id)).toEqual(['task-1'])
+    expect(result.data.tasksFailed).toBe(false)
+    expect(result.data.outcomes['run-1']?.outcome).toBe('accepted')
+    expect(result.data.outcomesFailed).toBe(false)
+    expect(listTasks).toHaveBeenCalledTimes(1)
+    // Only the window's runs are asked about, once each.
+    expect(listOutcomes).toHaveBeenCalledWith({ runIds: ['run-1', 'run-2'] })
+  })
+
+  it('keeps the sessions readable when either new read fails (R11B-9)', async () => {
+    stubApi({
+      projects: [makeProject()],
+      runs: { runs: [makeRun({ id: 'run-1' })] },
+      tasks: { error: { code: 'steward_ledger_unreadable' } },
+      outcomes: { error: { code: 'steward_ledger_unreadable' } }
+    })
+
+    const result = await readStewardLedger()
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      return
+    }
+    expect(result.data.runs.map((run) => run.id)).toEqual(['run-1'])
+    expect(result.data.tasks).toEqual([])
+    expect(result.data.tasksFailed).toBe(true)
+    expect(result.data.outcomes).toEqual({})
+    expect(result.data.outcomesFailed).toBe(true)
   })
 })
 

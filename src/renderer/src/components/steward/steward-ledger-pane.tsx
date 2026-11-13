@@ -1,9 +1,12 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type React from 'react'
 import type {
+  StewardDecisionView,
   StewardProjectEventView,
   StewardProjectView,
-  StewardRunView
+  StewardRunOutcomeView,
+  StewardRunView,
+  StewardTaskView
 } from '../../../../shared/steward-view-types'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
@@ -30,12 +33,25 @@ export function StewardLedgerPane({
   projects,
   runs,
   projectEvents,
+  tasks,
+  tasksFailed,
+  outcomes,
+  outcomesFailed,
+  decisions,
   runsTruncated,
   onChanged
 }: {
   projects: readonly StewardProjectView[]
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  /** R11B-1: every task, from the page's one read — never a second read in the detail (R11B-9). */
+  tasks: readonly StewardTaskView[]
+  tasksFailed: boolean
+  /** R11B-2: the runs' conclusions by run id, from the same read. */
+  outcomes: Readonly<Record<string, StewardRunOutcomeView>>
+  outcomesFailed: boolean
+  /** R11B-5: the recent judgements; the detail reads a run's real permission from these. */
+  decisions: readonly StewardDecisionView[]
   /** True when the session window is full, so the pane must not present it as the whole ledger. */
   runsTruncated: boolean
   /** Re-read the ledger after a write (permission level) so the pane shows what was recorded. */
@@ -45,6 +61,7 @@ export function StewardLedgerPane({
     () => buildLedgerProjects(projects, runs, projectEvents),
     [projects, runs, projectEvents]
   )
+  const outcomesById = useMemo(() => new Map(Object.entries(outcomes)), [outcomes])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   // Derive instead of syncing in an effect: a vanished project falls back to the freshest one.
@@ -177,6 +194,11 @@ export function StewardLedgerPane({
           displayName={selected.displayName}
           runs={selected.runs}
           events={selected.events}
+          tasks={tasks.filter((task) => task.projectId === selected.project.id)}
+          outcomes={outcomesById}
+          decisions={decisions}
+          tasksFailed={tasksFailed}
+          outcomesFailed={outcomesFailed}
           onChanged={onChanged}
         />
       )}

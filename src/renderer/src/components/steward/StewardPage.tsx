@@ -7,7 +7,9 @@ import type {
   StewardDecisionView,
   StewardProjectEventView,
   StewardProjectView,
-  StewardRunView
+  StewardRunOutcomeView,
+  StewardRunView,
+  StewardTaskView
 } from '../../../../shared/steward-view-types'
 import {
   StewardLedgerEmptyState,
@@ -39,6 +41,10 @@ export default function StewardPage(): React.JSX.Element {
     runs,
     pendingRuns,
     pendingProjectEvents,
+    tasks,
+    tasksFailed,
+    outcomes,
+    outcomesFailed,
     loading,
     refreshing,
     error,
@@ -227,6 +233,10 @@ export default function StewardPage(): React.JSX.Element {
             projectEvents={projectEvents}
             pendingRuns={pendingRuns}
             pendingProjectEvents={pendingProjectEvents}
+            tasks={tasks}
+            tasksFailed={tasksFailed}
+            outcomes={outcomes}
+            outcomesFailed={outcomesFailed}
             lastSeenAt={lastSeenAt}
             lastSeenReadFailed={lastSeenReadFailed}
             decisions={decisions}
@@ -248,6 +258,10 @@ function StewardBody({
   projectEvents,
   pendingRuns,
   pendingProjectEvents,
+  tasks,
+  tasksFailed,
+  outcomes,
+  outcomesFailed,
   lastSeenAt,
   lastSeenReadFailed,
   decisions,
@@ -262,6 +276,11 @@ function StewardBody({
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
   pendingRuns: readonly StewardRunView[]
   pendingProjectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  /** §6.3 / R11B-9: the task view's rows, read once by `useStewardLedger` with the runs. */
+  tasks: readonly StewardTaskView[]
+  tasksFailed: boolean
+  outcomes: Readonly<Record<string, StewardRunOutcomeView>>
+  outcomesFailed: boolean
   lastSeenAt: number | null
   lastSeenReadFailed: boolean
   decisions: readonly StewardDecisionView[]
@@ -275,6 +294,11 @@ function StewardBody({
         projects={projects}
         runs={runs}
         projectEvents={projectEvents}
+        tasks={tasks}
+        tasksFailed={tasksFailed}
+        outcomes={outcomes}
+        outcomesFailed={outcomesFailed}
+        decisions={decisions}
         // The pane lists "the most recent sessions", so it must say when that is not the whole
         // ledger: the window is a display limit, and honesty about it is §5's recomputability.
         runsTruncated={runs.length >= RUNS_LIMIT}

@@ -20,6 +20,30 @@ describe('registerStewardHandlers', () => {
     expect([...handleHandlers.keys()].sort()).toEqual([...CHANNELS].sort())
   })
 
+  it('hands each run’s attemptOf through (R11B-3), null for a task’s first attempt', async () => {
+    const ledger = makeLedger({
+      listRuns: vi.fn(() => [
+        runSummary({ id: 'run-2', attemptOf: 'run-1' }),
+        runSummary({ id: 'run-1', attemptOf: null })
+      ]),
+      getRun: vi.fn(() => runSummary({ id: 'run-2', attemptOf: 'run-1' }))
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const listed = (await handlerFor('steward:listRuns')(null, {})) as {
+      runs: Record<string, unknown>[]
+    }
+    // Sensitive launch fields stay out; `attemptOf` is a run id, a fact, so it always crosses.
+    expect(listed.runs.map((run) => run['attemptOf'])).toEqual(['run-1', null])
+    expect(listed.runs[0]).not.toHaveProperty('launchCommand')
+
+    const one = (await handlerFor('steward:getRun')(null, { runId: 'run-2' })) as {
+      run: Record<string, unknown>
+    }
+    expect(one.run['attemptOf']).toBe('run-1')
+  })
+
   it('answers a structured error, never a throw, when the ledger is not booted', async () => {
     getLedgerMock.mockReturnValue(null)
     await loadHandlers()
@@ -94,7 +118,8 @@ describe('registerStewardHandlers', () => {
           startedAt: 1_000,
           endedAt: null,
           handled: false,
-          exit: null
+          exit: null,
+          attemptOf: null
         }
       ]
     })

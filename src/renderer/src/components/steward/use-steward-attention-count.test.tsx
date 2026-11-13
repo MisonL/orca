@@ -32,6 +32,7 @@ function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
     endedAt: null,
     exit: null,
     handled: false,
+    attemptOf: null,
     ...overrides
   }
 }
@@ -48,6 +49,8 @@ function createHarness() {
       listProjects: vi.fn(async () => ({ projects: state.projects })),
       listProjectEvents: vi.fn(async () => ({ events: state.events })),
       listRuns: vi.fn(async () => ({ runs: state.runs })),
+      listTasks: vi.fn(async () => ({ tasks: [] })),
+      listOutcomes: vi.fn(async () => ({ outcomes: [] })),
       onChanged: vi.fn((callback: (payload: StewardChangedPayload) => void) => {
         changeListener = callback
         return () => {

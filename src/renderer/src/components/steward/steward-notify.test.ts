@@ -37,6 +37,7 @@ function run(overrides: Partial<StewardRunView> = {}): StewardRunView {
     endedAt: 400,
     exit: { code: 3, cause: { kind: 'exited', exitCode: 3 } },
     handled: false,
+    attemptOf: null,
     ...overrides
   }
 }

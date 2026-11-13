@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { SENSITIVE_PLACEHOLDER } from '../../shared/steward-decision-view'
 import {
   getLedgerMock,
   handlerFor,
@@ -339,5 +340,162 @@ describe('steward M3 channels', () => {
       scope: 'run'
     })
     consoleError.mockRestore()
+  })
+})
+
+/**
+ * Task 11B: the ledger read by task (R11B-1), the run outcomes (R11B-2) and the run's `attemptOf`
+ * on the existing runs read (R11B-3). The read side adds two channels and one field; every refusal
+ * is a code, never a throw.
+ */
+describe('steward M3 task and outcome reads', () => {
+  const SECRET_GOAL = 'shoot the moon'
+  const SECRET_EVIDENCE = 'the acceptance text verbatim'
+
+  function taskRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'task-1',
+      projectId: 'project-1',
+      goal: `please ${SECRET_GOAL}`,
+      acceptance: `criterion: ${SECRET_GOAL}`,
+      state: 'running',
+      createdAt: 1_000,
+      attemptCount: 2,
+      acceptanceJson: JSON.stringify({ criteria: [SECRET_GOAL], readonly: false }),
+      parentTaskId: null,
+      handledAt: null,
+      ...overrides
+    }
+  }
+
+  function outcomeRow(overrides: Record<string, unknown> = {}) {
+    return {
+      runId: 'run-1',
+      taskId: 'task-1',
+      outcome: 'accepted',
+      evidenceJson: JSON.stringify({ conclusion: SECRET_EVIDENCE }),
+      decidedBy: 'human',
+      at: 2_000,
+      ...overrides
+    }
+  }
+
+  it('masks the goal by default and keeps the acceptance text off the wire', async () => {
+    const ledger = makeLedger({
+      listTasks: vi.fn(() => [taskRow(), taskRow({ id: 'task-2', projectId: 'project-2' })])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listTasks')(null, {})) as {
+      tasks: Record<string, unknown>[]
+    }
+
+    expect(JSON.stringify(result)).not.toContain(SECRET_GOAL)
+    expect(result.tasks.map((task) => task['projectId'])).toEqual(['project-1', 'project-2'])
+    // The exact key set: a field added to the view — or one that must never cross IPC — is a test
+    // change on purpose.
+    expect(result.tasks[0]).toEqual({
+      id: 'task-1',
+      projectId: 'project-1',
+      state: 'running',
+      createdAt: 1_000,
+      attemptCount: 2,
+      summary: SENSITIVE_PLACEHOLDER
+    })
+    for (const forbidden of ['acceptance', 'acceptanceJson', 'parentTaskId', 'handledAt', 'goal']) {
+      expect(result.tasks[0]).not.toHaveProperty(forbidden)
+    }
+  })
+
+  it('hands the goal over verbatim only when includeSensitive is true', async () => {
+    getLedgerMock.mockReturnValue(makeLedger({ listTasks: vi.fn(() => [taskRow()]) }))
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listTasks')(null, {
+      includeSensitive: true
+    })) as { tasks: Record<string, unknown>[] }
+
+    expect(result.tasks[0]?.['summary']).toBe(`please ${SECRET_GOAL}`)
+    expect(result.tasks[0]).not.toHaveProperty('acceptance')
+  })
+
+  it('scopes the task read by project and refuses a malformed request', async () => {
+    const ledger = makeLedger({
+      listTasks: vi.fn(() => [taskRow({ projectId: 'project-2' })])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listTasks')(null, { projectId: 'project-1' })) as {
+      tasks: unknown[]
+    }
+    expect(result.tasks).toEqual([])
+
+    for (const args of [{ projectId: '  ' }, { projectId: 5 }, { includeSensitive: 'yes' }]) {
+      expect(await handlerFor('steward:listTasks')(null, args)).toEqual({
+        error: { code: 'steward_invalid_input' }
+      })
+    }
+  })
+
+  it('reads outcomes by run id, ignoring unknown ids and never carrying the evidence', async () => {
+    const ledger = makeLedger({
+      getOutcome: vi.fn((runId: string) => (runId === 'run-1' ? outcomeRow() : null))
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = await handlerFor('steward:listOutcomes')(null, {
+      runIds: ['run-1', 'run-missing', 'run-1']
+    })
+
+    expect(result).toEqual({
+      outcomes: [{ runId: 'run-1', outcome: 'accepted', decidedBy: 'human', at: 2_000 }]
+    })
+    expect(JSON.stringify(result)).not.toContain(SECRET_EVIDENCE)
+    expect(JSON.stringify(result)).not.toContain('evidenceJson')
+    expect(ledger.getOutcome).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses an outcome read above two hundred runs or with a malformed id', async () => {
+    const ledger = makeLedger({ getOutcome: vi.fn(() => null) })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const tooMany = Array.from({ length: 201 }, (_, index) => `run-${String(index)}`)
+    for (const args of [
+      { runIds: tooMany },
+      { runIds: 'run-1' },
+      { runIds: [''] },
+      { runIds: ['  '] },
+      { runIds: [7] }
+    ]) {
+      expect(await handlerFor('steward:listOutcomes')(null, args)).toEqual({
+        error: { code: 'steward_invalid_input' }
+      })
+    }
+    expect(ledger.getOutcome).not.toHaveBeenCalled()
+
+    // An empty request is a valid "nothing to ask about", and two hundred is the cap, not one past it.
+    expect(await handlerFor('steward:listOutcomes')(null, { runIds: [] })).toEqual({
+      outcomes: []
+    })
+    const atCap = Array.from({ length: 200 }, (_, index) => `run-${String(index)}`)
+    expect(await handlerFor('steward:listOutcomes')(null, { runIds: atCap })).toEqual({
+      outcomes: []
+    })
+  })
+
+  it('answers listTasks and listOutcomes with the ledger code when the ledger is closed', async () => {
+    getLedgerMock.mockReturnValue(null)
+    await loadHandlers()
+
+    expect(await handlerFor('steward:listTasks')(null, {})).toEqual({
+      error: { code: 'steward_ledger_unavailable' }
+    })
+    expect(await handlerFor('steward:listOutcomes')(null, { runIds: ['run-1'] })).toEqual({
+      error: { code: 'steward_ledger_unavailable' }
+    })
   })
 })

@@ -53,6 +53,7 @@ function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
     endedAt: 20,
     exit: null,
     handled: false,
+    attemptOf: null,
     ...overrides
   }
 }

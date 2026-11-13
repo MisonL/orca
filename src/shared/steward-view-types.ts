@@ -16,7 +16,8 @@ import type {
   ProducedJson,
   RouterRule,
   RouterVerdictKind,
-  StewardDecision
+  StewardDecision,
+  StewardRunOutcome
 } from './steward-m3-types'
 import type { TerminalExitCause } from './terminal/pty/lifecycle/terminal-exit-cause'
 
@@ -92,6 +93,12 @@ export type StewardRunView = {
    * column, `!== null`). Answering does not change `state`: `needs-human` stays terminal.
    */
   handled: boolean
+  /**
+   * The rejected run this attempt replaces (schema v8 `steward_runs.attemptOf`), or `null` — a
+   * task's first attempt, and every row written before v8. A run id, never recorded text, so it
+   * crosses IPC unconditionally (R11B-3).
+   */
+  attemptOf: string | null
   // Opt-in only, never stripped-in on the way out of the main process unless the caller asked.
   agentCommand?: string
   agentArgs?: string
@@ -277,6 +284,64 @@ export type StewardDecisionView = {
 }
 
 export type StewardListDecisionsResult = { decisions: StewardDecisionView[] } | StewardError
+
+/**
+ * A task as the project ledger reads it (R11B-1). `summary` is the view's name for the task, derived
+ * from `goal` — it is masked unless the caller opted in, like every other recorded text, and an
+ * empty goal stays empty (there is nothing to hide). The acceptance text, its structured form and
+ * the two reserved v8 fields never cross IPC: they are recorded prompt text or fields M3 does not
+ * use, and a display read has no use for either.
+ */
+export type StewardTaskView = {
+  id: string
+  projectId: string
+  /** The task row's own state. M3 derives a task's progress from its runs; this is not a completion. */
+  state: StewardRunState
+  createdAt: number
+  /** How many attempts the task has spent (schema v8); a run count, never a retry counter. */
+  attemptCount: number
+  summary: string
+}
+
+export type StewardListTasksArgs = {
+  projectId?: string
+  /** `true` prints each task's goal verbatim; the default masks `summary`. */
+  includeSensitive?: boolean
+}
+
+export type StewardListTasksResult = { tasks: StewardTaskView[] } | StewardError
+
+/**
+ * One run's business conclusion as the view reads it (R11B-2). Only the conclusion crosses:
+ * `evidenceJson` is the acceptance text verbatim and stays in the ledger. A run with no row simply
+ * does not appear, and the view reads that as "no conclusion yet".
+ */
+export type StewardRunOutcomeView = {
+  runId: string
+  outcome: StewardRunOutcomeKind
+  decidedBy: string
+  at: number
+}
+
+/** Mirrors `StewardRunOutcome['outcome']`; `accepted` is the only one that means "done" (§2.3). */
+export type StewardRunOutcomeKind = StewardRunOutcome['outcome']
+
+/** At most this many runs per outcome read: the ledger pane's window, with headroom for the pending set. */
+export const OUTCOMES_READ_LIMIT = 200
+
+export type StewardListOutcomesArgs = {
+  runIds: string[]
+}
+
+export type StewardListOutcomesResult = { outcomes: StewardRunOutcomeView[] } | StewardError
+
+/**
+ * §2.3 / §6.5: `accepted` is the only conclusion that means done. One implementation for the main
+ * process's ledger (`isTaskAccepted`) and the view's task row (R11B-6), so the two cannot drift.
+ */
+export function isAcceptedOutcome(outcome: StewardRunOutcomeKind | null | undefined): boolean {
+  return outcome === 'accepted'
+}
 
 /**
  * The two "who is still owed an answer" rules, as the one implementation every reader shares:

@@ -69,7 +69,8 @@ export function StewardPermissionSelect({
     <section className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor={selectId} className="text-xs font-medium text-muted-foreground">
-          {translate('auto.components.steward.StewardPermissionSelect.label', 'Permission level')}
+          {/* R11B-5: the project's own level, named apart from each run's real permission. */}
+          {translate('auto.components.steward.StewardPermissionSelect.label', 'Project permission')}
         </label>
         <select
           id={selectId}

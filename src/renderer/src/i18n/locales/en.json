@@ -19297,7 +19297,23 @@
               "levelStandard": "Standard",
               "levelFull": "Full access",
               "restrictedAttended": "For attended use; restrictions are not enforced unattended",
-              "exitCodeSuffix": "(exit code {{value0}})"
+              "exitCodeSuffix": "(exit code {{value0}})",
+              "attempt": "Attempt {{value0}}",
+              "attemptBroken": "Attempt {{value0}} · replaces a run not in this chain",
+              "processExited": "Process exited",
+              "outcomeAccepted": "Done",
+              "outcomeNotDone": "Not done yet",
+              "outcomeEvidencePassed": "Evidence passed, awaiting you",
+              "outcomeRejected": "Rejected",
+              "outcomeFailed": "Failed",
+              "outcomeNotVerified": "Not verified",
+              "goalHidden": "Goal hidden",
+              "effectiveDefault": "Default",
+              "effectiveAcceptEdits": "Accept edits",
+              "effectiveFullAccess": "Full access",
+              "effectiveUnknown": "Unknown",
+              "permissionNotRecorded": "This run ran with: Not recorded",
+              "permissionRecorded": "This run ran with: {{value0}} · asked for {{value1}}"
             },
             "pane": {
               "projects": "Projects",
@@ -19334,7 +19350,16 @@
               "noteFailed": "The note could not be recorded.",
               "noteLabel": "Note for this project",
               "notePlaceholder": "One line for this project’s history",
-              "noteSubmit": "Leave note"
+              "noteSubmit": "Leave note",
+              "byTask": "By task",
+              "undispatched": "Undispatched sessions",
+              "noTasks": "No task has run in this project yet.",
+              "noUndispatched": "Every session belongs to a task.",
+              "tasksUnread": "Task information could not be read; sessions are listed below as undispatched.",
+              "taskAttempts": "{{value0}} attempts per the session list · {{value1}} counted by the ledger",
+              "notADispatchedAttempt": "No dispatched task",
+              "permissionNotApplicable": "This session ran with: not dispatched by the steward",
+              "outcomesUnread": "Conclusions could not be read, so this session is not called done."
             }
           },
           "history": {
@@ -19458,7 +19483,7 @@
           }
         },
         "StewardPermissionSelect": {
-          "label": "Permission level",
+          "label": "Project permission",
           "recordOnly": "This setting does not change any launch permission today; it is a record only. Real enforcement lands in v1.1 (restricted) and M3 (dispatch).",
           "saveFailed": "The permission level could not be saved.",
           "saveUnavailable": "The ledger is not open on this machine, so the level was not saved.",

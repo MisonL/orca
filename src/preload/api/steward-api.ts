@@ -6,11 +6,15 @@ import type {
   StewardHumanActionArgs,
   StewardListDecisionsArgs,
   StewardListDecisionsResult,
+  StewardListOutcomesArgs,
+  StewardListOutcomesResult,
   StewardListProjectEventsArgs,
   StewardListProjectEventsResult,
   StewardListProjectsResult,
   StewardListRunsArgs,
   StewardListRunsResult,
+  StewardListTasksArgs,
+  StewardListTasksResult,
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardSubmitMessageArgs,
@@ -49,6 +53,16 @@ export type StewardApi = {
    * answers `steward_action_refused`, and a process with no router `steward_router_unavailable`.
    */
   humanAction: (args: StewardHumanActionArgs) => Promise<StewardWriteResult>
+  /**
+   * M3 (R11B-1): the ledger's tasks, optionally one project's, oldest first. `summary` is masked
+   * unless `includeSensitive`; the acceptance text never crosses IPC.
+   */
+  listTasks: (args?: StewardListTasksArgs) => Promise<StewardListTasksResult>
+  /**
+   * M3 (R11B-2): the conclusions of the given runs, at most `OUTCOMES_READ_LIMIT` ids. A run with no
+   * conclusion is absent from the answer; `evidenceJson` never crosses IPC.
+   */
+  listOutcomes: (args: StewardListOutcomesArgs) => Promise<StewardListOutcomesResult>
   /** Subscribe to ledger changes; the returned function unsubscribes. */
   onChanged: (callback: (payload: StewardChangedPayload) => void) => () => void
 }
