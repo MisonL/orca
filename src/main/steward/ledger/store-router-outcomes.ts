@@ -1,5 +1,6 @@
 import type { StewardRunOutcome } from '../../../shared/steward-m3-types'
 import {
+  ACCEPTED_OUTCOME,
   OUTCOME_COLUMNS,
   OUTCOME_SUCCESSORS,
   isRunOutcome,
@@ -25,11 +26,12 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
   /** Whether any of the task's runs is `accepted`: the only meaning of "done" (design §2.3). */
   isTaskAccepted(taskId: string): boolean {
     this.assertOpen()
+    // The word is `ACCEPTED_OUTCOME`, the same constant every other acceptance question reads.
     const row = this.db
       .prepare(
-        "SELECT 1 AS found FROM steward_run_outcomes WHERE taskId = ? AND outcome = 'accepted' LIMIT 1"
+        'SELECT 1 AS found FROM steward_run_outcomes WHERE taskId = ? AND outcome = ? LIMIT 1'
       )
-      .get(taskId)
+      .get(taskId, ACCEPTED_OUTCOME)
     return row !== undefined
   }
 

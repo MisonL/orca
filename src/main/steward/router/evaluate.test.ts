@@ -4,7 +4,7 @@ import { isStewardRouterRule } from '../../../shared/steward-m3-types'
 import type { StewardRun, StewardTask } from '../ledger/types'
 import type { RunEvidence } from './evidence'
 import { evaluate, snapshotDigest } from './evaluate'
-import type { DraftPlan, RouterSnapshot } from './rules'
+import { retryWanted, type DraftPlan, type RouterSnapshot } from './rules'
 
 // The rule table and `evaluate` (design §5): one pure judgement over a snapshot. No IO, no clock —
 // `now` and every fact are inputs, so the same snapshot and trigger must always answer the same
@@ -30,6 +30,8 @@ const task = (over: Partial<StewardTask>): StewardTask =>
     goal: 'g',
     state: 'running',
     attemptCount: 1,
+    // A dispatch always stores the plan it will be judged against; a retry needs one to dispatch.
+    acceptanceJson: JSON.stringify({ criteria: ['pnpm test passes'], readonly: false }),
     ...over
   }) as StewardTask
 const goodReport = (): WorkerReport => ({
@@ -58,14 +60,6 @@ const snap = (over: Partial<RouterSnapshot> = {}): RouterSnapshot => ({
   evidence: null,
   acceptance: null,
   budget: { projectRunsToday: 1, globalRunsToday: 1 },
-  unhandled: {
-    decisionPending: 0,
-    evidencePassed: 0,
-    failed: 0,
-    budgetStop: 0,
-    stalled: 0,
-    interrupted: 0
-  },
   overrides: [],
   projectPermission: 'standard',
   deferred: [],
@@ -207,6 +201,31 @@ describe('evaluate boundaries', () => {
       evidence: goodEvidence()
     })
     expect(evaluate(s, runEnded('r1'), draft()).rule).toBe('wait')
+  })
+
+  it('never wants a retry for a run whose task carries no plan', () => {
+    const s = snap({
+      targetRun: endedRun(),
+      report: null,
+      evidence: null,
+      tasks: [task({ acceptanceJson: null })]
+    })
+    // `attemptsRemain` reads a task it cannot count as "attempts remain", so the plan has to refuse.
+    expect(retryWanted(s, runEnded('r1'))).toBe(false)
+    expect(evaluate(s, runEnded('r1'), draft()).rule).toBe('escalate-ambiguous')
+  })
+
+  it('never wants an automatic retry in a full-access project', () => {
+    const s = snap({
+      targetRun: endedRun(),
+      report: null,
+      evidence: null,
+      projectPermission: 'full'
+    })
+    expect(retryWanted(s, runEnded('r1'))).toBe(false)
+    // The predicate is the retry gate's; `evaluate` falls through to its own rules, and `wait` releases
+    // the claim rather than writing a decision (S2's card is asserted end to end in `runner.test.ts`).
+    expect(evaluate(s, runEnded('r1'), draft()).rule).not.toBe('retry-run')
   })
 
   it('retries an ended run with no report while attempts remain', () => {

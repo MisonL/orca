@@ -66,6 +66,12 @@ function requireAcceptableEvidence(store: LedgerStore, run: StewardRunSummary): 
  * "Redo with feedback": the old run's conclusion is reversed in the same commit that records the
  * answer (the only path allowed to leave `evidence-passed`), and the next attempt is a judgement of
  * its own — which is where the feedback reaches the worker, through the goal.
+ *
+ * The two halves are two commits, so a crash between them leaves the card answered and the redo
+ * never submitted: the person sees a consumed card and no new attempt. Closing that window needs the
+ * follow-up trigger to be durable before the answer lands (an outbox), which this build does not
+ * have — it is recorded as a known gap rather than fixed by reordering, because the answer is what
+ * writes the `decisionId` the trigger would have to name.
  */
 async function redoOutput(input: HumanActionCall): Promise<void> {
   // Only the evidence-passed card asks for a redo, and a redo reverses that run's conclusion: an
@@ -110,7 +116,13 @@ function acknowledge(input: HumanActionCall): void {
   })
 }
 
-/** "Retry once": a new attempt replaces the run the card is about; the run itself is not touched. */
+/**
+ * "Retry once": a new attempt replaces the run the card is about; the run itself is not touched.
+ *
+ * Same two-commit window as `redoOutput`: a crash after `answerPending` and before `submitAgain`
+ * closes the card without ever asking for the attempt. Neither half can be merged into the other
+ * (the trigger's id is the card's, and the card is consumed by the answer), so the gap stands.
+ */
 async function retryOnce(input: HumanActionCall): Promise<void> {
   const card = requireCardOfKinds(input, 'retry-once', ['router-error', 'interrupted'])
   const run = runOfCard(input, card)

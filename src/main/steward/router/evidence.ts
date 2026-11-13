@@ -12,8 +12,8 @@ import type { StewardEvent, StewardRunSummary } from '../ledger/types'
 import { collectChangedFiles } from './changed-files'
 import { readResultSha } from './git-evidence'
 
-/** What the evidence chain reads: the ledger's read half plus the task rows, and one event write. */
-export type EvidenceStore = LedgerReader & Pick<LedgerStore, 'listTasks' | 'appendEvent'>
+/** What the evidence chain reads: the ledger's read half (task rows included), and one event write. */
+export type EvidenceStore = LedgerReader & Pick<LedgerStore, 'appendEvent'>
 
 /**
  * Everything a run is judged on, apart from the process fact of how its agent ended (design §2.3,

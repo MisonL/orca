@@ -6,6 +6,7 @@ import type { LedgerStore } from '../ledger/store'
 import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
 import * as stallScan from './stall-scan'
+import * as tickModule from './tick'
 import * as observerModule from '../../agent-hooks/agent-tool-call-observer'
 import * as reconcileModule from './reconcile-unjudged'
 import * as routerActions from './router-actions'
@@ -235,15 +236,18 @@ describe('startRouterRuntime', () => {
   it('runs one stall scan and one tick per minute', async () => {
     const { store } = bootLedger()
     const stall = vi.spyOn(stallScan, 'startStallScan')
+    const tick = vi.spyOn(tickModule, 'startTick')
     wire(store)
 
     await vi.advanceTimersByTimeAsync(60_000)
     await settle()
 
     expect(stall).toHaveBeenCalledTimes(1)
-    expect(
-      store.listDecisions().some((decision) => decision.triggerId.startsWith('tick:p1:'))
-    ).toBe(true)
+    const projects = tick.mock.calls.at(-1)?.[0].projects
+    expect(projects?.().map((project) => project.id)).toEqual(['p1'])
+    // An idle tick leaves no decision and no failure card: that is the whole point of releasing its claim.
+    expect(store.listDecisions().filter((d) => d.triggerId.startsWith('tick:p1:'))).toEqual([])
+    expect(store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')).toEqual([])
   })
 
   it('keeps its timers when a stall scan throws', async () => {
@@ -492,7 +496,7 @@ describe('startRouterRuntime boot reconciliation', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const failing = vi
       .spyOn(reconcileModule, 'reconcileUnjudgedRuns')
-      .mockResolvedValue({ submitted: 0, skipped: 1 })
+      .mockResolvedValue({ submitted: 0, skipped: 1, deferred: 0 })
 
     expect(() => wire(store)).not.toThrow()
     await settle()

@@ -21,6 +21,9 @@ export const DECISION_COLUMNS =
 /** The outcome columns in table order. */
 export const OUTCOME_COLUMNS = 'runId, taskId, outcome, evidenceJson, decidedBy, at'
 
+/** The one outcome that means done: a person accepted the output, and nothing else does. */
+export const ACCEPTED_OUTCOME: StewardRunOutcome['outcome'] = 'accepted'
+
 /**
  * Every outcome that may follow the stored one.
  * - `evidence-passed` waits for a person: it becomes `accepted` when they accept the output, and
@@ -40,9 +43,9 @@ export const OUTCOME_COLUMNS = 'runId, taskId, outcome, evidenceJson, decidedBy,
 export const OUTCOME_SUCCESSORS: Readonly<
   Record<StewardRunOutcome['outcome'], readonly StewardRunOutcome['outcome'][]>
 > = {
-  'evidence-passed': ['evidence-passed', 'accepted', 'rejected'],
+  'evidence-passed': ['evidence-passed', ACCEPTED_OUTCOME, 'rejected'],
   rejected: ['evidence-passed', 'failed', 'rejected'],
-  accepted: ['accepted'],
+  [ACCEPTED_OUTCOME]: [ACCEPTED_OUTCOME],
   'not-verified': ['not-verified'],
   failed: ['failed']
 }

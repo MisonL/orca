@@ -139,8 +139,11 @@ export type StewardProjectEventView = {
   payload: string
 }
 
-/** What `steward:changed` carries; `project` scope names the project whose events changed. */
-export type StewardChangeScope = 'run' | 'project' | 'all'
+/**
+ * What `steward:changed` carries; `project` scope names the project whose events changed, and
+ * `decision` says the router wrote a judgement (a card or a conclusion) rather than a run or a note.
+ */
+export type StewardChangeScope = 'run' | 'project' | 'decision' | 'all'
 
 export type StewardChangedPayload = {
   scope: StewardChangeScope

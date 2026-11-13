@@ -37,7 +37,7 @@ export async function performVerdict(
     case 'escalate':
       return recordEscalation(ctx, verdict.reason, verdict.escalation)
     case 'wait':
-      return recordWait(ctx, verdict.reason)
+      return recordWait(ctx)
   }
 }
 
@@ -160,10 +160,15 @@ function recordWaitingDeferral(ctx: ActionContext, reason: string): SubmitOutcom
   return applied(ctx, 'admission-deferred')
 }
 
-/** Nothing to settle, dispatch or defer: the decision still records that a judgement was made. */
-function recordWait(ctx: ActionContext, reason: string): SubmitOutcome {
-  ctx.conclude({ rule: 'wait', verdictKind: 'wait', reason, produced: null })
-  return applied(ctx, 'wait')
+/**
+ * Nothing to settle, dispatch or defer. The claim is released rather than settled as a `wait`: every
+ * tick and every minute reaches this rule, and a recorded wait would fill the decision table (and the
+ * window the view reads) with an identical 13 KB snapshot a minute. A release keeps idempotency in
+ * the claim table — the same trigger redelivered is claimed and judged again.
+ */
+function recordWait(ctx: ActionContext): SubmitOutcome {
+  ctx.deps.store.releaseClaim(ctx.decisionId)
+  return { handled: false, decisionId: ctx.decisionId, reason: 'nothing-to-do' }
 }
 
 /** A conclusion this loop reached and recorded without asking anyone for anything. */

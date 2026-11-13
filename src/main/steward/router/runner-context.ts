@@ -20,9 +20,17 @@ import type { DraftPlan, RouterSnapshot } from './rules'
  * files, the settlement file and the runner can share it without importing each other.
  */
 
-/** What one `submit` did: nothing (a redelivery) or a recorded conclusion. */
+/** What one `submit` did: nothing to do (its claim released), or a recorded conclusion. */
 export type SubmitOutcome =
-  | { handled: false; decisionId: number; reason: 'already-settled' }
+  | {
+      handled: false
+      decisionId: number
+      /**
+       * `already-settled`: the decision was already concluded. `nothing-to-do`: the judgement found
+       * nothing to act on and its pending claim was released, so a redelivery may judge again.
+       */
+      reason: 'already-settled' | 'nothing-to-do'
+    }
   | { handled: true; decisionId: number; rule: RouterRule; stage: 'applied' | 'failed' }
 
 /** Everything one judgement and its action are written against. */
@@ -132,8 +140,11 @@ export type ActionContext = {
   /** Write an escalation card at most once per dedupe key; returns the project event row id. */
   card(input: CardInput): number
   /** The silent queue event a deferred dispatch writes (`admission:<taskId>`). */
-  silentDeferral(input: { taskId: string; retryAt: number | null; runId: string | null }): void
-  /** Escalate a failed judgement or action, without a second card for a run that already has one. */
+  silentDeferral(input: {
+    taskId: string
+    retryAt: number | null
+    runId: string | null
+  }): void /** Escalate a failed judgement or action, without a second card for a run that already has one. */
   fail(detail: string, runId: string | null, taskId: string | null): SubmitOutcome
 }
 

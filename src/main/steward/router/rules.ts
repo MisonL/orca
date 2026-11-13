@@ -43,15 +43,6 @@ export type RouterSnapshot = {
   acceptance: AcceptanceConclusion | null
   /** From `countRunsSince(midnight today)` — the ledger, not a memory counter. */
   budget: { projectRunsToday: number; globalRunsToday: number }
-  /** Open escalation cards by class: the badge and the card list read them. */
-  unhandled: {
-    decisionPending: number
-    evidencePassed: number
-    failed: number
-    budgetStop: number
-    stalled: number
-    interrupted: number
-  }
   overrides: { rule: RouterRule; taskId: string | null }[]
   projectPermission: 'standard' | 'restricted' | 'full'
   /** Dispatches queued by `admission-deferred`, from the latest such decision per task. */
@@ -329,14 +320,23 @@ export function startsWork(trigger: RouterTrigger): boolean {
 /**
  * Whether a run-ended trigger asks for another attempt. One predicate for both halves: the retry
  * rule that would start it, and the budget gate that has to report it when the budget says no.
+ *
+ * A retry needs something to retry: the run's task must be readable and carry a plan, or the new
+ * attempt would be dispatched with nothing to judge it against. A full-access project never retries
+ * automatically — the same rule that bars its first dispatch (design §2.2) — so its report-less run
+ * goes to a person instead.
  */
 export function retryWanted(snapshot: RouterSnapshot, trigger: RouterTrigger): boolean {
+  const task = taskOf(snapshot)
   return (
     trigger.kind === 'run-ended' &&
     provesTheExit(trigger.cause) &&
+    snapshot.projectPermission !== 'full' &&
     hasEnded(snapshot.targetRun) &&
     reportOf(snapshot) === null &&
-    attemptsRemain(taskOf(snapshot))
+    task !== null &&
+    planOf(task) !== null &&
+    attemptsRemain(task)
   )
 }
 

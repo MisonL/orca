@@ -1,11 +1,16 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import { join } from 'node:path'
 import { openLedgerReadOnly } from '../ledger/open-ledger-readonly'
 import { openLedger, type LedgerStore } from '../ledger/store'
 import type { RunState } from '../ledger/types'
 import type { RunExitFacts } from '../run-lifecycle'
-import { reconcileUnjudgedRuns } from './reconcile-unjudged'
+import {
+  RECONCILE_BATCH,
+  STALLED_CLAIM_MINUTES,
+  reconcileUnjudgedRuns,
+  reportStalledClaims
+} from './reconcile-unjudged'
 import { createRouterRunner, type RouterRunner } from './runner'
 import { makeStore, NOW, seedTask, temporaryDirectory } from './runner.test-support'
 
@@ -99,7 +104,8 @@ describe('reconcileUnjudgedRuns', () => {
     // and neither a running run nor a card-waiting one is touched at all.
     expect(await reconcileUnjudgedRuns({ store, router })).toEqual({
       submitted: 2,
-      skipped: 1
+      skipped: 1,
+      deferred: 0
     })
 
     expect(submitted.map((trigger) => trigger.id).sort()).toEqual(
@@ -196,7 +202,7 @@ describe('reconcileUnjudgedRuns', () => {
     })
 
     expect(submitted).toHaveLength(2)
-    expect(summary).toEqual({ submitted: 2, skipped: 0 })
+    expect(summary).toEqual({ submitted: 2, skipped: 0, deferred: 0 })
     expect(failures).toHaveLength(1)
     expect(failures[0]).toMatchObject({
       message: expect.stringContaining('run r-throws'),
@@ -229,7 +235,8 @@ describe('reconcileUnjudgedRuns', () => {
       const { router, submitted } = recordingRouter()
       expect(await reconcileUnjudgedRuns({ store: broken, router })).toEqual({
         submitted: 1,
-        skipped: 1
+        skipped: 1,
+        deferred: 0
       })
       expect(submitted.map((trigger) => trigger.id)).toEqual(['run:r-ok:pty-1:exit:0'])
     } finally {
@@ -237,12 +244,134 @@ describe('reconcileUnjudgedRuns', () => {
     }
   })
 
+  it('leaves a run that is not the router’s dispatch alone, and writes nothing for it', async () => {
+    const store = makeStore()
+    // A planned run first: `seedTask` only creates its task when the project has none.
+    seedRun(store, 'r-planned', 'finished', [ptyExitEvent(0)])
+    // A session started by hand: its task row carries no plan, so no `run-ended` question of it can
+    // end in anything but a card. The first start after an upgrade must not write one per run.
+    store.createTask({ id: 'manual', projectId: 'p1', goal: 'g', acceptance: 'a' })
+    store.startRun({
+      id: 'r-manual',
+      taskId: 'manual',
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/w',
+      environmentId: '/w',
+      ptyId: 'pty-9',
+      worktreeId: '/w'
+    })
+    store.finishRun('r-manual', 'finished', NOW, { ...ptyExitEvent(0), at: NOW })
+    const { router, submitted } = recordingRouter()
+
+    expect(await reconcileUnjudgedRuns({ store, router })).toEqual({
+      submitted: 1,
+      skipped: 1,
+      deferred: 0
+    })
+    expect(submitted.map((trigger) => trigger.id)).toEqual(['run:r-planned:pty-1:exit:0'])
+  })
+
+  it('answers `deferred` for what is past the per-boot batch, and re-asks it on the next start', async () => {
+    const store = makeStore()
+    for (let index = 0; index < RECONCILE_BATCH + 1; index += 1) {
+      seedRun(store, `r-${String(index)}`, 'finished', [ptyExitEvent(0)])
+    }
+    const first = recordingRouter()
+    expect(await reconcileUnjudgedRuns({ store, router: first.router })).toEqual({
+      submitted: RECONCILE_BATCH,
+      skipped: 0,
+      deferred: 1
+    })
+    expect(RECONCILE_BATCH).toBe(50)
+
+    // Nothing was written for the one left over: the next start meets it again.
+    const second = recordingRouter()
+    expect(await reconcileUnjudgedRuns({ store, router: second.router })).toMatchObject({
+      submitted: RECONCILE_BATCH,
+      deferred: 1
+    })
+    expect(second.submitted).not.toContain(first.submitted.at(0)?.id)
+  })
+
   it('answers an empty sweep for an empty ledger', async () => {
     const { router, submitted } = recordingRouter()
     expect(await reconcileUnjudgedRuns({ store: makeStore(), router })).toEqual({
       submitted: 0,
-      skipped: 0
+      skipped: 0,
+      deferred: 0
     })
     expect(submitted).toHaveLength(0)
+  })
+})
+
+describe('reportStalledClaims', () => {
+  /** When a decision was claimed, read back from the ledger itself. */
+  function claimedAt(store: LedgerStore, id: number): number {
+    return store.getDecision(id)?.at ?? 0
+  }
+
+  it('turns a claim that never settled into one card, and never repeats it', () => {
+    const store = makeStore()
+    const claim = store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'message:p1:lost',
+      inputJson: '{}'
+    })
+    const now = claimedAt(store, claim.id) + (STALLED_CLAIM_MINUTES + 1) * 60_000
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    expect(reportStalledClaims({ store, now })).toEqual({ reported: 1, alreadyReported: 0 })
+    const cards = store.listProjectEvents('p1').filter((event) => event.kind === 'router-error')
+    expect(cards).toHaveLength(1)
+    expect(cards[0].dedupeKey).toBe(`stalled-claim:${String(claim.id)}`)
+    expect(error).toHaveBeenCalled()
+
+    // The next boot sees the same claim: one card per claim, however many starts see it.
+    expect(reportStalledClaims({ store, now: now + 60_000 })).toEqual({
+      reported: 0,
+      alreadyReported: 1
+    })
+    expect(store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')).toHaveLength(1)
+    // And nothing was replayed: the claim is untouched, so the ledger still says it is stuck.
+    expect(store.getDecision(claim.id)?.stage).toBe('pending')
+  })
+
+  it('leaves a fresh claim, an applied one and a recent end alone', () => {
+    const store = makeStore()
+    const fresh = store.claimTrigger({
+      projectId: 'p1',
+      taskId: null,
+      runId: null,
+      triggerId: 'message:p1:fresh',
+      inputJson: '{}'
+    })
+    const applied = store.claimTrigger({
+      projectId: 'p1',
+      taskId: null,
+      runId: null,
+      triggerId: 'message:p1:done',
+      inputJson: '{}'
+    })
+    store.settleDecision(applied.id, {
+      rule: 'wait',
+      verdictKind: 'wait',
+      reason: '',
+      producedJson: null,
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    })
+
+    // Ten minutes is the threshold, not hours: a claim this young may still be a running judgement.
+    const now = Math.max(claimedAt(store, fresh.id), claimedAt(store, applied.id))
+    expect(reportStalledClaims({ store, now })).toEqual({
+      reported: 0,
+      alreadyReported: 0
+    })
+    expect(store.listProjectEvents('p1')).toEqual([])
   })
 })

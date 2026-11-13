@@ -1,7 +1,6 @@
 import type { RouterTrigger, StewardDecision, WorkerReport } from '../../../shared/steward-m3-types'
-import { isPendingProjectEventKind } from '../../../shared/steward-view-types'
 import type { LedgerStore } from '../ledger/store'
-import type { StewardProjectEvent, StewardRunSummary } from '../ledger/types'
+import type { StewardRunSummary } from '../ledger/types'
 import { collectEvidence, type RunEvidence } from './evidence'
 import type { DeferredDispatch, RouterSnapshot } from './rules'
 
@@ -20,6 +19,14 @@ import type { DeferredDispatch, RouterSnapshot } from './rules'
 const RUN_SCOPED_HUMAN_ACTIONS: ReadonlySet<string> = new Set(['retry-once', 'redo-output'])
 
 /**
+ * How many of a project's newest decisions the queue reader looks through. The snapshot is normally
+ * read whole; this is the one field that cannot be, because the decision table grows for the life of
+ * the ledger. A queue position whose `since` only accumulates over the newest 500 decisions is
+ * treated as gone once it falls out of the window — an honest bound, not a silent read of the table.
+ */
+export const DECISION_SNAPSHOT_SCAN_LIMIT = 500
+
+/**
  * Everything one judgement reads (Task 6's `RouterSnapshot`), built from the ledger. `now` is the
  * caller's clock — a tick passes its own — so the budget day and the deferral window are decided by
  * the same instant the judgement will use.
@@ -32,7 +39,6 @@ export function buildSnapshot(
   const targetRun = targetRunOf(store, trigger)
   // The evidence read may record a new `report` event, so it runs before the report is read.
   const evidence = targetRun === null ? null : evidenceOf(store, targetRun)
-  const events = store.listProjectEvents(trigger.projectId)
   const midnight = startOfDay(now)
   return {
     now,
@@ -48,12 +54,16 @@ export function buildSnapshot(
       projectRunsToday: store.countRunsSince(midnight, trigger.projectId),
       globalRunsToday: store.countRunsSince(midnight)
     },
-    unhandled: unhandledOf(events),
     overrides: store.listOverrides(trigger.projectId).map(({ rule, taskId }) => ({ rule, taskId })),
     // A project the ledger does not hold is judged at the strictest level: nothing is dispatched
     // automatically on a permission nobody recorded.
     projectPermission: store.getProject(trigger.projectId)?.permissionLevel ?? 'restricted',
-    deferred: deferredOf(store.listDecisions({ projectId: trigger.projectId }))
+    // The queue's `since` only accumulates over the newest DECISION_SNAPSHOT_SCAN_LIMIT decisions: a
+    // queue position older than that window is treated as gone. Reading the whole table here made
+    // every tick scan every decision the ledger ever wrote.
+    deferred: deferredOf(
+      store.listDecisions({ projectId: trigger.projectId, limit: DECISION_SNAPSHOT_SCAN_LIMIT })
+    )
   }
 }
 
@@ -112,22 +122,6 @@ function parseReport(payload: string): WorkerReport | null {
     return { summary, commands: commands as WorkerReport['commands'], risks }
   } catch {
     return null
-  }
-}
-
-/** The six unanswered counts, one per visible class: the badge and the card list read them. */
-function unhandledOf(events: StewardProjectEvent[]): RouterSnapshot['unhandled'] {
-  const open = events.filter((event) => !event.handled && isPendingProjectEventKind(event.kind))
-  const count = (kind: StewardProjectEvent['kind']): number =>
-    open.filter((event) => event.kind === kind).length
-  return {
-    decisionPending: count('decision-pending'),
-    evidencePassed: count('evidence-passed'),
-    // "Failed, needs you" has two kinds; `interrupted` has its own count below.
-    failed: count('router-error'),
-    budgetStop: count('budget-stop'),
-    stalled: count('stalled'),
-    interrupted: count('interrupted')
   }
 }
 

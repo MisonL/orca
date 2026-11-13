@@ -1,6 +1,7 @@
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import { runExit } from '../../ipc/steward-run-exit'
-import type { LedgerReader } from '../ledger/store'
+import { emitStewardChanged } from '../ledger/change-notifier'
+import type { LedgerReader, LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
 import { buildRunEndedTrigger, type RunExitFacts } from '../run-lifecycle'
 
@@ -42,14 +43,24 @@ export type ReconcileUnjudgedSummary = {
   /** Triggers handed to the router, including ones that answered `already-settled` or threw. */
   submitted: number
   /**
-   * Ended runs the sweep could not put a question to: no provable exit fact in their events, or an
-   * event read that failed. Both stay ended-unjudged, exactly as they were before the sweep.
+   * Ended runs the sweep did not re-ask: no provable exit fact in their events, an event read that
+   * failed, a run outside the router's own dispatches (no task row, or a task with no stored plan),
+   * or a run past the per-boot batch (`deferred`). All stay exactly as they were before the sweep.
    */
   skipped: number
+  /** Runs that qualified but wait for the next start because this one reached its batch. */
+  deferred: number
 }
 
 /** The states whose process is proven ended, i.e. the only ones a `run-ended` trigger describes. */
 const ENDED_RUN_STATES = new Set<StewardRunSummary['state']>(['finished', 'failed'])
+
+/**
+ * How many runs one boot re-asks. The sweep has no lower bound — it answers "was this judged" for
+ * the whole ledger — so the first start after an upgrade meets every run ever recorded here. Fifty
+ * a start drains that backlog over a few starts instead of writing every card in one boot.
+ */
+export const RECONCILE_BATCH = 50
 
 /**
  * Redeliver the `run-ended` trigger for every run that ended with a provable exit but has no live
@@ -69,10 +80,23 @@ export async function reconcileUnjudgedRuns(
     ((message: string, error: unknown): void => {
       console.error(message, error)
     })
-  const summary: ReconcileUnjudgedSummary = { submitted: 0, skipped: 0 }
+  const summary: ReconcileUnjudgedSummary = { submitted: 0, skipped: 0, deferred: 0 }
 
+  // Why the router's own dispatches only: a session started by hand has a task row with no stored
+  // plan (or no row at all), and a `run-ended` judgement of one would only ever leave a card behind —
+  // one per historical run, on the first start. Those runs are not the router's to re-judge.
+  const dispatchedTasks = new Set(
+    store
+      .listTasks()
+      .filter((task) => task.acceptanceJson !== null && task.acceptanceJson !== '')
+      .map((task) => task.id)
+  )
   for (const run of store.listRuns()) {
     if (!ENDED_RUN_STATES.has(run.state)) {
+      continue
+    }
+    if (!dispatchedTasks.has(run.taskId)) {
+      summary.skipped += 1
       continue
     }
     let exit: ReturnType<typeof runExit>
@@ -91,6 +115,12 @@ export async function reconcileUnjudgedRuns(
       summary.skipped += 1
       continue
     }
+    if (summary.submitted >= RECONCILE_BATCH) {
+      // Past this boot's batch: the run stays ended-unjudged exactly as it was, and the next start
+      // meets it again. The caller logs the count so the backlog is visible instead of silent.
+      summary.deferred += 1
+      continue
+    }
     // `runExit` keeps `{ code, cause }` and nothing else; the fan-out's own facts also name the
     // session, which is the run's recorded pty — the same value the live path passes through.
     const facts: RunExitFacts = { id: run.ptyId, code: exit.code, cause: exit.cause }
@@ -103,4 +133,66 @@ export async function reconcileUnjudgedRuns(
   }
 
   return summary
+}
+
+/**
+ * How long a claim may stay `pending` before boot calls it stuck. A judgement is a handful of ledger
+ * reads and one model call, so ten minutes is far past any healthy one; the ones that linger are a
+ * process that died between the claim and the action (`submitMessage`'s own window).
+ */
+export const STALLED_CLAIM_MINUTES = 10
+
+/** The write half of the stalled-claim report: a project card, and nothing else. */
+export type StalledClaimStore = Pick<LedgerStore, 'listDecisions' | 'appendProjectEventOnce'>
+
+export type StalledClaimReport = {
+  /** Stuck claims that now own a card. */
+  reported: number
+  /** Stuck claims whose card already existed: one card per claim, however many boots see it. */
+  alreadyReported: number
+}
+
+/**
+ * Say out loud that a claim was claimed and never settled — a person should see it, not just a log
+ * line. The claim is deliberately **not** replayed: replaying needs the trigger persisted, which the
+ * ledger does not hold, and inventing one would judge something nobody asked for.
+ *
+ * The card is one per decision (`stalled-claim:<id>`), so each boot after the first is a no-op.
+ */
+export function reportStalledClaims(input: {
+  store: StalledClaimStore
+  now: number
+}): StalledClaimReport {
+  const cutoff = input.now - STALLED_CLAIM_MINUTES * 60_000
+  const report: StalledClaimReport = { reported: 0, alreadyReported: 0 }
+  for (const decision of input.store.listDecisions()) {
+    if (decision.stage !== 'pending' || decision.at > cutoff) {
+      continue
+    }
+    const wrote = input.store.appendProjectEventOnce({
+      projectId: decision.projectId,
+      kind: 'router-error',
+      dedupeKey: `stalled-claim:${String(decision.id)}`,
+      payload: JSON.stringify({
+        detail: `A judgement was claimed ${String(
+          Math.floor((input.now - decision.at) / 60_000)
+        )} minutes ago and never finished`
+      }),
+      runId: decision.runId,
+      taskId: decision.taskId,
+      at: input.now
+    })
+    if (wrote) {
+      report.reported += 1
+      emitStewardChanged('project', decision.projectId)
+    } else {
+      report.alreadyReported += 1
+    }
+  }
+  if (report.reported > 0) {
+    console.error(
+      `[steward] ${String(report.reported)} stewardship claim(s) were never settled; each is shown as a card and none is replayed`
+    )
+  }
+  return report
 }

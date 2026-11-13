@@ -1,8 +1,9 @@
 /**
- * The ledger changed and the UI should re-read it. `run` and `project` name the part that changed;
- * `all` is for a change that spans both and is not tied to one project.
+ * The ledger changed and the UI should re-read it. `run` and `project` name the part that changed,
+ * `decision` says the router wrote a judgement, and `all` is for a change that spans them and is not
+ * tied to one project.
  */
-export type StewardChangeScope = 'run' | 'project' | 'all'
+export type StewardChangeScope = 'run' | 'project' | 'decision' | 'all'
 
 export type StewardChangeNotifier = (scope: StewardChangeScope, projectId?: string) => void
 

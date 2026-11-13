@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { buildSnapshot } from './snapshot'
 import * as s from './runner.test-support'
+import { runEnded, seedCard } from './runner-runs.test-support'
 
-const { NOW, makeRunner, msg, seedProject, seedTask, seedRunningRun, seedCard, runEnded } = s
+const { NOW, makeRunner, msg, seedProject, seedTask, seedRunningRun } = s
 
 describe('router runner: human answers', () => {
   it('refuses "approve this once" on a card already answered, before anything is dispatched', async () => {

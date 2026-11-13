@@ -569,6 +569,35 @@ describe('answerPending', () => {
   })
 })
 
+describe('releaseClaim', () => {
+  it('deletes a pending claim, so the same trigger can be claimed and judged again', () => {
+    const s = makeStore()
+    const { claimed, id } = claim(s)
+
+    expect(claimed).toBe(true)
+    expect(s.releaseClaim(id)).toBe(true)
+    expect(s.getDecision(id)).toBeNull()
+
+    // Idempotency lives in the claim table: with the row gone, the redelivered trigger is fresh.
+    expect(claim(s)).toMatchObject({ claimed: true, stage: 'pending' })
+    expect(s.listDecisions()).toHaveLength(1)
+  })
+
+  it('refuses to delete an applied decision, so a settled conclusion is never lost', () => {
+    const s = makeStore()
+    const { id } = claim(s)
+    s.settleDecision(id, settle0())
+
+    expect(s.releaseClaim(id)).toBe(false)
+    expect(s.getDecision(id)).toMatchObject({ stage: 'applied', rule: 'wait' })
+  })
+
+  it('answers false for an id the ledger does not hold', () => {
+    const s = makeStore()
+    expect(s.releaseClaim(404)).toBe(false)
+  })
+})
+
 describe('listDecisions', () => {
   it('lists oldest first, filtered by project or task, and caps the limit at the newest', () => {
     const s = makeStore()

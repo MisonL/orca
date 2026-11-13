@@ -196,6 +196,11 @@ export type LedgerStore = {
   }): { claimed: boolean; id: number; stage: 'pending' | 'applied' }
   /** Settle a claimed decision with its real rule, verdict, produced record and snapshot. */
   settleDecision(id: number, input: SettleDecisionInput): void
+  /**
+   * Delete a `pending` claim the judgement found nothing to do in (`true`), so a redelivery judges
+   * again and an idle tick leaves no row. An `applied` decision is never deleted (`false`).
+   */
+  releaseClaim(decisionId: number): boolean
   /** One decision by id, or null when the ledger has none. */
   getDecision(id: number): StewardDecision | null
   /** Decisions oldest first, optionally for one project or one task; `limit` keeps the newest. */
@@ -276,6 +281,7 @@ export type LedgerReader = Pick<
   | 'listProjectEvents'
   | 'listDecisions'
   | 'getDecision'
+  | 'listTasks'
 >
 
 export const LEDGER_FILE_NAME = 'steward-ledger.db'

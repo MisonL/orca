@@ -7,10 +7,11 @@
  * second, uncapped read these tests pin.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type {
-  StewardProjectEventView,
-  StewardProjectView,
-  StewardRunView
+import {
+  OUTCOMES_READ_LIMIT,
+  type StewardProjectEventView,
+  type StewardProjectView,
+  type StewardRunView
 } from '../../../../shared/steward-view-types'
 import {
   mergePendingProjectEvents,
@@ -204,6 +205,58 @@ describe('readStewardLedger', () => {
     expect(listTasks).toHaveBeenCalledTimes(1)
     // Only the window's runs are asked about, once each.
     expect(listOutcomes).toHaveBeenCalledWith({ runIds: ['run-1', 'run-2'] })
+  })
+
+  it('reads outcomes in batches even when the window is larger than one outcome read', async () => {
+    const runs = Array.from({ length: 450 }, (_, index) =>
+      makeRun({ id: `run-${String(index)}`, updatedAt: index })
+    )
+    const { listOutcomes } = stubApi({
+      projects: [makeProject()],
+      runs: { runs },
+      outcomes: {
+        outcomes: [{ runId: 'run-449', outcome: 'accepted', decidedBy: 'human', at: 1 }]
+      }
+    })
+
+    const result = await readStewardLedger()
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      return
+    }
+    // OUTCOMES_READ_LIMIT is 200, and the window (450 here) is not held to it: three batches.
+    expect(OUTCOMES_READ_LIMIT).toBe(200)
+    expect(listOutcomes).toHaveBeenCalledTimes(3)
+    const asked = listOutcomes.mock.calls.map(
+      ([args]) => (args as { runIds: string[] }).runIds.length
+    )
+    expect(asked).toEqual([200, 200, 50])
+    expect(result.data.outcomes['run-449']?.outcome).toBe('accepted')
+    expect(result.data.outcomesFailed).toBe(false)
+  })
+
+  it('fails the whole outcome read when one batch is refused, never a partial map', async () => {
+    const runs = Array.from({ length: 450 }, (_, index) => makeRun({ id: `run-${String(index)}` }))
+    const { listOutcomes } = stubApi({
+      projects: [makeProject()],
+      runs: { runs },
+      outcomes: { outcomes: [{ runId: 'run-0', outcome: 'accepted', decidedBy: 'human', at: 1 }] }
+    })
+    listOutcomes
+      .mockResolvedValueOnce({
+        outcomes: [{ runId: 'run-0', outcome: 'accepted', decidedBy: 'human', at: 1 }]
+      })
+      .mockResolvedValueOnce({ error: { code: 'steward_ledger_unreadable' } })
+
+    const result = await readStewardLedger()
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      return
+    }
+    expect(result.data.outcomes).toEqual({})
+    expect(result.data.outcomesFailed).toBe(true)
   })
 
   it('keeps the sessions readable when either new read fails (R11B-9)', async () => {

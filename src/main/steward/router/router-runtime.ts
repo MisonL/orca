@@ -5,7 +5,7 @@ import type { LedgerStore } from '../ledger/store'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import { buildRunEndedTrigger, setRunExitNotifier } from '../run-lifecycle'
 import { notifyPreToolUse } from './pre-tool-use-wiring'
-import { reconcileUnjudgedRuns } from './reconcile-unjudged'
+import { reconcileUnjudgedRuns, reportStalledClaims } from './reconcile-unjudged'
 import { clearRouterActions, setRouterActions } from './router-actions'
 import { createRouterRunner, type RouterRunner } from './runner'
 import { createRouterSession } from './router-session'
@@ -221,11 +221,19 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
   // one-at-a-time anyway, so awaiting would only delay everything else the process wants to do.
   // Deliberately not fatal: a failed sweep loses nothing the ledger did not already lose, and the
   // next start retries it.
+  // Before the sweep, and never fatally: a claim that was claimed and never settled is the one thing
+  // a person can only learn from the ledger, so it is written as a card now rather than left in a log.
+  try {
+    reportStalledClaims({ store, now: Date.now() })
+  } catch (error) {
+    console.error('[steward] could not report claims that never settled:', error)
+  }
+
   void reconcileUnjudgedRuns({ store, router: runner }).then(
     (summary) => {
-      if (summary.submitted > 0 || summary.skipped > 0) {
+      if (summary.submitted > 0 || summary.skipped > 0 || summary.deferred > 0) {
         console.info(
-          `[steward] boot reconciliation: ${String(summary.submitted)} ended run(s) re-judged, ${String(summary.skipped)} without a provable exit`
+          `[steward] boot reconciliation: ${String(summary.submitted)} ended run(s) re-judged, ${String(summary.skipped)} not the router's to judge, ${String(summary.deferred)} left for the next start`
         )
       }
     },

@@ -174,6 +174,21 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterAns
     })
   }
 
+  /**
+   * Release a claim the judgement found nothing to do in: the `pending` row is deleted, so a
+   * redelivered trigger is judged afresh rather than answered `already-settled`, and the idle clock
+   * leaves no decision behind. Only a `pending` row is ever deleted — an `applied` one holds a
+   * conclusion and is refused (`false`, nothing written).
+   */
+  releaseClaim(decisionId: number): boolean {
+    return this.runSerializedWrite(() => {
+      const deleted = this.db
+        .prepare("DELETE FROM steward_decisions WHERE id = ? AND stage = 'pending'")
+        .run(decisionId)
+      return Number(deleted.changes) === 1
+    })
+  }
+
   /** One decision by id, or null when the ledger has none. */
   getDecision(id: number): StewardDecision | null {
     this.assertOpen()

@@ -51,7 +51,13 @@ export async function settleRun(ctx: ActionContext, reason: string): Promise<Sub
       task?.id ?? null
     )
   }
-  const judge: JudgeInput = { run, task, evidence, required: planOf(task)?.criteria ?? [] }
+  const plan = planOf(task)
+  if (plan === null) {
+    // Nothing to judge against: a task row without a readable plan cannot be settled by a report,
+    // and a person decides what to do with the output it did produce.
+    return escalateUnplanned(ctx, run, task)
+  }
+  const judge: JudgeInput = { run, task, evidence, required: plan.criteria }
   // A dispatch always declares what the run will be judged on; settling against nothing would call a
   // run complete on criteria nobody wrote (design §2.3: every criterion must be covered).
   if (judge.required.length === 0) {
@@ -75,6 +81,12 @@ export async function settleRun(ctx: ActionContext, reason: string): Promise<Sub
     return refuse(ctx, judge, assessment.reasons)
   }
   const conclusion = await ctx.deps.acceptance(run, evidence, judge.required)
+  if (conclusion === null) {
+    // The judge could not answer at all (timeout, a CLI that died, an unreadable reply). That is
+    // not a refusal of the report and must not be recorded as one: a person decides, and the run
+    // keeps whatever conclusion it already has.
+    return escalateUnjudged(ctx, run, task)
+  }
   const checked = validateAcceptance(conclusion, judge.required, evidence)
   return checked.accepted
     ? recordEvidencePassed(ctx, judge, reason)
@@ -176,7 +188,9 @@ function escalateVetoedRetry(
   return { handled: true, decisionId: ctx.decisionId, rule: 'accept-report', stage: 'applied' }
 }
 
-/** The plan the veto card offers: the replacement exactly as `retryIntent` would have dispatched it. */
+/**
+ * The plan the veto card offers: the replacement exactly as `retryIntent` would have dispatched it.
+ */
 function retryPlanOf(judge: JudgeInput): DraftPlan | null {
   const acceptance = planOf(judge.task)
   return acceptance === null
@@ -188,6 +202,55 @@ function retryPlanOf(judge: JudgeInput): DraftPlan | null {
         taskId: judge.task.id,
         attemptOf: judge.run.id
       }
+}
+
+/**
+ * A report nobody could judge — the acceptance session answered nothing — handed to a person. The run
+ * is not concluded: there is no evidence that it failed, and recording one would spend an attempt
+ * on a judgement that never happened.
+ */
+function escalateUnjudged(
+  ctx: ActionContext,
+  run: Pick<StewardRunSummary, 'id' | 'taskId'>,
+  task: StewardTask
+): SubmitOutcome {
+  const card = ctx.card({
+    kind: 'decision-pending',
+    taskId: task.id,
+    runId: run.id,
+    detail: 'the run left a report, but the acceptance judge could not answer'
+  })
+  ctx.conclude({
+    rule: 'escalate-ambiguous',
+    verdictKind: 'escalate',
+    reason: 'the acceptance judge could not answer, so the report is left for a person',
+    produced: { escalation: { projectEventId: card, kind: 'decision-pending' }, taskId: task.id }
+  })
+  return { handled: true, decisionId: ctx.decisionId, rule: 'escalate-ambiguous', stage: 'applied' }
+}
+
+/**
+ * A run whose report arrived but whose task row carries no readable plan (a session started by hand,
+ * or a row this build cannot parse). There is no criterion to settle it against, so nothing is
+ * concluded about the run: the output is handed to a person, who decides whether to accept or redo it.
+ */ function escalateUnplanned(
+  ctx: ActionContext,
+  run: Pick<StewardRunSummary, 'id' | 'taskId'>,
+  task: StewardTask
+): SubmitOutcome {
+  const card = ctx.card({
+    kind: 'decision-pending',
+    taskId: task.id,
+    runId: run.id,
+    detail: 'the run left a report, but its task has no acceptance plan to settle it against'
+  })
+  ctx.conclude({
+    rule: 'escalate-ambiguous',
+    verdictKind: 'escalate',
+    reason: 'the task carries no acceptance plan, so the report cannot be settled automatically',
+    produced: { escalation: { projectEventId: card, kind: 'decision-pending' }, taskId: task.id }
+  })
+  return { handled: true, decisionId: ctx.decisionId, rule: 'escalate-ambiguous', stage: 'applied' }
 }
 
 /** What the next attempt is told: the same task, the same criteria, replacing the rejected run. */

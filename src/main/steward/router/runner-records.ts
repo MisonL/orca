@@ -5,6 +5,7 @@ import type {
 } from '../../../shared/steward-m3-types'
 import { snapshotDigestOf } from '../../../shared/steward-m3-digest'
 import { isPendingProjectEventKind } from '../../../shared/steward-view-types'
+import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import { OUTCOME_SUCCESSORS } from '../ledger/router-rows'
 import { canonicalJson, type RouterSnapshot } from './rules'
@@ -111,6 +112,9 @@ export function writeCard(claim: ClaimFacts, input: CardInput): number {
   if (event === undefined) {
     throw new Error(`steward router wrote the card ${key} and cannot read it back`)
   }
+  // A card is a judgement, not a run: the view listens for the write so a card appears without
+  // waiting for the next run or project event (design §6.1).
+  emitStewardChanged('decision', trigger.projectId)
   return event.id
 }
 
@@ -143,7 +147,11 @@ function dedupeKeyOf(
   }
 }
 
-/** A failure card is about its run; without one it is about a task, and only then about the decision. */
+/**
+ * A failure card is about its run; without one it is about a task, and only then about the decision.
+ * The task-id segment is flattened, because it becomes one path of this key: task ids are
+ * `window:<path>:<line>:<column>`, and an unflattened one would read as `:7:3` inside the key.
+ */
 function cardKeyForFailure(
   runId: string | null,
   taskId: string | null,
@@ -152,7 +160,9 @@ function cardKeyForFailure(
   if (runId !== null) {
     return `failure:${runId}`
   }
-  return taskId === null ? `failure-decision:${String(decisionId)}` : `failure-task:${taskId}`
+  return taskId === null
+    ? `failure-decision:${String(decisionId)}`
+    : `failure-task:${taskId.replace(/\//gu, '-')}`
 }
 
 /** The day a budget card belongs to, in the operator's own time.

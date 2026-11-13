@@ -1,19 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFERRED_RETRY_MINUTES } from './rules'
 import * as s from './runner.test-support'
+import { addStewardChangeListener } from '../ledger/change-notifier'
 import { buildSnapshot } from './snapshot'
+import { seedPassingRun, seedUnplannedPassingRun } from './runner-repos.test-support'
+import { runEnded, seedPlanlessRun, seedPlannedEndedRun } from './runner-runs.test-support'
 
-const {
-  NOW,
-  makeRunner,
-  msg,
-  tick,
-  seedTask,
-  seedRunningRun,
-  seedRunsToday,
-  seedPassingRun,
-  runEnded
-} = s
+const { NOW, makeRunner, msg, tick, seedTask, seedRunningRun, seedRunsToday } = s
 
 describe('router runner', () => {
   it('delivers the same trigger twice and produces one run and one decision', async () => {
@@ -304,6 +297,22 @@ describe('router runner', () => {
     expect(s.state.dispatched).toHaveLength(0)
   })
 
+  it('tells the view a card was written, under its own change scope', async () => {
+    const changes: { scope: string; projectId?: string }[] = []
+    const unsubscribe = addStewardChangeListener((scope, projectId) =>
+      changes.push({ scope, ...(projectId === undefined ? {} : { projectId }) })
+    )
+    const r = makeRunner()
+    try {
+      await r.submit(msg('m-card', { text: '' }))
+    } finally {
+      unsubscribe()
+    }
+
+    // One card, one push: a pane that only watches run and project events would miss it otherwise.
+    expect(changes).toContainEqual({ scope: 'decision', projectId: 'p1' })
+  })
+
   it('writes one decision-pending card for an ambiguous message and dedupes on redelivery', async () => {
     const r = makeRunner()
     await r.submit(msg('m2', { text: '' }))
@@ -313,11 +322,152 @@ describe('router runner', () => {
     ).toHaveLength(1)
   })
 
-  it('records every decision including waits with a triggerId and stage applied', async () => {
+  it('asks a person rather than retrying a full-access project’s report-less run', async () => {
     const r = makeRunner()
-    await r.submit({ kind: 'tick', id: 'tick:p1:1', projectId: 'p1', now: 1 })
-    const last = s.state.store.listDecisions().at(-1)
-    expect(last).toMatchObject({ rule: 'wait', stage: 'applied', triggerId: 'tick:p1:1' })
+    seedPlannedEndedRun(s.state.store, 'r1')
+    s.state.store.setProjectPermission('p1', 'full')
+
+    await expect(r.submit(runEnded('r1'))).resolves.toMatchObject({ rule: 'escalate-ambiguous' })
+
+    expect(s.state.dispatched).toHaveLength(0)
+    const cards = s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'decision-pending')
+    expect(cards).toHaveLength(1)
+    // The card is approvable as it stands: only the automatic start is barred.
+    expect(JSON.parse(cards[0].payload)).toMatchObject({ plan: { taskId: 't1', goal: 'g' } })
+  })
+
+  it('escalates a report-less run with no plan rather than retrying what nobody can judge', async () => {
+    const r = makeRunner()
+    seedPlanlessRun(s.state.store, 'r1')
+
+    await expect(r.submit(runEnded('r1'))).resolves.toMatchObject({ rule: 'escalate-ambiguous' })
+
+    // Nothing dispatches without a plan: a retry of an unplanned task could never be judged.
+    expect(s.state.dispatched).toHaveLength(0)
+    const cards = s.state.store.listProjectEvents('p1')
+    expect(cards.map((event) => event.kind)).toEqual(['decision-pending'])
+    expect((JSON.parse(cards[0].payload) as { plan?: unknown }).plan).toBeUndefined()
+    expect(s.state.store.listDecisions().at(-1)).toMatchObject({
+      stage: 'applied',
+      rule: 'escalate-ambiguous',
+      produced: { escalation: { kind: 'decision-pending' }, taskId: 't1' }
+    })
+  })
+
+  it('hands a report the task cannot be settled against to a person, without retrying it', async () => {
+    const r = makeRunner()
+    // A session started by hand: real evidence and a report, but the task row carries no plan.
+    seedUnplannedPassingRun(s.state.store, 'r1')
+
+    await expect(
+      r.submit({
+        kind: 'run-ended',
+        id: 'run:r1:pty-hand:exit:0',
+        projectId: 'p1',
+        runId: 'r1',
+        cause: 'exited',
+        exitCode: 0
+      })
+    ).resolves.toMatchObject({ rule: 'escalate-ambiguous', stage: 'applied' })
+
+    // Nothing is retried: a replacement of an unplanned task could never be judged. The card asks.
+    const cards = s.state.store.listProjectEvents('p1')
+    expect(cards.map((event) => event.kind)).toEqual(['decision-pending'])
+    expect(cards[0].runId).toBe('r1')
+    expect(s.state.dispatched).toHaveLength(0)
+    expect(s.state.store.getOutcome('r1')).toBeNull()
+    expect(s.state.store.listDecisions().at(-1)).toMatchObject({
+      stage: 'applied',
+      rule: 'escalate-ambiguous',
+      verdict: { reason: expect.stringContaining('no acceptance plan') },
+      produced: { escalation: { kind: 'decision-pending', projectEventId: cards[0].id } }
+    })
+  })
+
+  it('hands a null judge answer to a person without spending an attempt on it', async () => {
+    const r = makeRunner({ acceptance: async () => null })
+    await expect(r.submit(runEnded('r1', { passing: true }))).resolves.toMatchObject({
+      rule: 'escalate-ambiguous'
+    })
+
+    // No judge answered, so nothing is concluded about the run: no rejection, no retry, one card.
+    expect(s.state.store.getOutcome('r1')).toBeNull()
+    expect(s.state.dispatched).toHaveLength(0)
+    const cards = s.state.store.listProjectEvents('p1')
+    expect(cards.map((event) => event.kind)).toEqual(['decision-pending'])
+    expect(s.state.store.listDecisions().at(-1)).toMatchObject({
+      stage: 'applied',
+      rule: 'escalate-ambiguous',
+      produced: { escalation: { kind: 'decision-pending' } }
+    })
+  })
+
+  it('never retries automatically in a full-access project, and asks instead', async () => {
+    const r = makeRunner()
+    seedPlanlessRun(s.state.store, 'r1', 'standard')
+    s.state.store.setProjectPermission('p1', 'full')
+
+    await expect(r.submit(runEnded('r1'))).resolves.toMatchObject({ rule: 'escalate-ambiguous' })
+
+    expect(s.state.dispatched).toHaveLength(0)
+    const cards = s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'decision-pending')
+    expect(cards).toHaveLength(1)
+    // Only the automatic start is barred; the card is the one question about this run.
+    expect(s.state.store.listDecisions().at(-1)).toMatchObject({
+      stage: 'applied',
+      rule: 'escalate-ambiguous',
+      produced: { escalation: { kind: 'decision-pending' }, taskId: 't1' }
+    })
+  })
+
+  it('escalates a judge failure without recording an outcome, and keeps the exception off the card', async () => {
+    const r = makeRunner({
+      acceptance: () => Promise.reject(new Error('judge exploded: SECRET=s3cr3t-token'))
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    // Real evidence, a report, and a judge that threw: the run is not settled either way.
+    await expect(r.submit(runEnded('r1', { passing: true }))).resolves.toMatchObject({
+      rule: 'escalate-ambiguous'
+    })
+
+    expect(s.state.store.getOutcome('r1')).toBeNull()
+    const cards = s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')
+    expect(cards).toHaveLength(1)
+    expect(cards[0].payload).toContain('the router failed before it could decide')
+    expect(cards[0].payload).not.toContain('SECRET')
+
+    const decision = s.state.store.listDecisions().at(-1)
+    expect(decision).toMatchObject({ stage: 'applied', rule: 'escalate-ambiguous' })
+    expect(decision?.verdict.reason).toBe('the router failed before it could decide')
+    // The full text is for the operator's log, and stays there.
+    expect(logged).toHaveBeenCalled()
+    expect(String(logged.mock.calls[0]?.[1])).toContain('SECRET=s3cr3t-token')
+  })
+
+  it('an idle tick claims, decides nothing, and leaves no decision row behind', async () => {
+    const r = makeRunner()
+    const trigger = { kind: 'tick' as const, id: 'tick:p1:1', projectId: 'p1', now: 1 }
+
+    await expect(r.submit(trigger)).resolves.toMatchObject({
+      handled: false,
+      reason: 'nothing-to-do'
+    })
+    // The idle clock must not fill the ledger: the claim is released instead of settled as a wait.
+    expect(s.state.store.listDecisions()).toEqual([])
+    expect(s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')).toEqual(
+      []
+    )
+
+    // A redelivery judges again from scratch — which, still idle, is still no decision and no card.
+    await expect(r.submit(trigger)).resolves.toMatchObject({
+      handled: false,
+      reason: 'nothing-to-do'
+    })
+    expect(s.state.store.listDecisions()).toEqual([])
+    expect(s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')).toEqual(
+      []
+    )
   })
 
   it('writes exactly one budget-stop card when the project run budget is spent, across ticks', async () => {

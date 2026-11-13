@@ -16,6 +16,7 @@
  * Failure is a value, never a throw: the badge must keep its last number and stay quiet, and the view
  * must be able to name the failure instead of showing an empty ledger.
  */
+import { OUTCOMES_READ_LIMIT } from '../../../../shared/steward-view-types'
 import type {
   StewardProjectEventView,
   StewardProjectView,
@@ -28,6 +29,9 @@ import type { StewardViewErrorCode } from './steward-view-types'
 /**
  * Sessions the ledger pane lists. This is a **display window** only — the pending set deliberately
  * does not pass through it, so a decision older than this still counts and still lists.
+ *
+ * It is deliberately not held to `OUTCOMES_READ_LIMIT`: `readOutcomes` batches the ids, so the
+ * window may (and currently does) exceed what one outcome read accepts.
  */
 export const RUNS_LIMIT = 200
 /** Recent project events per project, for the project's history and latest activity. */
@@ -67,6 +71,10 @@ export type StewardLedgerRead =
 /**
  * R11B-2: the conclusions of the runs just read. A failure is an empty answer, never a throw: the
  * task view then says conclusions could not be read instead of calling every run "not done".
+ *
+ * The IPC answers at most `OUTCOMES_READ_LIMIT` ids per call, and the display window is larger, so
+ * the ids go in batches and the answers are merged. One refused batch fails the whole read: a
+ * partial map would read as "these runs have no conclusion", which is the claim this must not make.
  */
 async function readOutcomes(
   runs: readonly StewardRunView[]
@@ -74,15 +82,19 @@ async function readOutcomes(
   if (runs.length === 0) {
     return { outcomes: {}, failed: false }
   }
+  const outcomes: Record<string, StewardRunOutcomeView> = {}
   try {
-    const result = await window.api.steward.listOutcomes({ runIds: runs.map((run) => run.id) })
-    if ('error' in result) {
-      return { outcomes: {}, failed: true }
+    for (let start = 0; start < runs.length; start += OUTCOMES_READ_LIMIT) {
+      const batch = runs.slice(start, start + OUTCOMES_READ_LIMIT).map((run) => run.id)
+      const result = await window.api.steward.listOutcomes({ runIds: batch })
+      if ('error' in result) {
+        return { outcomes: {}, failed: true }
+      }
+      for (const outcome of result.outcomes) {
+        outcomes[outcome.runId] = outcome
+      }
     }
-    return {
-      outcomes: Object.fromEntries(result.outcomes.map((outcome) => [outcome.runId, outcome])),
-      failed: false
-    }
+    return { outcomes, failed: false }
   } catch {
     return { outcomes: {}, failed: true }
   }

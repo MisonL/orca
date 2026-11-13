@@ -1,11 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import SyncDatabase from '../../sqlite/sync-database'
 import { openLedger, type LedgerStore } from '../ledger/store'
-import { buildSnapshot } from './snapshot'
+import { buildSnapshot, DECISION_SNAPSHOT_SCAN_LIMIT } from './snapshot'
 
 /**
  * The one snapshot builder (design §5): everything one judgement reads, read whole. The tests pin the
@@ -287,6 +287,34 @@ describe('buildSnapshot', () => {
     expect(buildSnapshot(store, msg(), NOW).deferred).toHaveLength(0)
   })
 
+  it('reads the queue from a bounded window of decisions, not the whole table', () => {
+    const { store } = makeStore()
+    // Oldest decision that would leave t-old queued; 600 rows settle after it, so the window keeps
+    // only the newest DECISION_SNAPSHOT_SCAN_LIMIT and t-old is outside it.
+    seedDecision(store, {
+      triggerId: 'tick:p1:old',
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      produced: { taskId: 't-old', retryAt: null }
+    })
+    for (let index = 0; index < 600; index += 1) {
+      seedDecision(store, {
+        triggerId: `tick:p1:${String(index)}`,
+        rule: 'wait',
+        verdictKind: 'wait'
+      })
+    }
+    const listDecisions = vi.spyOn(store, 'listDecisions')
+    const snapshot = buildSnapshot(store, msg(), NOW)
+    expect(listDecisions).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'p1', limit: DECISION_SNAPSHOT_SCAN_LIMIT })
+    )
+    expect(DECISION_SNAPSHOT_SCAN_LIMIT).toBe(500)
+    // A queue position older than the window is treated as gone, by design: the queue's `since`
+    // only accumulates over the window.
+    expect(snapshot.deferred).toEqual([])
+  })
+
   it('keeps the run a trigger names in the snapshot after it ended', () => {
     const { store } = makeStore()
     store.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'standard' })
@@ -313,32 +341,21 @@ describe('buildSnapshot', () => {
     expect(snapshot.evidence).not.toBeNull()
   })
 
-  it('counts the unanswered cards of every class, and reads the overrides and the permission', () => {
+  it('reads the overrides and the permission, and carries no card counts no rule reads', () => {
     const { store } = makeStore()
     store.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'restricted' })
     for (const [kind, key] of [
       ['decision-pending', 'decision:1'],
-      ['evidence-passed', 'evidence:r1'],
       ['router-error', 'failure:r1'],
-      ['budget-stop', 'budget:p1:2026-11-11'],
-      ['stalled', 'stall:t1'],
-      ['interrupted', 'interrupted:r1']
+      ['stalled', 'stall:t1']
     ] as const) {
       store.appendProjectEventOnce({ projectId: 'p1', kind, dedupeKey: key, payload: '{}' })
     }
-    // A card someone answered is no longer owed an answer.
-    const answered = store.listProjectEvents('p1').find((event) => event.kind === 'stalled')
-    store.setProjectEventHandled(answered?.id ?? 0, true)
     store.appendOverride({ projectId: 'p1', rule: 'retry-run', taskId: 't1' })
     const snapshot = buildSnapshot(store, msg(), NOW)
-    expect(snapshot.unhandled).toEqual({
-      decisionPending: 1,
-      evidencePassed: 1,
-      failed: 1,
-      budgetStop: 1,
-      stalled: 0,
-      interrupted: 1
-    })
+    // N3: the card counts were built from every project event and read by no rule; the badge reads
+    // its own pending read, so the snapshot no longer carries them.
+    expect(snapshot).not.toHaveProperty('unhandled')
     expect(snapshot.overrides).toEqual([{ rule: 'retry-run', taskId: 't1' }])
     expect(snapshot.projectPermission).toBe('restricted')
   })

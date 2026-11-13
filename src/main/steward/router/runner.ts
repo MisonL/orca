@@ -241,6 +241,12 @@ function completeClaim(
   return { handled: true, decisionId, rule: 'dispatch-task', stage: 'applied' }
 }
 
+/**
+ * Two dedupe keys spell "an admission was deferred" (N2, kept as they are): with a task,
+ * `admission:<taskId>` is the queue position's own record, written by the runner and by the
+ * unstarted-run repair; without one, `admission:<runId>` (dispatch-task) names the run the host held
+ * back before any task id existed. Re-keying either would stop deduping the rows already written.
+ */
 /** What one verdict's action is handed. */
 function contextOf(claim: Claim & { snapshot: RouterSnapshot }): ActionContext {
   const facts: ClaimFacts = claim
@@ -264,7 +270,6 @@ function contextOf(claim: Claim & { snapshot: RouterSnapshot }): ActionContext {
     fail: (detail, runId, taskId) => failClaim(facts, detail, runId, taskId)
   }
 }
-
 /** A judgement or action that threw: the decision is settled as a failure and a person is told. */
 function recordFailure(
   deps: RouterDeps,
@@ -272,8 +277,12 @@ function recordFailure(
   trigger: RouterTrigger,
   error: unknown
 ): SubmitOutcome {
+  // The message is the operator's: it can carry paths, tokens and the shell text of whatever threw,
+  // and the card's detail reaches the renderer. The card and the decision both get a stable
+  // sentence; the exception itself is logged whole, where only the local log sees it.
+  console.error(`[steward] the router failed to judge ${trigger.id}:`, error)
   const snapshot = snapshotOf(deps, trigger)
-  const detail = `the router failed: ${errorMessage(error)}`
+  const detail = 'the router failed before it could decide'
   const claim: ClaimFacts = { deps, decisionId, trigger, snapshot, draft: null }
   failClaim(claim, detail, triggerRunId(deps.store, trigger), claimTaskId(deps.store, trigger))
   return { handled: true, decisionId, rule: 'escalate-ambiguous', stage: 'failed' }
@@ -291,10 +300,6 @@ function triggerRunId(store: LedgerStore, trigger: RouterTrigger): string | null
   return cardId === null
     ? (store.getRun(trigger.targetId)?.id ?? null)
     : (store.getProjectEvent(cardId)?.runId ?? null)
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 function noop(): void {
