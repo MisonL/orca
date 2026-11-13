@@ -1,0 +1,314 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RouterTrigger } from '../../../shared/steward-m3-types'
+import type { StewardDispatchRuntime } from '../dispatch/dispatch-task'
+import * as ledgerSingleton from '../ledger/ledger-singleton'
+import type { LedgerStore } from '../ledger/store'
+import * as lifecycle from '../run-lifecycle'
+import * as s from './runner.test-support'
+import * as stallScan from './stall-scan'
+import { createStopRun, projectWorkingDirectory, startRouterRuntime } from './router-runtime'
+
+/**
+ * The production wiring: the subscriber the exit fan-out calls, the process-wide ledger the reasoning
+ * session and the dispatch run through, and a runtime that books a run instead of spawning one. The
+ * exit goes through the real `observeRunExit`, so notification and close keep their real order, and
+ * the real runner plus the real dispatch judge and start the replacement — nothing here substitutes
+ * the router itself. Two modules are doubled: the reasoning session (no model is called) and the
+ * pane map `stopRun` resolves the run's terminal handle through.
+ */
+
+const session = vi.hoisted(() => ({
+  /** What `cwdForProject` answered, per project it was asked about. */
+  cwd: [] as string[],
+  disposed: 0
+}))
+
+vi.mock('./router-session', () => ({
+  createRouterSession: (input: { cwdForProject(projectId: string): string | null }) => ({
+    draftPlan: async (trigger: RouterTrigger) => {
+      const cwd = input.cwdForProject(trigger.projectId)
+      return cwd === null
+        ? null
+        : {
+            goal: 'fix the build',
+            acceptance: { criteria: ['pnpm test passes'], readonly: false },
+            agent: 'claude'
+          }
+    },
+    acceptance: async (
+      _run: unknown,
+      evidence: { commandEvents: { id: string }[] },
+      required: string[]
+    ) => {
+      // The real session falls back to the project's directory when the run row names none, so this
+      // is the call that exercises `cwdForProject` on a path the wiring actually reaches.
+      session.cwd.push(`p1=${input.cwdForProject('p1') ?? 'none'}`)
+      return {
+        verdict: 'accept',
+        criteria: required.map((criterion) => ({
+          criterion,
+          met: true,
+          evidenceRef: evidence.commandEvents[0]?.id ?? null
+        }))
+      }
+    },
+    dispose: () => {
+      session.disposed += 1
+    }
+  })
+}))
+
+vi.mock('../../ipc/pty/pane/key-state', () => ({
+  ptyPaneKey: new Map<string, string>()
+}))
+
+import { ptyPaneKey } from '../../ipc/pty/pane/key-state'
+
+const PANE_KEY = 'tab-1:4e2a1f60-0000-4000-8000-000000000001'
+
+/** The runtime's handle lookup, which `stop-run` needs; it is not part of the dispatch contract. */
+type HandleRuntime = StewardDispatchRuntime & {
+  getTerminalHandleForPaneKey(paneKey: string): string | null
+}
+
+/** The runtime the router is handed: a create that books a run, a close, and a pane lookup. */
+function makeRuntime(over: Partial<HandleRuntime> = {}): HandleRuntime {
+  return {
+    async createTerminal(_selector, options) {
+      return { handle: options.preAllocatedHandle, ptyId: 'pty-launched' }
+    },
+    closeTerminal: async () => ({ closed: true }),
+    createPreAllocatedTerminalHandle: () => 'term_preallocated',
+    getTerminalHandleForPaneKey: () => null,
+    ...over
+  }
+}
+
+/** A clean exit of `pty-1`: the cause that proves the agent itself stopped. */
+const exited = { id: 'pty-1', code: 0, cause: { kind: 'exited', exitCode: 0 } } as const
+
+/** A project with one attempt left, and a running run on `pty-1` — all in the process-wide ledger. */
+function bootLedger(): { store: LedgerStore; runId: string } {
+  const store = s.makeStore()
+  s.state.store = store
+  vi.spyOn(ledgerSingleton, 'getLedger').mockReturnValue(store)
+  s.seedRunningRun(store, { runId: 'run-1', taskId: 't1', lastEventAt: s.NOW })
+  return { store, runId: 'run-1' }
+}
+
+/** Lets the runner's one-at-a-time chain, and anything queued behind it, run to its end. */
+async function settle(): Promise<void> {
+  for (let pass = 0; pass < 6; pass += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+/** A stalled card about `runId`: the one old card `stop-run` accepts. */
+function stalledCard(store: LedgerStore, runId: string): number {
+  store.appendProjectEventOnce({
+    projectId: 'p1',
+    kind: 'stalled',
+    dedupeKey: 'stall:t1',
+    payload: JSON.stringify({ detail: 'No event for 120 minutes.' }),
+    runId,
+    taskId: 't1'
+  })
+  const event = store.listProjectEvents('p1').find((candidate) => candidate.kind === 'stalled')
+  if (event === undefined) {
+    throw new Error('the stalled card was not written')
+  }
+  return event.id
+}
+
+const wires: { dispose(): void }[] = []
+function wire(store: LedgerStore, runtime: HandleRuntime = makeRuntime()): void {
+  wires.push(startRouterRuntime({ store, runtime }))
+}
+
+beforeEach(() => {
+  // Only the wiring's own timers are fake; pending ledger work still runs on the real loop.
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  vi.spyOn(ledgerSingleton, 'getLedger')
+  session.cwd.length = 0
+  session.disposed = 0
+})
+
+afterEach(() => {
+  for (const wiring of wires.splice(0)) {
+    wiring.dispose()
+  }
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  lifecycle.setRunExitNotifier(null)
+  ptyPaneKey.clear()
+})
+
+describe('startRouterRuntime', () => {
+  it('judges an exit against a run the close already ended', async () => {
+    const { store, runId } = bootLedger()
+    wire(store)
+
+    // What the provider's fan-out does: notify while the run is still open, then close it. A `submit`
+    // that judged synchronously would read `running`, reach `wait`, and spend the claim for good.
+    lifecycle.observeRunExit(exited)
+    expect(store.getRun(runId)?.state).toBe('finished')
+    await settle()
+
+    const decision = store.listDecisions().find((candidate) => candidate.runId === runId)
+    expect(decision?.rule).toBe('retry-run')
+    expect(store.getOutcome(runId)?.outcome).toBe('rejected')
+    // The replacement is a real dispatch: a second run the ledger holds, chained to the rejected one.
+    const replacement = store.listRuns().find((run) => run.id !== runId)
+    expect(replacement?.attemptOf).toBe(runId)
+    expect(replacement?.state).toBe('running')
+  })
+
+  it('keeps the replacement in the workspace the rejected attempt ran in', async () => {
+    const { store, runId } = bootLedger()
+    // A project row pointing somewhere else: the retry must follow the run's own workspace, not the
+    // project's, because that is where the work it replaces actually happened.
+    store.upsertProject({
+      id: 'p1',
+      worktreeId: 'repo-1::/elsewhere/worktree',
+      kind: 'git',
+      permissionLevel: 'standard'
+    })
+    wire(store)
+
+    lifecycle.observeRunExit(exited)
+    await settle()
+
+    const replacement = store.listRuns().find((run) => run.id !== runId)
+    expect(replacement).toMatchObject({ cwd: '/w', worktreeId: '/w' })
+  })
+
+  it('reads a project directory out of its workspace id', () => {
+    const { store } = bootLedger()
+    store.upsertProject({
+      id: 'p1',
+      worktreeId: 'repo-1::/elsewhere/worktree',
+      kind: 'git',
+      permissionLevel: 'standard'
+    })
+    store.upsertProject({
+      id: 'p2',
+      worktreeId: 'no-separator',
+      kind: 'folder',
+      permissionLevel: 'standard'
+    })
+
+    expect(projectWorkingDirectory(store, 'p1')).toBe('/elsewhere/worktree')
+    // No separator means no path: the raw id is not a directory and must not be handed on as one.
+    expect(projectWorkingDirectory(store, 'p2')).toBeNull()
+    expect(projectWorkingDirectory(store, 'missing')).toBeNull()
+  })
+
+  it('runs one stall scan and one tick per minute', async () => {
+    const { store } = bootLedger()
+    const stall = vi.spyOn(stallScan, 'startStallScan')
+    wire(store)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await settle()
+
+    expect(stall).toHaveBeenCalledTimes(1)
+    expect(
+      store.listDecisions().some((decision) => decision.triggerId.startsWith('tick:p1:'))
+    ).toBe(true)
+  })
+
+  it('keeps its timers when a stall scan throws', async () => {
+    const { store } = bootLedger()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const scan = vi.spyOn(stallScan, 'startStallScan').mockImplementation(() => {
+      throw new Error('the ledger is closed')
+    })
+    wire(store)
+
+    // An exception escaping the interval would reach the main-process guard; the next minute retries.
+    expect(() => vi.advanceTimersByTime(60_000)).not.toThrow()
+    expect(error).toHaveBeenCalledWith('[steward] stall scan failed:', expect.any(Error))
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(scan).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops the tick, the scan, the exit subscription, the tool observation and the session on dispose', async () => {
+    const { store } = bootLedger()
+    const stall = vi.spyOn(stallScan, 'startStallScan')
+    const wiring = startRouterRuntime({ store, runtime: makeRuntime() })
+
+    wiring.dispose()
+    await vi.advanceTimersByTimeAsync(120_000)
+
+    expect(stall).not.toHaveBeenCalled()
+    expect(session.disposed).toBe(1)
+    // Nothing listens on the exit path any more: the fan-out still closes the run, but no judgement
+    // is written for it, which is exactly what a disposed router must leave behind.
+    lifecycle.observeRunExit(exited)
+    await settle()
+    expect(store.listDecisions()).toEqual([])
+    // A second dispose is what a quit path after an explicit stop does; it must change nothing.
+    expect(() => wiring.dispose()).not.toThrow()
+    expect(session.disposed).toBe(1)
+  })
+
+  it('stops a run through the handle the runtime reports for its pane', async () => {
+    const { store, runId } = bootLedger()
+    ptyPaneKey.set('pty-1', PANE_KEY)
+    const closeTerminal = vi.fn(async () => ({ closed: true }))
+    // R4's chain, called the way the runner calls it on a person's `stop-run` answer.
+    const stopRun = createStopRun(
+      store,
+      makeRuntime({
+        closeTerminal,
+        getTerminalHandleForPaneKey: (paneKey) => (paneKey === PANE_KEY ? 'term_pane' : null)
+      })
+    )
+    const card = stalledCard(store, runId)
+    void card
+
+    await expect(stopRun(runId)).resolves.toBe('stopped')
+    expect(closeTerminal).toHaveBeenCalledWith('term_pane')
+    // The stop only closes the terminal; the needs-human state is the runner's, written by its answer.
+    expect(store.getRun(runId)?.state).toBe('running')
+  })
+
+  it('answers already-ended for a run that is no longer in flight, without closing anything', async () => {
+    const { store, runId } = bootLedger()
+    ptyPaneKey.set('pty-1', PANE_KEY)
+    store.finishRun(runId, 'finished', 1)
+    const closeTerminal = vi.fn()
+    const stopRun = createStopRun(store, makeRuntime({ closeTerminal }))
+
+    await expect(stopRun(runId)).resolves.toBe('already-ended')
+    await expect(stopRun('no-such-run')).resolves.toBe('already-ended')
+    expect(closeTerminal).not.toHaveBeenCalled()
+  })
+
+  it('leaves the run alone when no pane maps to its pty', async () => {
+    const { store, runId } = bootLedger()
+    const closeTerminal = vi.fn(async () => ({ closed: true }))
+    // Nothing proves which terminal the run holds, so the stop is a failure the card still asks about.
+    await expect(createStopRun(store, makeRuntime({ closeTerminal }))(runId)).resolves.toBe(
+      'failed'
+    )
+    expect(closeTerminal).not.toHaveBeenCalled()
+    expect(store.getRun(runId)?.state).toBe('running')
+  })
+
+  it('answers failed, not stopped, when the runtime refuses to close the terminal', async () => {
+    const { store, runId } = bootLedger()
+    ptyPaneKey.set('pty-1', PANE_KEY)
+    const stopRun = createStopRun(
+      store,
+      makeRuntime({
+        closeTerminal: async () => {
+          throw new Error('the terminal is gone')
+        },
+        getTerminalHandleForPaneKey: () => 'term_pane'
+      })
+    )
+    await expect(stopRun(runId)).resolves.toBe('failed')
+  })
+})

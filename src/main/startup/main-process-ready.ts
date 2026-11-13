@@ -1,4 +1,4 @@
-import { bootStewardLedgerAfterProviderReady } from './steward-boot-ordering'
+import { bootStewardLedgerAndRouter } from './steward-boot-ordering'
 import { initializeMainProcessI18nAndMenu } from './main-process-i18n-menu'
 import { mainProcessState as state } from './main-process-state'
 import { initializeReadyFoundation } from './main-process-ready-foundation'
@@ -45,7 +45,7 @@ export async function initializeMainProcessReady(
     // makes recovery happen at all. The gate fails open: a provider that never arrives still boots
     // the ledger, which then keeps its conservative behaviour.
     try {
-      await bootStewardLedgerAfterProviderReady(state.localPtyProviderStartupReady)
+      await bootStewardLedgerAndRouter(state.localPtyProviderStartupReady, () => state.runtime)
     } catch (error) {
       console.error('[steward] ledger boot failed; startup continues without it:', error)
     }

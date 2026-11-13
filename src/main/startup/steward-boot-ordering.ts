@@ -1,4 +1,7 @@
 import { bootStewardLedger } from '../steward/boot'
+import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
+import { getLedger } from '../steward/ledger/ledger-singleton'
+import { startRouterRuntime } from '../steward/router/router-runtime'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 
 /**
@@ -35,4 +38,46 @@ export async function bootStewardLedgerAfterProviderReady(
     console.error('[steward] terminal exit observer failed to start:', error)
   }
   await boot()
+}
+
+/**
+ * The router's handle, kept at module level so the process has exactly one: a second start replaces
+ * the first rather than stacking a second set of timers and a second exit subscriber on the ledger.
+ */
+let stopRouter: (() => void) | null = null
+
+/**
+ * Boot the ledger and then start the router on top of it.
+ *
+ * The boot failure is the caller's, exactly as before: a ledger that could not open is a startup
+ * problem, and the caller already has its try/catch for it. The router is not: it is a consumer of
+ * the ledger, and a runtime that is not there yet (or a wiring that throws) must leave the app
+ * running without it rather than fail startup for a judgement engine.
+ *
+ * There is no quit path: the process exiting releases the timers and the subscriptions, and the
+ * ledger holds every claim, so the next launch re-wires the same sources.
+ */
+export async function bootStewardLedgerAndRouter(
+  providerReady: Promise<unknown>,
+  runtime: () => StewardDispatchRuntime | null
+): Promise<void> {
+  await bootStewardLedgerAfterProviderReady(providerReady)
+  try {
+    const store = getLedger()
+    const dispatchRuntime = runtime()
+    if (store === null || dispatchRuntime === null) {
+      return
+    }
+    stopStewardRouter()
+    stopRouter = startRouterRuntime({ store, runtime: dispatchRuntime }).dispose
+  } catch (error) {
+    console.error('[steward] router not started; startup continues without it:', error)
+  }
+}
+
+/** Stop the router if one is running. Idempotent; the test seam and the explicit-stop path. */
+export function stopStewardRouter(): void {
+  const stop = stopRouter
+  stopRouter = null
+  stop?.()
 }

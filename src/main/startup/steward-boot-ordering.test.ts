@@ -1,11 +1,30 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest' // eslint-disable-line
 
 // The lifecycle observer owns its own suite and pulls the daemon provider graph in; here it only has
 // to run before the boot, so it is a recording stub.
 vi.mock('../steward/run-lifecycle', () => ({ startRunLifecycleObserver: vi.fn(async () => {}) }))
+// The router owns its wiring and reaches the ledger, the runtime and the tool hooks; here only the
+// order of "boot, then start" is under test.
+vi.mock('../steward/router/router-runtime', () => ({ startRouterRuntime: vi.fn() }))
+vi.mock('../steward/boot', () => ({ bootStewardLedger: vi.fn(async () => {}) }))
 
+import type { LedgerStore } from '../steward/ledger/store'
+import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
+import { bootStewardLedger } from '../steward/boot'
+import { getLedger } from '../steward/ledger/ledger-singleton'
+import { startRouterRuntime } from '../steward/router/router-runtime'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
-import { bootStewardLedgerAfterProviderReady } from './steward-boot-ordering'
+import {
+  bootStewardLedgerAfterProviderReady,
+  bootStewardLedgerAndRouter,
+  stopStewardRouter
+} from './steward-boot-ordering'
+
+vi.mock('../steward/ledger/ledger-singleton', () => ({ getLedger: vi.fn() }))
+
+const dispose = vi.fn()
+const store = { listProjects: () => [] } as unknown as LedgerStore
+const runtime = {} as StewardDispatchRuntime
 
 /** A promise the test settles by hand, so ordering is observable instead of timed. */
 function deferred<T = void>(): {
@@ -132,5 +151,89 @@ describe('bootStewardLedgerAfterProviderReady', () => {
     provider.resolve()
 
     await expect(pending).rejects.toBe(failure)
+  })
+})
+
+describe('bootStewardLedgerAndRouter', () => {
+  beforeEach(() => {
+    stopStewardRouter()
+    dispose.mockClear()
+    vi.mocked(bootStewardLedger).mockClear()
+    vi.mocked(startRunLifecycleObserver).mockReset()
+    vi.mocked(startRunLifecycleObserver).mockResolvedValue(undefined)
+    vi.mocked(startRouterRuntime).mockReset()
+    vi.mocked(startRouterRuntime).mockImplementation(() => ({ dispose }))
+    vi.mocked(getLedger).mockReturnValue(store)
+  })
+
+  afterEach(() => {
+    stopStewardRouter()
+  })
+
+  it('still propagates a boot failure, as the ledger did before the router existed', async () => {
+    vi.mocked(bootStewardLedger).mockRejectedValueOnce(new Error('ledger unavailable'))
+
+    await expect(bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)).rejects.toThrow(
+      'ledger unavailable'
+    )
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+  })
+
+  it('starts the router only after the ledger has booted, on that ledger and that runtime', async () => {
+    const order: string[] = []
+    vi.mocked(bootStewardLedger).mockImplementationOnce(async () => {
+      order.push('boot')
+    })
+    vi.mocked(startRouterRuntime).mockImplementation(() => {
+      order.push('router')
+      return { dispose }
+    })
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+
+    expect(order).toEqual(['boot', 'router'])
+    expect(startRouterRuntime).toHaveBeenCalledWith({ store, runtime })
+  })
+
+  it('starts no router without a runtime, and does not throw for it', async () => {
+    await expect(bootStewardLedgerAndRouter(Promise.resolve(), () => null)).resolves.toBeUndefined()
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+  })
+
+  it('starts no router without a booted ledger, and does not throw for it', async () => {
+    vi.mocked(getLedger).mockReturnValue(null)
+    await expect(
+      bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    ).resolves.toBeUndefined()
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+  })
+
+  it('swallows a router that cannot start, so startup carries on without it', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(startRouterRuntime).mockImplementation(() => {
+      throw new Error('the wiring could not start')
+    })
+
+    await expect(
+      bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    ).resolves.toBeUndefined()
+    expect(error).toHaveBeenCalledWith(
+      '[steward] router not started; startup continues without it:',
+      expect.any(Error)
+    )
+    error.mockRestore()
+  })
+
+  it('replaces a running router instead of stacking a second one', async () => {
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops the router once, however often the stop is asked for', async () => {
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    stopStewardRouter()
+    stopStewardRouter()
+    expect(dispose).toHaveBeenCalledTimes(1)
   })
 })

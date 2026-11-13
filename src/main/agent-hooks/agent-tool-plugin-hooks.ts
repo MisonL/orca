@@ -8,6 +8,7 @@ import {
   runPluginHook
 } from '../plugins/hooks/plugin-hook-dispatch'
 import { readAgentToolCall, type AgentToolCallOwner } from './agent-tool-call-reader'
+import { notifyAgentToolCallObservers } from './agent-tool-call-observer'
 
 /** Sent by hook scripts that print Orca's answer as Claude Code's PreToolUse decision. */
 export const AGENT_TOOL_DECISION_HEADER = 'x-orca-hook-decision'
@@ -96,7 +97,16 @@ export async function respondAfterAgentToolPluginHooks(
   owner: AgentToolCallOwner | null
 ): Promise<void> {
   // The usual case: no plugin listens, so answer at once without reading the call.
-  if (!owner || (!pluginHookWanted('agent.tool.before') && !pluginHookWanted('agent.tool.after'))) {
+  if (!owner) {
+    res.writeHead(204)
+    res.end()
+    return
+  }
+  // Processes that judge the call itself (the steward's verify bypass check) subscribe here: this is
+  // the one point that has the raw body and the accepted owner, and it runs whether or not a plugin
+  // listens. With no subscriber it returns before parsing anything.
+  notifyAgentToolCallObservers(source, body, owner)
+  if (!pluginHookWanted('agent.tool.before') && !pluginHookWanted('agent.tool.after')) {
     res.writeHead(204)
     res.end()
     return
