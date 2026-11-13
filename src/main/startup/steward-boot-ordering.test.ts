@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest' // eslint-disable-line
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The lifecycle observer owns its own suite and pulls the daemon provider graph in; here it only has
 // to run before the boot, so it is a recording stub.

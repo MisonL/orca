@@ -26,6 +26,28 @@ export type RouterRuntimeInput = {
   runtime: StewardDispatchRuntime
 }
 
+/** What a stop asks of the runtime: the pane's handle, and the close that takes it back. */
+export type StopRuntime = Pick<
+  StewardDispatchRuntime,
+  'closeTerminal' | 'getTerminalHandleForPaneKey'
+> & {
+  getTerminalHandleForPaneKey(paneKey: string): string | null
+}
+
+/**
+ * The handle lookup the stop needs, refused loudly when the runtime has none: a runtime without it
+ * could never stop a run, and swallowing that would turn every stop into an unexplained failure.
+ */
+function handleLookupOf(
+  runtime: StewardDispatchRuntime
+): StopRuntime['getTerminalHandleForPaneKey'] {
+  const lookup = runtime.getTerminalHandleForPaneKey
+  if (lookup === undefined) {
+    throw new Error('steward router needs the runtime’s getTerminalHandleForPaneKey to stop runs')
+  }
+  return (paneKey) => lookup.call(runtime, paneKey)
+}
+
 /** A minute is also the tick's unit, so one timer serves both the clock pass and the stall scan. */
 const STALL_SCAN_INTERVAL_MS = 60_000
 
@@ -48,10 +70,14 @@ export function projectWorkingDirectory(store: LedgerStore, projectId: string): 
  * The runtime's stop channel, by run id. A run records a pty and never a handle, so the handle is
  * found the way the view finds one — pty → pane key → the runtime's terminal — and a run that cannot
  * be mapped answers `failed` rather than closing something that happens to be named like its pty.
+ *
+ * No handle does not prove the run is still there: the terminal the run held can be gone already,
+ * and then reading the run again is what says so. Only a run still in flight after that read is a
+ * stop the runtime refused.
  */
 export function createStopRun(
   store: LedgerStore,
-  runtime: StewardDispatchRuntime
+  runtime: StopRuntime
 ): (runId: string) => Promise<'stopped' | 'already-ended' | 'failed'> {
   return async (runId) => {
     const run = store.getRun(runId)
@@ -59,27 +85,49 @@ export function createStopRun(
       return 'already-ended'
     }
     const paneKey = run.ptyId === '' ? undefined : ptyPaneKey.get(run.ptyId)
-    const handle =
-      paneKey === undefined
-        ? null
-        : ((
-            runtime as Partial<{ getTerminalHandleForPaneKey(k: string): string | null }>
-          ).getTerminalHandleForPaneKey?.(paneKey) ?? null)
+    const handle = paneKey === undefined ? null : runtime.getTerminalHandleForPaneKey(paneKey)
     if (handle === null) {
+      if (!inFlight(store, runId)) {
+        return 'already-ended'
+      }
+      console.error(
+        `[steward] stop-run ${runId}: pty ${run.ptyId} maps to no terminal handle, and the run is still in flight`
+      )
       return 'failed'
     }
     try {
       await runtime.closeTerminal(handle)
       return 'stopped'
-    } catch {
+    } catch (error) {
+      // A terminal that left the layout between the lookup and the close is the run being gone, not
+      // the runtime refusing; anything else is a stop that did not happen.
+      if (
+        error instanceof Error &&
+        error.message === STALE_HANDLE_MESSAGE &&
+        !inFlight(store, runId)
+      ) {
+        return 'already-ended'
+      }
+      console.error(`[steward] stop-run ${runId}: closing ${handle} failed:`, error)
       return 'failed'
     }
   }
 }
 
+/** The runtime's error for a handle whose pane left the layout (`session-tabs/main-handle-close.ts`). */
+const STALE_HANDLE_MESSAGE = 'terminal_handle_stale'
+
+/** Whether the ledger still holds the run open; a run it no longer holds is not in flight either. */
+function inFlight(store: LedgerStore, runId: string): boolean {
+  return IN_FLIGHT_RUN_STATES.has(store.getRun(runId)?.state ?? 'finished')
+}
+
 /** Wire the router to the ledger and the host; the returned handle stops every subscription. */
 export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void } {
   const { store, runtime } = input
+  // Before anything is wired: a runtime that cannot answer the lookup can never stop a run, and
+  // discovering that on the person's first stop is worse than the boot logging it now.
+  const handleLookup = handleLookupOf(runtime)
   const session = createRouterSession({
     cwdForProject: (projectId) => projectWorkingDirectory(store, projectId),
     // A run names no project; its task does, and a task or run the ledger no longer holds is no
@@ -100,7 +148,10 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     // The input already names the workspace and cwd: the runner read them off the project and run
     // rows, so all this adds is where to start the process.
     dispatch: (task) => dispatchTask({ ...task, runtime }),
-    stopRun: createStopRun(store, runtime)
+    stopRun: createStopRun(store, {
+      closeTerminal: (handle) => runtime.closeTerminal(handle),
+      getTerminalHandleForPaneKey: handleLookup
+    })
   })
 
   // Every matching run gets its own call, before anything is closed, so the judgement sees it ended.

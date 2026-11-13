@@ -94,6 +94,12 @@ export type StewardDispatchRuntime = {
    * create that fails before naming its terminal still leaves one that only this name can close.
    */
   createPreAllocatedTerminalHandle(): string
+  /**
+   * The handle a pane's terminal reports now, or null when it reports none. Optional because the
+   * dispatch never reads it: only the router's stop looks a run's terminal up, so a double built for
+   * a dispatch test need not answer — the router refuses to start without it instead of guessing.
+   */
+  getTerminalHandleForPaneKey?(paneKey: string): string | null
 }
 
 export type StewardCreatedTerminal = { handle: string; ptyId?: string | null }

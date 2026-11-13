@@ -6,8 +6,12 @@ import type { LedgerStore } from '../ledger/store'
 import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
 import * as stallScan from './stall-scan'
-import { createStopRun, projectWorkingDirectory, startRouterRuntime } from './router-runtime'
-
+import {
+  createStopRun,
+  projectWorkingDirectory,
+  startRouterRuntime,
+  type StopRuntime
+} from './router-runtime'
 /**
  * The production wiring: the subscriber the exit fan-out calls, the process-wide ledger the reasoning
  * session and the dispatch run through, and a runtime that books a run instead of spawning one. The
@@ -66,13 +70,8 @@ import { ptyPaneKey } from '../../ipc/pty/pane/key-state'
 
 const PANE_KEY = 'tab-1:4e2a1f60-0000-4000-8000-000000000001'
 
-/** The runtime's handle lookup, which `stop-run` needs; it is not part of the dispatch contract. */
-type HandleRuntime = StewardDispatchRuntime & {
-  getTerminalHandleForPaneKey(paneKey: string): string | null
-}
-
 /** The runtime the router is handed: a create that books a run, a close, and a pane lookup. */
-function makeRuntime(over: Partial<HandleRuntime> = {}): HandleRuntime {
+function makeRuntime(over: Partial<StewardDispatchRuntime> = {}): StewardDispatchRuntime {
   return {
     async createTerminal(_selector, options) {
       return { handle: options.preAllocatedHandle, ptyId: 'pty-launched' }
@@ -84,8 +83,19 @@ function makeRuntime(over: Partial<HandleRuntime> = {}): HandleRuntime {
   }
 }
 
-/** A clean exit of `pty-1`: the cause that proves the agent itself stopped. */
-const exited = { id: 'pty-1', code: 0, cause: { kind: 'exited', exitCode: 0 } } as const
+/** The runtime narrowed to what a stop needs; the lookup is optional on the type, not on this double. */
+function stopRuntime(runtime: StewardDispatchRuntime): StopRuntime {
+  if (runtime.getTerminalHandleForPaneKey === undefined) {
+    throw new Error('the double has no pane lookup')
+  }
+  return runtime as StopRuntime
+}
+
+/** A clean exit of `pty-1`: the cause that proves the agent itself stopped. */ const exited = {
+  id: 'pty-1',
+  code: 0,
+  cause: { kind: 'exited', exitCode: 0 }
+} as const
 
 /** A project with one attempt left, and a running run on `pty-1` — all in the process-wide ledger. */
 function bootLedger(): { store: LedgerStore; runId: string } {
@@ -121,7 +131,7 @@ function stalledCard(store: LedgerStore, runId: string): number {
 }
 
 const wires: { dispose(): void }[] = []
-function wire(store: LedgerStore, runtime: HandleRuntime = makeRuntime()): void {
+function wire(store: LedgerStore, runtime: StewardDispatchRuntime = makeRuntime()): void {
   wires.push(startRouterRuntime({ store, runtime }))
 }
 
@@ -260,13 +270,14 @@ describe('startRouterRuntime', () => {
     // R4's chain, called the way the runner calls it on a person's `stop-run` answer.
     const stopRun = createStopRun(
       store,
-      makeRuntime({
-        closeTerminal,
-        getTerminalHandleForPaneKey: (paneKey) => (paneKey === PANE_KEY ? 'term_pane' : null)
-      })
+      stopRuntime(
+        makeRuntime({
+          closeTerminal,
+          getTerminalHandleForPaneKey: (paneKey) => (paneKey === PANE_KEY ? 'term_pane' : null)
+        })
+      )
     )
-    const card = stalledCard(store, runId)
-    void card
+    stalledCard(store, runId)
 
     await expect(stopRun(runId)).resolves.toBe('stopped')
     expect(closeTerminal).toHaveBeenCalledWith('term_pane')
@@ -279,7 +290,7 @@ describe('startRouterRuntime', () => {
     ptyPaneKey.set('pty-1', PANE_KEY)
     store.finishRun(runId, 'finished', 1)
     const closeTerminal = vi.fn()
-    const stopRun = createStopRun(store, makeRuntime({ closeTerminal }))
+    const stopRun = createStopRun(store, stopRuntime(makeRuntime({ closeTerminal })))
 
     await expect(stopRun(runId)).resolves.toBe('already-ended')
     await expect(stopRun('no-such-run')).resolves.toBe('already-ended')
@@ -290,9 +301,9 @@ describe('startRouterRuntime', () => {
     const { store, runId } = bootLedger()
     const closeTerminal = vi.fn(async () => ({ closed: true }))
     // Nothing proves which terminal the run holds, so the stop is a failure the card still asks about.
-    await expect(createStopRun(store, makeRuntime({ closeTerminal }))(runId)).resolves.toBe(
-      'failed'
-    )
+    await expect(
+      createStopRun(store, stopRuntime(makeRuntime({ closeTerminal })))(runId)
+    ).resolves.toBe('failed')
     expect(closeTerminal).not.toHaveBeenCalled()
     expect(store.getRun(runId)?.state).toBe('running')
   })
@@ -300,15 +311,91 @@ describe('startRouterRuntime', () => {
   it('answers failed, not stopped, when the runtime refuses to close the terminal', async () => {
     const { store, runId } = bootLedger()
     ptyPaneKey.set('pty-1', PANE_KEY)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const stopRun = createStopRun(
       store,
-      makeRuntime({
-        closeTerminal: async () => {
-          throw new Error('the terminal is gone')
-        },
-        getTerminalHandleForPaneKey: () => 'term_pane'
-      })
+      stopRuntime(
+        makeRuntime({
+          closeTerminal: async () => {
+            throw new Error('the terminal is gone')
+          },
+          getTerminalHandleForPaneKey: () => 'term_pane'
+        })
+      )
     )
     await expect(stopRun(runId)).resolves.toBe('failed')
+    // The run is still in flight: a stop that did not happen must say which run and handle.
+    expect(error).toHaveBeenCalledWith(
+      '[steward] stop-run run-1: closing term_pane failed:',
+      expect.any(Error)
+    )
+  })
+
+  it('answers already-ended when the run ended before its pane could be mapped', async () => {
+    const { store, runId } = bootLedger()
+    const closeTerminal = vi.fn()
+    // The pty is gone (nothing maps its pane), and while the stop was deciding, the exit closed the
+    // run: there is nothing left to stop, and the card must not keep asking.
+    const stopRun = createStopRun(store, stopRuntime(makeRuntime({ closeTerminal })))
+    const original = store.getRun.bind(store)
+    const finish = store.finishRun.bind(store)
+    let reads = 0
+    // The exit closes the run between the stop's first read and the re-read that follows the miss.
+    vi.spyOn(store, 'getRun').mockImplementation((id) => {
+      reads += 1
+      const run = original(id)
+      if (reads === 1) {
+        finish(id, 'finished', 2)
+      }
+      return run
+    })
+
+    await expect(stopRun(runId)).resolves.toBe('already-ended')
+    expect(reads).toBe(2)
+    expect(closeTerminal).not.toHaveBeenCalled()
+  })
+
+  it('answers failed, with the run and pty logged, when the pty maps to no handle and the run is in flight', async () => {
+    const { store, runId } = bootLedger()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const closeTerminal = vi.fn()
+
+    await expect(
+      createStopRun(store, stopRuntime(makeRuntime({ closeTerminal })))(runId)
+    ).resolves.toBe('failed')
+    expect(error).toHaveBeenCalledWith(
+      '[steward] stop-run run-1: pty pty-1 maps to no terminal handle, and the run is still in flight'
+    )
+    expect(closeTerminal).not.toHaveBeenCalled()
+  })
+
+  it('refuses to start on a runtime that cannot look a pane up, rather than failing every stop', () => {
+    const { store } = bootLedger()
+    const runtime = makeRuntime()
+    delete runtime.getTerminalHandleForPaneKey
+
+    expect(() => startRouterRuntime({ store, runtime })).toThrow(
+      'steward router needs the runtime’s getTerminalHandleForPaneKey to stop runs'
+    )
+  })
+
+  it('answers already-ended when the handle turns stale because the exit closed the run', async () => {
+    const { store, runId } = bootLedger()
+    ptyPaneKey.set('pty-1', PANE_KEY)
+    // The real close throws `terminal_handle_stale` for a pane that left the layout; the exit that
+    // emptied the pane also closes the run, and that close is what the ledger now says.
+    const stopRun = createStopRun(
+      store,
+      stopRuntime(
+        makeRuntime({
+          closeTerminal: async () => {
+            store.finishRun(runId, 'finished', 2)
+            throw new Error('terminal_handle_stale')
+          },
+          getTerminalHandleForPaneKey: () => 'term_pane'
+        })
+      )
+    )
+    await expect(stopRun(runId)).resolves.toBe('already-ended')
   })
 })
