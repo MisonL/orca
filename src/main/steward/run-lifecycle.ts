@@ -307,6 +307,11 @@ function bindToInstalledProvider(registry: { getLocalPtyProvider(): RunExitSourc
   }
 }
 
+/** Test-only: whether a router handle is currently installed, so a failed wiring can be proven clean. */
+export function hasRunExitNotifierForTests(): boolean {
+  return runExitNotifier !== null
+}
+
 /** Test-only: forget that the observer started, so a test can start it again. */
 export function resetRunLifecycleObserverForTests(): void {
   stopListening?.()

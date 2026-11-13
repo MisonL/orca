@@ -154,28 +154,51 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     })
   })
 
-  // Every matching run gets its own call, before anything is closed, so the judgement sees it ended.
-  setRunExitNotifier((run, exit) => {
-    void runner.submit(buildRunEndedTrigger(run, exit)).catch((error: unknown) => {
-      console.error('[steward] run-ended trigger submission failed:', error)
-    })
-  })
-  const stopTick = startTick({
-    projects: () => store.listProjects(),
-    submit: runner.submit,
-    now: Date.now
-  })
-  const stallTimer = setInterval(() => {
-    try {
-      startStallScan({ store, now: Date.now() })
-    } catch (error) {
-      // A closed ledger throws here; letting it escape the interval would reach the main-process
-      // guard, and the next minute is the retry.
-      console.error('[steward] stall scan failed:', error)
+  // Every step below is a subscription, and each one is undone by `teardown`. A wiring that throws
+  // partway must leave nothing attached: the caller has no handle for it, so nothing would ever stop
+  // the timers or clear the notifier, and a second boot would stack a second set on top.
+  const undo: (() => void)[] = []
+  const teardown = (): void => {
+    for (const step of undo.toReversed()) {
+      try {
+        step()
+      } catch (error) {
+        console.error('[steward] a router teardown step failed:', error)
+      }
     }
-  }, STALL_SCAN_INTERVAL_MS)
-  stallTimer.unref()
-  const stopObservingTools = addAgentToolCallObserver(notifyPreToolUse)
+  }
+  try {
+    // Every matching run gets its own call, before anything is closed, so the judgement sees it ended.
+    setRunExitNotifier((run, exit) => {
+      void runner.submit(buildRunEndedTrigger(run, exit)).catch((error: unknown) => {
+        console.error('[steward] run-ended trigger submission failed:', error)
+      })
+    })
+    undo.push(() => setRunExitNotifier(null))
+    undo.push(
+      startTick({
+        projects: () => store.listProjects(),
+        submit: runner.submit,
+        now: Date.now
+      })
+    )
+    const stallTimer = setInterval(() => {
+      try {
+        startStallScan({ store, now: Date.now() })
+      } catch (error) {
+        // A closed ledger throws here; letting it escape the interval would reach the main-process
+        // guard, and the next minute is the retry.
+        console.error('[steward] stall scan failed:', error)
+      }
+    }, STALL_SCAN_INTERVAL_MS)
+    stallTimer.unref()
+    undo.push(() => clearInterval(stallTimer))
+    undo.push(addAgentToolCallObserver(notifyPreToolUse))
+  } catch (error) {
+    teardown()
+    session.dispose()
+    throw error
+  }
 
   let disposed = false
   return {
@@ -184,10 +207,7 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         return
       }
       disposed = true
-      stopTick()
-      clearInterval(stallTimer)
-      setRunExitNotifier(null)
-      stopObservingTools()
+      teardown()
       session.dispose()
     }
   }

@@ -6,6 +6,7 @@ import type { LedgerStore } from '../ledger/store'
 import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
 import * as stallScan from './stall-scan'
+import * as observerModule from '../../agent-hooks/agent-tool-call-observer'
 import {
   createStopRun,
   projectWorkingDirectory,
@@ -398,5 +399,35 @@ describe('startRouterRuntime', () => {
       )
     )
     await expect(stopRun(runId)).resolves.toBe('already-ended')
+  })
+})
+
+describe('startRouterRuntime when a subscription fails partway', () => {
+  it('leaves no notifier and no timer behind', () => {
+    const { store } = bootLedger()
+    // A probe standing in for a router that started earlier: the failed start must take it down with
+    // its own subscriptions, not leave it answering exits for a half-wired router.
+    let probeCalls = 0
+    lifecycle.setRunExitNotifier(() => {
+      probeCalls += 1
+    })
+    // The observer is the last subscription: a failure there must undo the exit notifier and both
+    // timers already installed, since the caller gets no handle to undo them.
+    const failing = vi.spyOn(observerModule, 'addAgentToolCallObserver').mockImplementation(() => {
+      throw new Error('the observer registry is full')
+    })
+    const timersBefore = vi.getTimerCount()
+
+    expect(() => startRouterRuntime({ store, runtime: makeRuntime() })).toThrow(
+      'the observer registry is full'
+    )
+    failing.mockRestore()
+
+    expect(vi.getTimerCount()).toBe(timersBefore)
+    // The exit fan-out must have nothing to call: a leftover notifier would judge exits for a router
+    // that does not exist, and each would log a failed submission for ever.
+    expect(lifecycle.hasRunExitNotifierForTests()).toBe(false)
+    lifecycle.observeRunExit(exited)
+    expect(probeCalls).toBe(0)
   })
 })
