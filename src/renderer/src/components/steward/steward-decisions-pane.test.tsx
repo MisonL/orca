@@ -93,6 +93,8 @@ function createHarness(initial: Partial<LedgerState> = {}) {
       setProjectPermission: vi.fn(),
       addNote: vi.fn(),
       setDecisionHandled: vi.fn(async (): Promise<StewardWriteResult> => ({ ok: true as const })),
+      listDecisions: vi.fn(async () => ({ decisions: [] })),
+      humanAction: vi.fn(async (): Promise<StewardWriteResult> => ({ ok: true as const })),
       onChanged: vi.fn((callback: (payload: StewardChangedPayload) => void) => {
         changeListener = callback
         return () => {
@@ -420,5 +422,222 @@ describe('StewardDecisionsPane answering', () => {
         /approve|accept|escalat|upgrade|grant|full access|retry|dispatch/i.test(label)
       )
     ).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// M3 (design §2.4): the six escalations get the five cards, each with its own real consumer. Every
+// answer goes through `steward:humanAction`, never through the M2 marker — except `launch-failed`,
+// which keeps M2's card and its `steward:setDecisionHandled`.
+// ---------------------------------------------------------------------------------------------
+
+function cardFor(title: string): HTMLElement {
+  const item = pendingItems().find((candidate) => candidate.textContent?.includes(title))
+  if (!item) {
+    throw new Error(`no card titled ${title}`)
+  }
+  return item
+}
+
+function actionButtons(item: HTMLElement): string[] {
+  // The card's header is itself a button (the expand toggle); only the action row counts here.
+  return [...item.querySelectorAll('[data-steward-card-actions] button')].map(
+    (button) => button.textContent?.trim() ?? ''
+  )
+}
+
+function m3Event(
+  kind: StewardProjectEventView['kind'],
+  overrides: Partial<StewardProjectEventView> = {}
+): StewardProjectEventView {
+  return makeEvent({
+    kind,
+    payload: '{"detail":"the router said so"}',
+    ...overrides
+  })
+}
+
+describe('StewardDecisionsPane M3 cards', () => {
+  it('shows the five cards with the §2.4 titles and each card’s own actions', async () => {
+    harness = createHarness({
+      projects: [makeProject()],
+      events: [
+        m3Event('decision-pending', { id: 11, at: 600 }),
+        m3Event('evidence-passed', { id: 12, at: 500 }),
+        m3Event('router-error', { id: 13, at: 400 }),
+        m3Event('interrupted', { id: 14, at: 300 }),
+        m3Event('budget-stop', { id: 15, at: 200 }),
+        m3Event('stalled', { id: 16, at: 100 })
+      ]
+    })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    expect(pendingItems()).toHaveLength(6)
+    expect(actionButtons(cardFor('需要你拍板'))).toEqual(['批准这一次并派发', '驳回'])
+    expect(actionButtons(cardFor('证据通过，等你过目'))).toEqual(['接受产出', '带反馈重做'])
+    expect(actionButtons(cardFor('这一轮失败，需要处置'))).toEqual([
+      '标记已处理',
+      '重试一次',
+      '放弃'
+    ])
+    expect(actionButtons(cardFor('进程状态未知（可能仍在跑）'))).toEqual([
+      '标记已处理',
+      '重试一次',
+      '停止'
+    ])
+    expect(actionButtons(cardFor('今天的预算用完了'))).toEqual([])
+    expect(actionButtons(cardFor('2 小时没有新进展'))).toEqual(['标记已处理', '要求停止'])
+  })
+
+  it('answers “reject” through the router, addressed to the card', async () => {
+    harness = createHarness({
+      projects: [makeProject()],
+      events: [m3Event('decision-pending', { id: 7 })]
+    })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    fireEvent.click(buttonNamed(cardFor('需要你拍板'), '驳回'))
+
+    await waitFor(() => {
+      expect(harness.api.steward.humanAction).toHaveBeenCalledWith({
+        action: 'reject-dispatch',
+        targetId: 'event:7'
+      })
+    })
+    // The M2 marker is never the M3 consumer for an escalation card.
+    expect(harness.api.steward.setDecisionHandled).not.toHaveBeenCalled()
+  })
+
+  it('offers nothing on an exhausted budget and says when it resumes', async () => {
+    harness = createHarness({
+      projects: [makeProject()],
+      events: [m3Event('budget-stop', { id: 15 })]
+    })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    const card = cardFor('今天的预算用完了')
+    expect(actionButtons(card)).toEqual([])
+    expect(card.textContent).toContain('今天不再派新任务，明天 00:00 恢复')
+  })
+
+  it('routes accept, redo, retry and stop with their own action and target', async () => {
+    harness = createHarness({
+      projects: [makeProject()],
+      runs: [makeRun({ id: 'run-9', cwd: '/work/live', updatedAt: 50, endedAt: null })],
+      events: [
+        m3Event('evidence-passed', { id: 12, at: 900 }),
+        m3Event('router-error', { id: 13, at: 800 }),
+        m3Event('interrupted', { id: 14, at: 700 }),
+        m3Event('stalled', { id: 16, at: 600 })
+      ]
+    })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    fireEvent.click(buttonNamed(cardFor('证据通过，等你过目'), '接受产出'))
+    await waitFor(() => {
+      expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
+        action: 'accept-output',
+        targetId: 'event:12'
+      })
+    })
+    await act(async () => {})
+
+    // The redo needs a reason; the card asks for it before it answers.
+    fireEvent.change(cardFor('证据通过，等你过目').querySelector('input') as HTMLElement, {
+      target: { value: '排错日志说明一下' }
+    })
+    fireEvent.click(buttonNamed(cardFor('证据通过，等你过目'), '带反馈重做'))
+    await waitFor(() => {
+      expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
+        action: 'redo-output',
+        targetId: 'event:12',
+        feedback: '排错日志说明一下'
+      })
+    })
+    await act(async () => {})
+
+    fireEvent.click(buttonNamed(cardFor('这一轮失败，需要处置'), '重试一次'))
+    await waitFor(() => {
+      expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
+        action: 'retry-once',
+        targetId: 'event:13'
+      })
+    })
+    await act(async () => {})
+
+    fireEvent.click(buttonNamed(cardFor('进程状态未知（可能仍在跑）'), '停止'))
+    await waitFor(() => {
+      expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
+        action: 'stop-run',
+        targetId: 'event:14'
+      })
+    })
+    await act(async () => {})
+
+    fireEvent.click(buttonNamed(cardFor('2 小时没有新进展'), '要求停止'))
+    await waitFor(() => {
+      expect(harness.api.steward.humanAction).toHaveBeenLastCalledWith({
+        action: 'stop-run',
+        targetId: 'event:16'
+      })
+    })
+    expect(harness.api.steward.setDecisionHandled).not.toHaveBeenCalled()
+  })
+
+  it('still answers M2’s failed launch with the marker, not the router', async () => {
+    harness = createHarness({ projects: [makeProject()], events: [makeEvent({ id: 42 })] })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    const card = cardFor('Launch failed')
+    expect(actionButtons(card)).toEqual(['Mark as handled'])
+    fireEvent.click(buttonNamed(card, 'Mark as handled'))
+
+    await waitFor(() => {
+      expect(harness.api.steward.setDecisionHandled).toHaveBeenCalledWith({
+        projectEventId: 42,
+        handled: true
+      })
+    })
+    expect(harness.api.steward.humanAction).not.toHaveBeenCalled()
+  })
+
+  it('names a refused answer and keeps the card on screen', async () => {
+    harness = createHarness({
+      projects: [makeProject()],
+      events: [m3Event('stalled', { id: 16 })]
+    })
+    harness.api.steward.humanAction.mockResolvedValue({
+      error: { code: 'steward_action_refused' }
+    })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    fireEvent.click(buttonNamed(cardFor('2 小时没有新进展'), '标记已处理'))
+
+    await waitFor(() => {
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+        'The steward did not accept this answer, so nothing was recorded.'
+      )
+    })
+    expect(pendingItems()).toHaveLength(1)
+  })
+
+  it('shows the steward’s decisions on the 接班会 tab', async () => {
+    harness = createHarness({ projects: [makeProject()] })
+    window.api = harness.api as unknown as Window['api']
+    render(<StewardPage />)
+    await act(async () => {})
+    const tab = [...document.querySelectorAll('[role="tab"]')].find(
+      (candidate) => candidate.textContent === 'Briefing'
+    )
+    fireEvent.click(tab as HTMLElement)
+    await waitFor(() => {
+      expect(harness.api.steward.listDecisions).toHaveBeenCalledWith({ limit: 50 })
+    })
   })
 })

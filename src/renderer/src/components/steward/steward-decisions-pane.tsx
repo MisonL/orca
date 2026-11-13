@@ -4,69 +4,38 @@ import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type {
+  StewardDecisionView,
   StewardEventView,
+  StewardHumanActionArgs,
   StewardProjectEventView,
   StewardProjectView,
   StewardRunView
 } from '../../../../shared/steward-view-types'
 import { DecisionEvidence } from './steward-decision-evidence'
+import { cardSpecOf, type StewardCardAction } from './steward-decisions-cards'
 import {
+  answersWithMarker,
   buildDecisions,
+  chipClass,
   decisionRunAnchor,
+  decisionTime,
+  decisionTitle,
   type StewardDecisionItem,
   type StewardRunDecision
 } from './steward-decisions-model'
-import { formatLedgerTime, runStateLabel } from './steward-ledger-model'
+import { formatLedgerTime } from './steward-ledger-model'
 import { StewardDecisionsEmptyState } from './steward-states'
-import type { StewardViewErrorCode } from './steward-view-types'
+import { answerFailureMessage, type StewardViewErrorCode } from './steward-decisions-answer-copy'
 
 const NOTHING_EXPANDED: ReadonlySet<string> = new Set()
 const NO_SESSION_EVENTS: ReadonlyMap<string, readonly StewardEventView[]> = new Map()
-
-/** Per-code copy: "the ledger is closed" and "this decision is gone" need different next steps. */
-function answerFailureMessage(code: StewardViewErrorCode): string {
-  if (code === 'steward_ledger_unavailable') {
-    return translate(
-      'auto.components.steward.steward.decisions.pane.ledgerClosed',
-      'The ledger is not open on this machine, so nothing was recorded.'
-    )
-  }
-  if (code === 'steward_run_not_found' || code === 'steward_event_not_found') {
-    return translate(
-      'auto.components.steward.steward.decisions.pane.decisionGone',
-      'The ledger no longer holds this decision, so nothing was recorded.'
-    )
-  }
-  return translate(
-    'auto.components.steward.steward.decisions.pane.answerFailed',
-    'The answer could not be recorded.'
-  )
-}
-
-function chipClass(item: StewardDecisionItem): string {
-  if (item.source === 'project-event') {
-    return 'bg-destructive/10 text-destructive'
-  }
-  return item.run.state === 'needs-human'
-    ? 'bg-destructive/10 text-destructive'
-    : 'bg-muted text-muted-foreground'
-}
-
-function decisionTitle(item: StewardDecisionItem): string {
-  return item.source === 'run'
-    ? runStateLabel(item.run.state)
-    : translate('auto.components.steward.steward.decisions.pane.launchFailed', 'Launch failed')
-}
-
-function decisionTime(item: StewardDecisionItem): number {
-  // R22: the card's own stamp, never `run.updatedAt` — that field moves when a person answers.
-  return item.at
-}
+/** A stable empty default: an array literal as a default prop breaks referential equality. */
+const NO_DECISIONS: readonly StewardDecisionView[] = []
 
 /**
- * 待你拍板 (§7.5): the runs the ledger stopped for a person and the launches that failed before they
- * became runs, newest first. Answering one records the marker and takes nothing else — `needs-human`
- * stays terminal, because "I have seen this" is not "run it again".
+ * 待你拍板 (§7.5, §2.4): every run the ledger stopped for a person, every launch that failed before
+ * it became a run, and the six M3 escalations. The two M2 categories answer through the marker;
+ * the M3 cards answer through the router, each with the real consumer §2.4 gives that card.
  *
  * The evidence behind a card is deliberately fetched on expand, and never with the payload opt-in:
  * a run's prompt is the sensitive part of its history, and this pane only needs what happened.
@@ -75,12 +44,15 @@ export function StewardDecisionsPane({
   projects,
   runs,
   projectEvents,
+  decisions = NO_DECISIONS,
   highlightFirst = false,
   onChanged
 }: {
   projects: readonly StewardProjectView[]
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  /** M3 (R11-6): the router's decisions, so a card can carry the `decisionId` its answer names. */
+  decisions?: readonly StewardDecisionView[]
   /**
    * §6.5: a notification or badge click lands "on the top decision", which is a position on screen —
    * the first row, not a deep link (M2 has no stable route id yet).
@@ -89,19 +61,20 @@ export function StewardDecisionsPane({
   /** Re-read the ledger after a write. The main process pushes the same change for other windows. */
   onChanged: () => void
 }): React.JSX.Element {
-  const decisions = useMemo(
-    () => buildDecisions(projects, runs, projectEvents),
-    [projects, runs, projectEvents]
+  const built = useMemo(
+    () => buildDecisions(projects, runs, projectEvents, decisions),
+    [projects, runs, projectEvents, decisions]
   )
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(NOTHING_EXPANDED)
   const [showHandled, setShowHandled] = useState(false)
   const [answering, setAnswering] = useState<string | null>(null)
   const [error, setError] = useState<StewardViewErrorCode | null>(null)
+  const [feedback, setFeedback] = useState<Readonly<Record<string, string>>>({})
   const [sessionEvents, setSessionEvents] =
     useState<ReadonlyMap<string, readonly StewardEventView[]>>(NO_SESSION_EVENTS)
   const [eventsMissing, setEventsMissing] = useState<ReadonlySet<string>>(NOTHING_EXPANDED)
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
-  const newestPendingKey = decisions.pending[0]?.key ?? null
+  const newestPendingKey = built.pending[0]?.key ?? null
 
   // Why a key rather than a boolean: a later refresh must not silently re-highlight a different row,
   // and once the person interacts (or the row is answered away) the mark is gone.
@@ -118,7 +91,7 @@ export function StewardDecisionsPane({
 
   // A signature, not the array identity: the hook hands back fresh arrays on every read, but only an
   // opened card that has no events yet needs the read repeated.
-  const expandedRunIds = [...decisions.pending, ...decisions.handled]
+  const expandedRunIds = [...built.pending, ...built.handled]
     .filter((item): item is StewardRunDecision => item.source === 'run' && expanded.has(item.key))
     .map((item) => item.run.id)
   const expandedRunsSignature = expandedRunIds.join('|')
@@ -172,6 +145,7 @@ export function StewardDecisionsPane({
     })
   }
 
+  /** M2's marker. Only a run or a failed launch may use it (R11-5). */
   const answer = async (item: StewardDecisionItem, handled: boolean): Promise<void> => {
     if (answering !== null) {
       return
@@ -200,6 +174,28 @@ export function StewardDecisionsPane({
     onChanged()
   }
 
+  /** M3's answer: every one of the seven actions reaches the router (R11-5). */
+  const answerWithRouter = async (
+    item: StewardDecisionItem,
+    action: StewardCardAction
+  ): Promise<void> => {
+    if (answering !== null || item.source !== 'project-event' || action.action === 'mark-handled') {
+      return
+    }
+    setAnswering(item.key)
+    setError(null)
+    const code = await humanActionOf(
+      action,
+      item.source === 'project-event' ? feedback[item.key] : undefined
+    )
+    setAnswering(null)
+    if (code !== null) {
+      setError(code)
+      return
+    }
+    onChanged()
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 py-4">
       {error === null ? null : (
@@ -207,7 +203,7 @@ export function StewardDecisionsPane({
           {answerFailureMessage(error)}
         </p>
       )}
-      {decisions.pending.length === 0 ? (
+      {built.pending.length === 0 ? (
         <StewardDecisionsEmptyState />
       ) : (
         <ul
@@ -218,7 +214,7 @@ export function StewardDecisionsPane({
           )}
           className="space-y-2"
         >
-          {decisions.pending.map((item) => (
+          {built.pending.map((item) => (
             <li
               key={item.key}
               data-steward-decision-key={item.key}
@@ -272,25 +268,30 @@ export function StewardDecisionsPane({
                   eventsFailed={item.source === 'run' && eventsMissing.has(item.run.id)}
                 />
               ) : null}
-              <div className="mt-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={answering !== null}
-                  onClick={() => void answer(item, true)}
-                >
-                  {translate(
-                    'auto.components.steward.steward.decisions.pane.markHandled',
-                    'Mark as handled'
+              {item.source === 'project-event' ? (
+                <div className="mt-2">
+                  {cardSpecOf(item.event.kind)?.note === undefined ? null : (
+                    <p className="text-xs text-muted-foreground">
+                      {cardSpecOf(item.event.kind)?.note}
+                    </p>
                   )}
-                </Button>
-              </div>
+                </div>
+              ) : null}
+              <DecisionActions
+                item={item}
+                feedback={feedback[item.key] ?? ''}
+                answering={answering !== null}
+                onFeedback={(value) =>
+                  setFeedback((current) => ({ ...current, [item.key]: value }))
+                }
+                onMarker={() => void answer(item, true)}
+                onRouterAnswer={(action) => void answerWithRouter(item, action)}
+              />
             </li>
           ))}
         </ul>
       )}
-      {decisions.handled.length === 0 ? null : (
+      {built.handled.length === 0 ? null : (
         <section className="mt-auto space-y-2 border-t border-border pt-3">
           <button
             type="button"
@@ -312,7 +313,7 @@ export function StewardDecisionsPane({
               )}
               className="space-y-1.5"
             >
-              {decisions.handled.map((item) => (
+              {built.handled.map((item) => (
                 <li
                   key={item.key}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-1.5"
@@ -324,21 +325,111 @@ export function StewardDecisionsPane({
                       {formatLedgerTime(decisionTime(item))}
                     </time>
                   </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={answering !== null}
-                    onClick={() => void answer(item, false)}
-                  >
-                    {translate('auto.components.steward.steward.decisions.pane.undo', 'Undo')}
-                  </Button>
+                  {/* M3 answers are decisions of their own; taking one back is not a marker write. */}
+                  {answersWithMarker(item) ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={answering !== null}
+                      onClick={() => void answer(item, false)}
+                    >
+                      {translate('auto.components.steward.steward.decisions.pane.undo', 'Undo')}
+                    </Button>
+                  ) : null}
                 </li>
               ))}
             </ul>
           ) : null}
         </section>
       )}
+    </div>
+  )
+}
+
+/** One M3 answer: the action as the card lists it, plus the feedback only a redo reads. */
+async function humanActionOf(
+  action: StewardCardAction,
+  feedback: string | undefined
+): Promise<StewardViewErrorCode | null> {
+  if (action.action === 'mark-handled') {
+    return null
+  }
+  const args: StewardHumanActionArgs = {
+    action: action.action,
+    targetId: action.targetId,
+    ...(action.decisionId === undefined ? {} : { decisionId: action.decisionId }),
+    ...(action.takesFeedback === true && (feedback ?? '') !== '' ? { feedback } : {})
+  }
+  try {
+    const result = await window.api.steward.humanAction(args)
+    return 'error' in result ? result.error.code : null
+  } catch {
+    return 'steward_read_failed'
+  }
+}
+
+/**
+ * A card's answer row (§2.4): the feedback field a redo needs, then its buttons in the design's
+ * order. An M2 run card gets the one marker button; a failed launch gets the same button through
+ * its own `mark-handled` action, so its route stays `steward:setDecisionHandled`.
+ */
+function DecisionActions({
+  item,
+  feedback,
+  answering,
+  onFeedback,
+  onMarker,
+  onRouterAnswer
+}: {
+  item: StewardDecisionItem
+  feedback: string
+  answering: boolean
+  onFeedback: (value: string) => void
+  onMarker: () => void
+  onRouterAnswer: (action: StewardCardAction) => void
+}): React.JSX.Element | null {
+  if (item.source !== 'project-event') {
+    return (
+      <div data-steward-card-actions="true" className="mt-2">
+        <Button type="button" variant="outline" size="xs" disabled={answering} onClick={onMarker}>
+          {translate(
+            'auto.components.steward.steward.decisions.pane.markHandled',
+            'Mark as handled'
+          )}
+        </Button>
+      </div>
+    )
+  }
+  if (cardSpecOf(item.event.kind) === null) {
+    return null
+  }
+  return (
+    <div data-steward-card-actions="true" className="mt-2 flex flex-wrap items-center gap-1.5">
+      {item.actions.some((action) => action.takesFeedback === true) ? (
+        <input
+          type="text"
+          value={feedback}
+          placeholder={translate(
+            'auto.components.steward.steward.decisions.pane.feedbackPlaceholder',
+            'Feedback for the retry'
+          )}
+          onChange={(event) => onFeedback(event.target.value)}
+          className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-transparent px-2 text-xs"
+        />
+      ) : null}
+      {item.actions.map((action) => (
+        <Button
+          key={action.action}
+          type="button"
+          variant={action.action === 'reject-dispatch' ? 'outline' : 'secondary'}
+          size="xs"
+          disabled={answering}
+          onClick={() => (action.action === 'mark-handled' ? onMarker() : onRouterAnswer(action))}
+        >
+          {action.label}
+        </Button>
+      ))}
     </div>
   )
 }

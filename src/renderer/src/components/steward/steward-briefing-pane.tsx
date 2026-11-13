@@ -6,10 +6,22 @@
  * nothing to report (§7.4: health is silence), and it names a failed anchor read itself rather than
  * leaving that to the page's ledger banner: a rejected read must not look like silence (§7.4).
  */
+import { useEffect, useState } from 'react'
 import type React from 'react'
 import { translate } from '@/i18n/i18n'
-import type { StewardProjectEventView, StewardRunView } from '../../../../shared/steward-view-types'
+import type {
+  StewardDecisionView,
+  StewardProjectEventView,
+  StewardRunView
+} from '../../../../shared/steward-view-types'
 import { buildBriefing, type StewardBriefing } from './steward-briefing'
+import {
+  foldedLine,
+  minutesAgo,
+  summarizeDecisions,
+  type StewardDecisionLogRow
+} from './steward-decisions-cards'
+import { formatLedgerTime } from './steward-ledger-model'
 
 /**
  * Singular/plural without dynamic keys: both spellings are literal `translate` calls (so the
@@ -114,12 +126,75 @@ function lines(briefing: StewardBriefing): string[] {
   return copy
 }
 
+/**
+ * §6.4's positioning line, always on screen: the steward advances only while Orca runs, and nothing
+ * keeps it going after Orca closes (that is M4). It is the one sentence that keeps a person from
+ * expecting work while the app is shut.
+ */
+/** A stable empty default: an array literal as a default prop breaks referential equality. */
+const NO_DECISIONS: readonly StewardDecisionView[] = []
+
+function PositioningNotice({
+  decisions,
+  now
+}: {
+  decisions: readonly StewardDecisionView[]
+  now: number | null
+}): React.JSX.Element {
+  const log = summarizeDecisions(decisions, 0)
+  const minutes = now === null ? null : minutesAgo(log.latestAt, now)
+  const judged =
+    log.latestAt === null
+      ? translate('auto.components.steward.steward.briefing.neverJudged', '管家还没有做过判断')
+      : minutes === null
+        ? // The clock has not settled yet; say nothing rather than "never".
+          ''
+        : translate(
+            'auto.components.steward.steward.briefing.lastJudged',
+            '最近一次判断在 {{value0}} 分钟前',
+            { value0: String(minutes) }
+          )
+  return (
+    <ul
+      role="list"
+      aria-label={translate(
+        'auto.components.steward.steward.briefing.hintsLabel',
+        'About the steward'
+      )}
+      className="space-y-1"
+    >
+      <li className="text-xs leading-5 text-muted-foreground">
+        {translate(
+          'auto.components.steward.steward.briefing.onlyWhileRunning',
+          '管家只在 Orca 运行时推进；关闭即停（M4）'
+        )}
+      </li>
+      <li className="text-xs leading-5 text-muted-foreground">{judged}</li>
+    </ul>
+  )
+}
+
+/** One narrated judgement (§6.1): what the steward did, when. */
+function LogRow({ row }: { row: StewardDecisionLogRow }): React.JSX.Element {
+  return (
+    <li
+      data-steward-log-row={String(row.id)}
+      className="flex flex-wrap gap-x-2 text-xs text-muted-foreground"
+    >
+      <span className="text-foreground">{row.headline}</span>
+      <time dateTime={new Date(row.at).toISOString()}>{formatLedgerTime(row.at)}</time>
+    </li>
+  )
+}
+
 export function StewardBriefingPane({
   runs,
   projectEvents,
   pendingRuns,
   pendingProjectEvents,
   lastSeenAt,
+  decisions = NO_DECISIONS,
+  now,
   anchorReadFailed = false
 }: {
   runs: readonly StewardRunView[]
@@ -129,43 +204,62 @@ export function StewardBriefingPane({
   pendingProjectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
   /** `null` while the stored anchor is still being read; `0` means this view was never opened. */
   lastSeenAt: number | null
+  /** M3 (§6.1): the router's judgements, read oldest first; the pane narrates the newest fifty. */
+  decisions?: readonly StewardDecisionView[]
+  /** The clock the "N minutes ago" line is read against; read in an effect when the page omits it. */
+  now?: number
   /**
    * §7.4: a read failure is a banner, never silence. Silence would be indistinguishable from "nothing
    * happened", which is the one claim this pane must not make without evidence.
    */
   anchorReadFailed?: boolean
-}): React.JSX.Element | null {
+}): React.JSX.Element {
+  // Reading the clock during render is impure; the first effect is enough for a "minutes ago" line.
+  const [fallbackNow, setFallbackNow] = useState<number | null>(null)
+  useEffect(() => {
+    if (now === undefined) {
+      setFallbackNow(Date.now())
+    }
+  }, [now, decisions])
+  const positioning = <PositioningNotice decisions={decisions} now={now ?? fallbackNow} />
   // §7.4: a failed read is named. It must win over the pending guard below, or a rejected read would
   // be indistinguishable from "nothing happened" — the one claim this pane must not make without
   // evidence. (The page also holds the body back until the read settles.)
   if (anchorReadFailed) {
     return (
-      <p role="alert" className="px-6 py-4 text-xs text-destructive">
-        {translate(
-          'auto.components.steward.steward.briefing.anchorFailed',
-          'The briefing could not be read.'
-        )}
-      </p>
+      <div className="flex flex-col gap-2 px-6 py-4">
+        <p role="alert" className="text-xs text-destructive">
+          {translate(
+            'auto.components.steward.steward.briefing.anchorFailed',
+            'The briefing could not be read.'
+          )}
+        </p>
+        {positioning}
+      </div>
     )
   }
   // Reading the anchor is not the same as having none: claiming "never opened" while the answer is
   // still in flight would be the one wrong sentence in this pane.
   if (lastSeenAt === null) {
-    return null
+    return <div className="px-6 py-4">{positioning}</div>
   }
   const briefing = buildBriefing(
     { runs, projectEvents, pendingRuns, pendingProjectEvents },
     lastSeenAt
   )
-  if (briefing === null) {
-    return null
+  const log = summarizeDecisions(decisions, lastSeenAt)
+  const folded = foldedLine(log.folded)
+  if (briefing === null && log.rows.length === 0 && folded === null) {
+    // §7.4: health is silence, but the positioning line is always on screen.
+    return <div className="px-6 py-4">{positioning}</div>
   }
-  const heading = briefing.firstVisit
-    ? translate(
-        'auto.components.steward.steward.briefing.headingFirstVisit',
-        'The ledger already holds this'
-      )
-    : translate('auto.components.steward.steward.briefing.heading', 'Since you last looked')
+  const heading =
+    briefing === null || briefing.firstVisit
+      ? translate(
+          'auto.components.steward.steward.briefing.headingFirstVisit',
+          'The ledger already holds this'
+        )
+      : translate('auto.components.steward.steward.briefing.heading', 'Since you last looked')
 
   return (
     <section
@@ -177,12 +271,36 @@ export function StewardBriefingPane({
     >
       <h2 className="text-sm font-semibold">{heading}</h2>
       <ul role="list" className="space-y-1">
-        {lines(briefing).map((line) => (
+        {(briefing === null ? [] : lines(briefing)).map((line) => (
           <li key={line} className="text-xs leading-5 text-muted-foreground">
             {line}
           </li>
         ))}
       </ul>
+      {log.rows.length === 0 && folded === null ? null : (
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {translate('auto.components.steward.steward.briefing.logHeading', 'What the steward did')}
+        </h3>
+      )}
+      <ul role="list" className="space-y-1">
+        {log.rows.map((row) => (
+          <LogRow key={row.id} row={row} />
+        ))}
+        {folded === null ? null : (
+          <li data-steward-log-folded="true" className="text-xs leading-5 text-muted-foreground">
+            {folded}
+          </li>
+        )}
+      </ul>
+      {log.truncated ? (
+        <p className="text-xs text-muted-foreground">
+          {translate(
+            'auto.components.steward.steward.briefing.logTruncated',
+            'Older judgements are not listed.'
+          )}
+        </p>
+      ) : null}
+      {positioning}
     </section>
   )
 }

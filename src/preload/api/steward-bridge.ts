@@ -5,6 +5,9 @@ import type {
   StewardChangedPayload,
   StewardGetRunArgs,
   StewardGetRunResult,
+  StewardHumanActionArgs,
+  StewardListDecisionsArgs,
+  StewardListDecisionsResult,
   StewardListProjectEventsArgs,
   StewardListProjectEventsResult,
   StewardListProjectsResult,
@@ -12,6 +15,7 @@ import type {
   StewardListRunsResult,
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
+  StewardSubmitMessageArgs,
   StewardWriteResult
 } from '../../shared/steward-view-types'
 
@@ -32,6 +36,12 @@ export const stewardApi = {
     ipcRenderer.invoke('steward:addNote', args),
   setDecisionHandled: (args: StewardSetDecisionHandledArgs): Promise<StewardWriteResult> =>
     ipcRenderer.invoke('steward:setDecisionHandled', args),
+  listDecisions: (args?: StewardListDecisionsArgs): Promise<StewardListDecisionsResult> =>
+    ipcRenderer.invoke('steward:listDecisions', args),
+  submitMessage: (args: StewardSubmitMessageArgs): Promise<StewardWriteResult> =>
+    ipcRenderer.invoke('steward:submitMessage', args),
+  humanAction: (args: StewardHumanActionArgs): Promise<StewardWriteResult> =>
+    ipcRenderer.invoke('steward:humanAction', args),
   onChanged: (callback: (payload: StewardChangedPayload) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: StewardChangedPayload) =>
       callback(payload)

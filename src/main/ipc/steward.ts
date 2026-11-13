@@ -1,7 +1,5 @@
 import { ipcMain } from 'electron'
 import { emitStewardChanged, setStewardChangeNotifier } from '../steward/ledger/change-notifier'
-import { getLedger } from '../steward/ledger/ledger-singleton'
-import type { LedgerStore } from '../steward/ledger/store'
 import type {
   StewardEvent,
   StewardProject,
@@ -31,35 +29,22 @@ import {
   type StewardSetProjectPermissionArgs,
   type StewardWriteResult
 } from '../../shared/steward-view-types'
+import { registerStewardM3Handlers } from './steward-m3'
+import {
+  INVALID_INPUT,
+  isEventId,
+  isNonBlankString,
+  isOptionalBoolean,
+  isOptionalLimit,
+  PROJECT_NOT_FOUND,
+  withLedger
+} from './steward-ipc-support'
 import { exitFromEvents, RECENT_EVENT_LIMIT, runExit } from './steward-run-exit'
 import { sendToTrustedUIRenderer } from './ui'
 
 /** The ledger answered, but with a refusal: the renderer localizes `code`, so no copy crosses IPC. */
-const LEDGER_UNAVAILABLE: StewardError = { error: { code: 'steward_ledger_unavailable' } }
-const LEDGER_UNREADABLE: StewardError = { error: { code: 'steward_ledger_unreadable' } }
-const INVALID_INPUT: StewardError = { error: { code: 'steward_invalid_input' } }
-const PROJECT_NOT_FOUND: StewardError = { error: { code: 'steward_project_not_found' } }
 const RUN_NOT_FOUND: StewardError = { error: { code: 'steward_run_not_found' } }
 const EVENT_NOT_FOUND: StewardError = { error: { code: 'steward_event_not_found' } }
-
-/**
- * Run every request against the live ledger. A missing ledger is its own answer — the renderer must
- * be able to tell "the ledger is not open yet" from "the query failed" — and a store failure becomes
- * a code instead of an exception, because a thrown handler would arrive at the renderer as an opaque
- * "Error invoking remote method".
- */
-function withLedger<T>(read: (ledger: LedgerStore) => T): T | StewardError {
-  const ledger = getLedger()
-  if (ledger === null) {
-    return LEDGER_UNAVAILABLE
-  }
-  try {
-    return read(ledger)
-  } catch (error) {
-    console.error('[steward] ledger request failed:', error)
-    return LEDGER_UNREADABLE
-  }
-}
 
 export function registerStewardHandlers(): void {
   // The subscriber is process-wide and last-install-wins, so registering twice replaces the push
@@ -262,22 +247,8 @@ export function registerStewardHandlers(): void {
       return eventResult
     }
   )
-}
 
-function isEventId(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0
-}
-
-function isNonBlankString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0
-}
-
-function isOptionalLimit(value: unknown): value is number | undefined {
-  return value === undefined || (typeof value === 'number' && Number.isInteger(value) && value >= 0)
-}
-
-function isOptionalBoolean(value: unknown): value is boolean | undefined {
-  return value === undefined || typeof value === 'boolean'
+  registerStewardM3Handlers()
 }
 
 function isPermissionLevel(value: unknown): value is StewardPermissionLevel {

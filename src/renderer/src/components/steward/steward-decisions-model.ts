@@ -8,13 +8,20 @@
  * so the newest thing that needs a person is always the first one on screen.
  */
 import type {
+  StewardDecisionView,
   StewardEventKind,
   StewardProjectEventView,
   StewardProjectView,
   StewardRunView
 } from '../../../../shared/steward-view-types'
 import { translate } from '@/i18n/i18n'
-import { formatLedgerRunAnchor, projectDisplayName } from './steward-ledger-model'
+import {
+  cardActions,
+  cardSpecOf,
+  decisionIdOf,
+  type StewardCardAction
+} from './steward-decisions-cards'
+import { formatLedgerRunAnchor, projectDisplayName, runStateLabel } from './steward-ledger-model'
 import {
   isPendingProjectEvent,
   isPendingProjectEventKind,
@@ -43,6 +50,10 @@ export type StewardProjectEventDecision = {
   at: number
   projectName: string
   event: StewardProjectEventView
+  /** §2.4: the card's own buttons, in the design's order. Empty for a kind with no card. */
+  actions: StewardCardAction[]
+  /** The router decision that wrote the card, when `steward:listDecisions` named one. */
+  decisionId?: number
 }
 
 export type StewardDecisionItem = StewardRunDecision | StewardProjectEventDecision
@@ -58,7 +69,12 @@ export type StewardDecisions = {
 export function buildDecisions(
   projects: readonly StewardProjectView[],
   runs: readonly StewardRunView[],
-  projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
+  projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>,
+  /**
+   * M3 (R11-6): the router's decisions. They name the card they escalated, which is how a
+   * `decision-pending` card gets the `decisionId` its "approve this once" carries.
+   */
+  decisions: readonly StewardDecisionView[] = []
 ): StewardDecisions {
   const names = new Map(projects.map((project) => [project.id, project.worktreeId]))
   const items: StewardDecisionItem[] = []
@@ -80,7 +96,7 @@ export function buildDecisions(
         continue
       }
       if (isPendingProjectEvent(event) || event.handled) {
-        items.push(eventDecision(event, names))
+        items.push(eventDecision(event, names, decisionIdOf(event.id, decisions)))
       }
     }
   }
@@ -118,7 +134,8 @@ function runDecision(
 
 function eventDecision(
   event: StewardProjectEventView,
-  projectWorktrees: ReadonlyMap<string, string>
+  projectWorktrees: ReadonlyMap<string, string>,
+  decisionId: number | undefined
 ): StewardProjectEventDecision {
   return {
     source: 'project-event',
@@ -126,7 +143,9 @@ function eventDecision(
     at: event.at,
     // A project-level event carries no path of its own, so it borrows the project's worktree.
     projectName: projectName(event.projectId, '', projectWorktrees),
-    event
+    event,
+    actions: cardActions({ kind: event.kind, eventId: event.id, decisionId }),
+    ...(decisionId === undefined ? {} : { decisionId })
   }
 }
 
@@ -197,4 +216,38 @@ export function runEventKindLabel(kind: StewardEventKind): string {
         'Acceptance command bypassed'
       )
   }
+}
+
+/** The card's chip tone: the two "a person must act" categories read destructive, the rest muted. */
+export function chipClass(item: StewardDecisionItem): string {
+  if (item.source === 'run') {
+    return item.run.state === 'needs-human'
+      ? 'bg-destructive/10 text-destructive'
+      : 'bg-muted text-muted-foreground'
+  }
+  const category = cardSpecOf(item.event.kind)?.category
+  return category === 'legacy' || category === 'failure' || category === 'decision'
+    ? 'bg-destructive/10 text-destructive'
+    : 'bg-muted text-muted-foreground'
+}
+
+/**
+ * A card's title. M3 cards carry their own title (design §2.4); M2's blocked runs keep the run-state
+ * word they always had and a failed launch keeps its own.
+ */
+export function decisionTitle(item: StewardDecisionItem): string {
+  if (item.source === 'run') {
+    return runStateLabel(item.run.state)
+  }
+  return cardSpecOf(item.event.kind)?.title ?? item.event.kind
+}
+
+/** R22: a card is dated by its own stamp, never by `run.updatedAt` (which moves when answered). */
+export function decisionTime(item: StewardDecisionItem): number {
+  return item.at
+}
+
+/** M2's marker is the only answer for a run or a failed launch; M3 cards answer through the router. */
+export function answersWithMarker(item: StewardDecisionItem): boolean {
+  return item.source === 'run' || item.event.kind === 'launch-failed'
 }

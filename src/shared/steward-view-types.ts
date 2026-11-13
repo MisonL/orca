@@ -8,6 +8,14 @@
  * caller explicitly opts in (design §8, D-M2-4). Project events are the exception: all three kinds
  * are non-sensitive by construction, so their payload is always returned.
  */
+import type {
+  DecisionInput,
+  HumanAction,
+  ProducedJson,
+  RouterRule,
+  RouterVerdictKind,
+  StewardDecision
+} from './steward-m3-types'
 import type { TerminalExitCause } from './terminal/pty/lifecycle/terminal-exit-cause'
 
 /** Mirrors `RunState` in `src/main/steward/ledger/types.ts`; the view builder's return type keeps the two honest. */
@@ -137,6 +145,10 @@ export type StewardErrorCode =
   | 'steward_project_not_found'
   | 'steward_run_not_found'
   | 'steward_event_not_found'
+  /** M3: no router is running, so nothing can be judged — the message or answer was not recorded. */
+  | 'steward_router_unavailable'
+  /** M3: the router refused the answer (wrong card, already answered, a stop the host rejected). */
+  | 'steward_action_refused'
 
 export type StewardError = {
   error: { code: StewardErrorCode }
@@ -187,11 +199,67 @@ export type StewardSetDecisionHandledArgs = {
   handled: boolean
 }
 
+/** M3: the router's judgements, masked unless opted in. `snapshotJson` never crosses this boundary. */
+export type StewardListDecisionsArgs = {
+  projectId?: string
+  /** Which rows to keep: the newest `limit` (default and cap 50), oldest first as the ledger returns them. */
+  limit?: number
+  /** `true` prints recorded text verbatim; the default masks `message`, `verdict.reason` and `produced`. */
+  includeSensitive?: boolean
+}
+
+/**
+ * M3: a sentence a person typed for the steward. The id is made by the main process per call — one
+ * send is one judgement, so sending the same words twice is two requests rather than a redelivery.
+ */
+export type StewardSubmitMessageArgs = {
+  projectId: string
+  text: string
+}
+
+/**
+ * M3: a person's answer to one card (design §2.4). Every one of the seven actions goes through the
+ * router; `targetId` is the card (`event:<id>`) and `feedback` is only read by `redo-output`.
+ */
+export type StewardHumanActionArgs = {
+  action: HumanAction
+  targetId: string
+  decisionId?: number
+  feedback?: string
+}
+
 export type StewardListProjectsResult = { projects: StewardProjectView[] } | StewardError
 export type StewardListRunsResult = { runs: StewardRunView[] } | StewardError
 export type StewardGetRunResult = { run: StewardRunView; events: StewardEventView[] } | StewardError
 export type StewardListProjectEventsResult = { events: StewardProjectEventView[] } | StewardError
 export type StewardWriteResult = { ok: true } | StewardError
+
+/**
+ * One router judgement as the view reads it (design §5): the facts a replay works from, with the
+ * recorded text masked unless the caller opts in. `snapshotJson` is deliberately absent — it is the
+ * canonical input `--verify` re-digests, and a display read has no use for it.
+ *
+ * The shape is the CLI's `DecisionView`, declared here so main, preload and the renderer share it and
+ * the CLI's formatter aliases it (`src/cli/handlers/steward-decision-format.ts`). One declaration, so
+ * the output layer and the screen cannot drift.
+ */
+export type StewardDecisionView = {
+  id: number
+  at: number
+  projectId: string
+  taskId: string | null
+  runId: string | null
+  triggerId: string
+  stage: StewardDecision['stage']
+  rule: RouterRule
+  verdict: { kind: RouterVerdictKind; reason: string }
+  input: DecisionInput
+  produced: ProducedJson | null
+  ruleVersion: number
+  snapshotDigest: string
+}
+
+export type StewardListDecisionsResult = { decisions: StewardDecisionView[] } | StewardError
 
 /**
  * The two "who is still owed an answer" rules, as the one implementation every reader shares:

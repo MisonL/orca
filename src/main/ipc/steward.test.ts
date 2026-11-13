@@ -1,143 +1,20 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type {
-  StewardEvent,
-  StewardProject,
-  StewardProjectEvent,
-  StewardRunSummary
-} from '../steward/ledger/types'
-
-// The IPC surface is the whole contract here: handlers are collected by channel name, the ledger
-// singleton is replaced per test, and the renderer push is observed through the mocked ui module.
-const { handleHandlers, getLedgerMock, sendToTrustedUIRendererMock } = vi.hoisted(() => ({
-  handleHandlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
-  getLedgerMock: vi.fn(),
-  sendToTrustedUIRendererMock: vi.fn()
-}))
-
-vi.mock('electron', () => ({
-  ipcMain: {
-    handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
-      handleHandlers.set(channel, handler)
-    }
-  }
-}))
-
-vi.mock('../steward/ledger/ledger-singleton', () => ({ getLedger: getLedgerMock }))
-vi.mock('./ui', () => ({ sendToTrustedUIRenderer: sendToTrustedUIRendererMock }))
-
-const CHANNELS = [
-  'steward:listProjects',
-  'steward:listProjectEvents',
-  'steward:listRuns',
-  'steward:getRun',
-  'steward:setProjectPermission',
-  'steward:addNote',
-  'steward:setDecisionHandled'
-]
-
-function runSummary(overrides: Partial<StewardRunSummary> = {}): StewardRunSummary {
-  return {
-    id: 'run-1',
-    taskId: 'task-1',
-    agent: 'claude',
-    agentCommand: '/usr/bin/claude',
-    providerSessionId: 'provider-session-1',
-    launchCommand: 'claude --dangerously-skip-permissions --model sonnet',
-    agentArgs: '--dangerously-skip-permissions',
-    agentEnv: { ANTHROPIC_API_KEY: 'sk-secret' },
-    cwd: '/repo',
-    environmentId: 'local',
-    worktreeId: 'repo::/repo',
-    ptyId: 'pty-1',
-    state: 'running',
-    startedAt: 1_000,
-    endedAt: null,
-    projectId: 'project-1',
-    updatedAt: 2_000,
-    handled: false,
-    attemptOf: null,
-    baseSha: null,
-    ...overrides
-  }
-}
-
-function runEvent(overrides: Partial<StewardEvent> = {}): StewardEvent {
-  return {
-    id: 1,
-    runId: 'run-1',
-    kind: 'started',
-    payload: '{"source":"launch"}',
-    at: 1_500,
-    ...overrides
-  }
-}
-
-function project(overrides: Partial<StewardProject> = {}): StewardProject {
-  return {
-    id: 'project-1',
-    worktreeId: 'repo::/repo',
-    kind: 'git',
-    permissionLevel: 'standard',
-    createdAt: 900,
-    ...overrides
-  }
-}
-
-function projectEvent(overrides: Partial<StewardProjectEvent> = {}): StewardProjectEvent {
-  return {
-    id: 10,
-    projectId: 'project-1',
-    kind: 'note',
-    payload: '{"text":"remember the migration"}',
-    at: 1_200,
-    handled: false,
-    runId: null,
-    taskId: null,
-    dedupeKey: null,
-    ...overrides
-  }
-}
-
-function makeLedger(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    listProjects: vi.fn(() => []),
-    listProjectEvents: vi.fn(() => []),
-    listRuns: vi.fn(() => []),
-    getRun: vi.fn(() => null),
-    listEvents: vi.fn(() => []),
-    getProject: vi.fn(() => null),
-    setProjectPermission: vi.fn(),
-    addProjectNote: vi.fn(),
-    getProjectEvent: vi.fn(() => projectEvent()),
-    setRunHandled: vi.fn(),
-    setProjectEventHandled: vi.fn(),
-    ...overrides
-  }
-}
-
-function handlerFor(channel: string): (event: unknown, ...args: unknown[]) => unknown {
-  const handler = handleHandlers.get(channel)
-  if (!handler) {
-    throw new Error(`${channel} handler was not registered`)
-  }
-  return handler
-}
-
-async function loadHandlers(): Promise<void> {
-  vi.resetModules()
-  handleHandlers.clear()
-  const { registerStewardHandlers } = await import('./steward')
-  registerStewardHandlers()
-}
-
-beforeEach(() => {
-  getLedgerMock.mockReset()
-  sendToTrustedUIRendererMock.mockReset()
-  handleHandlers.clear()
-})
+import { describe, expect, it, vi } from 'vitest'
+import {
+  CHANNELS,
+  getLedgerMock,
+  handleHandlers,
+  handlerFor,
+  loadHandlers,
+  makeLedger,
+  project,
+  projectEvent,
+  runEvent,
+  runSummary,
+  sendToTrustedUIRendererMock
+} from './steward-test-support'
 
 describe('registerStewardHandlers', () => {
-  it('registers the six steward channels by their exact names', async () => {
+  it('registers every steward channel by its exact name', async () => {
     await loadHandlers()
 
     expect([...handleHandlers.keys()].sort()).toEqual([...CHANNELS].sort())

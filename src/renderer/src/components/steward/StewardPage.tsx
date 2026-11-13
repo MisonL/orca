@@ -4,6 +4,7 @@ import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import { useAppStore } from '@/store'
 import type {
+  StewardDecisionView,
   StewardProjectEventView,
   StewardProjectView,
   StewardRunView
@@ -50,6 +51,10 @@ export default function StewardPage(): React.JSX.Element {
   const [firstReadSettled, setFirstReadSettled] = useState(false)
   const [lastSeenAt, setLastSeenAt] = useState<number | null>(null)
   const [lastSeenReadFailed, setLastSeenReadFailed] = useState(false)
+  // M3 (§6.1): the router's judgements for the 接班会 log. A failed read is a banner, like the
+  // anchor's — the log must not look like "the steward did nothing".
+  const [decisions, setDecisions] = useState<StewardDecisionView[]>([])
+  const [decisionsReadFailed, setDecisionsReadFailed] = useState(false)
   const [highlightFirstDecision, setHighlightFirstDecision] = useState(false)
   const entryDecidedRef = useRef(false)
   // §2.1: the count and the entry rule read the uncapped pending set, never the display window — an
@@ -104,6 +109,35 @@ export default function StewardPage(): React.JSX.Element {
       setFirstReadSettled(true)
     }
   }, [loading])
+
+  // Read once per ledger change, beside the ledger read itself: `refresh` is the key the hook hands
+  // to every pane after a write, and `steward:changed` reaches `useStewardLedger`, which re-reads.
+  const readDecisions = useCallback(() => {
+    let cancelled = false
+    window.api.steward
+      .listDecisions({ limit: 50 })
+      .then((result) => {
+        if (cancelled) {
+          return
+        }
+        if ('error' in result) {
+          setDecisionsReadFailed(true)
+          return
+        }
+        setDecisions(result.decisions)
+        setDecisionsReadFailed(false)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDecisionsReadFailed(true)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => readDecisions(), [readDecisions, ledger.refreshing])
 
   // §7.1 entry rule: what needs a human decides the landing tab, then the persisted pick, then
   // briefing. It applies once per entry, so a later refresh never moves the user's tab.
@@ -195,6 +229,8 @@ export default function StewardPage(): React.JSX.Element {
             pendingProjectEvents={pendingProjectEvents}
             lastSeenAt={lastSeenAt}
             lastSeenReadFailed={lastSeenReadFailed}
+            decisions={decisions}
+            decisionsReadFailed={decisionsReadFailed}
             highlightFirstDecision={highlightFirstDecision}
             onChanged={refresh}
           />
@@ -214,6 +250,8 @@ function StewardBody({
   pendingProjectEvents,
   lastSeenAt,
   lastSeenReadFailed,
+  decisions,
+  decisionsReadFailed,
   highlightFirstDecision,
   onChanged
 }: {
@@ -226,6 +264,8 @@ function StewardBody({
   pendingProjectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
   lastSeenAt: number | null
   lastSeenReadFailed: boolean
+  decisions: readonly StewardDecisionView[]
+  decisionsReadFailed: boolean
   highlightFirstDecision: boolean
   onChanged: () => void
 }): React.JSX.Element {
@@ -256,6 +296,7 @@ function StewardBody({
         projects={projects}
         runs={decisionRuns}
         projectEvents={decisionProjectEvents}
+        decisions={decisions}
         highlightFirst={highlightFirstDecision}
         onChanged={onChanged}
       />
@@ -270,7 +311,9 @@ function StewardBody({
       pendingRuns={pendingRuns}
       pendingProjectEvents={pendingProjectEvents}
       lastSeenAt={lastSeenAt}
-      anchorReadFailed={lastSeenReadFailed}
+      decisions={decisions}
+      // §7.4: a log that could not be read is named beside the briefing's own failure.
+      anchorReadFailed={lastSeenReadFailed || decisionsReadFailed}
     />
   )
 }

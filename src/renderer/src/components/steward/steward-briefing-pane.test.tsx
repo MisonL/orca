@@ -8,16 +8,34 @@
 
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { StewardProjectEventView, StewardRunView } from '../../../../shared/steward-view-types'
-
-vi.mock('@/i18n/i18n', () => ({
-  translate: (_key: string, fallback: string, values?: Record<string, string | number>): string =>
-    fallback.replace(/\{\{\s*(\w+)\s*\}\}/g, (placeholder, name: string) =>
-      values && name in values ? String(values[name]) : placeholder
-    )
-}))
+import type {
+  StewardDecisionView,
+  StewardProjectEventView,
+  StewardRunView
+} from '../../../../shared/steward-view-types'
 
 import { StewardBriefingPane } from './steward-briefing-pane'
+
+const NOW = 10_000_000
+
+function makeDecision(overrides: Partial<StewardDecisionView> = {}): StewardDecisionView {
+  return {
+    id: 1,
+    at: NOW - 5 * 60_000,
+    projectId: 'project-1',
+    taskId: null,
+    runId: null,
+    triggerId: 'trigger-1',
+    stage: 'applied',
+    rule: 'dispatch-task',
+    verdict: { kind: 'dispatch', reason: 'a task was due' },
+    input: { message: '', runIds: [], taskIds: [] },
+    produced: null,
+    ruleVersion: 1,
+    snapshotDigest: 'a'.repeat(64),
+    ...overrides
+  }
+}
 
 function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
   return {
@@ -56,10 +74,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
 })
 
 describe('StewardBriefingPane', () => {
-  it('renders nothing at all when there is nothing to narrate', () => {
+  it('renders only the positioning notice when there is nothing to narrate', () => {
     const { container } = render(
       <StewardBriefingPane
         runs={[makeRun({ startedAt: 10, endedAt: 20 })]}
@@ -70,12 +89,13 @@ describe('StewardBriefingPane', () => {
       />
     )
 
-    expect(container.textContent).toBe('')
-    expect(container.querySelector('section')).toBeNull()
+    expect(container.textContent).toContain('管家只在 Orca 运行时推进；关闭即停（M4）')
+    // Health is still silence: no heading and no "all clear" sentence.
+    expect(container.querySelector('h2')).toBeNull()
   })
 
   it('says it could not read the anchor instead of looking like silence', () => {
-    const { container, getByRole, queryByText } = render(
+    const { getByRole, queryByText } = render(
       <StewardBriefingPane
         runs={[makeRun({ state: 'needs-human' })]}
         projectEvents={{}}
@@ -88,12 +108,11 @@ describe('StewardBriefingPane', () => {
 
     expect(getByRole('alert').textContent).toBe('The briefing could not be read.')
     // A failure is named, never turned into narrative the ledger did not provide.
-    expect(container.querySelector('section')).toBeNull()
     expect(queryByText('Since you last looked')).toBeNull()
     expect(queryByText('The ledger already holds this')).toBeNull()
   })
 
-  it('renders nothing while the visit anchor is still being read', () => {
+  it('keeps the positioning notice while the visit anchor is still being read', () => {
     const { container } = render(
       <StewardBriefingPane
         runs={[makeRun({ state: 'needs-human' })]}
@@ -104,7 +123,9 @@ describe('StewardBriefingPane', () => {
       />
     )
 
-    expect(container.textContent).toBe('')
+    expect(container.textContent).toContain('管家只在 Orca 运行时推进；关闭即停（M4）')
+    // Without the anchor there is no gap to narrate yet.
+    expect(container.querySelector('h2')).toBeNull()
   })
 
   it('narrates the gap since the last visit, one line per kind of change', () => {
@@ -197,5 +218,95 @@ describe('StewardBriefingPane', () => {
     // Nothing happened since the anchor, but something old still waits: silence would be a lie.
     expect(container.querySelector('section')).not.toBeNull()
     expect(getByText('One earlier decision still waits for you')).toBeTruthy()
+  })
+})
+
+describe('StewardBriefingPane M3 positioning and log', () => {
+  it('always shows the runtime notice and how long ago the steward last judged', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    const { container } = render(
+      <StewardBriefingPane
+        runs={[]}
+        projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
+        lastSeenAt={0}
+        decisions={[makeDecision({ at: NOW - 5 * 60_000 })]}
+      />
+    )
+
+    expect(container.textContent).toContain('管家只在 Orca 运行时推进；关闭即停（M4）')
+    expect(container.textContent).toContain('最近一次判断在 5 分钟前')
+  })
+
+  it('says the steward has not judged yet when the ledger holds no decision', () => {
+    const { container } = render(
+      <StewardBriefingPane
+        runs={[]}
+        projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
+        lastSeenAt={0}
+        decisions={[]}
+      />
+    )
+    expect(container.textContent).toContain('管家还没有做过判断')
+  })
+
+  it('lists only dispatch/accept/escalate/retry and folds waits into one line', () => {
+    const { container } = render(
+      <StewardBriefingPane
+        runs={[]}
+        projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
+        lastSeenAt={0}
+        decisions={[
+          makeDecision({ id: 1, at: 100, verdict: { kind: 'dispatch', reason: 'due' } }),
+          makeDecision({ id: 2, at: 200, verdict: { kind: 'wait', reason: '' } }),
+          makeDecision({ id: 3, at: 300, verdict: { kind: 'wait', reason: '' } }),
+          makeDecision({ id: 4, at: 400, verdict: { kind: 'wait', reason: '' } }),
+          makeDecision({ id: 5, at: 500, verdict: { kind: 'budget', reason: 'spent' } }),
+          makeDecision({ id: 6, at: 600, verdict: { kind: 'defer', reason: 'queued' } }),
+          makeDecision({ id: 7, at: 700, verdict: { kind: 'accept', reason: 'passed' } }),
+          makeDecision({ id: 8, at: 800, verdict: { kind: 'escalate', reason: 'no criteria' } }),
+          makeDecision({ id: 9, at: 900, verdict: { kind: 'retry', reason: 'attempts left' } })
+        ]}
+      />
+    )
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('派发了一次任务')
+    expect(text).toContain('接受了产出')
+    expect(text).toContain('交给你拍板')
+    expect(text).toContain('将重试一次')
+    // The waits, budget and deferrals are one summary line, never rows of their own.
+    expect(text).toContain('另有 3 次等待，1 次预算停止，1 次排队')
+    expect(container.querySelectorAll('[data-steward-log-row]')).toHaveLength(4)
+    expect(container.querySelector('[data-steward-log-folded]')).not.toBeNull()
+    expect(text).not.toContain('the rule table named no rule')
+  })
+
+  it('starts the log from the visit anchor and keeps old rows out', () => {
+    const { container } = render(
+      <StewardBriefingPane
+        runs={[]}
+        projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
+        lastSeenAt={500}
+        decisions={[
+          makeDecision({ id: 1, at: 100, verdict: { kind: 'dispatch', reason: 'before' } }),
+          makeDecision({ id: 2, at: 900, verdict: { kind: 'dispatch', reason: 'after' } })
+        ]}
+      />
+    )
+    expect(container.textContent).toContain('派发了一次任务')
+    // One row either way; the one before the anchor is not narrated as news.
+    const logRows = [...container.querySelectorAll('[data-steward-log-row]')]
+    expect(logRows).toHaveLength(1)
+    expect(logRows[0]?.getAttribute('data-steward-log-row')).toBe('2')
+    expect(container.querySelector('[data-steward-log-folded]')).toBeNull()
   })
 })

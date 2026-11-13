@@ -69,6 +69,10 @@ function createHarness() {
       getRun: vi.fn(),
       setProjectPermission: vi.fn().mockResolvedValue({ ok: true }),
       addNote: vi.fn(),
+      setDecisionHandled: vi.fn(),
+      listDecisions: vi.fn().mockResolvedValue({ decisions: [] }),
+      submitMessage: vi.fn(),
+      humanAction: vi.fn(),
       onChanged: vi.fn((callback: (payload: StewardChangedPayload) => void) => {
         changeListener = callback
         return () => {

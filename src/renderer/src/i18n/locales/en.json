@@ -19369,6 +19369,36 @@
               "eventCommand": "Acceptance command ran",
               "eventEvidenceBypass": "Acceptance command bypassed"
             },
+            "cards": {
+              "titleDecisionPending": "需要你拍板",
+              "titleEvidencePassed": "证据通过，等你过目",
+              "titleRouterError": "这一轮失败，需要处置",
+              "titleInterrupted": "进程状态未知（可能仍在跑）",
+              "titleBudgetStop": "今天的预算用完了",
+              "budgetResume": "今天不再派新任务，明天 00:00 恢复",
+              "titleStalled": "2 小时没有新进展",
+              "approveOnce": "批准这一次并派发",
+              "giveUp": "放弃",
+              "reject": "驳回",
+              "accept": "接受产出",
+              "redo": "带反馈重做",
+              "acknowledge": "标记已处理",
+              "retry": "重试一次",
+              "stop": "停止",
+              "stopStalled": "要求停止"
+            },
+            "log": {
+              "dispatch": "派发了一次任务",
+              "accept": "接受了产出",
+              "escalate": "交给你拍板",
+              "escalateVetoed": "你否决了一条自动规则，交由你拍板",
+              "retry": "将重试一次",
+              "retryVetoed": "你否决了一条自动规则，将按新方式处理",
+              "foldedWaits": "{{value0}} 次等待",
+              "foldedBudget": "{{value0}} 次预算停止",
+              "foldedDefer": "{{value0}} 次排队",
+              "folded": "另有 {{value0}}"
+            },
             "pane": {
               "ledgerClosed": "The ledger is not open on this machine, so nothing was recorded.",
               "decisionGone": "The ledger no longer holds this decision, so nothing was recorded.",
@@ -19389,7 +19419,10 @@
               "exit": "Exit",
               "reason": "Reason",
               "recorded": "Recorded",
-              "noEvents": "No events recorded."
+              "noEvents": "No events recorded.",
+              "routerUnavailable": "The steward is not running, so this answer was not recorded.",
+              "actionRefused": "The steward did not accept this answer, so nothing was recorded.",
+              "feedbackPlaceholder": "Feedback for the retry"
             }
           },
           "briefing": {
@@ -19408,7 +19441,13 @@
             "headingFirstVisit": "The ledger already holds this",
             "heading": "Since you last looked",
             "label": "What happened while you were away",
-            "anchorFailed": "The briefing could not be read."
+            "anchorFailed": "The briefing could not be read.",
+            "hintsLabel": "About the steward",
+            "onlyWhileRunning": "管家只在 Orca 运行时推进；关闭即停（M4）",
+            "neverJudged": "管家还没有做过判断",
+            "lastJudged": "最近一次判断在 {{value0}} 分钟前",
+            "logHeading": "What the steward did",
+            "logTruncated": "Older judgements are not listed."
           },
           "notify": {
             "titleOne": "A decision needs you",

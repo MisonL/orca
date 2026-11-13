@@ -5,6 +5,7 @@ import type { LedgerStore } from '../ledger/store'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import { buildRunEndedTrigger, setRunExitNotifier } from '../run-lifecycle'
 import { notifyPreToolUse } from './pre-tool-use-wiring'
+import { clearRouterActions, setRouterActions } from './router-actions'
 import { createRouterRunner, type RouterRunner } from './runner'
 import { createRouterSession } from './router-session'
 import { buildSnapshot } from './snapshot'
@@ -205,6 +206,11 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     throw error
   }
 
+  // Every subscription is in place, so this router is the one a person's message and answers reach.
+  // Registered after the wiring, never before: a start that threw above would otherwise leave the
+  // IPC layer holding a runner whose timers and exit subscriber were rolled back.
+  setRouterActions(runner)
+
   let disposed = false
   return {
     dispose(): void {
@@ -212,6 +218,9 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         return
       }
       disposed = true
+      // Identity-scoped: a runtime that already handed the process to a newer one on boot must not
+      // clear that newer handle when the old one is finally stopped.
+      clearRouterActions(runner)
       teardown()
       session.dispose()
     }

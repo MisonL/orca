@@ -1,0 +1,170 @@
+/**
+ * 接班会's log (design §6.1 / R11-9): which judgements are narrated, how the silent ones fold into
+ * one count line, and how long ago the steward last judged. Split from `steward-decisions-cards.ts`
+ * because the card table and this log are two rules, not one file's worth of lines.
+ */
+import type { StewardDecisionView } from '../../../../shared/steward-view-types'
+import { translate } from '@/i18n/i18n'
+
+/** The narrated kinds: everything else is not "what the steward did" but a count. */
+export type StewardDecisionLogKind = 'dispatch' | 'accept' | 'escalate' | 'retry'
+
+const NARRATED_KINDS: ReadonlySet<string> = new Set<StewardDecisionLogKind>([
+  'dispatch',
+  'accept',
+  'escalate',
+  'retry'
+])
+
+export type StewardDecisionLogRow = {
+  id: number
+  at: number
+  kind: StewardDecisionLogKind
+  /** Whether the row is an escalate/retry the router reached because a person vetoed a rule. */
+  vetoed: boolean
+  headline: string
+}
+
+export type StewardDecisionLogFolded = {
+  waits: number
+  budget: number
+  defer: number
+}
+
+export type StewardDecisionLog = {
+  /** Newest first, at most `limit` (default 50). */
+  rows: StewardDecisionLogRow[]
+  /** The silent judgements, counted rather than listed. */
+  folded: StewardDecisionLogFolded
+  /** Whether the ledger held more narrated rows than the list shows. */
+  truncated: boolean
+  /** The newest decision's stamp, whatever kind it was — the "last judged N minutes ago" anchor. */
+  latestAt: number | null
+}
+
+/** The default and the cap: one screen of "what happened", never an unbounded read. */
+export const DECISION_LOG_LIMIT = 50
+
+/** A rule vetoed by a person (`evaluate.ts`: `a person vetoed the …`). */
+const VETO_PREFIX = 'a person vetoed the '
+
+function headlineOf(kind: StewardDecisionLogKind, vetoed: boolean): string {
+  switch (kind) {
+    case 'dispatch':
+      return translate('auto.components.steward.steward.decisions.log.dispatch', '派发了一次任务')
+    case 'accept':
+      return translate('auto.components.steward.steward.decisions.log.accept', '接受了产出')
+    case 'escalate':
+      return vetoed
+        ? translate(
+            'auto.components.steward.steward.decisions.log.escalateVetoed',
+            '你否决了一条自动规则，交由你拍板'
+          )
+        : translate('auto.components.steward.steward.decisions.log.escalate', '交给你拍板')
+    case 'retry':
+      return vetoed
+        ? translate(
+            'auto.components.steward.steward.decisions.log.retryVetoed',
+            '你否决了一条自动规则，将按新方式处理'
+          )
+        : translate('auto.components.steward.steward.decisions.log.retry', '将重试一次')
+  }
+}
+
+function logRow(decision: StewardDecisionView): StewardDecisionLogRow {
+  const kind = decision.verdict.kind as StewardDecisionLogKind
+  const vetoed = decision.verdict.reason.startsWith(VETO_PREFIX)
+  return {
+    id: decision.id,
+    at: decision.at,
+    kind,
+    vetoed,
+    headline: headlineOf(kind, vetoed)
+  }
+}
+
+/**
+ * 接班会's "what the steward did" (§6.1 / R11-9): applied dispatch / accept / escalate / retry
+ * judgements since the visit anchor, newest first, at most `limit`. `wait` / `budget` / `defer` are
+ * counters, never rows. `lastSeenAt === 0` is a first visit and narrates the whole ledger, exactly
+ * as the briefing's own window does.
+ *
+ * `latestAt` is read from every decision, filtered or not: "last judged" is a clock, not a list.
+ */
+export function summarizeDecisions(
+  decisions: readonly StewardDecisionView[],
+  lastSeenAt: number,
+  limit = DECISION_LOG_LIMIT
+): StewardDecisionLog {
+  const firstVisit = lastSeenAt === 0
+  const since = (at: number): boolean => firstVisit || at > lastSeenAt
+  const folded: StewardDecisionLogFolded = { waits: 0, budget: 0, defer: 0 }
+  const narrated: StewardDecisionLogRow[] = []
+  let latestAt: number | null = null
+
+  for (const decision of decisions) {
+    latestAt = latestAt === null ? decision.at : Math.max(latestAt, decision.at)
+    if (decision.stage !== 'applied' || !since(decision.at)) {
+      continue
+    }
+    if (NARRATED_KINDS.has(decision.verdict.kind)) {
+      narrated.push(logRow(decision))
+      continue
+    }
+    if (decision.verdict.kind === 'wait') {
+      folded.waits += 1
+    } else if (decision.verdict.kind === 'budget') {
+      folded.budget += 1
+    } else if (decision.verdict.kind === 'defer') {
+      folded.defer += 1
+    }
+  }
+
+  const ordered = narrated.toSorted((left, right) => right.at - left.at || right.id - left.id)
+  return {
+    rows: ordered.slice(0, limit),
+    folded,
+    truncated: ordered.length > limit,
+    latestAt
+  }
+}
+
+/** One line for the folded counters; null when every counter is zero. */
+export function foldedLine(folded: StewardDecisionLogFolded): string | null {
+  const parts: string[] = []
+  if (folded.waits > 0) {
+    parts.push(
+      translate('auto.components.steward.steward.decisions.log.foldedWaits', '{{value0}} 次等待', {
+        value0: String(folded.waits)
+      })
+    )
+  }
+  if (folded.budget > 0) {
+    parts.push(
+      translate(
+        'auto.components.steward.steward.decisions.log.foldedBudget',
+        '{{value0}} 次预算停止',
+        {
+          value0: String(folded.budget)
+        }
+      )
+    )
+  }
+  if (folded.defer > 0) {
+    parts.push(
+      translate('auto.components.steward.steward.decisions.log.foldedDefer', '{{value0}} 次排队', {
+        value0: String(folded.defer)
+      })
+    )
+  }
+  return parts.length === 0
+    ? null
+    : translate('auto.components.steward.steward.decisions.log.folded', '另有 {{value0}}', {
+        value0: parts.join('，')
+      })
+}
+
+/** Whole minutes from a stamp to now, floored at 0; null when there is no stamp. */
+export function minutesAgo(at: number | null, now: number): number | null {
+  return at === null ? null : Math.max(0, Math.floor((now - at) / 60_000))
+}

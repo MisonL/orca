@@ -1,5 +1,6 @@
 import { snapshotDigestOf } from '../../shared/steward-m3-digest'
 import type { ProducedJson, StewardDecision } from '../../shared/steward-m3-types'
+import type { StewardDecisionView } from '../../shared/steward-view-types'
 import { formatTimestamp } from './steward-ledger-format'
 
 /**
@@ -47,21 +48,7 @@ export const ALLOWED_PRODUCED_PATHS: readonly string[] = [
 const ALLOWED_PRODUCED_PATH_SET: ReadonlySet<string> = new Set(ALLOWED_PRODUCED_PATHS)
 
 /** One decision as the CLI prints it: the recorded facts, with the recorded text masked. */
-export type DecisionView = {
-  id: number
-  at: number
-  projectId: string
-  taskId: string | null
-  runId: string | null
-  triggerId: string
-  stage: StewardDecision['stage']
-  rule: StewardDecision['rule']
-  verdict: StewardDecision['verdict']
-  input: StewardDecision['input']
-  produced: ProducedJson | null
-  ruleVersion: number
-  snapshotDigest: string
-}
+export type DecisionView = StewardDecisionView
 
 /**
  * The default listing: the facts a replay works from (ids, rule, kind, digest) with every recorded

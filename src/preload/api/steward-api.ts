@@ -3,6 +3,9 @@ import type {
   StewardChangedPayload,
   StewardGetRunArgs,
   StewardGetRunResult,
+  StewardHumanActionArgs,
+  StewardListDecisionsArgs,
+  StewardListDecisionsResult,
   StewardListProjectEventsArgs,
   StewardListProjectEventsResult,
   StewardListProjectsResult,
@@ -10,6 +13,7 @@ import type {
   StewardListRunsResult,
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
+  StewardSubmitMessageArgs,
   StewardWriteResult
 } from '../../shared/steward-view-types'
 
@@ -33,6 +37,18 @@ export type StewardApi = {
    * refused), or take the answer back with `handled: false`. The run's state never changes.
    */
   setDecisionHandled: (args: StewardSetDecisionHandledArgs) => Promise<StewardWriteResult>
+  /**
+   * M3 (R11-8): the router's judgements, newest `limit` (default and cap 50), oldest first. Recorded
+   * text is masked unless `includeSensitive`; the snapshot copy never crosses IPC.
+   */
+  listDecisions: (args?: StewardListDecisionsArgs) => Promise<StewardListDecisionsResult>
+  /** M3 (R11-7): hand one sentence to the router as a judgement of its own. */
+  submitMessage: (args: StewardSubmitMessageArgs) => Promise<StewardWriteResult>
+  /**
+   * M3 (R11-5): answer one card. The router is the only consumer of the seven actions; a refusal
+   * answers `steward_action_refused`, and a process with no router `steward_router_unavailable`.
+   */
+  humanAction: (args: StewardHumanActionArgs) => Promise<StewardWriteResult>
   /** Subscribe to ledger changes; the returned function unsubscribes. */
   onChanged: (callback: (payload: StewardChangedPayload) => void) => () => void
 }
