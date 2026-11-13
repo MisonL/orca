@@ -91,7 +91,8 @@ function stopRuntime(runtime: StewardDispatchRuntime): StopRuntime {
   return runtime as StopRuntime
 }
 
-/** A clean exit of `pty-1`: the cause that proves the agent itself stopped. */ const exited = {
+/** A clean exit of `pty-1`: the cause that proves the agent itself stopped. */
+const exited = {
   id: 'pty-1',
   code: 0,
   cause: { kind: 'exited', exitCode: 0 }
