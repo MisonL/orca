@@ -1,6 +1,6 @@
 import { getLedger } from '../steward/ledger/ledger-singleton'
 import type { LedgerStore } from '../steward/ledger/store'
-import type { StewardError } from '../../shared/steward-view-types'
+import type { StewardError, StewardProjectEventKind } from '../../shared/steward-view-types'
 
 /**
  * The pieces every steward IPC handler shares (M2 and M3): the refusals and the one read wrapper.
@@ -58,4 +58,32 @@ export function isOptionalPositiveInteger(value: unknown): value is number | und
 
 export function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === 'string'
+}
+
+/**
+ * The project-event payload as the renderer may see it (review 11A S3). M2's three kinds are
+ * non-sensitive by construction and pass through; the six M3 cards carry the plan (goal + acceptance
+ * criteria, both recorded prompt text) and are cut down to their `detail`. An unknown kind is
+ * treated like M3: the next kind added here gets the safe default, not the leaky one.
+ */
+const PASSTHROUGH_PROJECT_EVENT_KINDS: ReadonlySet<StewardProjectEventKind> =
+  new Set<StewardProjectEventKind>(['note', 'permission-changed', 'launch-failed'])
+
+export function projectEventPayloadForIpc(kind: StewardProjectEventKind, payload: string): string {
+  if (PASSTHROUGH_PROJECT_EVENT_KINDS.has(kind)) {
+    return payload
+  }
+  let detail = ''
+  try {
+    const parsed: unknown = JSON.parse(payload)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const value = (parsed as { detail?: unknown }).detail
+      if (typeof value === 'string') {
+        detail = value
+      }
+    }
+  } catch {
+    // A payload nobody can parse still has no text worth crossing IPC: the card says nothing.
+  }
+  return JSON.stringify({ detail })
 }

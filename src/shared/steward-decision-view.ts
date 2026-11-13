@@ -15,8 +15,11 @@ import type { StewardDecisionView } from './steward-view-types'
 /** What stands in for a recorded text when it is not printed. */
 export const SENSITIVE_PLACEHOLDER = '…（含提示词，已隐藏）'
 
-/** The first line of every `--verify` report: the snapshot below it is printed unmasked. */
-export const UNMASKED_SNAPSHOT_NOTICE = '⚠ 以下为未脱敏快照（用于复算，请勿外传）'
+/**
+ * The reason a vetoed rule is escalated with (`evaluate.ts`). It is a fact about the judgement, not
+ * recorded text, so the view carries it as `vetoed` even when the reason itself is masked.
+ */
+export const VETO_PREFIX = 'a person vetoed the '
 
 /**
  * The `produced` paths that are facts rather than recorded text: ids, enum values, the dispatch's
@@ -68,6 +71,9 @@ export function toDecisionView(decision: StewardDecision, includeSensitive: bool
     verdict: includeSensitive
       ? decision.verdict
       : { kind: decision.verdict.kind, reason: mask(decision.verdict.reason) },
+    // Computed from the recorded reason, before masking: the view's reason is a placeholder by
+    // default, and the log still has to know a veto happened.
+    vetoed: decision.verdict.reason.startsWith(VETO_PREFIX),
     input: includeSensitive
       ? decision.input
       : { ...decision.input, message: mask(decision.input.message) },

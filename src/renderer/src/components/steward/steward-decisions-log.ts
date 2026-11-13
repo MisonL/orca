@@ -45,9 +45,6 @@ export type StewardDecisionLog = {
 /** The default and the cap: one screen of "what happened", never an unbounded read. */
 export const DECISION_LOG_LIMIT = 50
 
-/** A rule vetoed by a person (`evaluate.ts`: `a person vetoed the …`). */
-const VETO_PREFIX = 'a person vetoed the '
-
 function headlineOf(kind: StewardDecisionLogKind, vetoed: boolean): string {
   switch (kind) {
     case 'dispatch':
@@ -82,13 +79,12 @@ function headlineOf(kind: StewardDecisionLogKind, vetoed: boolean): string {
 
 function logRow(decision: StewardDecisionView): StewardDecisionLogRow {
   const kind = decision.verdict.kind as StewardDecisionLogKind
-  const vetoed = decision.verdict.reason.startsWith(VETO_PREFIX)
   return {
     id: decision.id,
     at: decision.at,
     kind,
-    vetoed,
-    headline: headlineOf(kind, vetoed)
+    vetoed: decision.vetoed,
+    headline: headlineOf(kind, decision.vetoed)
   }
 }
 
@@ -99,6 +95,9 @@ function logRow(decision: StewardDecisionView): StewardDecisionLogRow {
  * as the briefing's own window does.
  *
  * `latestAt` is read from every decision, filtered or not: "last judged" is a clock, not a list.
+ * The folded counts cover exactly the decisions handed in — the page reads the newest 50, so a
+ * window that does not reach the visit anchor undercounts the silent judgements (review 11A S5).
+ * There is no second read for them: the window is the log, not a sample of it.
  */
 export function summarizeDecisions(
   decisions: readonly StewardDecisionView[],

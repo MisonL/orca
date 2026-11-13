@@ -19446,8 +19446,7 @@
             "onlyWhileRunning": "The steward only moves while Orca runs; closing it stops it (M4).",
             "neverJudged": "The steward has not judged anything yet",
             "lastJudged": "Last judgement {{value0}} minutes ago",
-            "logHeading": "What the steward did",
-            "logTruncated": "Older judgements are not listed."
+            "logHeading": "What the steward did"
           },
           "notify": {
             "titleOne": "A decision needs you",

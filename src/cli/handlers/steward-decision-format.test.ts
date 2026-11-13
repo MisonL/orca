@@ -87,6 +87,23 @@ describe('toDecisionView', () => {
     expect(JSON.stringify(view)).not.toContain(SENSITIVE_PLACEHOLDER)
   })
 
+  it('carries the veto as a fact even when the reason is masked', () => {
+    expect(toDecisionView(decision(), false).vetoed).toBe(false)
+    const vetoed = toDecisionView(
+      decision({
+        verdict: { kind: 'escalate', reason: 'a person vetoed the dispatch-task rule for task t1' }
+      }),
+      false
+    )
+    expect(vetoed.vetoed).toBe(true)
+    // The recorded text is still masked; only the boolean crosses the mask.
+    expect(vetoed.verdict.reason).toBe(SENSITIVE_PLACEHOLDER)
+    expect(
+      toDecisionView(decision({ verdict: { kind: 'escalate', reason: 'no criteria' } }), true)
+        .vetoed
+    ).toBe(false)
+  })
+
   it('leaves an empty reason empty: there is no text to hide', () => {
     const view = toDecisionView(decision({ verdict: { kind: 'wait', reason: '' } }), false)
 

@@ -20,7 +20,7 @@ import {
   minutesAgo,
   summarizeDecisions,
   type StewardDecisionLogRow
-} from './steward-decisions-cards'
+} from './steward-decisions-log'
 import { formatLedgerTime } from './steward-ledger-model'
 
 /**
@@ -295,14 +295,6 @@ export function StewardBriefingPane({
           </li>
         )}
       </ul>
-      {log.truncated ? (
-        <p className="text-xs text-muted-foreground">
-          {translate(
-            'auto.components.steward.steward.briefing.logTruncated',
-            'Older judgements are not listed.'
-          )}
-        </p>
-      ) : null}
       {positioning}
     </section>
   )

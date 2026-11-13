@@ -37,6 +37,7 @@ import {
   isOptionalBoolean,
   isOptionalLimit,
   PROJECT_NOT_FOUND,
+  projectEventPayloadForIpc,
   withLedger
 } from './steward-ipc-support'
 import { exitFromEvents, RECENT_EVENT_LIMIT, runExit } from './steward-run-exit'
@@ -318,8 +319,9 @@ function toProjectEventView(event: StewardProjectEvent): StewardProjectEventView
     at: event.at,
     payloadBytes: Buffer.byteLength(event.payload, 'utf8'),
     handled: event.handled,
-    // Project-event payloads are non-sensitive by construction (`{from,to}` / `{text}` /
-    // `{reason,cause}`), so the decisions pane never has to opt in to see why something failed.
-    payload: event.payload
+    // M2's three kinds are non-sensitive by construction and pass through; M3's cards keep only
+    // their `detail`, because their `plan` carries the dispatched goal and acceptance criteria
+    // (recorded prompt text, §5) and must not cross IPC on a display read.
+    payload: projectEventPayloadForIpc(event.kind, event.payload)
   }
 }

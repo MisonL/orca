@@ -581,4 +581,42 @@ describe('registerStewardHandlers', () => {
       scope: 'run'
     })
   })
+
+  it('cuts an M3 card payload down to its detail, so the plan never crosses IPC', async () => {
+    const ledger = makeLedger({
+      listProjectEvents: vi.fn(() => [
+        projectEvent({
+          id: 12,
+          kind: 'decision-pending',
+          payload: JSON.stringify({
+            detail: 'the goal needs acceptance criteria',
+            plan: {
+              goal: 'shoot the moon',
+              acceptance: { criteria: ['no moon left'], readonly: false },
+              agent: 'claude'
+            }
+          })
+        }),
+        projectEvent({
+          id: 13,
+          kind: 'note',
+          payload: '{"text":"remember the migration"}'
+        })
+      ])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listProjectEvents')(null, {
+      projectId: 'project-1'
+    })) as { events: { id: number; payload: string }[] }
+
+    // The card keeps what a person needs to understand why it exists, and nothing that is a prompt.
+    expect(result.events[0]?.payload).toBe('{"detail":"the goal needs acceptance criteria"}')
+    expect(JSON.stringify(result)).not.toContain('shoot the moon')
+    expect(JSON.stringify(result)).not.toContain('no moon left')
+    expect(JSON.stringify(result)).not.toContain('"plan"')
+    // M2's note keeps its own payload untouched.
+    expect(result.events[1]?.payload).toBe('{"text":"remember the migration"}')
+  })
 })

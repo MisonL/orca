@@ -165,7 +165,12 @@ export function projectEventDetail(event: StewardProjectEventView): string {
       ? `${permissionLevelLabel(from)} → ${permissionLevelLabel(to)}`
       : event.payload
   }
-  return launchFailureLabel(event.payload)
+  if (event.kind === 'launch-failed') {
+    return launchFailureLabel(event.payload)
+  }
+  // M3 cards cross IPC as `{detail}` only (the plan stays out), so the detail is the whole story.
+  const detail = payload['detail']
+  return typeof detail === 'string' ? detail : event.payload
 }
 
 export function timelineEntryLabel(entry: StewardTimelineEntry): string {

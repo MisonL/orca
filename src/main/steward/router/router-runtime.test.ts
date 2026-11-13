@@ -7,6 +7,7 @@ import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
 import * as stallScan from './stall-scan'
 import * as observerModule from '../../agent-hooks/agent-tool-call-observer'
+import { getRouterActions } from './router-actions'
 import {
   createStopRun,
   projectWorkingDirectory,
@@ -156,6 +157,20 @@ afterEach(() => {
 })
 
 describe('startRouterRuntime', () => {
+  it('registers itself as the router the IPC layer answers through, until it is disposed', () => {
+    const { store } = bootLedger()
+    // Not through `wire()`: this handle is disposed here so the assertion can see the clearing.
+    const wiring = startRouterRuntime({ store, runtime: makeRuntime() })
+
+    const registered = getRouterActions()
+    expect(registered).not.toBeNull()
+    expect(typeof registered?.submit).toBe('function')
+    expect(typeof registered?.handleHumanAction).toBe('function')
+
+    wiring.dispose()
+    expect(getRouterActions()).toBeNull()
+  })
+
   it('judges an exit against a run the close already ended', async () => {
     const { store, runId } = bootLedger()
     wire(store)
@@ -255,6 +270,8 @@ describe('startRouterRuntime', () => {
 
     expect(stall).not.toHaveBeenCalled()
     expect(session.disposed).toBe(1)
+    // R11-6: a disposed router is no longer the handle the IPC layer answers through.
+    expect(getRouterActions()).toBeNull()
     // Nothing listens on the exit path any more: the fan-out still closes the run, but no judgement
     // is written for it, which is exactly what a disposed router must leave behind.
     lifecycle.observeRunExit(exited)
@@ -414,6 +431,8 @@ describe('startRouterRuntime when a subscription fails partway', () => {
       'the notifier slot is busy'
     )
     failing.mockRestore()
+    // A start that threw never registered itself: nothing half-wired answers a person's message.
+    expect(getRouterActions()).toBeNull()
 
     // With the undo registered first, teardown attempts the clear and logs the failure. Registered
     // after the install, the stack would be empty and no clear would even be tried — the notifier
@@ -446,6 +465,7 @@ describe('startRouterRuntime when a subscription fails partway', () => {
     failing.mockRestore()
 
     expect(vi.getTimerCount()).toBe(timersBefore)
+    expect(getRouterActions()).toBeNull()
     // The exit fan-out must have nothing to call: a leftover notifier would judge exits for a router
     // that does not exist, and each would log a failed submission for ever.
     expect(lifecycle.hasRunExitNotifierForTests()).toBe(false)

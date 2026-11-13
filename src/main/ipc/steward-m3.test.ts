@@ -291,4 +291,26 @@ describe('steward M3 channels', () => {
     ).toEqual({ error: { code: 'steward_action_refused' } })
     consoleError.mockRestore()
   })
+
+  it('answers ok when the card’s project cannot be read after the answer landed', async () => {
+    getLedgerMock.mockReturnValue(
+      makeLedger({
+        getProjectEvent: vi.fn(() => {
+          throw new Error('the ledger closed mid-read')
+        })
+      })
+    )
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    getRouterActionsMock.mockReturnValue(router())
+    await loadHandlers()
+
+    // The answer is already recorded; a failed project lookup must not turn it into a rejection.
+    expect(
+      await handlerFor('steward:humanAction')(null, { action: 'acknowledge', targetId: 'event:7' })
+    ).toEqual({ ok: true })
+    expect(sendToTrustedUIRendererMock).toHaveBeenLastCalledWith('steward:changed', {
+      scope: 'run'
+    })
+    consoleError.mockRestore()
+  })
 })

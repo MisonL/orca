@@ -280,6 +280,27 @@ describe('router runner: human answers', () => {
     expect(s.state.dispatched).toHaveLength(0)
   })
 
+  it('acknowledge consumes a budget-stop card, which has no other answer', async () => {
+    const r = makeRunner()
+    s.state.store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'budget-stop',
+      dedupeKey: 'budget:p1:2026-11-13',
+      payload: JSON.stringify({ detail: 'the day’s budget is spent' })
+    })
+    const budget = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'budget-stop')
+    if (budget === undefined) {
+      throw new Error('the budget card was not written')
+    }
+
+    await r.handleHumanAction({ action: 'acknowledge', targetId: `event:${String(budget.id)}` })
+
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === budget.id)?.handled).toBe(
+      true
+    )
+    expect(s.state.dispatched).toHaveLength(0)
+  })
+
   it('records the card’s task on the answer’s decision, not a run id read from the card address', async () => {
     const r = makeRunner()
     seedTask(s.state.store, 1)

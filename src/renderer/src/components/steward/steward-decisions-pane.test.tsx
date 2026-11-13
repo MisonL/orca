@@ -492,7 +492,7 @@ describe('StewardDecisionsPane M3 cards', () => {
       'Retry once',
       'Stop'
     ])
-    expect(actionButtons(cardFor('Today’s budget is used up'))).toEqual([])
+    expect(actionButtons(cardFor('Today’s budget is used up'))).toEqual(['Mark as handled'])
     expect(actionButtons(cardFor('No progress for 2 hours'))).toEqual([
       'Mark as handled',
       'Ask it to stop'
@@ -519,7 +519,7 @@ describe('StewardDecisionsPane M3 cards', () => {
     expect(harness.api.steward.setDecisionHandled).not.toHaveBeenCalled()
   })
 
-  it('offers nothing on an exhausted budget and says when it resumes', async () => {
+  it('offers only acknowledge on an exhausted budget, and says when it resumes', async () => {
     harness = createHarness({
       projects: [makeProject()],
       events: [m3Event('budget-stop', { id: 15 })]
@@ -528,7 +528,7 @@ describe('StewardDecisionsPane M3 cards', () => {
     await renderDecisions()
 
     const card = cardFor('Today’s budget is used up')
-    expect(actionButtons(card)).toEqual([])
+    expect(actionButtons(card)).toEqual(['Mark as handled'])
     expect(card.textContent).toContain('No new tasks today; dispatch resumes tomorrow at 00:00')
   })
 
@@ -651,5 +651,27 @@ describe('StewardDecisionsPane M3 cards', () => {
     await waitFor(() => {
       expect(harness.api.steward.listDecisions).toHaveBeenCalledWith({ limit: 50 })
     })
+  })
+
+  it('shows an M3 card’s detail as readable evidence, not as its JSON payload', async () => {
+    harness = createHarness({
+      projects: [makeProject()],
+      events: [
+        m3Event('decision-pending', {
+          id: 7,
+          at: 900,
+          payload: JSON.stringify({ detail: 'the goal needs acceptance criteria' })
+        })
+      ]
+    })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    fireEvent.click(toggleOf(cardFor('Needs your call')))
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('the goal needs acceptance criteria')
+    })
+    expect(document.body.textContent).not.toContain('{"detail"')
+    expect(document.body.textContent).not.toContain('"detail"')
   })
 })

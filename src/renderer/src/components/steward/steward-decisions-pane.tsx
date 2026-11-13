@@ -184,10 +184,7 @@ export function StewardDecisionsPane({
     }
     setAnswering(item.key)
     setError(null)
-    const code = await humanActionOf(
-      action,
-      item.source === 'project-event' ? feedback[item.key] : undefined
-    )
+    const code = await humanActionOf(action, feedback[item.key])
     setAnswering(null)
     if (code !== null) {
       setError(code)

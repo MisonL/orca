@@ -1,23 +1,20 @@
 /**
- * The五类 rule (design §2.4): six project-event kinds map onto five visible categories, by a written
+ * The five-category rule (design §2.4): six project-event kinds map onto five visible categories, by a written
  * table and nothing else — `interrupted` and `router-error` share "failure, needs handling" but word
- * and act differently, `budget-stop` only says what happens next, and `admission-deferred` never
- * reaches a card. `launch-failed` keeps M2's card untouched.
+ * and act differently, `budget-stop` only says what happens next and can be acknowledged (the
+ * 2026-11-13 controller ruling), and `admission-deferred` never reaches a card. `launch-failed` keeps M2's card untouched.
  *
  * 接班会's log (design §6.1 / R11-9) is pinned here too: only `dispatch` / `accept` / `escalate` /
  * `retry` judgements that were applied, since the visit anchor, at most fifty rows, everything else
  * folded into one count line. Retry and escalate rows say which one they were by their reason.
  */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { i18n } from '@/i18n/i18n'
+import { toDecisionView, VETO_PREFIX } from '../../../../shared/steward-decision-view'
+import type { StewardDecision } from '../../../../shared/steward-m3-types'
 import type { StewardDecisionView } from '../../../../shared/steward-view-types'
-import {
-  cardActions,
-  cardSpecOf,
-  cardTitle,
-  decisionIdOf,
-  minutesAgo,
-  summarizeDecisions
-} from './steward-decisions-cards'
+import { cardActions, cardSpecOf, cardTitle, decisionIdOf } from './steward-decisions-cards'
+import { minutesAgo, summarizeDecisions } from './steward-decisions-log'
 
 function decision(overrides: Partial<StewardDecisionView> = {}): StewardDecisionView {
   return {
@@ -30,10 +27,32 @@ function decision(overrides: Partial<StewardDecisionView> = {}): StewardDecision
     stage: 'applied',
     rule: 'wait',
     verdict: { kind: 'wait', reason: '' },
+    vetoed: false,
     input: { message: '', runIds: [], taskIds: [] },
     produced: null,
     ruleVersion: 1,
     snapshotDigest: 'a'.repeat(64),
+    ...overrides
+  }
+}
+
+/** A ledger decision, as the router writes one — the input `toDecisionView` masks. */
+function record(overrides: Partial<StewardDecision> = {}): StewardDecision {
+  return {
+    id: 2,
+    at: 200,
+    projectId: 'project-1',
+    taskId: 'task-1',
+    runId: null,
+    triggerId: 'trigger-1',
+    stage: 'applied',
+    rule: 'escalate-ambiguous',
+    verdict: { kind: 'escalate', reason: `${VETO_PREFIX}dispatch-task rule for task t1` },
+    input: { message: '', runIds: [], taskIds: [] },
+    produced: null,
+    snapshotJson: '{}',
+    snapshotDigest: 'a'.repeat(64),
+    ruleVersion: 1,
     ...overrides
   }
 }
@@ -133,9 +152,16 @@ describe('cardActions', () => {
     ])
   })
 
-  it('offers nothing on exhausted budget, and handle/stop on a stall', () => {
-    expect(actions('budget-stop')).toEqual([])
-    expect(actions('stalled').map((entry) => entry.action)).toEqual(['acknowledge', 'stop-run'])
+  it('offers acknowledge on an exhausted budget, and handle/stop-with-its-own-words on a stall', () => {
+    // The budget card is the only place the stop surfaces; without an acknowledge it would sit in
+    // the queue for ever (review 11A S6).
+    expect(actions('budget-stop')).toEqual([
+      { action: 'acknowledge', label: 'Mark as handled', targetId: 'event:7' }
+    ])
+    expect(actions('stalled').map((entry) => [entry.action, entry.label])).toEqual([
+      ['acknowledge', 'Mark as handled'],
+      ['stop-run', 'Ask it to stop']
+    ])
   })
 
   it('keeps M2’s card for a failed launch: mark as handled, routed to setDecisionHandled', () => {
@@ -214,6 +240,7 @@ describe('summarizeDecisions', () => {
         decision({
           id: 2,
           at: 200,
+          vetoed: true,
           verdict: {
             kind: 'escalate',
             reason: 'a person vetoed the dispatch-task rule for task t1'
@@ -226,6 +253,26 @@ describe('summarizeDecisions', () => {
       ['escalate', true, 'You vetoed an automatic rule, so it is yours to decide'],
       ['retry', false, 'Will retry once']
     ])
+  })
+
+  it('recognises a veto through the masked view production actually reads', () => {
+    // The renderer never sees the raw reason (R11-8 masks it), so a prefix test on the view would be
+    // dead code. `toDecisionView` carries the veto as a fact computed before masking (review 11A B2).
+    const view = toDecisionView(record(), false)
+    expect(view.verdict.reason).not.toBe(record().verdict.reason)
+    expect(view.vetoed).toBe(true)
+
+    const log = summarizeDecisions([view], 0)
+    expect(log.rows).toEqual([expect.objectContaining({ kind: 'escalate', vetoed: true })])
+  })
+
+  it('marks a non-vetoed decision as not vetoed through the view too', () => {
+    const view = toDecisionView(
+      record({ verdict: { kind: 'retry', reason: 'the run failed and has attempts left' } }),
+      false
+    )
+    expect(view.vetoed).toBe(false)
+    expect(summarizeDecisions([view], 0).rows[0]?.vetoed).toBe(false)
   })
 
   it('names the newest decision so the view can say how long ago it judged', () => {
@@ -281,6 +328,42 @@ describe('decisionIdOf', () => {
         decision({ produced: { escalation: { projectEventId: 8, kind: 'decision-pending' } } })
       ])
     ).toBeUndefined()
+  })
+})
+
+describe('card copy follows the current language', () => {
+  const originalLanguage = i18n.language
+
+  afterEach(async () => {
+    await i18n.changeLanguage(originalLanguage)
+  })
+
+  it('resolves titles and the budget note per call, not at module load', async () => {
+    i18n.addResourceBundle('es', 'translation', {
+      auto: {
+        components: {
+          steward: {
+            steward: {
+              decisions: {
+                cards: {
+                  titleDecisionPending: 'Te toca decidir',
+                  budgetResume: 'Sin tareas nuevas hoy'
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+    await i18n.changeLanguage('es')
+    expect(cardTitle('decision-pending')).toBe('Te toca decidir')
+    expect(cardSpecOf('budget-stop')?.note).toBe('Sin tareas nuevas hoy')
+
+    await i18n.changeLanguage('en')
+    expect(cardTitle('decision-pending')).toBe('Needs your call')
+    expect(cardSpecOf('budget-stop')?.note).toBe(
+      'No new tasks today; dispatch resumes tomorrow at 00:00'
+    )
   })
 })
 

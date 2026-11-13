@@ -89,12 +89,20 @@ async function redoOutput(input: HumanActionCall): Promise<void> {
 }
 
 /**
- * "Mark handled": the card is consumed and nothing is concluded about the run. Three cards offer it
- * (design §2.4): the two failure cards and the stall card. The other three ask something only an
- * accept/redo/approve/stop answer settles, so acknowledging them would close a question unanswered.
+ * "Mark handled": the card is consumed and nothing is concluded about the run. Four cards offer it:
+ * the two failure cards, the stall card and the budget card (§2.4 as amended in review 11A — the
+ * budget card had no other consumer). The other three ask something only an accept / redo / approve
+ * / stop answer settles, so acknowledging them would close a question unanswered.
  */
 function acknowledge(input: HumanActionCall): void {
-  const card = requireCardOfKinds(input, 'acknowledge', ['router-error', 'interrupted', 'stalled'])
+  const card = requireCardOfKinds(input, 'acknowledge', [
+    'router-error',
+    'interrupted',
+    'stalled',
+    // The budget card has no other consumer (review 11A S6): acknowledging it is how the daily stop
+    // leaves the queue without changing the day's budget.
+    'budget-stop'
+  ])
   input.deps.store.answerPending({
     eventId: card.id,
     action: 'acknowledge',

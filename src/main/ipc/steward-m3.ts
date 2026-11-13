@@ -154,14 +154,22 @@ async function judged(act: () => Promise<unknown>): Promise<StewardError | null>
   }
 }
 
-/** The project a card target belongs to: `event:<id>` or a bare id. A run names none. */
+/**
+ * The project a card target belongs to: `event:<id>` or a bare id. A run names none. The answer has
+ * already been recorded by the time this runs, so a ledger that throws here must not turn a success
+ * into a rejected IPC call — an unknown project degrades to a `run` push, never a guess.
+ */
 function projectOfTarget(targetId: string): string | null {
   const match = /^(?:event:)?(\d+)$/.exec(targetId)
   if (match === null) {
     return null
   }
-  const ledger = getLedger()
-  return ledger?.getProjectEvent(Number(match[1]))?.projectId ?? null
+  try {
+    return getLedger()?.getProjectEvent(Number(match[1]))?.projectId ?? null
+  } catch (error) {
+    console.error('[steward] the answered card’s project could not be read:', error)
+    return null
+  }
 }
 
 function isHumanActionArgs(args: unknown): args is StewardHumanActionArgs {

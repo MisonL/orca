@@ -122,7 +122,11 @@ export type StewardProjectEventView = {
   payloadBytes: number
   /** §3.1.1: whether a person has answered this event (only `launch-failed` is answered). */
   handled: boolean
-  /** Always present: every project-event kind is non-sensitive by construction. */
+  /**
+   * Always present. M2's `note` / `permission-changed` / `launch-failed` payloads are non-sensitive
+   * by construction and arrive verbatim; an M3 card arrives as `{"detail": …}` only — its plan
+   * (goal and acceptance criteria) never crosses IPC (review 11A S3).
+   */
   payload: string
 }
 
@@ -252,6 +256,12 @@ export type StewardDecisionView = {
   stage: StewardDecision['stage']
   rule: RouterRule
   verdict: { kind: RouterVerdictKind; reason: string }
+  /**
+   * Whether a person's veto sent this judgement to escalation (design §2.4). A fact, computed before
+   * masking — the recorded `verdict.reason` is masked by default, so a prefix test on the view would
+   * never see it.
+   */
+  vetoed: boolean
   input: DecisionInput
   produced: ProducedJson | null
   ruleVersion: number
