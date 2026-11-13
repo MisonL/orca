@@ -74,6 +74,8 @@ export function toDecisionView(decision: StewardDecision, includeSensitive: bool
     // Computed from the recorded reason, before masking: the view's reason is a placeholder by
     // default, and the log still has to know a veto happened.
     vetoed: decision.verdict.reason.startsWith(VETO_PREFIX),
+    // Likewise a fact: the key is an allowed path, its value is an id.
+    escalated: decision.produced?.escalation !== undefined,
     input: includeSensitive
       ? decision.input
       : { ...decision.input, message: mask(decision.input.message) },

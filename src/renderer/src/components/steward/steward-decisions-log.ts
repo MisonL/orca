@@ -20,8 +20,10 @@ export type StewardDecisionLogRow = {
   id: number
   at: number
   kind: StewardDecisionLogKind
-  /** Whether the row is an escalate/retry the router reached because a person vetoed a rule. */
+  /** Whether the row is an escalation the router reached because a person vetoed a rule. */
   vetoed: boolean
+  /** Whether the judgement handed something to a person, whatever the verdict's kind was. */
+  escalated: boolean
   headline: string
 }
 
@@ -45,7 +47,7 @@ export type StewardDecisionLog = {
 /** The default and the cap: one screen of "what happened", never an unbounded read. */
 export const DECISION_LOG_LIMIT = 50
 
-function headlineOf(kind: StewardDecisionLogKind, vetoed: boolean): string {
+function headlineOf(kind: StewardDecisionLogKind, vetoed: boolean, escalated: boolean): string {
   switch (kind) {
     case 'dispatch':
       return translate(
@@ -53,10 +55,14 @@ function headlineOf(kind: StewardDecisionLogKind, vetoed: boolean): string {
         'Dispatched a task'
       )
     case 'accept':
-      return translate(
-        'auto.components.steward.steward.decisions.log.accept',
-        'Accepted the output'
-      )
+      // `escalateVetoedRetry` records an accepted report that is handed to a person instead of being
+      // acted on; narrating that as an acceptance would say the opposite of what happened.
+      return escalated
+        ? translate(
+            'auto.components.steward.steward.decisions.log.acceptEscalated',
+            'Handed to you to decide what to do with the output'
+          )
+        : translate('auto.components.steward.steward.decisions.log.accept', 'Accepted the output')
     case 'escalate':
       return vetoed
         ? translate(
@@ -68,12 +74,9 @@ function headlineOf(kind: StewardDecisionLogKind, vetoed: boolean): string {
             'Handed to you to decide'
           )
     case 'retry':
-      return vetoed
-        ? translate(
-            'auto.components.steward.steward.decisions.log.retryVetoed',
-            'You vetoed an automatic rule, so it was handled differently'
-          )
-        : translate('auto.components.steward.steward.decisions.log.retry', 'Will retry once')
+      // No `retry` reason ever carries the veto prefix: the one producer of it (`evaluate.ts`) always
+      // records `escalate`, so a vetoed-retry wording here would be a branch no decision can reach.
+      return translate('auto.components.steward.steward.decisions.log.retry', 'Will retry once')
   }
 }
 
@@ -84,7 +87,8 @@ function logRow(decision: StewardDecisionView): StewardDecisionLogRow {
     at: decision.at,
     kind,
     vetoed: decision.vetoed,
-    headline: headlineOf(kind, decision.vetoed)
+    escalated: decision.escalated,
+    headline: headlineOf(kind, decision.vetoed, decision.escalated)
   }
 }
 

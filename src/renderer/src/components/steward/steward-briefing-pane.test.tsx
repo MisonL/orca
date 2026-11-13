@@ -30,6 +30,7 @@ function makeDecision(overrides: Partial<StewardDecisionView> = {}): StewardDeci
     rule: 'dispatch-task',
     verdict: { kind: 'dispatch', reason: 'a task was due' },
     vetoed: false,
+    escalated: false,
     input: { message: '', runIds: [], taskIds: [] },
     produced: null,
     ruleVersion: 1,

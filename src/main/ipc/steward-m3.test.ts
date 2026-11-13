@@ -66,8 +66,35 @@ describe('steward M3 channels', () => {
     }
 
     expect(JSON.stringify(result)).not.toContain(SECRET)
-    expect(result.decisions[0]).not.toHaveProperty('snapshotJson')
-    expect(result.decisions[0]).toMatchObject({ id: 7, verdict: { kind: 'dispatch' } })
+    // The exact key set: a field added to the view (or one that must never cross IPC) is a test
+    // change on purpose, so `vetoed` and `escalated` are pinned and `snapshotJson` stays absent.
+    expect(result.decisions[0]).toEqual({
+      id: 7,
+      at: 1_760_000_000_000,
+      projectId: 'project-1',
+      taskId: 'task-1',
+      runId: 'run-1',
+      triggerId: 'message:m1',
+      stage: 'applied',
+      rule: 'dispatch-task',
+      verdict: { kind: 'dispatch', reason: expect.any(String) },
+      vetoed: false,
+      escalated: false,
+      input: { message: expect.any(String), runIds: ['run-1'], taskIds: ['task-1'] },
+      produced: {
+        dispatch: {
+          runId: 'run-1',
+          taskId: 'task-1',
+          goal: expect.any(String),
+          readonly: false,
+          agent: 'claude',
+          worktreeId: 'repo::/repo',
+          permission: { requested: 'standard', effective: 'acceptEdits', enforced: false }
+        }
+      },
+      ruleVersion: 1,
+      snapshotDigest: 'a'.repeat(64)
+    })
     expect(ledger.listDecisions).toHaveBeenCalledWith({ limit: 50 })
   })
 

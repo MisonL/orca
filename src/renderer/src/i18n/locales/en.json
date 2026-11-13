@@ -19393,11 +19393,11 @@
               "escalate": "Handed to you to decide",
               "escalateVetoed": "You vetoed an automatic rule, so it is yours to decide",
               "retry": "Will retry once",
-              "retryVetoed": "You vetoed an automatic rule, so it was handled differently",
               "foldedWaits": "{{value0}} waits",
               "foldedBudget": "{{value0}} budget stops",
               "foldedDefer": "{{value0}} queued",
-              "folded": "Also: {{value0}}"
+              "folded": "Also: {{value0}}",
+              "acceptEscalated": "Handed to you to decide what to do with the output"
             },
             "pane": {
               "ledgerClosed": "The ledger is not open on this machine, so nothing was recorded.",

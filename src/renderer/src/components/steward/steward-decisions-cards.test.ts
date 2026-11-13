@@ -28,6 +28,7 @@ function decision(overrides: Partial<StewardDecisionView> = {}): StewardDecision
     rule: 'wait',
     verdict: { kind: 'wait', reason: '' },
     vetoed: false,
+    escalated: false,
     input: { message: '', runIds: [], taskIds: [] },
     produced: null,
     ruleVersion: 1,
@@ -230,12 +231,15 @@ describe('summarizeDecisions', () => {
   })
 
   it('tells a vetoed rule apart in the row wording', () => {
+    // `evaluate.ts` is the one producer of the veto prefix, and it always records `escalate` — so the
+    // pair under test is two escalations, not a retry (review 11A re-review N-2).
     const log = summarizeDecisions(
       [
         decision({
           id: 1,
           at: 100,
-          verdict: { kind: 'retry', reason: 'the run failed and has attempts left' }
+          vetoed: false,
+          verdict: { kind: 'escalate', reason: 'the run ended without a report' }
         }),
         decision({
           id: 2,
@@ -251,7 +255,44 @@ describe('summarizeDecisions', () => {
     )
     expect(log.rows.map((row) => [row.kind, row.vetoed, row.headline])).toEqual([
       ['escalate', true, 'You vetoed an automatic rule, so it is yours to decide'],
-      ['retry', false, 'Will retry once']
+      ['escalate', false, 'Handed to you to decide']
+    ])
+  })
+
+  it('narrates an accepted report that went to a person as a hand-off, not an acceptance', () => {
+    // The shape `escalateVetoedRetry` records (`runner-settlement.ts`): rule `accept-report`, verdict
+    // `accept`, and a `produced.escalation` — the report is accepted as a report but handed to a
+    // person to act on, so "Accepted the output" would say the opposite (review 11A R11A-R2-2).
+    const view = toDecisionView(
+      record({
+        rule: 'accept-report',
+        verdict: {
+          kind: 'accept',
+          reason:
+            'the run left a report; the replacement waits for a person because retry-run is vetoed'
+        },
+        produced: { escalation: { projectEventId: 3, kind: 'decision-pending' } }
+      }),
+      false
+    )
+    expect(view.escalated).toBe(true)
+    expect(view.produced).toEqual({ escalation: { projectEventId: 3, kind: 'decision-pending' } })
+
+    const log = summarizeDecisions(
+      [
+        view,
+        decision({
+          id: 3,
+          at: 300,
+          rule: 'accept-report',
+          verdict: { kind: 'accept', reason: 'the report proves the acceptance criteria' }
+        })
+      ],
+      0
+    )
+    expect(log.rows.map((row) => [row.kind, row.escalated, row.headline])).toEqual([
+      ['accept', false, 'Accepted the output'],
+      ['accept', true, 'Handed to you to decide what to do with the output']
     ])
   })
 

@@ -5,8 +5,10 @@
  *
  * The fields the view must hide by default (`agentCommand` / `agentArgs` / `agentEnv` /
  * `launchCommand` / run-event `payload`) are optional: the main process leaves them out unless the
- * caller explicitly opts in (design §8, D-M2-4). Project events are the exception: all three kinds
- * are non-sensitive by construction, so their payload is always returned.
+ * caller explicitly opts in (design §8, D-M2-4). Project events are projected per kind: the M2
+ * `note` / `permission-changed` / `launch-failed` payloads are non-sensitive by construction and
+ * returned verbatim, while the six M3 card kinds — and any kind nobody anticipated — cross IPC as
+ * `{"detail": …}` only, so a card's plan (its goal and acceptance criteria) never does.
  */
 import type {
   DecisionInput,
@@ -262,6 +264,12 @@ export type StewardDecisionView = {
    * never see it.
    */
   vetoed: boolean
+  /**
+   * Whether the judgement handed something to a person (`produced.escalation` present). A fact, so the
+   * log can say "handed to you" for an `accept` verdict whose escalation was a hand-off rather than an
+   * acceptance — `escalateVetoedRetry` records exactly that (design §2.4).
+   */
+  escalated: boolean
   input: DecisionInput
   produced: ProducedJson | null
   ruleVersion: number

@@ -682,6 +682,10 @@ type PrintedDecision = {
   rule: string
   ruleVersion: number
   verdict: { kind: string; reason: string }
+  /** Whether a person's veto sent this judgement to escalation; a fact, so `--json` carries it. */
+  vetoed: boolean
+  /** Whether the judgement handed something to a person (`produced.escalation` present). */
+  escalated: boolean
   input: { message: string; runIds: string[]; taskIds: string[] }
   produced: {
     dispatch: {
@@ -744,6 +748,10 @@ describe('orca steward ledger decisions', () => {
       snapshotDigest: snapshotDigestOf(DECISION_SNAPSHOT),
       ruleVersion: 1
     })
+    // The veto is a fact computed before masking, so `--json` carries it beside the masked reason.
+    expect(Object.hasOwn(out[0] ?? {}, 'vetoed')).toBe(true)
+    expect(out[0]?.vetoed).toBe(false)
+    expect(out[0]?.escalated).toBe(false)
     // The snapshot copy is a `--verify` artefact: the listing carries its digest, not the text.
     expect(out[1]).not.toHaveProperty('snapshotJson')
     // Masking is an output concern only: the ledger still holds what the router recorded.

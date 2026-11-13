@@ -119,6 +119,18 @@ describe('router runner', () => {
     const cards = s.state.store.listProjectEvents('p1').filter((event) => event.runId === 'r1')
     expect(cards.map((event) => event.kind)).toEqual(['decision-pending'])
     const card = cards[0]
+    // The settlement is recorded as an `accept` verdict with an escalation: the report did not count,
+    // and the log needs that fact to avoid narrating it as an acceptance (review 11A R11A-R2-2).
+    const settlement = s.state.store.listDecisions().find((d) => d.runId === 'r1')
+    expect(settlement).toMatchObject({
+      rule: 'accept-report',
+      verdict: { kind: 'accept' },
+      produced: {
+        escalation: { projectEventId: card.id, kind: 'decision-pending' },
+        outcome: 'rejected',
+        taskId: 't1'
+      }
+    })
     // The card carries the plan, so "approve this once" is an answer that can be carried out — and
     // it is still the successor of the run it replaces.
     expect(JSON.parse(card.payload)).toMatchObject({
