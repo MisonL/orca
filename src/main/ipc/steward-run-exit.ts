@@ -1,4 +1,4 @@
-import type { LedgerStore } from '../steward/ledger/store'
+import type { LedgerReader } from '../steward/ledger/store'
 import type { StewardEvent } from '../steward/ledger/types'
 import type { StewardRunExit } from '../../shared/steward-view-types'
 import type { TerminalExitCause } from '../../shared/terminal/pty/lifecycle/terminal-exit-cause'
@@ -6,8 +6,11 @@ import type { TerminalExitCause } from '../../shared/terminal/pty/lifecycle/term
 /** How many of a run's newest events the exit projection reads; same cap the detail view asks for. */
 export const RECENT_EVENT_LIMIT = 20
 
-/** The run's exit projection, read from its newest events. Costs one indexed query per run. */
-export function runExit(ledger: LedgerStore, runId: string): StewardRunExit | null {
+/**
+ * The run's exit projection, read from its newest events. Costs one indexed query per run. Takes the
+ * read half of the ledger: the view, the CLI and the boot sweep all only read runs, never writes.
+ */
+export function runExit(ledger: LedgerReader, runId: string): StewardRunExit | null {
   return exitFromEvents(ledger.listEvents(runId, RECENT_EVENT_LIMIT))
 }
 

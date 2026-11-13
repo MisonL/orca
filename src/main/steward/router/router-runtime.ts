@@ -5,6 +5,7 @@ import type { LedgerStore } from '../ledger/store'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import { buildRunEndedTrigger, setRunExitNotifier } from '../run-lifecycle'
 import { notifyPreToolUse } from './pre-tool-use-wiring'
+import { reconcileUnjudgedRuns } from './reconcile-unjudged'
 import { clearRouterActions, setRouterActions } from './router-actions'
 import { createRouterRunner, type RouterRunner } from './runner'
 import { createRouterSession } from './router-session'
@@ -210,6 +211,28 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
   // Registered after the wiring, never before: a start that threw above would otherwise leave the
   // IPC layer holding a runner whose timers and exit subscriber were rolled back.
   setRouterActions(runner)
+
+  // The last step of the boot, and the only one not a subscription: runs the exit fan-out closed
+  // while there was no router to hear it — a crash before this function ran, a notifier that threw —
+  // are asked again here, through the same trigger the live path would have sent (`runner.submit`
+  // dedupes on its id, so a run already judged costs one claim lookup, not a second judgement).
+  //
+  // Deliberately not awaited: boot must not wait on a chain of judgements, and the runner is
+  // one-at-a-time anyway, so awaiting would only delay everything else the process wants to do.
+  // Deliberately not fatal: a failed sweep loses nothing the ledger did not already lose, and the
+  // next start retries it.
+  void reconcileUnjudgedRuns({ store, router: runner }).then(
+    (summary) => {
+      if (summary.submitted > 0 || summary.skipped > 0) {
+        console.info(
+          `[steward] boot reconciliation: ${String(summary.submitted)} ended run(s) re-judged, ${String(summary.skipped)} without a provable exit`
+        )
+      }
+    },
+    (error: unknown) => {
+      console.error('[steward] boot reconciliation failed:', error)
+    }
+  )
 
   let disposed = false
   return {

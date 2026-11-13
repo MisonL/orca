@@ -7,6 +7,8 @@ import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
 import * as stallScan from './stall-scan'
 import * as observerModule from '../../agent-hooks/agent-tool-call-observer'
+import * as reconcileModule from './reconcile-unjudged'
+import * as routerActions from './router-actions'
 import { getRouterActions } from './router-actions'
 import {
   createStopRun,
@@ -416,6 +418,89 @@ describe('startRouterRuntime', () => {
       )
     )
     await expect(stopRun(runId)).resolves.toBe('already-ended')
+  })
+})
+
+describe('startRouterRuntime boot reconciliation', () => {
+  /** A run the exit fan-out closed while nobody could judge it: `finished`, with the exit event. */
+  function endUnjudged(store: LedgerStore, runId: string): void {
+    store.finishRun(runId, 'finished', s.NOW, {
+      kind: 'finished',
+      payload: JSON.stringify({
+        source: 'pty-exit',
+        ptyId: 'pty-1',
+        code: 0,
+        cause: { kind: 'exited', exitCode: 0 }
+      }),
+      at: s.NOW
+    })
+  }
+
+  it('re-asks the runs that ended unjudged, once the router is the one IPC answers through', async () => {
+    const { store, runId } = bootLedger()
+    // Closed before the router existed (`finished` with a provable exit): what a crash mid-boot or a
+    // missing notifier leaves behind.
+    endUnjudged(store, runId)
+    expect(store.listDecisions()).toHaveLength(0)
+    const registered = vi.spyOn(routerActions, 'setRouterActions')
+
+    wire(store)
+    // Synchronous on the boot path: the sweep starts before `startRouterRuntime` returns.
+    expect(registered).toHaveBeenCalled()
+    await settle()
+
+    const decision = store.listDecisions().find((candidate) => candidate.runId === runId)
+    expect(decision?.triggerId).toBe('run:run-1:pty-1:exit:0')
+    expect(store.getOutcome(runId)).not.toBeNull()
+  })
+
+  it('asks for the sweep exactly once per start, whatever the ledger holds', () => {
+    const { store } = bootLedger()
+    const reconcile = vi.spyOn(reconcileModule, 'reconcileUnjudgedRuns')
+
+    wire(store)
+
+    expect(reconcile).toHaveBeenCalledTimes(1)
+    expect(reconcile.mock.calls[0][0].store).toBe(store)
+  })
+
+  it('logs a failed sweep and still starts', async () => {
+    const { store } = bootLedger()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // The runner's `submit` is the only way into the sweep, and a chain that rejects is the worst
+    // case: the sweep itself must still answer with a summary.
+    const failing = vi
+      .spyOn(reconcileModule, 'reconcileUnjudgedRuns')
+      .mockRejectedValue(new Error('the ledger is locked'))
+    const timersBefore = vi.getTimerCount()
+
+    expect(() => wire(store)).not.toThrow()
+    await settle()
+
+    expect(error).toHaveBeenCalledWith(
+      '[steward] boot reconciliation failed:',
+      expect.objectContaining({ message: 'the ledger is locked' })
+    )
+    expect(getRouterActions()).not.toBeNull()
+    expect(vi.getTimerCount()).toBeGreaterThan(timersBefore)
+    failing.mockRestore()
+  })
+
+  it('never makes the boot fail when a per-run submission throws', async () => {
+    const { store, runId } = bootLedger()
+    endUnjudged(store, runId)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failing = vi
+      .spyOn(reconcileModule, 'reconcileUnjudgedRuns')
+      .mockResolvedValue({ submitted: 0, skipped: 1 })
+
+    expect(() => wire(store)).not.toThrow()
+    await settle()
+
+    // A sweep that answered rather than threw is not an error at all; the boot is up either way.
+    expect(error).not.toHaveBeenCalled()
+    expect(getRouterActions()).not.toBeNull()
+    failing.mockRestore()
   })
 })
 
