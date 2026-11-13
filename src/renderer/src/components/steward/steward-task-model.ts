@@ -119,7 +119,9 @@ export function runOutcomeLabel(
       tone: 'done'
     }
   }
-  if (run.state === 'finished') {
+  // An empty run id is a dispatch the ledger booked but never took over (no pty backfill), so it has
+  // no process to speak for and must not read as one that exited (§6.5: only `accepted` is done).
+  if (run.state === 'finished' && run.ptyId !== '') {
     return {
       text: translate(
         'auto.components.steward.steward.ledger.model.processExited',

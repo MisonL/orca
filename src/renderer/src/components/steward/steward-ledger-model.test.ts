@@ -373,6 +373,16 @@ describe('completion wording (R11B-6, §6.5)', () => {
     }
   })
 
+  it('never calls an unstarted dispatch a finished process', () => {
+    // A finished run with no pty is a dispatch the ledger booked but never took over: there was no
+    // process to exit, so "Process exited" would name a fact that never happened (§6.5).
+    const label = runOutcomeLabel(makeRun({ state: 'finished', ptyId: '' }), undefined)
+
+    expect(label.text).not.toContain('Process exited')
+    expect(label.text).not.toContain('Done')
+    expect(label.text).toBe(runStateLabel('finished'))
+  })
+
   it('never says Done for a run that stopped for a person or failed', () => {
     for (const state of ['needs-human', 'failed'] as const) {
       const label = runOutcomeLabel(makeRun({ state }), makeOutcome({ outcome: 'rejected' }))
