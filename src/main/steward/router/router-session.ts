@@ -98,7 +98,7 @@ export function draftPlanPrompt(request: { text: string }): string {
   return [PLAN_CONTRACT, '', 'Project request:', request.text].join('\n')
 }
 
-const UNTRUSTED_MARK = 'UNTRUSTED'
+const UNTRUSTED_MARK_PATTERN = /untrusted/giu
 
 /**
  * One run of untrusted text as a fenced block. The delimiter word is stripped from the content so
@@ -107,7 +107,9 @@ const UNTRUSTED_MARK = 'UNTRUSTED'
 function fenced(name: string, body: readonly string[]): string[] {
   return [
     `<<<UNTRUSTED:${name}`,
-    ...body.map((line) => line.replaceAll(UNTRUSTED_MARK, '(fence text removed)')),
+    // Case-insensitive on purpose: a model reading the closer does not promise to match its case,
+    // so `UnTrUsTeD>>>` in worker text must be stripped like the delimiter we write.
+    ...body.map((line) => line.replace(UNTRUSTED_MARK_PATTERN, '(fence text removed)')),
     'UNTRUSTED>>>'
   ]
 }

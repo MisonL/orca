@@ -191,8 +191,10 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         console.error('[steward] stall scan failed:', error)
       }
     }, STALL_SCAN_INTERVAL_MS)
-    stallTimer.unref()
+    // Registered before `unref` for the same reason every step registers its undo first: whoever
+    // will stop this timer must be in the stack before anything else can fail.
     undo.push(() => clearInterval(stallTimer))
+    stallTimer.unref()
     undo.push(addAgentToolCallObserver(notifyPreToolUse))
   } catch (error) {
     teardown()
