@@ -169,12 +169,15 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
   }
   try {
     // Every matching run gets its own call, before anything is closed, so the judgement sees it ended.
+    // The undo goes in before the call for the same reason every other step does: if the install
+    // itself throws, a notifier may already be in place, and it is the one thing the caller can
+    // never reach.
+    undo.push(() => setRunExitNotifier(null))
     setRunExitNotifier((run, exit) => {
       void runner.submit(buildRunEndedTrigger(run, exit)).catch((error: unknown) => {
         console.error('[steward] run-ended trigger submission failed:', error)
       })
     })
-    undo.push(() => setRunExitNotifier(null))
     undo.push(
       startTick({
         projects: () => store.listProjects(),

@@ -403,6 +403,28 @@ describe('startRouterRuntime', () => {
 })
 
 describe('startRouterRuntime when a subscription fails partway', () => {
+  it('registers the notifier undo before the install, so a failed install still tries to clean up', () => {
+    const { store } = bootLedger()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failing = vi.spyOn(lifecycle, 'setRunExitNotifier').mockImplementation(() => {
+      throw new Error('the notifier slot is busy')
+    })
+
+    expect(() => startRouterRuntime({ store, runtime: makeRuntime() })).toThrow(
+      'the notifier slot is busy'
+    )
+    failing.mockRestore()
+
+    // With the undo registered first, teardown attempts the clear and logs the failure. Registered
+    // after the install, the stack would be empty and no clear would even be tried — the notifier
+    // left behind by a half-successful install could never be reached by the caller.
+    expect(error).toHaveBeenCalledWith(
+      '[steward] a router teardown step failed:',
+      expect.any(Error)
+    )
+    expect(lifecycle.hasRunExitNotifierForTests()).toBe(false)
+  })
+
   it('leaves no notifier and no timer behind', () => {
     const { store } = bootLedger()
     // A probe standing in for a router that started earlier: the failed start must take it down with

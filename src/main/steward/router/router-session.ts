@@ -99,10 +99,10 @@ export function draftPlanPrompt(request: { text: string }): string {
 }
 
 const UNTRUSTED_MARK_PATTERN = /untrusted/giu
-
 /**
- * One run of untrusted text as a fenced block. The delimiter word is stripped from the content so
- * nothing the worker wrote can close the fence early and have the rest read as the contract.
+ * The opener is stripped too, not just the closers: a worker-written `<<<UNTRUSTED:worker-report` in
+ * a criterion would make the closer we write look like it ends *that* fence, leaving the real report
+ * outside one. Every spelling of the word goes, so nothing in the body can name a fence at all.
  */
 function fenced(name: string, body: readonly string[]): string[] {
   return [
