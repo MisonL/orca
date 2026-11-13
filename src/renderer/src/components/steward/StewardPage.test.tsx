@@ -233,6 +233,54 @@ describe('StewardPage states', () => {
   })
 })
 
+describe('StewardPage message entry', () => {
+  it('keeps what was typed when the tab changes, on both tabs that offer it', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    const { getByRole, getByText } = await renderPage()
+    expect(getByRole('tab', { name: 'Briefing' }).getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.change(getByRole('textbox', { name: 'Tell the steward' }), {
+      target: { value: 'fix the flaky test' }
+    })
+    fireEvent.click(getByRole('tab', { name: 'Needs your call' }))
+    await act(async () => {})
+    expect(getByRole('textbox', { name: 'Tell the steward' })).toHaveProperty(
+      'value',
+      'fix the flaky test'
+    )
+
+    fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
+    await act(async () => {})
+    // The ledger tab is not where work is started: no composer, and the draft is still the page's.
+    expect(document.querySelector('textarea')).toBeNull()
+    fireEvent.click(getByRole('tab', { name: 'Briefing' }))
+    await act(async () => {})
+    expect(getByRole('textbox', { name: 'Tell the steward' })).toHaveProperty(
+      'value',
+      'fix the flaky test'
+    )
+    expect(getByText('Tell the steward')).toBeTruthy()
+  })
+
+  it('sends the message through submitMessage with the one project selected', async () => {
+    harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
+    harness.api.steward.submitMessage.mockResolvedValue({ ok: true })
+    const { getByRole } = await renderPage()
+
+    fireEvent.change(getByRole('textbox', { name: 'Tell the steward' }), {
+      target: { value: 'fix the flaky test' }
+    })
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: 'Hand it over' }))
+    })
+
+    expect(harness.api.steward.submitMessage).toHaveBeenCalledWith({
+      projectId: 'project-1',
+      text: 'fix the flaky test'
+    })
+  })
+})
+
 describe('StewardPage pending decisions beyond the display window', () => {
   it('still opens on the decisions tab for a decision the session window no longer holds', async () => {
     harness.api.steward.listProjects.mockResolvedValue({ projects: [makeProject()] })
@@ -428,6 +476,21 @@ describe('StewardPage refresh', () => {
       vi.advanceTimersByTime(1)
     })
     expect(harness.api.steward.listProjects).toHaveBeenCalledTimes(loadsAfterMount + 1)
+  })
+
+  it('re-reads the ledger when the router pushes a decision change', async () => {
+    await renderPage()
+    const loadsAfterMount = harness.api.steward.listProjects.mock.calls.length
+    vi.useFakeTimers()
+
+    // A card written by the router is a judgement, not a run: it must still re-read the view.
+    harness.pushChange({ scope: 'decision', projectId: 'project-1' })
+    await act(async () => {
+      vi.advanceTimersByTime(300)
+    })
+    vi.useRealTimers()
+
+    expect(harness.api.steward.listProjects.mock.calls.length).toBe(loadsAfterMount + 1)
   })
 
   it('unsubscribes from ledger changes when the view unmounts', async () => {

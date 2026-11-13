@@ -1,7 +1,7 @@
-import { spawn } from 'node:child_process'
 import { constants as osConstants } from 'node:os'
 import { existsSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { runProcess } from '@orca/process-host'
 import type { HandlerContext } from '../dispatch'
 import { STEWARD_RUN_ENV } from '../../main/steward/ledger/record-launch'
 import { openLedger } from '../../main/steward/ledger/store'
@@ -99,27 +99,24 @@ function recordCommand(ledgerPath: string, runId: string, args: string[], exitCo
  * Run `argv` as a real child with the caller's standard streams, so output and exit code are the
  * command's own. Resolves with its exit code; a child that cannot be started counts as exit 1, the
  * code a shell reports, and is still recorded — the evidence says what was attempted.
+ *
+ * The spawn is the host's own runner (no timeout: the command runs as long as it needs). With
+ * `stdio: 'inherit'` nothing is captured, so the runner is asked for no output budget at all.
  */
-function runCommand(argv: readonly string[], cwd: string): Promise<number> {
-  return new Promise((resolveExit) => {
-    let settled = false
-    // A failed spawn can still emit `close`; the failure, not the order of the two events, decides.
-    let spawnFailed = false
-    const settle = (code: number) => {
-      if (!settled) {
-        settled = true
-        resolveExit(code)
-      }
-    }
-    const child = spawn(argv[0], argv.slice(1), { cwd, stdio: 'inherit' })
-    child.once('error', () => {
-      spawnFailed = true
-      settle(SPAWN_FAILED_EXIT_CODE)
+async function runCommand(argv: readonly string[], cwd: string): Promise<number> {
+  try {
+    const result = await runProcess({
+      program: argv[0],
+      args: argv.slice(1),
+      cwd,
+      stdio: 'inherit',
+      timeoutMs: null,
+      maxOutputBytes: 0
     })
-    child.once('close', (code, signal) => {
-      settle(spawnFailed ? SPAWN_FAILED_EXIT_CODE : exitCodeOf(code, signal))
-    })
-  })
+    return exitCodeOf(result.code, result.signal)
+  } catch {
+    return SPAWN_FAILED_EXIT_CODE
+  }
 }
 
 /** The exit code a finished child stands for: its own, or 128 + the signal that killed it. */
@@ -141,8 +138,14 @@ function refuse(message: string): void {
 
 /**
  * The handler itself. Refuses before running anything — and so writes nothing — unless: a run id is
- * given (`ORCA_STEWARD_RUN`, or `--run`), the ledger that holds it exists, the run is in flight and
- * actually started, and the current directory is exactly the run's cwd. Every refusal exits 2.
+ * given (`ORCA_STEWARD_RUN`, or `--run` when the environment names none), the ledger that holds it
+ * exists, the run is in flight and actually started, and the current directory is exactly the run's
+ * cwd. Every refusal exits 2.
+ *
+ * The trust boundary: the run id decides whose evidence this is, and its only proof is the
+ * environment the dispatch wrote into the worker's terminal. `--run` is for recomputing by hand
+ * outside one; inside a dispatched terminal it may agree with the environment or be refused, never
+ * override it — a sibling run of the same worktree would pass every other check.
  */
 export async function runVerifyCommand(ctx: HandlerContext): Promise<void> {
   if (ctx.json) {
@@ -156,7 +159,16 @@ export async function runVerifyCommand(ctx: HandlerContext): Promise<void> {
   if (runFlag !== undefined && (typeof runFlag !== 'string' || runFlag === '')) {
     return refuse('--run needs a run id.')
   }
-  const runId = runFlag ?? process.env[STEWARD_RUN_ENV] ?? ''
+  const envRunId = process.env[STEWARD_RUN_ENV] ?? ''
+  // `--run` may only *supply* the run. Inside a dispatched terminal the environment already names
+  // it, and a flag naming a different one — a sibling run in the same worktree, which would pass the
+  // in-flight and cwd checks — would write this command's evidence into that run.
+  if (runFlag !== undefined && envRunId !== '' && runFlag !== envRunId) {
+    return refuse(
+      `--run ${runFlag} conflicts with ${STEWARD_RUN_ENV}=${envRunId}; a command is recorded on the run it was dispatched for.`
+    )
+  }
+  const runId = runFlag ?? envRunId
   if (runId === '') {
     return refuse(
       `Not inside a dispatched steward run: neither --run nor ${STEWARD_RUN_ENV} names one.`

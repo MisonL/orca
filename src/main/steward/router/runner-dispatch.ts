@@ -96,7 +96,9 @@ function goalOf(ctx: ActionContext, intent: DispatchIntent, stored: string | nul
     return null
   }
   const feedback = feedbackOf(ctx.deps.store, ctx.trigger)
-  return feedback === null ? goal : `${goal}\n\n上一次尝试的反馈：${feedback}`
+  // N4: the goal is scaffolding a worker reads, so its prefix is English; a person's own feedback
+  // text is kept verbatim after it.
+  return feedback === null ? goal : `${goal}\n\nFeedback on the previous attempt: ${feedback}`
 }
 
 /**

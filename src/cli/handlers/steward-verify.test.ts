@@ -252,6 +252,38 @@ describe('orca steward verify', () => {
     expect(JSON.parse(commandEvents(runId).at(-1)!.payload)).toMatchObject({ exitCode: 4 })
   })
 
+  it('refuses a --run that disagrees with the dispatched run, and writes nothing to either', async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+    const sibling = beginRun(repo)
+    startRun(sibling)
+    const before = withLedger(
+      (store) => store.listEvents(currentRun).length + store.listEvents(sibling).length
+    )
+    const refused = vi.mocked(console.error).mock.calls.length
+
+    // The environment names one run and the flag another: the sibling is in flight and in the same
+    // cwd, so only this check stands between the command and the wrong run's evidence.
+    process.env[RUN_ENV] = currentRun
+    expect(await inDirectory(repo, () => invokeVerify(new Map([['run', sibling]]), ['true']))).toBe(
+      2
+    )
+
+    const after = withLedger(
+      (store) => store.listEvents(currentRun).length + store.listEvents(sibling).length
+    )
+    expect(after).toBe(before)
+    expect(vi.mocked(console.error).mock.calls.length).toBeGreaterThan(refused)
+  })
+
+  it('accepts a --run that agrees with the environment', async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+    process.env[RUN_ENV] = currentRun
+    expect(await runVerifyWithFlag(currentRun, ['node', '-e', 'process.exit(5)'])).toBe(5)
+    expect(JSON.parse(commandEvents(currentRun).at(-1)!.payload)).toMatchObject({ exitCode: 5 })
+  })
+
   it('refuses outside any dispatched run without creating a ledger', async () => {
     expect(await runVerify(['true'], repo, null)).toBe(2)
     expect(existsSync(ledgerPath())).toBe(false)

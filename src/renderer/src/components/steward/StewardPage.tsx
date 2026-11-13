@@ -19,6 +19,7 @@ import {
 import { StewardBriefingPane } from './steward-briefing-pane'
 import { StewardDecisionsPane } from './steward-decisions-pane'
 import { StewardLedgerPane } from './steward-ledger-pane'
+import { StewardMessageComposer } from './steward-message-composer'
 import { mergePendingProjectEvents, mergePendingRuns, RUNS_LIMIT } from './steward-ledger-read'
 import { countPending, isStewardTab, STEWARD_TABS, type StewardTab } from './steward-view-types'
 import { useStewardLedger } from './use-steward-ledger'
@@ -63,6 +64,10 @@ export default function StewardPage(): React.JSX.Element {
   const [decisionsReadFailed, setDecisionsReadFailed] = useState(false)
   const [highlightFirstDecision, setHighlightFirstDecision] = useState(false)
   const entryDecidedRef = useRef(false)
+  // The composer is drawn at the top of two tabs, so its draft and its project live here: a tab
+  // switch unmounts the tab body, and what the person was typing must survive it.
+  const [messageDraft, setMessageDraft] = useState('')
+  const [messageProjectId, setMessageProjectId] = useState<string | null>(null)
   // §2.1: the count and the entry rule read the uncapped pending set, never the display window — an
   // old `needs-human` row must still open the view on 待你拍板.
   const pendingCount = countPending(pendingRuns, pendingProjectEvents)
@@ -225,25 +230,38 @@ export default function StewardPage(): React.JSX.Element {
         {loading ? (
           <StewardPageSkeleton />
         ) : error && !hasData ? null : (
-          <StewardBody
-            tab={tab}
-            hasData={hasData}
-            projects={ledger.projects}
-            runs={runs}
-            projectEvents={projectEvents}
-            pendingRuns={pendingRuns}
-            pendingProjectEvents={pendingProjectEvents}
-            tasks={tasks}
-            tasksFailed={tasksFailed}
-            outcomes={outcomes}
-            outcomesFailed={outcomesFailed}
-            lastSeenAt={lastSeenAt}
-            lastSeenReadFailed={lastSeenReadFailed}
-            decisions={decisions}
-            decisionsReadFailed={decisionsReadFailed}
-            highlightFirstDecision={highlightFirstDecision}
-            onChanged={refresh}
-          />
+          <>
+            {tab === 'briefing' || tab === 'decisions' ? (
+              <div className="px-6 pt-4">
+                <StewardMessageComposer
+                  projects={ledger.projects}
+                  draft={messageDraft}
+                  projectId={messageProjectId}
+                  onDraftChange={setMessageDraft}
+                  onProjectChange={setMessageProjectId}
+                />
+              </div>
+            ) : null}
+            <StewardBody
+              tab={tab}
+              hasData={hasData}
+              projects={ledger.projects}
+              runs={runs}
+              projectEvents={projectEvents}
+              pendingRuns={pendingRuns}
+              pendingProjectEvents={pendingProjectEvents}
+              tasks={tasks}
+              tasksFailed={tasksFailed}
+              outcomes={outcomes}
+              outcomesFailed={outcomesFailed}
+              lastSeenAt={lastSeenAt}
+              lastSeenReadFailed={lastSeenReadFailed}
+              decisions={decisions}
+              decisionsReadFailed={decisionsReadFailed}
+              highlightFirstDecision={highlightFirstDecision}
+              onChanged={refresh}
+            />
+          </>
         )}
       </div>
     </div>

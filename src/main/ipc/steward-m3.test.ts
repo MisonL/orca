@@ -176,6 +176,25 @@ describe('steward M3 channels', () => {
     })
   })
 
+  it('tells a person the message was not judged when the judgement itself throws', async () => {
+    const ledger = makeLedger({ getProject: vi.fn(() => project()) })
+    getLedgerMock.mockReturnValue(ledger)
+    const handle = router()
+    handle.submit.mockRejectedValue(new Error('SECRET=judge-down'))
+    getRouterActionsMock.mockReturnValue(handle)
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await loadHandlers()
+
+    // The exception text stays in the main log; the renderer only learns the class of failure.
+    expect(
+      await handlerFor('steward:submitMessage')(null, { projectId: 'project-1', text: 'hello' })
+    ).toEqual({ error: { code: 'steward_action_refused' } })
+    expect(logged.mock.calls.some((call) => String(call[1]).includes('SECRET=judge-down'))).toBe(
+      true
+    )
+    expect(sendToTrustedUIRendererMock).not.toHaveBeenCalled()
+  })
+
   it('refuses a blank message, an unknown project and a closed router', async () => {
     const ledger = makeLedger({ getProject: vi.fn(() => null) })
     getLedgerMock.mockReturnValue(ledger)

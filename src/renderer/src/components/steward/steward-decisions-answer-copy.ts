@@ -34,6 +34,18 @@ export function answerFailureMessage(code: StewardViewErrorCode): string {
       'The steward did not accept this answer, so nothing was recorded.'
     )
   }
+  if (code === 'steward_invalid_input') {
+    return translate(
+      'auto.components.steward.steward.decisions.pane.invalidInput',
+      'That answer could not be read, so nothing was recorded.'
+    )
+  }
+  if (code === 'steward_project_not_found') {
+    return translate(
+      'auto.components.steward.steward.decisions.pane.projectGone',
+      'The ledger no longer knows this project, so nothing was recorded.'
+    )
+  }
   return translate(
     'auto.components.steward.steward.decisions.pane.answerFailed',
     'The answer could not be recorded.'
