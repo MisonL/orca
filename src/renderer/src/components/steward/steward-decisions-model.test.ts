@@ -52,6 +52,7 @@ function event(overrides: Partial<StewardProjectEventView> = {}): StewardProject
     at: 500,
     payloadBytes: 2,
     handled: false,
+    hasRun: false,
     payload: '{}',
     ...overrides
   }

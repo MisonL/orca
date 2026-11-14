@@ -157,7 +157,7 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
     applies: ({ snapshot, trigger, draft }) => {
       // A spent budget whose card is already written closes the day to automatic starts. The rule
       // above stops firing for the repeat — it would write an 8 KB conclusion a minute — so this is
-      // what keeps a due queue entry (or a fresh message) from slipping past the budget it reported.
+      // what keeps a tick that finds a queue entry due from slipping past the budget it reported.
       if (budgetReached(snapshot) !== null && snapshot.budgetStopOpen) {
         return false
       }

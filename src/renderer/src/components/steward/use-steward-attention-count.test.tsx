@@ -138,7 +138,8 @@ describe('useStewardAttentionCount', () => {
         at: 10,
         payloadBytes: 2,
         payload: '{}',
-        handled: false
+        handled: false,
+        hasRun: false
       },
       {
         id: 2,
@@ -147,7 +148,8 @@ describe('useStewardAttentionCount', () => {
         at: 11,
         payloadBytes: 2,
         payload: '{}',
-        handled: true
+        handled: true,
+        hasRun: false
       }
     ]
 
@@ -292,7 +294,8 @@ describe('useStewardAttentionCount', () => {
         at: 10,
         payloadBytes: 2,
         payload: JSON.stringify({ cause: { kind: 'exited', exitCode: 1 } }),
-        handled: false
+        handled: false,
+        hasRun: false
       }
     ]
     pushAndSettle({ scope: 'project', projectId: 'project-1' })

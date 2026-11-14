@@ -62,8 +62,10 @@ export abstract class SerializedRouterRunReader extends SerializedRouterOutcomeW
                   SELECT 1
                     FROM steward_events e
                     JOIN steward_decisions d
-                      ON json_valid(e.payload)
-                     AND d.id = json_extract(e.payload, '$.decisionId')
+                      ON d.id = CASE
+                                  WHEN json_valid(e.payload)
+                                  THEN json_extract(e.payload, '$.decisionId')
+                                END
                      AND d.projectId = t.projectId
                    WHERE e.runId = r.id
                      AND e.kind = 'started'

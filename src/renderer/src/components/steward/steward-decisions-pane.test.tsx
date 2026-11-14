@@ -62,6 +62,7 @@ function makeEvent(overrides: Partial<StewardProjectEventView> = {}): StewardPro
       cause: { kind: 'exited', exitCode: 1 }
     }),
     handled: false,
+    hasRun: false,
     ...overrides
   }
 }
@@ -467,8 +468,8 @@ describe('StewardDecisionsPane M3 cards', () => {
       events: [
         m3Event('decision-pending', { id: 11, at: 600 }),
         m3Event('evidence-passed', { id: 12, at: 500 }),
-        m3Event('router-error', { id: 13, at: 400 }),
-        m3Event('interrupted', { id: 14, at: 300 }),
+        m3Event('router-error', { id: 13, at: 400, hasRun: true }),
+        m3Event('interrupted', { id: 14, at: 300, hasRun: true }),
         m3Event('budget-stop', { id: 15, at: 200 }),
         m3Event('stalled', { id: 16, at: 100 })
       ]
@@ -535,14 +536,30 @@ describe('StewardDecisionsPane M3 cards', () => {
     expect(card.textContent).toContain('No new tasks today; dispatch resumes tomorrow at 00:00')
   })
 
+  it('offers no retry on a failure card that names no run', async () => {
+    // nit 4: the router refuses a retry without its run, so the button is not drawn on a
+    // project-level failure card — a person cannot be led into an answer that must fail.
+    harness = createHarness({
+      projects: [makeProject()],
+      events: [m3Event('router-error', { id: 17, at: 700, hasRun: false })]
+    })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    expect(actionButtons(cardFor('This round failed and needs handling'))).toEqual([
+      'Mark as handled',
+      'Give up'
+    ])
+  })
+
   it('routes accept, redo, retry and stop with their own action and target', async () => {
     harness = createHarness({
       projects: [makeProject()],
       runs: [makeRun({ id: 'run-9', cwd: '/work/live', updatedAt: 50, endedAt: null })],
       events: [
         m3Event('evidence-passed', { id: 12, at: 900 }),
-        m3Event('router-error', { id: 13, at: 800 }),
-        m3Event('interrupted', { id: 14, at: 700 }),
+        m3Event('router-error', { id: 13, at: 800, hasRun: true }),
+        m3Event('interrupted', { id: 14, at: 700, hasRun: true }),
         m3Event('stalled', { id: 16, at: 600 })
       ]
     })

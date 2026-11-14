@@ -153,6 +153,20 @@ describe('cardActions', () => {
     ])
   })
 
+  it('never offers retry on a card that names no run', () => {
+    // nit 4: the router refuses a retry without its run ("cannot find the run of card"), so a
+    // project-level failure card offers only what it can honour.
+    const noRun = (kind: 'router-error' | 'interrupted') =>
+      cardActions({ kind, eventId: 7, hasRun: false }).map((entry) => entry.action)
+    expect(noRun('router-error')).toEqual(['acknowledge', 'reject-dispatch'])
+    expect(noRun('interrupted')).toEqual(['acknowledge', 'stop-run'])
+    // A card with its run keeps the retry, and so does a caller that says nothing about it.
+    expect(
+      cardActions({ kind: 'router-error', eventId: 7, hasRun: true }).map((entry) => entry.action)
+    ).toEqual(['acknowledge', 'retry-once', 'reject-dispatch'])
+    expect(actions('interrupted').map((entry) => entry.action)).toContain('retry-once')
+  })
+
   it('offers acknowledge on an exhausted budget, and handle/stop-with-its-own-words on a stall', () => {
     // The budget card is the only place the stop surfaces; without an acknowledge it would sit in
     // the queue for ever (review 11A S6).

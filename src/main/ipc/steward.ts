@@ -321,6 +321,7 @@ function toProjectEventView(event: StewardProjectEvent): StewardProjectEventView
     at: event.at,
     payloadBytes: Buffer.byteLength(event.payload, 'utf8'),
     handled: event.handled,
+    hasRun: event.runId !== null,
     // M2's three kinds are non-sensitive by construction and pass through; M3's cards keep only
     // their `detail`, because their `plan` carries the dispatched goal and acceptance criteria
     // (recorded prompt text, §5) and must not cross IPC on a display read.

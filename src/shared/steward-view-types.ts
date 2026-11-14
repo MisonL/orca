@@ -132,6 +132,11 @@ export type StewardProjectEventView = {
   /** §3.1.1: whether a person has answered this event (only `launch-failed` is answered). */
   handled: boolean
   /**
+   * Whether the event names a run. A card without one is about the project or the task, and the
+   * answers that need a run ("retry once") are not offered on it.
+   */
+  hasRun: boolean
+  /**
    * Always present. M2's `note` / `permission-changed` / `launch-failed` payloads are non-sensitive
    * by construction and arrive verbatim; an M3 card arrives as `{"detail": …}` only — its plan
    * (goal and acceptance criteria) never crosses IPC (review 11A S3).

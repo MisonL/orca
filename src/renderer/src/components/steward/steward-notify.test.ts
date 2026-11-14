@@ -65,6 +65,7 @@ function launchFailure(overrides: Partial<StewardProjectEventView> = {}): Stewar
       cause: { kind: 'exited', exitCode: 1 }
     }),
     handled: false,
+    hasRun: false,
     ...overrides
   }
 }

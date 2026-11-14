@@ -72,6 +72,7 @@ function makeEvent(overrides: Partial<StewardProjectEventView> = {}): StewardPro
     payloadBytes: 2,
     payload: '{}',
     handled: false,
+    hasRun: false,
     ...overrides
   }
 }

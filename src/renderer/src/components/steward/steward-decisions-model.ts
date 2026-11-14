@@ -144,7 +144,7 @@ function eventDecision(
     // A project-level event carries no path of its own, so it borrows the project's worktree.
     projectName: projectName(event.projectId, '', projectWorktrees),
     event,
-    actions: cardActions({ kind: event.kind, eventId: event.id, decisionId }),
+    actions: cardActions({ kind: event.kind, eventId: event.id, decisionId, hasRun: event.hasRun }),
     ...(decisionId === undefined ? {} : { decisionId })
   }
 }

@@ -74,6 +74,7 @@ function makeProjectEvent(
     payloadBytes: 2,
     payload: '{}',
     handled: false,
+    hasRun: false,
     ...overrides
   }
 }

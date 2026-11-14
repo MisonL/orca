@@ -100,7 +100,19 @@ function producedJsonOf(produced: ProducedJson | DeferralRecord | null): string 
 export function writeCard(claim: ClaimFacts, input: CardInput): number {
   const { deps, decisionId, trigger, draft, snapshot } = claim
   const taskId = input.taskId ?? (input.runId === null ? null : taskOfRun(deps.store, input.runId))
-  const key = dedupeKeyOf(input, { decisionId, trigger, taskId, now: snapshot?.now ?? Date.now() })
+  const now = snapshot?.now ?? Date.now()
+  const baseKey = dedupeKeyOf(input, { decisionId, trigger, taskId, now })
+  // A person answering a failure card answers *that* failure, not the next one: appending onto the
+  // answered row would dedupe silently, leave the new failure unpending and keep the badge dark. The
+  // repeat gets a key of its own, so it is a new question. Other kinds keep one card per key — the
+  // day's budget card, one stall per task — because there the answer is about the whole question.
+  const prior = deps.store
+    .listProjectEvents(trigger.projectId)
+    .find((candidate) => candidate.dedupeKey === baseKey)
+  // `handled` is the ledger's own answer to "did a person answer this" (`isHandled(handledAt)`), and
+  // unlike `handledAt` it is always on the row the store hands back.
+  const answered = prior !== undefined && prior.handled
+  const key = answered && input.kind === 'router-error' ? `${baseKey}:${String(now)}` : baseKey
   const plan = input.plan ?? draft
   deps.store.appendProjectEventOnce({
     projectId: trigger.projectId,
@@ -158,6 +170,9 @@ function dedupeKeyOf(
  * its `triggerId` is what keeps the claim idempotent, and its snapshot is the empty `'{}'`. The
  * task-id segment is flattened, because it becomes one path of this key: task ids are
  * `window:<path>:<line>:<column>`, and an unflattened one would read as `:7:3` inside the key.
+ *
+ * `writeCard` adds the timestamp when this key belongs to a card a person already answered: a repeat
+ * on an unanswered card keeps the first wording — the decision carries each reason.
  */
 function cardKeyForFailure(runId: string | null, taskId: string | null, projectId: string): string {
   if (runId !== null) {

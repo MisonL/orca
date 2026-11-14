@@ -224,13 +224,19 @@ export function cardActions(input: {
   kind: StewardProjectEventKind
   eventId: number
   decisionId?: number
+  /** Whether the card names a run; `false` drops the answers that would need one (nit 4). */
+  hasRun?: boolean
 }): StewardCardAction[] {
   const spec = cardSpecOf(input.kind)
   if (spec === null) {
     return []
   }
+  // A card with no run cannot be retried: the router would refuse it with "cannot find the run of
+  // card", so the button is not offered. Everything else (acknowledge, give up) works without one.
+  const actions =
+    input.hasRun === false ? spec.actions.filter((action) => action !== 'retry-once') : spec.actions
   const targetId = `event:${String(input.eventId)}`
-  return spec.actions.map((action) => ({
+  return actions.map((action) => ({
     action,
     label: actionLabel(input.kind, action),
     targetId,

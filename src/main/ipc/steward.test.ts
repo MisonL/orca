@@ -384,6 +384,7 @@ describe('registerStewardHandlers', () => {
         at: 1_200,
         payloadBytes: 33,
         handled: false,
+        hasRun: false,
         payload: '{"text":"remember the migration"}'
       },
       {
@@ -393,9 +394,28 @@ describe('registerStewardHandlers', () => {
         at: 1_200,
         payloadBytes: 64,
         handled: false,
+        hasRun: false,
         payload: '{"reason":"spawn failed","cause":{"kind":"exited","exitCode":1}}'
       }
     ])
+  })
+
+  it('tells the view whether a project event names a run', async () => {
+    // nit 4: the view drops answers that need a run, so the read has to carry that one bit.
+    const ledger = makeLedger({
+      listProjectEvents: vi.fn(() => [
+        projectEvent({ id: 12, kind: 'router-error', runId: 'run-1' }),
+        projectEvent({ id: 13, kind: 'router-error', runId: null })
+      ])
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listProjectEvents')(null, {
+      projectId: 'project-1'
+    })) as { events: { hasRun: boolean }[] }
+
+    expect(result.events.map((event) => event.hasRun)).toEqual([true, false])
   })
 
   it('changes a project permission and pushes exactly one project change', async () => {

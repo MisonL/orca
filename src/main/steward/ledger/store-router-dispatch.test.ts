@@ -387,6 +387,19 @@ describe('the run a dispatch started', () => {
     expect(s.findRouterDispatchRun(runId)).toBeNull()
   })
 
+  it('answers null for a started event whose payload is not JSON', () => {
+    // `json_valid` in a join's ON clause does not order evaluation either: a bare json_extract on a
+    // broken payload is a malformed-JSON error, which the sweep would report as a skipped run.
+    const s = makeStore()
+    s.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'standard' })
+    s.createTask({ id: 't1', projectId: 'p1', goal: 'g', acceptance: '' })
+    seedRun(s, 'r-bad')
+    s.appendEvent({ runId: 'r-bad', kind: 'started', payload: '{not json', at: 1 })
+
+    expect(() => s.findRouterDispatchRun('r-bad')).not.toThrow()
+    expect(s.findRouterDispatchRun('r-bad')).toBeNull()
+  })
+
   it('answers null for a hand-started run, whatever its task carries', () => {
     const s = makeStore()
     seedRun(s, 'r-hand')
