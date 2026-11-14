@@ -216,16 +216,16 @@ function actionLabel(kind: StewardProjectEventKind, action: StewardCardActionId)
 /**
  * The buttons one card offers, in the order the design lists them. Every card kind has the answers
  * §2.4 gives it — including the budget card's single acknowledge, its only consumer (review 11A S6,
- * controller ruling 2026-11-13; §2.4 now says so too). A card the ledger holds without its run is
- * refused by the router; the answer is not silently dropped here, because the view cannot tell a
- * stale card from a real one.
+ * controller ruling 2026-11-13; §2.4 now says so too). The one thing the table cannot know is
+ * whether the card names a run, so the caller passes `hasRun`: an answer that needs a run ("retry
+ * once") is not offered on a card without one, because the router would refuse it.
  */
 export function cardActions(input: {
   kind: StewardProjectEventKind
   eventId: number
   decisionId?: number
-  /** Whether the card names a run; `false` drops the answers that would need one (nit 4). */
-  hasRun?: boolean
+  /** Whether the card names a run; `false` drops the answers that would need one. */
+  hasRun: boolean
 }): StewardCardAction[] {
   const spec = cardSpecOf(input.kind)
   if (spec === null) {

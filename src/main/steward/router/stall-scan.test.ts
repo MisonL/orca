@@ -18,6 +18,25 @@ describe('stall scan', () => {
     )
   })
 
+  it('keeps one stalled card after it was answered, so the scan never asks twice', () => {
+    // A stall is one question per task for as long as it lasts: answering it must not let the next
+    // minute re-raise it (the failure cards' family keys are theirs alone).
+    const store = makeStore()
+    seedRunningRun(store, {
+      runId: 'r1',
+      taskId: 't1',
+      lastEventAt: NOW - (STALL_MINUTES + 1) * 60_000
+    })
+    expect(startStallScan({ store, now: NOW })).toBe(1)
+    const card = store.listProjectEvents('p1').find((event) => event.kind === 'stalled')
+    store.setProjectEventHandled(card?.id ?? 0, true)
+
+    expect(startStallScan({ store, now: NOW + 60_000 })).toBe(0)
+    expect(store.listProjectEvents('p1').filter((event) => event.kind === 'stalled')).toHaveLength(
+      1
+    )
+  })
+
   it('does not call a run stalled while it still has time', () => {
     const store = makeStore()
     seedRunningRun(store, {

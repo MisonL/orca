@@ -117,7 +117,7 @@ describe('cardSpecOf', () => {
 
 describe('cardActions', () => {
   function actions(kind: Parameters<typeof cardActions>[0]['kind']) {
-    return cardActions({ kind, eventId: 7 })
+    return cardActions({ kind, eventId: 7, hasRun: true })
   }
 
   it('offers approve-once and reject on a pending decision', () => {

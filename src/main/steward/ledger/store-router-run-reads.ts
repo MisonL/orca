@@ -40,7 +40,12 @@ export abstract class SerializedRouterRunReader extends SerializedRouterOutcomeW
           WHERE EXISTS (
                   SELECT 1 FROM steward_events e
                    WHERE e.runId = r.id AND e.kind = 'started'
-                     AND json_extract(e.payload, '$.decisionId') = ?
+                     -- Lazy on purpose: a started event with a broken payload must read as "not
+                     -- this decision", never as a malformed-JSON error on every claim lookup.
+                     AND CASE
+                           WHEN json_valid(e.payload)
+                           THEN json_extract(e.payload, '$.decisionId')
+                         END = ?
                 )
           ORDER BY r.startedAt ASC, r.id ASC
           LIMIT 1`

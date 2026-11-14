@@ -340,6 +340,29 @@ describe('the run a decision produced', () => {
     expect(s.findRunByDecisionId(2)).toBeNull()
   })
 
+  it('reads past a started event whose payload is not JSON', () => {
+    // S1: one broken payload used to make every claim lookup throw `malformed JSON`, once a minute
+    // per project. It is "not this decision" now, and the run the decision really produced still
+    // answers.
+    const s = makeStore()
+    const c = claim(s)
+    s.settleDecision(
+      c.id,
+      settle0({
+        rule: 'dispatch-task',
+        verdictKind: 'dispatch',
+        producedJson: JSON.stringify({ dispatch: { runId: 'r-x', taskId: 't1' } })
+      })
+    )
+    const { runId } = begin(s, c.id)
+    seedRun(s, 'r-bad')
+    s.appendEvent({ runId: 'r-bad', kind: 'started', payload: '{not json', at: 1 })
+
+    expect(() => s.findRunByDecisionId(c.id)).not.toThrow()
+    expect(s.findRunByDecisionId(c.id)?.id).toBe(runId)
+    expect(s.findRunByDecisionId(c.id + 1)).toBeNull()
+  })
+
   it('reads the whole run back, per decision', () => {
     const s = makeStore()
     begin(s, 1)

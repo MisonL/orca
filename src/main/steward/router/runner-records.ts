@@ -103,16 +103,35 @@ export function writeCard(claim: ClaimFacts, input: CardInput): number {
   const now = snapshot?.now ?? Date.now()
   const baseKey = dedupeKeyOf(input, { decisionId, trigger, taskId, now })
   // A person answering a failure card answers *that* failure, not the next one: appending onto the
-  // answered row would dedupe silently, leave the new failure unpending and keep the badge dark. The
-  // repeat gets a key of its own, so it is a new question. Other kinds keep one card per key — the
-  // day's budget card, one stall per task — because there the answer is about the whole question.
-  const prior = deps.store
-    .listProjectEvents(trigger.projectId)
-    .find((candidate) => candidate.dedupeKey === baseKey)
-  // `handled` is the ledger's own answer to "did a person answer this" (`isHandled(handledAt)`), and
-  // unlike `handledAt` it is always on the row the store hands back.
-  const answered = prior !== undefined && prior.handled
-  const key = answered && input.kind === 'router-error' ? `${baseKey}:${String(now)}` : baseKey
+  // answered row would dedupe silently, leave the new failure unpending and keep the badge dark. So a
+  // failure card's key gains a suffix once answered, and the next failure reads the whole family —
+  // `failure:…`, `failure:…:<at>`, … — to find the newest question of it.
+  //
+  // Only a failure scans: its answers are the ones that open a new key, so it is the only kind whose
+  // key is not enough to read the card back. Every other kind keeps one card per key (the day's
+  // budget card, one stall per task) and does no extra read at all.
+  const family =
+    input.kind === 'router-error'
+      ? deps.store
+          .listProjectEvents(trigger.projectId)
+          .filter(
+            (candidate) =>
+              candidate.dedupeKey === baseKey ||
+              candidate.dedupeKey?.startsWith(`${baseKey}:`) === true
+          )
+          .sort((left, right) => right.at - left.at || right.id - left.id)
+      : []
+  const latest = family[0]
+  // An unanswered card in the family absorbs the repeat; an answered one never does — the new failure
+  // opens the next key instead of landing silently on a row a person already put away. `handled` is
+  // the ledger's own answer to "did a person answer this" (`isHandled(handledAt)`), and unlike
+  // `handledAt` it is always on the row the store hands back.
+  const key =
+    latest === undefined
+      ? baseKey
+      : latest.handled
+        ? `${baseKey}:${String(now)}`
+        : (latest.dedupeKey ?? baseKey)
   const plan = input.plan ?? draft
   deps.store.appendProjectEventOnce({
     projectId: trigger.projectId,

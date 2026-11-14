@@ -110,6 +110,41 @@ describe('router runner: cards for the spent day and the broken ledger', () => {
     expect(cards.filter((e) => !e.handled)).toHaveLength(1)
   })
 
+  it('lets one unanswered failure card absorb every repeat after an answer', async () => {
+    // B1: the family already holds an answered card, so the next failure opens a new key — but only
+    // once. Every later failure must find that new, still unanswered card and merge into it.
+    const r = makeRunner({
+      snapshot: () => {
+        throw new Error('the ledger is unreadable')
+      }
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const failures = () =>
+      s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')
+    const pending = () => failures().filter((event) => !event.handled)
+
+    await r.submit(tick(1))
+    s.state.store.setProjectEventHandled(failures()[0]?.id ?? 0, true)
+
+    await r.submit(tick(2))
+    expect(failures()).toHaveLength(2)
+    expect(pending()).toHaveLength(1)
+
+    // The discriminating case: four more ticks, and the second card keeps absorbing them.
+    for (const minute of [3, 4, 5, 6]) {
+      await r.submit(tick(minute))
+    }
+    expect(failures()).toHaveLength(2)
+    expect(pending()).toHaveLength(1)
+
+    // Answering it too opens exactly one more question.
+    s.state.store.setProjectEventHandled(pending()[0]?.id ?? 0, true)
+    await r.submit(tick(7))
+    expect(failures()).toHaveLength(3)
+    expect(pending()).toHaveLength(1)
+    expect(pending()[0]?.dedupeKey?.startsWith('failure-project:p1:')).toBe(true)
+  })
+
   it('records that a message met the spent budget, on the day’s one card', async () => {
     // n4: the written card silences the ticking observation, not a person's intent. The message
     // still gets its decision (and no second card), so the ledger shows why nothing was started.

@@ -129,7 +129,11 @@ export type StewardProjectEventView = {
   kind: StewardProjectEventKind
   at: number
   payloadBytes: number
-  /** §3.1.1: whether a person has answered this event (only `launch-failed` is answered). */
+  /**
+   * Whether a person has answered this event. §3.1.1 wrote it for `launch-failed`; an M3 card is
+   * answered too, through `answerPending` or a bare `acknowledge`, and a card answered this way is
+   * the one a later failure must not land on.
+   */
   handled: boolean
   /**
    * Whether the event names a run. A card without one is about the project or the task, and the
