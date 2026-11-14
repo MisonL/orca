@@ -3,6 +3,7 @@ import type {
   RouterTrigger,
   StewardRunOutcome
 } from '../../../shared/steward-m3-types'
+import type { StewardProjectEvent } from '../ledger/types'
 import { snapshotDigestOf } from '../../../shared/steward-m3-digest'
 import { isPendingProjectEventKind } from '../../../shared/steward-view-types'
 import { emitStewardChanged } from '../ledger/change-notifier'
@@ -110,14 +111,15 @@ export function writeCard(claim: ClaimFacts, input: CardInput): number {
   // Only a failure scans: its answers are the ones that open a new key, so it is the only kind whose
   // key is not enough to read the card back. Every other kind keeps one card per key (the day's
   // budget card, one stall per task) and does no extra read at all.
+  const reopened = reopenedKeyPattern(baseKey)
   const family =
     input.kind === 'router-error'
       ? deps.store
           .listProjectEvents(trigger.projectId)
           .filter(
-            (candidate) =>
+            (candidate): candidate is StewardProjectEvent & { dedupeKey: string } =>
               candidate.dedupeKey === baseKey ||
-              candidate.dedupeKey?.startsWith(`${baseKey}:`) === true
+              (candidate.dedupeKey !== null && reopened.test(candidate.dedupeKey))
           )
           .sort((left, right) => right.at - left.at || right.id - left.id)
       : []
@@ -126,12 +128,16 @@ export function writeCard(claim: ClaimFacts, input: CardInput): number {
   // opens the next key instead of landing silently on a row a person already put away. `handled` is
   // the ledger's own answer to "did a person answer this" (`isHandled(handledAt)`), and unlike
   // `handledAt` it is always on the row the store hands back.
+  //
+  // The next key is the decision's, not the clock's: a decision id is minted once per claim and only
+  // grows, while a wall clock that steps back could hand the new failure the millisecond an answered
+  // row already used — and the append would dedupe silently into the answered card.
   const key =
     latest === undefined
       ? baseKey
       : latest.handled
-        ? `${baseKey}:${String(now)}`
-        : (latest.dedupeKey ?? baseKey)
+        ? `${baseKey}:d${String(decisionId)}`
+        : latest.dedupeKey
   const plan = input.plan ?? draft
   deps.store.appendProjectEventOnce({
     projectId: trigger.projectId,
@@ -187,19 +193,28 @@ function dedupeKeyOf(
  * project — never about the decision, because a tick mints a new decision every minute and a card per
  * tick would make the badge climb with nothing new to say. The decision row itself is not deduped:
  * its `triggerId` is what keeps the claim idempotent, and its snapshot is the empty `'{}'`. The
- * task-id segment is flattened, because it becomes one path of this key: task ids are
- * `window:<path>:<line>:<column>`, and an unflattened one would read as `:7:3` inside the key.
+ * task-id segment is encoded rather than flattened: task ids are `window:<path>:<line>:<column>`,
+ * and a bare one would read as `:7:3` inside the key (and, worse, make one task's key a colon
+ * prefix of another's).
  *
- * `writeCard` adds the timestamp when this key belongs to a card a person already answered: a repeat
- * on an unanswered card keeps the first wording — the decision carries each reason.
+ * `writeCard` appends the decision id when this key belongs to a card a person already answered: a
+ * repeat on an unanswered card keeps the first wording — the decision carries each reason.
  */
 function cardKeyForFailure(runId: string | null, taskId: string | null, projectId: string): string {
+  // Every segment is encoded: a run id, task id or project id may contain `:`, and an unencoded one
+  // would make one card's key a colon prefix of another's (`window:a:1:2` vs `window:a:1:2:3`), so
+  // the reopened-key match below would fold two tasks into one card.
   if (runId !== null) {
-    return `failure:${runId}`
+    return `failure:${encodeURIComponent(runId)}`
   }
   return taskId === null
-    ? `failure-project:${projectId}`
-    : `failure-task:${taskId.replace(/\//gu, '-')}`
+    ? `failure-project:${encodeURIComponent(projectId)}`
+    : `failure-task:${encodeURIComponent(taskId)}`
+}
+
+/** `^<baseKey>:d<decisionId>$`, with the base key escaped so its own metacharacters stay literal. */
+function reopenedKeyPattern(baseKey: string): RegExp {
+  return new RegExp(`^${baseKey.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}:d\\d+$`)
 }
 
 /** The day a budget card belongs to, in the operator's own time.

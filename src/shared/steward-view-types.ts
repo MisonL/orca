@@ -396,3 +396,35 @@ export function isPendingProjectEventView(
 ): boolean {
   return isPendingProjectEventKind(event.kind) && !event.handled
 }
+
+/** Runs and project events answer the same question through one entry point. */
+export function isPendingDecision(
+  subject:
+    | Pick<StewardRunView, 'state' | 'handled'>
+    | Pick<StewardProjectEventView, 'kind' | 'handled'>
+): boolean {
+  return 'state' in subject ? isPendingRunView(subject) : isPendingProjectEventView(subject)
+}
+
+/** Count for the entry-tab rule, the decisions empty state and Task 8's badge. */
+export function countPending(
+  runs: readonly Pick<StewardRunView, 'state' | 'handled'>[],
+  projectEvents: Readonly<
+    Record<string, readonly Pick<StewardProjectEventView, 'kind' | 'handled'>[]>
+  >
+): number {
+  let count = 0
+  for (const run of runs) {
+    if (isPendingRunView(run)) {
+      count += 1
+    }
+  }
+  for (const events of Object.values(projectEvents)) {
+    for (const event of events) {
+      if (isPendingProjectEventView(event)) {
+        count += 1
+      }
+    }
+  }
+  return count
+}

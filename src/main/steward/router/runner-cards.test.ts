@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { countPending } from '../../../shared/steward-view-types'
+import type { RouterDeps } from './runner-context'
+import { writeCard } from './runner-records'
 import * as s from './runner.test-support'
 import { seedPlannedEndedRun, runEnded } from './runner-runs.test-support'
 
@@ -8,7 +11,25 @@ import { seedPlannedEndedRun, runEnded } from './runner-runs.test-support'
  * from `runner.test` so both files stay inside the `max-lines` budget.
  */
 
-const { makeRunner, tick, msg, seedRunsToday } = s
+const { makeRunner, makeStore, tick, msg, seedRunsToday } = s
+
+/** A card write as the router makes it, with only the ledger and the trigger a card key needs. */
+function writeCardFor(
+  store: ReturnType<typeof makeStore>,
+  decisionId: number,
+  input: { kind: 'router-error' | 'stalled'; taskId: string | null }
+): number {
+  return writeCard(
+    {
+      deps: { store } as unknown as RouterDeps,
+      decisionId,
+      trigger: tick(1),
+      snapshot: null,
+      draft: null
+    },
+    { kind: input.kind, taskId: input.taskId, runId: null, detail: 'the router said so' }
+  )
+}
 
 describe('router runner: cards for the spent day and the broken ledger', () => {
   it('writes one failure card for a project whose snapshot keeps failing, not one per tick', async () => {
@@ -121,28 +142,113 @@ describe('router runner: cards for the spent day and the broken ledger', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const failures = () =>
       s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')
-    const pending = () => failures().filter((event) => !event.handled)
+    // The badge's own rule, not a local `!handled` filter: a suffixed unanswered card must count 1.
+    const pending = () => countPending([], { p1: failures() })
 
     await r.submit(tick(1))
     s.state.store.setProjectEventHandled(failures()[0]?.id ?? 0, true)
 
     await r.submit(tick(2))
     expect(failures()).toHaveLength(2)
-    expect(pending()).toHaveLength(1)
+    expect(pending()).toBe(1)
 
     // The discriminating case: four more ticks, and the second card keeps absorbing them.
     for (const minute of [3, 4, 5, 6]) {
       await r.submit(tick(minute))
     }
     expect(failures()).toHaveLength(2)
-    expect(pending()).toHaveLength(1)
+    expect(pending()).toBe(1)
 
     // Answering it too opens exactly one more question.
-    s.state.store.setProjectEventHandled(pending()[0]?.id ?? 0, true)
+    s.state.store.setProjectEventHandled(failures().find((e) => !e.handled)?.id ?? 0, true)
     await r.submit(tick(7))
     expect(failures()).toHaveLength(3)
-    expect(pending()).toHaveLength(1)
-    expect(pending()[0]?.dedupeKey?.startsWith('failure-project:p1:')).toBe(true)
+    expect(pending()).toBe(1)
+    expect(
+      failures()
+        .find((e) => !e.handled)
+        ?.dedupeKey?.startsWith('failure-project:p1:')
+    ).toBe(true)
+  })
+
+  it('keys a reopened failure by its decision, not by the clock', async () => {
+    // N3: a wall clock that steps back could hand the new failure the millisecond an answered row
+    // already used, and the append would dedupe silently into a card a person put away. The decision
+    // id is minted once per claim and only grows.
+    const r = makeRunner({
+      snapshot: () => {
+        throw new Error('the ledger is unreadable')
+      }
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const failures = () =>
+      s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')
+
+    await r.submit(tick(1))
+    s.state.store.setProjectEventHandled(failures()[0]?.id ?? 0, true)
+    const clock = vi.spyOn(Date, 'now')
+    await r.submit(tick(2))
+    const second = failures()[1]
+    const decision = s.state.store
+      .listDecisions()
+      .find((candidate) => candidate.triggerId === 'tick:p1:2')
+    expect(second?.dedupeKey).toBe(`failure-project:p1:d${String(decision?.id)}`)
+
+    // Freeze the clock on the millisecond this card was written, then fail again.
+    s.state.store.setProjectEventHandled(second?.id ?? 0, true)
+    clock.mockReturnValue(second?.at ?? 0)
+    await r.submit(tick(3))
+    clock.mockRestore()
+    expect(failures()).toHaveLength(3)
+    expect(countPending([], { p1: failures() })).toBe(1)
+  })
+
+  it('keeps two tasks whose ids share a colon prefix apart', () => {
+    // N4: `window:a:1:2` is a colon prefix of `window:a:1:2:3`; unencoded, one task's card key
+    // would look like the other's and the family match would fold them into one card.
+    const store = makeStore()
+    writeCardFor(store, 1, { kind: 'router-error', taskId: 'window:a:1:2' })
+    writeCardFor(store, 2, { kind: 'router-error', taskId: 'window:a:1:2:3' })
+    writeCardFor(store, 3, { kind: 'router-error', taskId: 'window:a/1:2' })
+
+    const cards = store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')
+    expect(cards).toHaveLength(3)
+    expect(new Set(cards.map((card) => card.dedupeKey)).size).toBe(3)
+    // A reopened card of one task never lands in the family of another.
+    store.setProjectEventHandled(cards[0].id, true)
+    writeCardFor(store, 4, { kind: 'router-error', taskId: 'window:a:1:2' })
+    expect(store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')).toHaveLength(4)
+  })
+
+  it('does not let a task id that reads like a reopened key swallow another task’s card', () => {
+    // N4's sharp edge: unencoded, task `window:a:d9`'s base key is exactly the shape of task
+    // `window:a`'s reopened key, so an answered `window:a` card would hand its family to the other
+    // task's row. Encoding makes `:` a `%3A`, so the two never meet.
+    const store = makeStore()
+    writeCardFor(store, 1, { kind: 'router-error', taskId: 'window:a' })
+    const first = store.listProjectEvents('p1').find((e) => e.kind === 'router-error')
+    store.setProjectEventHandled(first?.id ?? 0, true)
+    writeCardFor(store, 9, { kind: 'router-error', taskId: 'window:a:d9' })
+
+    writeCardFor(store, 2, { kind: 'router-error', taskId: 'window:a' })
+
+    const cards = store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')
+    expect(cards.map((card) => card.taskId)).toEqual(['window:a', 'window:a:d9', 'window:a'])
+    expect(cards.find((card) => card.taskId === 'window:a' && !card.handled)?.dedupeKey).toBe(
+      'failure-task:window%3Aa:d2'
+    )
+  })
+
+  it('keeps one stall card for a task after a person answered it', () => {
+    // N1: the same write path, a kind that is not `router-error` — it must not grow a family.
+    const store = makeStore()
+    writeCardFor(store, 1, { kind: 'stalled', taskId: 't1' })
+    const first = store.listProjectEvents('p1').find((e) => e.kind === 'stalled')
+    store.setProjectEventHandled(first?.id ?? 0, true)
+
+    writeCardFor(store, 2, { kind: 'stalled', taskId: 't1' })
+
+    expect(store.listProjectEvents('p1').filter((e) => e.kind === 'stalled')).toHaveLength(1)
   })
 
   it('records that a message met the spent budget, on the day’s one card', async () => {
