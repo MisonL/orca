@@ -4,8 +4,9 @@ import { SerializedRouterOutcomeWriter } from './store-router-outcomes'
 import type { StewardRun } from './types'
 
 /**
- * The two run lookups the router needs by something other than a run id: the session a terminal is
- * attached to, and the run a decision produced. Reads only — no write ever goes through here — kept
+ * The run lookups the router needs by something other than a run id: the session a terminal is
+ * attached to, the run a decision produced, and whether a run was a dispatch (for the boot sweep).
+ * Reads only — no write ever goes through here — kept
  * in their own step of the chain so the dispatch writer stays about writing.
  */
 export abstract class SerializedRouterRunReader extends SerializedRouterOutcomeWriter {
@@ -45,6 +46,33 @@ export abstract class SerializedRouterRunReader extends SerializedRouterOutcomeW
           LIMIT 1`
       )
       .get(decisionId)
+    return row ? toStewardRun(row) : null
+  }
+
+  /** The same pair read from the run: a `started` event naming a decision that records a dispatch. */
+  findRouterDispatchRun(runId: string): StewardRun | null {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        `SELECT ${RUN_COLUMNS_JOINED}
+           FROM steward_runs r
+           JOIN steward_tasks t ON t.id = r.taskId
+          WHERE r.id = ?
+            AND EXISTS (
+                  SELECT 1
+                    FROM steward_events e
+                    JOIN steward_decisions d
+                      ON json_valid(e.payload)
+                     AND json_valid(d.producedJson)
+                     AND d.id = json_extract(e.payload, '$.decisionId')
+                     AND d.projectId = t.projectId
+                   WHERE e.runId = r.id
+                     AND e.kind = 'started'
+                     AND json_extract(d.producedJson, '$.dispatch') IS NOT NULL
+                )
+          LIMIT 1`
+      )
+      .get(runId)
     return row ? toStewardRun(row) : null
   }
 }

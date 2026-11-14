@@ -233,7 +233,8 @@ function escalateUnjudged(
  * A run whose report arrived but whose task row carries no readable plan (a session started by hand,
  * or a row this build cannot parse). There is no criterion to settle it against, so nothing is
  * concluded about the run: the output is handed to a person, who decides whether to accept or redo it.
- */ function escalateUnplanned(
+ */
+function escalateUnplanned(
   ctx: ActionContext,
   run: Pick<StewardRunSummary, 'id' | 'taskId'>,
   task: StewardTask

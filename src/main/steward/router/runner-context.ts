@@ -140,11 +140,8 @@ export type ActionContext = {
   /** Write an escalation card at most once per dedupe key; returns the project event row id. */
   card(input: CardInput): number
   /** The silent queue event a deferred dispatch writes (`admission:<taskId>`). */
-  silentDeferral(input: {
-    taskId: string
-    retryAt: number | null
-    runId: string | null
-  }): void /** Escalate a failed judgement or action, without a second card for a run that already has one. */
+  silentDeferral(input: { taskId: string; retryAt: number | null; runId: string | null }): void
+  /** Escalate a failed judgement or action, without a second card for a run that already has one. */
   fail(detail: string, runId: string | null, taskId: string | null): SubmitOutcome
 }
 

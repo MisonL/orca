@@ -122,6 +122,14 @@ export function StewardMessageComposer({
             </option>
           ))}
         </select>
+        {hasProjects && selected === null ? (
+          <p data-steward-composer-choose="true" className="text-xs text-muted-foreground">
+            {translate(
+              'auto.components.steward.steward.composer.chooseProject',
+              'Choose a project first.'
+            )}
+          </p>
+        ) : null}
       </div>
       <Textarea
         id={fieldId}

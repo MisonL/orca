@@ -256,6 +256,12 @@ export type LedgerStore = {
   findRunByPtyId(ptyId: string): StewardRun | null
   /** The run a decision produced: the one whose `started` event names it, or null. */
   findRunByDecisionId(decisionId: number): StewardRun | null
+  /**
+   * A dispatch decision's run: the decision carries a `dispatch` record and the run's `started`
+   * event names the decision. The one indexed answer to "did the router start this run", which the
+   * boot sweep asks of every ended run; a run started by hand has no such pair.
+   */
+  findRouterDispatchRun(runId: string): StewardRun | null
   /** One commit: a person's `human-action` event, the card's handled marker, the decision and the outcome. */
   answerPending(input: AnswerPendingInput): void
   /** Move a task into a state. Tests and M4 only: M3 derives a task's state from its runs. */
@@ -277,6 +283,7 @@ export type LedgerReader = Pick<
   | 'listRuns'
   | 'getRun'
   | 'listEvents'
+  | 'findRouterDispatchRun'
   | 'listProjects'
   | 'listProjectEvents'
   | 'listDecisions'

@@ -165,7 +165,7 @@ export async function runVerifyCommand(ctx: HandlerContext): Promise<void> {
   // in-flight and cwd checks — would write this command's evidence into that run.
   if (runFlag !== undefined && envRunId !== '' && runFlag !== envRunId) {
     return refuse(
-      `--run ${runFlag} conflicts with ${STEWARD_RUN_ENV}=${envRunId}; a command is recorded on the run it was dispatched for.`
+      `--run ${JSON.stringify(runFlag)} conflicts with ${STEWARD_RUN_ENV}=${JSON.stringify(envRunId)}; a command is recorded on the run it was dispatched for.`
     )
   }
   const runId = runFlag ?? envRunId

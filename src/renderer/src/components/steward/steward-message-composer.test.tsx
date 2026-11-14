@@ -110,6 +110,29 @@ describe('StewardMessageComposer', () => {
     expect(none.getByRole('textbox')).toHaveProperty('disabled', true)
   })
 
+  it('asks for a project when there is more than one and none is chosen', () => {
+    // N-S7: sending is refused so nothing goes to a project the person did not pick, but a disabled
+    // button with no explanation reads as a broken form.
+    stubSubmit({ ok: true })
+    const { getByRole, getByText, queryByText, unmount } = render(
+      <Composer
+        projects={[
+          makeProject(),
+          makeProject({ id: 'project-2', worktreeId: 'repo::/repo/other' })
+        ]}
+        draft="do it"
+      />
+    )
+    expect(getByRole('button', { name: 'Hand it over' })).toHaveProperty('disabled', true)
+    expect(getByText('Choose a project first.')).toBeTruthy()
+    unmount()
+
+    // One project is no choice: the composer picks it and says nothing extra.
+    const single = render(<Composer projects={[makeProject()]} draft="do it" />)
+    expect(queryByText('Choose a project first.')).toBeNull()
+    expect(single.getByRole('combobox')).toHaveProperty('value', 'project-1')
+  })
+
   it('sends on Enter and leaves Shift+Enter to a new line', async () => {
     const submitMessage = stubSubmit({ ok: true })
     const { getByRole } = render(<Composer draft="first" />)

@@ -13,6 +13,7 @@ import {
 } from './reconcile-unjudged'
 import { createRouterRunner, type RouterRunner } from './runner'
 import { makeStore, NOW, seedTask, temporaryDirectory } from './runner.test-support'
+import { markDispatched } from './runner-runs.test-support'
 
 /**
  * The boot reconciliation (R12-1): a run whose exit the fan-out closed while no notifier could judge
@@ -37,7 +38,7 @@ function ptyExitEvent(
   }
 }
 
-/** A run of `t1` that reached `state`, with the events given. */
+/** A run of `t1` that a dispatch started and reached `state`, with the events given. */
 function seedRun(
   store: LedgerStore,
   runId: string,
@@ -56,6 +57,7 @@ function seedRun(
     ptyId: 'pty-1',
     worktreeId: '/w'
   })
+  markDispatched(store, runId)
   store.appendEvent({ runId, kind: 'prompt', payload: '{}', at: NOW })
   if (state === 'running') {
     return
@@ -112,7 +114,9 @@ describe('reconcileUnjudgedRuns', () => {
       ['run:r-fail:pty-1:exit:2', 'run:r-fin:pty-1:exit:0'].sort()
     )
     expect(submitted[0]).toMatchObject({ kind: 'run-ended', projectId: 'p1', cause: 'exited' })
-    expect(store.listDecisions()).toHaveLength(0)
+    // The seeds' own dispatch decisions are the only rows: the sweep itself writes nothing.
+    expect(store.listDecisions().every((decision) => decision.rule === 'dispatch-task')).toBe(true)
+    expect(store.listDecisions().filter((decision) => decision.rule === 'wait')).toHaveLength(0)
   })
 
   it('submits the trigger with the run’s project and the exit’s cause, as the fan-out would', async () => {
@@ -223,13 +227,13 @@ describe('reconcileUnjudgedRuns', () => {
     try {
       // The reader shape the boot has when it reads a snapshot: a real `LedgerReader`, with one
       // run's events made unreadable — a damaged page reads exactly like any other SQLite failure.
-      const listEvents = snapshot.listEvents.bind(snapshot)
+      const findRouterDispatchRun = snapshot.findRouterDispatchRun.bind(snapshot)
       const broken = Object.assign(snapshot, {
-        listEvents: (runId: string, limit?: number) => {
+        findRouterDispatchRun: (runId: string) => {
           if (runId === 'r-broken') {
             throw new Error('disk')
           }
-          return listEvents(runId, limit)
+          return findRouterDispatchRun(runId)
         }
       })
       const { router, submitted } = recordingRouter()
@@ -271,6 +275,35 @@ describe('reconcileUnjudgedRuns', () => {
       deferred: 0
     })
     expect(submitted.map((trigger) => trigger.id)).toEqual(['run:r-planned:pty-1:exit:0'])
+  })
+
+  it('leaves a hand-started run alone even when its task carries a plan', async () => {
+    // The plan is not the criterion: only a `started` event that names a dispatching decision is.
+    // A person's session on a planned task was never the router's to judge, so the first start after
+    // an upgrade must not retry it or write a card about it.
+    const store = makeStore()
+    seedTask(store, 1)
+    store.startRun({
+      id: 'r-hand',
+      taskId: 't1',
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/w',
+      environmentId: '/w',
+      ptyId: 'pty-hand',
+      worktreeId: '/w'
+    })
+    store.appendEvent({ runId: 'r-hand', kind: 'prompt', payload: '{}', at: NOW })
+    store.finishRun('r-hand', 'finished', NOW, { ...ptyExitEvent(0, 'pty-hand'), at: NOW })
+    const { router, submitted } = recordingRouter()
+
+    expect(await reconcileUnjudgedRuns({ store, router })).toEqual({
+      submitted: 0,
+      skipped: 1,
+      deferred: 0
+    })
+    expect(submitted).toHaveLength(0)
   })
 
   it('answers `deferred` for what is past the per-boot batch, and re-asks it on the next start', async () => {

@@ -82,21 +82,29 @@ export async function reconcileUnjudgedRuns(
     })
   const summary: ReconcileUnjudgedSummary = { submitted: 0, skipped: 0, deferred: 0 }
 
-  // Why the router's own dispatches only: a session started by hand has a task row with no stored
-  // plan (or no row at all), and a `run-ended` judgement of one would only ever leave a card behind —
-  // one per historical run, on the first start. Those runs are not the router's to re-judge.
-  const dispatchedTasks = new Set(
-    store
-      .listTasks()
-      .filter((task) => task.acceptanceJson !== null && task.acceptanceJson !== '')
-      .map((task) => task.id)
-  )
+  // Why the router's own dispatches only: a session started by hand was never judged, so a
+  // `run-ended` question about it can only leave a card behind — one per historical run, on the
+  // first start. "The router's" is two facts, both required: the run's task row is still in the
+  // tasks table, and a dispatch started it — its `started` event names a decision, and that decision
+  // records the dispatch (`findRouterDispatchRun`). A hand run has neither, even when its task
+  // carries a readable plan.
+  const taskIds = new Set(store.listTasks().map((task) => task.id))
   for (const run of store.listRuns()) {
     if (!ENDED_RUN_STATES.has(run.state)) {
       continue
     }
-    if (!dispatchedTasks.has(run.taskId)) {
+    if (!taskIds.has(run.taskId)) {
       summary.skipped += 1
+      continue
+    }
+    try {
+      if (store.findRouterDispatchRun(run.id) === null) {
+        summary.skipped += 1
+        continue
+      }
+    } catch (error) {
+      summary.skipped += 1
+      reportFailure(`[steward] could not read how ended run ${run.id} started:`, error)
       continue
     }
     let exit: ReturnType<typeof runExit>
@@ -138,7 +146,9 @@ export async function reconcileUnjudgedRuns(
 /**
  * How long a claim may stay `pending` before boot calls it stuck. A judgement is a handful of ledger
  * reads and one model call, so ten minutes is far past any healthy one; the ones that linger are a
- * process that died between the claim and the action (`submitMessage`'s own window).
+ * process that died between the claim and the action (`submitMessage`'s own window). The card is the
+ * whole answer: a message trigger is never redelivered — its id is minted per submission — so a
+ * claim left by a crash is shown to a person, never replayed.
  */
 export const STALLED_CLAIM_MINUTES = 10
 

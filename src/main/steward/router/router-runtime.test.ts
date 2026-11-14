@@ -5,6 +5,7 @@ import * as ledgerSingleton from '../ledger/ledger-singleton'
 import type { LedgerStore } from '../ledger/store'
 import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
+import { markDispatched } from './runner-runs.test-support'
 import * as stallScan from './stall-scan'
 import * as tickModule from './tick'
 import * as observerModule from '../../agent-hooks/agent-tool-call-observer'
@@ -444,8 +445,10 @@ describe('startRouterRuntime boot reconciliation', () => {
     const { store, runId } = bootLedger()
     // Closed before the router existed (`finished` with a provable exit): what a crash mid-boot or a
     // missing notifier leaves behind.
+    // The router started this run: the sweep only re-asks a dispatch's own runs.
+    markDispatched(store, runId)
     endUnjudged(store, runId)
-    expect(store.listDecisions()).toHaveLength(0)
+    expect(store.listDecisions().every((decision) => decision.rule === 'dispatch-task')).toBe(true)
     const registered = vi.spyOn(routerActions, 'setRouterActions')
 
     wire(store)
@@ -453,8 +456,10 @@ describe('startRouterRuntime boot reconciliation', () => {
     expect(registered).toHaveBeenCalled()
     await settle()
 
-    const decision = store.listDecisions().find((candidate) => candidate.runId === runId)
-    expect(decision?.triggerId).toBe('run:run-1:pty-1:exit:0')
+    const decision = store
+      .listDecisions()
+      .find((candidate) => candidate.triggerId === 'run:run-1:pty-1:exit:0')
+    expect(decision?.runId).toBe(runId)
     expect(store.getOutcome(runId)).not.toBeNull()
   })
 
@@ -560,5 +565,33 @@ describe('startRouterRuntime when a subscription fails partway', () => {
     expect(lifecycle.hasRunExitNotifierForTests()).toBe(false)
     lifecycle.observeRunExit(exited)
     expect(probeCalls).toBe(0)
+  })
+
+  it('reports a claim left unsettled at boot, as its own card', () => {
+    // N-S1: the report is a boot step, not just a function — a claim written before a crash is the
+    // one fact only the ledger holds, and no later event will ask about it.
+    const store = s.makeStore()
+    s.state.store = store
+    vi.spyOn(ledgerSingleton, 'getLedger').mockReturnValue(store)
+    // The ledger stamps `Date.now()`; pin it while the claim is written, then let boot read the real
+    // clock again so the claim is already past the ten-minute ceiling.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(s.NOW)
+    const claim = store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'message:p1:lost',
+      inputJson: '{}'
+    })
+    clock.mockRestore()
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    wire(store)
+
+    const card = store
+      .listProjectEvents('p1')
+      .find((event) => event.dedupeKey === `stalled-claim:${String(claim.id)}`)
+    expect(card?.kind).toBe('router-error')
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('never settled'))
   })
 })

@@ -107,6 +107,44 @@ export function runEnded(
 }
 
 /**
+ * What a dispatch leaves behind: the decision that started `runId`, and the `started` event naming
+ * it. This pair — not the task's plan — is what makes a run the router's to re-ask at boot.
+ */
+export function markDispatched(store: LedgerStore, runId: string): void {
+  const claim = store.claimTrigger({
+    projectId: 'p1',
+    taskId: 't1',
+    runId,
+    triggerId: `seed-dispatch:${runId}`,
+    inputJson: '{}'
+  })
+  store.settleDecision(claim.id, {
+    rule: 'dispatch-task',
+    verdictKind: 'dispatch',
+    reason: 'seeded dispatch',
+    producedJson: JSON.stringify({
+      dispatch: {
+        runId,
+        taskId: 't1',
+        goal: 'g',
+        readonly: false,
+        agent: 'claude',
+        worktreeId: '/w'
+      }
+    }),
+    snapshotJson: '{}',
+    snapshotDigest: 'd',
+    ruleVersion: 1
+  })
+  store.appendEvent({
+    runId,
+    kind: 'started',
+    payload: JSON.stringify({ decisionId: claim.id }),
+    at: NOW
+  })
+}
+
+/**
  * A card waiting for a person, plus the decision it belongs to. The card is addressed the way
  * `answerPending` records it — `event:<id>` — because that id is the only stable name a project event
  * row has.

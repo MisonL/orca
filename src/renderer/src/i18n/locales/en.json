@@ -19490,7 +19490,8 @@
             "projectLabel": "Project",
             "placeholder": "What should the steward take on?",
             "send": "Hand it over",
-            "sent": "Handed over; the steward will judge it, and its answer appears as a card."
+            "sent": "Handed over; the steward will judge it, and its answer appears as a card.",
+            "chooseProject": "Choose a project first."
           }
         },
         "StewardPermissionSelect": {
