@@ -110,7 +110,8 @@ export function writeCard(claim: ClaimFacts, input: CardInput): number {
   //
   // Only a failure scans: its answers are the ones that open a new key, so it is the only kind whose
   // key is not enough to read the card back. Every other kind keeps one card per key (the day's
-  // budget card, one stall per task) and does no extra read at all.
+  // budget card, one stall per task) and does no extra read at all. The pattern is built once and
+  // left unused for those kinds — a regex costs less than a second branch here.
   const reopened = reopenedKeyPattern(baseKey)
   const family =
     input.kind === 'router-error'
@@ -131,7 +132,9 @@ export function writeCard(claim: ClaimFacts, input: CardInput): number {
   //
   // The next key is the decision's, not the clock's: a decision id is minted once per claim and only
   // grows, while a wall clock that steps back could hand the new failure the millisecond an answered
-  // row already used — and the append would dedupe silently into the answered card.
+  // row already used — and the append would dedupe silently into the answered card. One decision id
+  // is only ever settled once (`reconcile-unjudged` never replays a stalled claim), so a repeat cannot
+  // land on a key it already answered; if replay is ever added, that assumption has to be revisited.
   const key =
     latest === undefined
       ? baseKey

@@ -19,8 +19,9 @@ describe('stall scan', () => {
   })
 
   it('keeps one stalled card after it was answered, so the scan never asks twice', () => {
-    // A stall is one question per task for as long as it lasts: answering it must not let the next
-    // minute re-raise it (the failure cards' family keys are theirs alone).
+    // This exercises the scan's own dedupe key, not `writeCard`: the scan appends its card directly,
+    // so a failure card's reopened-key family must not reach it. (The kind guard in `writeCard` has
+    // its own case in `runner-cards.test.ts`.)
     const store = makeStore()
     seedRunningRun(store, {
       runId: 'r1',

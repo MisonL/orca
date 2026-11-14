@@ -1,10 +1,10 @@
 /**
- * Renderer-side Steward shapes plus the aggregations the view reads.
+ * Renderer-side Steward shapes plus the names the view reads.
  *
- * The pending rules themselves live in `shared/steward-view-types` — one implementation for the main
- * process (which filters `onlyPending` reads with it), the CLI (which recomputes the same count, §5)
- * and this view (which counts and lists with it). This file only re-exports those rules under the
- * names the view already used, and folds them into the two aggregations below. A second copy of
+ * Every pending rule and both aggregations (`isPendingDecision`, `countPending`) live in
+ * `shared/steward-view-types` — one implementation for the main process (which filters `onlyPending`
+ * reads with it), the CLI (which recomputes the same count, §5), this view and the router's own tests.
+ * This file only re-exports them under the names the view already used. A second copy of
  * `=== 'needs-human'` anywhere would let the badge and the list drift apart, so there is none.
  *
  * M2 has two pending categories, and being *unanswered* is half of each:

@@ -196,11 +196,11 @@ function consumedTaskIdOf(decision: StewardDecision): string | null {
  *
  * Known boundary: `at` is stamped when the conclusion lands (`Date.now()`) while the card's day comes
  * from `snapshot.now`. A judgement at 23:59:59.9 that lands at 00:00:00.1 counts as "today" on the new
- * day too, so that day shows no budget card **unless a person's trigger arrives** (a message, an
- * approval, a `retry-once` or a `redo-output` — all of them `startsWork` — and a `run-ended` trigger
- * whose run still wants a retry, which `retryWanted` also sends to this rule: all of them still
- * record the stop), and starts nothing either. The window is milliseconds and the day's budget must
- * already be spent before midnight; accepted rather than widening this read.
+ * day too, so the day's card is not opened by that judgement — and, when the new day also has no card
+ * yet, only a trigger that meets this rule brings one: a message or an approval (`startsWork`), a
+ * `retry-once` / `redo-output`, or a `run-ended` whose run still wants a retry (`retryWanted`). None
+ * of them starts anything while the budget is spent. The window is milliseconds and the day's budget
+ * must already be spent before midnight; accepted rather than widening this read.
  */
 function budgetStopOpenOf(decisions: readonly StewardDecision[], midnight: number): boolean {
   return decisions.some(

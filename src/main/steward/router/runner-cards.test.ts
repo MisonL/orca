@@ -17,13 +17,14 @@ const { makeRunner, makeStore, tick, msg, seedRunsToday } = s
 function writeCardFor(
   store: ReturnType<typeof makeStore>,
   decisionId: number,
-  input: { kind: 'router-error' | 'stalled'; taskId: string | null }
+  input: { kind: 'router-error' | 'stalled'; taskId: string | null },
+  projectId = 'p1'
 ): number {
   return writeCard(
     {
       deps: { store } as unknown as RouterDeps,
       decisionId,
-      trigger: tick(1),
+      trigger: { ...tick(1), projectId },
       snapshot: null,
       draft: null
     },
@@ -237,6 +238,74 @@ describe('router runner: cards for the spent day and the broken ledger', () => {
     expect(cards.find((card) => card.taskId === 'window:a' && !card.handled)?.dedupeKey).toBe(
       'failure-task:window%3Aa:d2'
     )
+  })
+
+  it('opens a new key even when the clock lands on the answered card’s millisecond', async () => {
+    // N3's discriminating case, on its own: the key is the decision's, so freezing the clock on the
+    // millisecond the answered card was written must not fold the next failure into that card.
+    const r = makeRunner({
+      snapshot: () => {
+        throw new Error('the ledger is unreadable')
+      }
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const failures = () =>
+      s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')
+
+    await r.submit(tick(1))
+    s.state.store.setProjectEventHandled(failures()[0]?.id ?? 0, true)
+    await r.submit(tick(2))
+    const answered = failures()[1]
+    s.state.store.setProjectEventHandled(answered?.id ?? 0, true)
+
+    const clock = vi.spyOn(Date, 'now')
+    clock.mockReturnValue(answered?.at ?? 0)
+    await r.submit(tick(3))
+    clock.mockRestore()
+
+    expect(failures()).toHaveLength(3)
+    expect(countPending([], { p1: failures() })).toBe(1)
+  })
+
+  it('does not let a dot in a task id act as a wildcard in the reopened-key match', () => {
+    // N4: `encodeURIComponent` leaves `.`, `*`, `(` and `)` alone, so the family pattern has to
+    // escape them. Unescaped, `win.a`'s pattern matches `winXa`'s reopened key and the two tasks
+    // share one card.
+    const store = makeStore()
+    writeCardFor(store, 1, { kind: 'router-error', taskId: 'win.a' })
+    const first = store.listProjectEvents('p1').find((e) => e.kind === 'router-error')
+    store.setProjectEventHandled(first?.id ?? 0, true)
+    writeCardFor(store, 2, { kind: 'router-error', taskId: 'winXa' })
+    const other = store
+      .listProjectEvents('p1')
+      .find((e) => e.kind === 'router-error' && e.taskId === 'winXa')
+    store.setProjectEventHandled(other?.id ?? 0, true)
+    // `winXa` reopens first, so its `:d2` key is the newest member of its own family.
+    writeCardFor(store, 3, { kind: 'router-error', taskId: 'winXa' })
+
+    writeCardFor(store, 4, { kind: 'router-error', taskId: 'win.a' })
+
+    const dotted = store
+      .listProjectEvents('p1')
+      .filter((e) => e.kind === 'router-error' && e.taskId === 'win.a')
+    expect(dotted).toHaveLength(2)
+    expect(dotted.at(-1)?.dedupeKey).toBe('failure-task:win.a:d4')
+  })
+
+  it('keeps two projects whose ids share a colon prefix apart', () => {
+    // N4 for the project segment: `wt:a` is a colon prefix of `wt:a:1`, and the encoded key must
+    // keep their failure cards in separate families.
+    const store = makeStore()
+    writeCardFor(store, 1, { kind: 'router-error', taskId: null }, 'wt:a')
+    writeCardFor(store, 2, { kind: 'router-error', taskId: null }, 'wt:a:1')
+
+    const keys = ['wt:a', 'wt:a:1'].flatMap((projectId) =>
+      store
+        .listProjectEvents(projectId)
+        .filter((e) => e.kind === 'router-error')
+        .map((e) => e.dedupeKey)
+    )
+    expect(keys).toEqual(['failure-project:wt%3Aa', 'failure-project:wt%3Aa%3A1'])
   })
 
   it('keeps one stall card for a task after a person answered it', () => {

@@ -237,6 +237,9 @@ function retireUnclaimableDispatch(ledger: LedgerStore, runId: string, failure: 
     ledger.appendProjectEventOnce({
       projectId: run.projectId,
       kind: 'router-error',
+      // Same key the router's `cardKeyForFailure` builds for a run: `runId` is always a UUID (no `:`
+      // or `/`), so its `encodeURIComponent` is the id itself. If run ids ever gain other characters,
+      // both halves must encode together or the two writers stop sharing one card.
       dedupeKey: `failure:${runId}`,
       payload: JSON.stringify({ reason: 'launch-unclaimed' }),
       runId,
