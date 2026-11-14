@@ -197,6 +197,76 @@ describe('router runner', () => {
     ])
   })
 
+  it('does not record a decision for every tick that finds the queue still waiting', async () => {
+    const r = makeRunner()
+    seedTask(s.state.store, 1)
+    const claim = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'seed-waiting-queue',
+      inputJson: '{}'
+    })
+    s.state.store.settleDecision(claim.id, {
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      reason: '',
+      producedJson: JSON.stringify({ taskId: 't1', retryAt: NOW + 5 * 60_000 }),
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    })
+    // Three ticks inside the wait: each releases its claim instead of concluding the observation.
+    for (const minute of [1, 2, 3]) {
+      await expect(r.submit(tick(minute))).resolves.toMatchObject({
+        handled: false,
+        reason: 'nothing-to-do'
+      })
+    }
+
+    const decisions = s.state.store.listDecisions()
+    expect(decisions).toHaveLength(1)
+    expect(decisions[0]).toMatchObject({
+      triggerId: 'seed-waiting-queue',
+      rule: 'admission-deferred'
+    })
+    expect(s.state.dispatched).toHaveLength(0)
+    // The queue is still read from that one decision, with the wait it began at.
+    expect(buildSnapshot(s.state.store, tick(3), NOW).deferred).toMatchObject([
+      { taskId: 't1', retryAt: NOW + 5 * 60_000 }
+    ])
+  })
+
+  it('starts the queued attempt once its retry time has arrived', async () => {
+    const r = makeRunner()
+    seedTask(s.state.store, 1)
+    const claim = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'seed-due-queue',
+      inputJson: '{}'
+    })
+    s.state.store.settleDecision(claim.id, {
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      reason: '',
+      producedJson: JSON.stringify({ taskId: 't1', retryAt: NOW - 60_000, attemptOf: 'r0' }),
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    })
+
+    await r.submit(tick(1))
+
+    expect(s.state.dispatched).toHaveLength(1)
+    expect(s.state.dispatched[0]).toMatchObject({ taskId: 't1', attemptOf: 'r0' })
+    expect(s.state.store.listDecisions().at(-1)).toMatchObject({
+      stage: 'applied',
+      rule: 'dispatch-task'
+    })
+  })
+
   it('starts a queued retry as the successor of the run it replaces', async () => {
     const r = makeRunner()
     seedTask(s.state.store, 1)
@@ -337,41 +407,23 @@ describe('router runner', () => {
     expect(changes).toContainEqual({ scope: 'decision', projectId: 'p1' })
   })
 
-  it('tells the view about a conclusion that wrote no card of its own', async () => {
-    // N-S3: a queue position is concluded without a card, and the pane showing it must still learn
-    // that the ledger moved — the same scope a card uses.
+  it('tells the view when a dispatch settles into a queue position', async () => {
+    // N-S3: `queueRetry` concludes the ended run and its queue position without writing a card; the
+    // pane showing the narrative must still learn that the ledger moved.
     const changes: { scope: string; projectId?: string }[] = []
     const unsubscribe = addStewardChangeListener((scope, projectId) =>
       changes.push({ scope, ...(projectId === undefined ? {} : { projectId }) })
     )
     const r = makeRunner()
-    seedTask(s.state.store, 1)
-    const queued = s.state.store.claimTrigger({
-      projectId: 'p1',
-      taskId: 't1',
-      runId: null,
-      triggerId: 'seed:queue',
-      inputJson: '{}'
-    })
-    s.state.store.settleDecision(queued.id, {
-      rule: 'admission-deferred',
-      verdictKind: 'defer',
-      reason: 'queued',
-      producedJson: JSON.stringify({ taskId: 't1', retryAt: NOW + 10 * 60_000 }),
-      snapshotJson: '{}',
-      snapshotDigest: 'd',
-      ruleVersion: 1
-    })
+    seedRunsToday(s.state.store, 20)
+    seedPassingRun('r1', [{ command: 'pnpm build', exitCode: 0 }])
     try {
-      await r.submit(tick(1))
+      await r.submit(runEnded('r1'))
     } finally {
       unsubscribe()
     }
 
-    const deferred = s.state.store
-      .listDecisions()
-      .find((d) => d.rule === 'admission-deferred' && d.triggerId === 'tick:p1:1')
-    expect(deferred?.stage).toBe('applied')
+    expect(s.state.store.listDecisions().at(-1)).toMatchObject({ rule: 'accept-report' })
     expect(
       s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'decision-pending')
     ).toHaveLength(0)

@@ -152,10 +152,17 @@ function recordBudget(ctx: ActionContext, reason: string): SubmitOutcome {
 }
 
 /**
- * A queued dispatch that is not due yet: the decision says so and nothing is written. The retry time
- * lives on the decision that queued it, which is what the next tick reads.
+ * A queued dispatch that is not due yet. The position — task, retry time, the attempt it replaces —
+ * is already recorded by the decision that queued it, and a tick that finds it waiting is only
+ * looking again: concluding that observation would write a full snapshot a minute and push the
+ * narrative out of the window the view reads (the same shape `recordWait` already avoids). So a
+ * tick releases its claim; a defer that is not a tick still records what it did.
  */
 function recordWaitingDeferral(ctx: ActionContext, reason: string): SubmitOutcome {
+  if (ctx.trigger.kind === 'tick') {
+    ctx.deps.store.releaseClaim(ctx.decisionId)
+    return { handled: false, decisionId: ctx.decisionId, reason: 'nothing-to-do' }
+  }
   ctx.conclude({ rule: 'admission-deferred', verdictKind: 'defer', reason, produced: null })
   return applied(ctx, 'admission-deferred')
 }
