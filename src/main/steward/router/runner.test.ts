@@ -1,4 +1,7 @@
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import SyncDatabase from '../../sqlite/sync-database'
+import { openLedger } from '../ledger/store'
 import { DEFERRED_RETRY_MINUTES } from './rules'
 import * as s from './runner.test-support'
 import { addStewardChangeListener } from '../ledger/change-notifier'
@@ -7,6 +10,27 @@ import { seedPassingRun, seedUnplannedPassingRun } from './runner-repos.test-sup
 import { runEnded, seedPlanlessRun, seedPlannedEndedRun } from './runner-runs.test-support'
 
 const { NOW, makeRunner, msg, tick, seedTask, seedRunningRun, seedRunsToday } = s
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Run rows with pinned start times: the budget counts `startedAt`, and no write method takes one. */
+function seedPinnedRuns(path: string, runs: { id: string; at: number }[]): void {
+  const db = new SyncDatabase(path)
+  try {
+    const task = db.prepare(
+      "INSERT OR IGNORE INTO steward_tasks (id, projectId, goal, acceptance, state, createdAt) VALUES ('t1', 'p1', 'g', '', 'running', 0)"
+    )
+    task.run()
+    const run = db.prepare(
+      "INSERT INTO steward_runs (id, taskId, agent, launchCommand, cwd, environmentId, state, startedAt, pty_id) VALUES (?, 't1', 'claude', 'claude', '/w', '/w', 'running', ?, ?)"
+    )
+    for (const row of runs) {
+      run.run(row.id, row.at, `pty-${row.id}`)
+    }
+  } finally {
+    db.close()
+  }
+}
 
 describe('router runner', () => {
   it('delivers the same trigger twice and produces one run and one decision', async () => {
@@ -313,6 +337,47 @@ describe('router runner', () => {
     expect(changes).toContainEqual({ scope: 'decision', projectId: 'p1' })
   })
 
+  it('tells the view about a conclusion that wrote no card of its own', async () => {
+    // N-S3: a queue position is concluded without a card, and the pane showing it must still learn
+    // that the ledger moved — the same scope a card uses.
+    const changes: { scope: string; projectId?: string }[] = []
+    const unsubscribe = addStewardChangeListener((scope, projectId) =>
+      changes.push({ scope, ...(projectId === undefined ? {} : { projectId }) })
+    )
+    const r = makeRunner()
+    seedTask(s.state.store, 1)
+    const queued = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: null,
+      triggerId: 'seed:queue',
+      inputJson: '{}'
+    })
+    s.state.store.settleDecision(queued.id, {
+      rule: 'admission-deferred',
+      verdictKind: 'defer',
+      reason: 'queued',
+      producedJson: JSON.stringify({ taskId: 't1', retryAt: NOW + 10 * 60_000 }),
+      snapshotJson: '{}',
+      snapshotDigest: 'd',
+      ruleVersion: 1
+    })
+    try {
+      await r.submit(tick(1))
+    } finally {
+      unsubscribe()
+    }
+
+    const deferred = s.state.store
+      .listDecisions()
+      .find((d) => d.rule === 'admission-deferred' && d.triggerId === 'tick:p1:1')
+    expect(deferred?.stage).toBe('applied')
+    expect(
+      s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'decision-pending')
+    ).toHaveLength(0)
+    expect(changes).toContainEqual({ scope: 'decision', projectId: 'p1' })
+  })
+
   it('writes one decision-pending card for an ambiguous message and dedupes on redelivery', async () => {
     const r = makeRunner()
     await r.submit(msg('m2', { text: '' }))
@@ -470,15 +535,79 @@ describe('router runner', () => {
     )
   })
 
-  it('writes exactly one budget-stop card when the project run budget is spent, across ticks', async () => {
+  it('writes exactly one budget-stop card and one budget decision a day, across ticks', async () => {
     const r = makeRunner()
     seedRunsToday(s.state.store, 20)
     await r.submit(tick(1))
     await r.submit(tick(2))
-    expect(
-      s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'budget-stop')
-    ).toHaveLength(1)
+    await r.submit(tick(3))
+    const store = s.state.store
+    // The day keeps its one record — the card and the decision behind it — and the ticks after it
+    // release their claim instead of concluding an 8 KB snapshot each (N-B1).
+    const budgetDecisions = store.listDecisions().filter((d) => d.rule === 'budget-stop')
+    expect(budgetDecisions).toHaveLength(1)
+    expect(budgetDecisions[0].stage).toBe('applied')
+    expect(store.listProjectEvents('p1').filter((e) => e.kind === 'budget-stop')).toHaveLength(1)
+    // Nothing was settled for the repeats: two claims were released, not concluded.
+    expect(store.listDecisions()).toHaveLength(1)
+    await expect(r.submit(tick(2))).resolves.toMatchObject({
+      handled: false,
+      reason: 'nothing-to-do'
+    })
     expect(s.state.dispatched).toHaveLength(0)
+  })
+
+  it('opens a second budget card once midnight has passed, and only one per day', async () => {
+    // The ledger stamps `Date.now()`, so a day boundary is only exercised when the clock moves with
+    // it: the whole case runs on a pinned clock, and the runs each day would spend are written with
+    // their own start times (no write method takes one).
+    const dayStart = (at: number): number => {
+      const date = new Date(at)
+      date.setHours(0, 0, 0, 0)
+      return date.getTime()
+    }
+    const firstDay = Date.now()
+    const secondDay = dayStart(firstDay) + DAY_MS + 6 * 60 * 60 * 1000
+    const directory = s.temporaryDirectory('steward-budget-day-')
+    const path = join(directory, 'ledger.db')
+    const store = openLedger(path)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(firstDay))
+    try {
+      seedPinnedRuns(path, [
+        ...Array.from({ length: 20 }, (_, index) => ({ id: `d1-${String(index)}`, at: firstDay })),
+        ...Array.from({ length: 20 }, (_, index) => ({ id: `d2-${String(index)}`, at: secondDay }))
+      ])
+      const r = makeRunner({
+        store,
+        snapshot: (trigger) =>
+          buildSnapshot(store, trigger, trigger.kind === 'tick' ? trigger.now : NOW)
+      })
+      s.state.store = store
+      // Today: the first tick records the day's card, the second releases its claim.
+      await r.submit({ kind: 'tick', id: 'tick:p1:day1', projectId: 'p1', now: firstDay })
+      await r.submit({
+        kind: 'tick',
+        id: 'tick:p1:day1-2',
+        projectId: 'p1',
+        now: firstDay + 60_000
+      })
+      expect(store.listDecisions().filter((d) => d.rule === 'budget-stop')).toHaveLength(1)
+      // Tomorrow: the card written today is before its midnight, so the day opens a new one once.
+      vi.setSystemTime(new Date(secondDay))
+      await r.submit({ kind: 'tick', id: 'tick:p1:day2', projectId: 'p1', now: secondDay })
+      await r.submit({
+        kind: 'tick',
+        id: 'tick:p1:day2-2',
+        projectId: 'p1',
+        now: secondDay + 60_000
+      })
+      expect(store.listDecisions().filter((d) => d.rule === 'budget-stop')).toHaveLength(2)
+      expect(store.listProjectEvents('p1').filter((e) => e.kind === 'budget-stop')).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+      store.close()
+    }
   })
 
   it('completes a claim whose dispatch already produced its run, keeping the chain and a real snapshot', async () => {

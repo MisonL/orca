@@ -55,6 +55,10 @@ export function conclude(claim: ClaimFacts, conclusion: Conclusion): void {
       ruleVersion: RULE_VERSION
     }
   })
+  // A conclusion the view shows — the narrative, the permission column — even when it wrote no card
+  // of its own (a queue position, a budget stop): without this the pane waits for an unrelated
+  // ledger change to learn the ledger moved (N-S3).
+  emitStewardChanged('decision', claim.trigger.projectId)
 }
 
 /** Whether the ledger's one outcome table allows this move; a step the table refuses is not taken. */

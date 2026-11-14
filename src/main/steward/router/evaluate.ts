@@ -113,7 +113,9 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
   {
     rule: 'budget-stop',
     applies: ({ snapshot, trigger }) =>
-      budgetReached(snapshot) !== null && (startsWork(trigger) || retryWanted(snapshot, trigger)),
+      budgetReached(snapshot) !== null &&
+      !snapshot.budgetStopOpen &&
+      (startsWork(trigger) || retryWanted(snapshot, trigger)),
     decide: ({ snapshot }) => {
       const reached = budgetReached(snapshot) ?? 'project'
       const { spent, cap } = budgetTally(snapshot, reached)
@@ -150,6 +152,12 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
   {
     rule: 'dispatch-task',
     applies: ({ snapshot, trigger, draft }) => {
+      // A spent budget whose card is already written closes the day to automatic starts. The rule
+      // above stops firing for the repeat — it would write an 8 KB conclusion a minute — so this is
+      // what keeps a due queue entry (or a fresh message) from slipping past the budget it reported.
+      if (budgetReached(snapshot) !== null && snapshot.budgetStopOpen) {
+        return false
+      }
       if (trigger.kind === 'tick') {
         return dispatchableDeferred(snapshot) !== null
       }

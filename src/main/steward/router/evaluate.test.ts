@@ -60,6 +60,7 @@ const snap = (over: Partial<RouterSnapshot> = {}): RouterSnapshot => ({
   evidence: null,
   acceptance: null,
   budget: { projectRunsToday: 1, globalRunsToday: 1 },
+  budgetStopOpen: false,
   overrides: [],
   projectPermission: 'standard',
   deferred: [],
@@ -252,6 +253,31 @@ describe('evaluate boundaries', () => {
     const verdict = evaluate(s, runEnded('r1', { cause: 'signaled' }), draft())
     expect(verdict.rule).toBe('escalate-ambiguous')
     expect(verdict.rule === 'escalate-ambiguous' && verdict.escalation.card).toBe('interrupted')
+  })
+
+  it('leaves the day to its one budget card: the next tick waits instead of concluding again', () => {
+    // N-B1: the day's first card is the record. Every later tick releases its claim, so a spent
+    // budget cannot write an 8 KB conclusion a minute and push the narrative out of the view window.
+    const s = snap({
+      budget: { projectRunsToday: 20, globalRunsToday: 20 },
+      budgetStopOpen: true
+    })
+    expect(evaluate(s, tick(1), draft()).rule).toBe('wait')
+    // A day whose card was never written is still stopped — the card is owed, not skipped.
+    const cardless = snap({ budget: { projectRunsToday: 20, globalRunsToday: 20 } })
+    expect(evaluate(cardless, tick(1), draft()).rule).toBe('budget-stop')
+  })
+
+  it('keeps a written budget card closed to a message and to a due queue entry', () => {
+    // The budget rule stops firing for the repeat, so nothing below it may start work on its own:
+    // a message with a plan, or a queue entry the tick finds due, waits for tomorrow as well.
+    const spent = {
+      budget: { projectRunsToday: 20, globalRunsToday: 20 },
+      budgetStopOpen: true
+    }
+    expect(evaluate(snap(spent), msg('m1'), draft()).kind).toBe('wait')
+    const queued = snap({ ...spent, deferred: [{ taskId: 't1', retryAt: null, since: NOW }] })
+    expect(evaluate(queued, tick(2), draft()).kind).toBe('wait')
   })
 
   it('stops at the global cap as well as the project cap', () => {

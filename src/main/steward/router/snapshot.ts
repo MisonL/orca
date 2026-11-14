@@ -40,6 +40,12 @@ export function buildSnapshot(
   // The evidence read may record a new `report` event, so it runs before the report is read.
   const evidence = targetRun === null ? null : evidenceOf(store, targetRun)
   const midnight = startOfDay(now)
+  // One bounded read serves both fields that look back through the decision table: the queue's
+  // `since`, and whether today's budget card is already recorded.
+  const recent = store.listDecisions({
+    projectId: trigger.projectId,
+    limit: DECISION_SNAPSHOT_SCAN_LIMIT
+  })
   return {
     now,
     openRuns: store.listOpenRuns(),
@@ -61,9 +67,8 @@ export function buildSnapshot(
     // The queue's `since` only accumulates over the newest DECISION_SNAPSHOT_SCAN_LIMIT decisions: a
     // queue position older than that window is treated as gone. Reading the whole table here made
     // every tick scan every decision the ledger ever wrote.
-    deferred: deferredOf(
-      store.listDecisions({ projectId: trigger.projectId, limit: DECISION_SNAPSHOT_SCAN_LIMIT })
-    )
+    deferred: deferredOf(recent),
+    budgetStopOpen: budgetStopOpenOf(recent, midnight)
   }
 }
 
@@ -182,6 +187,20 @@ function deferralOf(decision: StewardDecision): Omit<DeferredDispatch, 'since'> 
  */
 function consumedTaskIdOf(decision: StewardDecision): string | null {
   return decision.produced?.dispatch?.taskId ?? decision.produced?.consumedQueue ?? null
+}
+
+/**
+ * Whether today's budget card is already recorded: an applied `budget-stop` decision with a card
+ * behind it, written since local midnight. A conclusion written before the card is not counted — a
+ * crash between the two leaves the day open, and the next trigger writes the card it is owed.
+ */
+function budgetStopOpenOf(decisions: readonly StewardDecision[], midnight: number): boolean {
+  return decisions.some(
+    (decision) =>
+      decision.rule === 'budget-stop' &&
+      decision.at >= midnight &&
+      decision.produced?.escalation !== undefined
+  )
 }
 
 /** Local midnight: the budget is "runs started today" in the operator's own day. */

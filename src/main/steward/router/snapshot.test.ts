@@ -315,6 +315,41 @@ describe('buildSnapshot', () => {
     expect(snapshot.deferred).toEqual([])
   })
 
+  it('reads today’s budget card from the decision window, and only today’s', () => {
+    const { store, path } = makeStore()
+    const midnight = dayStart(NOW)
+    // Yesterday’s card does not close today: the next day opens a card of its own.
+    seedDecisionAt(path, {
+      triggerId: 'tick:p1:yesterday',
+      at: midnight - 60_000,
+      rule: 'budget-stop',
+      verdictKind: 'budget',
+      produced: { escalation: { projectEventId: 1, kind: 'budget-stop' } }
+    })
+    expect(buildSnapshot(store, msg(), NOW).budgetStopOpen).toBe(false)
+
+    seedDecisionAt(path, {
+      triggerId: 'tick:p1:today',
+      at: midnight + 60_000,
+      rule: 'budget-stop',
+      verdictKind: 'budget',
+      produced: { escalation: { projectEventId: 2, kind: 'budget-stop' } }
+    })
+    expect(buildSnapshot(store, msg(), NOW).budgetStopOpen).toBe(true)
+
+    // A budget conclusion with no card behind it is not a card: the day stays open, and the next
+    // trigger writes the card the crash lost.
+    const { store: other, path: otherPath } = makeStore()
+    seedDecisionAt(otherPath, {
+      triggerId: 'tick:p1:cardless',
+      at: midnight + 60_000,
+      rule: 'budget-stop',
+      verdictKind: 'budget',
+      produced: {}
+    })
+    expect(buildSnapshot(other, msg(), NOW).budgetStopOpen).toBe(false)
+  })
+
   it('keeps the run a trigger names in the snapshot after it ended', () => {
     const { store } = makeStore()
     store.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'standard' })

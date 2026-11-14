@@ -43,6 +43,13 @@ export type RouterSnapshot = {
   acceptance: AcceptanceConclusion | null
   /** From `countRunsSince(midnight today)` — the ledger, not a memory counter. */
   budget: { projectRunsToday: number; globalRunsToday: number }
+  /**
+   * Today already holds a `budget-stop` card, read from the same bounded decision window as the
+   * queue. The budget is asked on every tick, so without this the spent day would write an 8 KB
+   * `budget-stop` conclusion a minute and push every narrative decision out of the view's window;
+   * with it the day's first card is the one record, and the next day opens a new one.
+   */
+  budgetStopOpen: boolean
   overrides: { rule: RouterRule; taskId: string | null }[]
   projectPermission: 'standard' | 'restricted' | 'full'
   /** Dispatches queued by `admission-deferred`, from the latest such decision per task. */
