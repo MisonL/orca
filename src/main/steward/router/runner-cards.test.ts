@@ -187,21 +187,12 @@ describe('router runner: cards for the spent day and the broken ledger', () => {
 
     await r.submit(tick(1))
     s.state.store.setProjectEventHandled(failures()[0]?.id ?? 0, true)
-    const clock = vi.spyOn(Date, 'now')
     await r.submit(tick(2))
     const second = failures()[1]
     const decision = s.state.store
       .listDecisions()
       .find((candidate) => candidate.triggerId === 'tick:p1:2')
     expect(second?.dedupeKey).toBe(`failure-project:p1:d${String(decision?.id)}`)
-
-    // Freeze the clock on the millisecond this card was written, then fail again.
-    s.state.store.setProjectEventHandled(second?.id ?? 0, true)
-    clock.mockReturnValue(second?.at ?? 0)
-    await r.submit(tick(3))
-    clock.mockRestore()
-    expect(failures()).toHaveLength(3)
-    expect(countPending([], { p1: failures() })).toBe(1)
   })
 
   it('keeps two tasks whose ids share a colon prefix apart', () => {
@@ -241,8 +232,11 @@ describe('router runner: cards for the spent day and the broken ledger', () => {
   })
 
   it('opens a new key even when the clock lands on the answered card’s millisecond', async () => {
-    // N3's discriminating case, on its own: the key is the decision's, so freezing the clock on the
-    // millisecond the answered card was written must not fold the next failure into that card.
+    // N3's discriminating case: the key is the decision's, so a clock that hands the next failure the
+    // millisecond the answered card was written must not fold it into that card. The clock is frozen
+    // *before* the answered card is written, so its `now` and its row's `at` are the same value and
+    // the old wall-clock key would collide every time — not only when two `Date.now()` calls happen
+    // to land in one millisecond.
     const r = makeRunner({
       snapshot: () => {
         throw new Error('the ledger is unreadable')
@@ -252,16 +246,19 @@ describe('router runner: cards for the spent day and the broken ledger', () => {
     const failures = () =>
       s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')
 
-    await r.submit(tick(1))
-    s.state.store.setProjectEventHandled(failures()[0]?.id ?? 0, true)
-    await r.submit(tick(2))
-    const answered = failures()[1]
-    s.state.store.setProjectEventHandled(answered?.id ?? 0, true)
-
-    const clock = vi.spyOn(Date, 'now')
-    clock.mockReturnValue(answered?.at ?? 0)
-    await r.submit(tick(3))
-    clock.mockRestore()
+    const frozen = 1_760_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(frozen)
+    try {
+      await r.submit(tick(1))
+      s.state.store.setProjectEventHandled(failures()[0]?.id ?? 0, true)
+      await r.submit(tick(2))
+      const answered = failures()[1]
+      expect(answered?.at).toBe(frozen)
+      s.state.store.setProjectEventHandled(answered?.id ?? 0, true)
+      await r.submit(tick(3))
+    } finally {
+      clock.mockRestore()
+    }
 
     expect(failures()).toHaveLength(3)
     expect(countPending([], { p1: failures() })).toBe(1)
@@ -280,7 +277,7 @@ describe('router runner: cards for the spent day and the broken ledger', () => {
       .listProjectEvents('p1')
       .find((e) => e.kind === 'router-error' && e.taskId === 'winXa')
     store.setProjectEventHandled(other?.id ?? 0, true)
-    // `winXa` reopens first, so its `:d2` key is the newest member of its own family.
+    // `winXa` reopens first, so its `:d3` key is the newest member of its own family.
     writeCardFor(store, 3, { kind: 'router-error', taskId: 'winXa' })
 
     writeCardFor(store, 4, { kind: 'router-error', taskId: 'win.a' })
@@ -293,8 +290,9 @@ describe('router runner: cards for the spent day and the broken ledger', () => {
   })
 
   it('keeps two projects whose ids share a colon prefix apart', () => {
-    // N4 for the project segment: `wt:a` is a colon prefix of `wt:a:1`, and the encoded key must
-    // keep their failure cards in separate families.
+    // N4 for the project segment: `wt:a` is a colon prefix of `wt:a:1`. The store reads one project's
+    // events at a time, so these two never meet in a real family lookup — the case pins the encoded
+    // key format, which is what keeps the segments unambiguous if a read ever does span projects.
     const store = makeStore()
     writeCardFor(store, 1, { kind: 'router-error', taskId: null }, 'wt:a')
     writeCardFor(store, 2, { kind: 'router-error', taskId: null }, 'wt:a:1')
