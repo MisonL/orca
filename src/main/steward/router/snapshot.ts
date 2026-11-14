@@ -193,6 +193,11 @@ function consumedTaskIdOf(decision: StewardDecision): string | null {
  * Whether today's budget card is already recorded: an applied `budget-stop` decision with a card
  * behind it, written since local midnight. A conclusion written before the card is not counted — a
  * crash between the two leaves the day open, and the next trigger writes the card it is owed.
+ *
+ * Known boundary: `at` is stamped when the conclusion lands (`Date.now()`) while the card's day comes
+ * from `snapshot.now`. A judgement at 23:59:59.9 that lands at 00:00:00.1 counts as "today" on the new
+ * day too, so that day shows no budget card (and starts nothing either). The window is milliseconds
+ * and the day's budget must already be spent before midnight; accepted rather than widening this read.
  */
 function budgetStopOpenOf(decisions: readonly StewardDecision[], midnight: number): boolean {
   return decisions.some(
