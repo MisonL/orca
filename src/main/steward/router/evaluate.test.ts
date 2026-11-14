@@ -268,16 +268,25 @@ describe('evaluate boundaries', () => {
     expect(evaluate(cardless, tick(1), draft()).rule).toBe('budget-stop')
   })
 
-  it('keeps a written budget card closed to a message and to a due queue entry', () => {
-    // The budget rule stops firing for the repeat, so nothing below it may start work on its own:
-    // a message with a plan, or a queue entry the tick finds due, waits for tomorrow as well.
+  it('keeps the written budget card closed to a tick, and open to a person’s intent', () => {
+    // n4: the card already written stops the ticking observation, not the person. A message still
+    // meets `budget-stop` — one decision, the day's card, no dispatch — while a tick that finds a
+    // queue entry due waits instead of slipping past the budget through `dispatch-task`.
     const spent = {
       budget: { projectRunsToday: 20, globalRunsToday: 20 },
       budgetStopOpen: true
     }
-    expect(evaluate(snap(spent), msg('m1'), draft()).kind).toBe('wait')
+    expect(evaluate(snap(spent), msg('m1'), draft()).rule).toBe('budget-stop')
     const queued = snap({ ...spent, deferred: [{ taskId: 't1', retryAt: null, since: NOW }] })
     expect(evaluate(queued, tick(2), draft()).kind).toBe('wait')
+    const approving = {
+      kind: 'human-action' as const,
+      id: 'human:1:approve-dispatch-once',
+      projectId: 'p1',
+      action: 'approve-dispatch-once' as const,
+      targetId: 'event:1'
+    }
+    expect(evaluate(snap(spent), approving, draft()).rule).toBe('budget-stop')
   })
 
   it('stops at the global cap as well as the project cap', () => {

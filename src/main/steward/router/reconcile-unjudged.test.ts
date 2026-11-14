@@ -12,7 +12,15 @@ import {
   reportStalledClaims
 } from './reconcile-unjudged'
 import { createRouterRunner, type RouterRunner } from './runner'
-import { makeStore, NOW, seedTask, temporaryDirectory } from './runner.test-support'
+import {
+  makeRunner,
+  makeStore,
+  msg,
+  NOW,
+  seedTask,
+  state,
+  temporaryDirectory
+} from './runner.test-support'
 import { markDispatched } from './runner-runs.test-support'
 
 /**
@@ -275,6 +283,26 @@ describe('reconcileUnjudgedRuns', () => {
       deferred: 0
     })
     expect(submitted.map((trigger) => trigger.id)).toEqual(['run:r-planned:pty-1:exit:0'])
+  })
+
+  it('re-asks a run the real dispatch writer started', async () => {
+    // No fixture here on purpose: the `started` payload and `produced.dispatch` are the ones the
+    // production writer makes, so renaming either key cannot leave the sweep green in tests while it
+    // never matches in the app. `markDispatched` stays the shorthand for the other cases.
+    const r = makeRunner()
+    const outcome = await r.submit(msg('m-e2e'))
+    expect(outcome).toMatchObject({ handled: true, rule: 'dispatch-task' })
+    const store = state.store
+    const run = store.listRuns()[0]
+    expect(run).toBeDefined()
+    store.finishRun(run.id, 'finished', NOW, {
+      ...ptyExitEvent(0, 'pty-9'),
+      at: NOW
+    })
+    const { router, submitted } = recordingRouter()
+
+    expect(await reconcileUnjudgedRuns({ store, router })).toMatchObject({ submitted: 1 })
+    expect(submitted.map((trigger) => trigger.id)).toEqual([`run:${run.id}:pty-9:exit:0`])
   })
 
   it('leaves a hand-started run alone even when its task carries a plan', async () => {

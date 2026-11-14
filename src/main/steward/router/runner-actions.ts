@@ -163,6 +163,9 @@ function recordWaitingDeferral(ctx: ActionContext, reason: string): SubmitOutcom
     ctx.deps.store.releaseClaim(ctx.decisionId)
     return { handled: false, decisionId: ctx.decisionId, reason: 'nothing-to-do' }
   }
+  // Not reachable today: the only producer of a `defer` verdict is `admission-deferred.applies`,
+  // which fires on ticks alone. The branch stays for the day the rule opens up — that change has to
+  // bring its own test with it, because nothing here exercises it now.
   ctx.conclude({ rule: 'admission-deferred', verdictKind: 'defer', reason, produced: null })
   return applied(ctx, 'admission-deferred')
 }

@@ -63,12 +63,16 @@ export abstract class SerializedRouterRunReader extends SerializedRouterOutcomeW
                     FROM steward_events e
                     JOIN steward_decisions d
                       ON json_valid(e.payload)
-                     AND json_valid(d.producedJson)
                      AND d.id = json_extract(e.payload, '$.decisionId')
                      AND d.projectId = t.projectId
                    WHERE e.runId = r.id
                      AND e.kind = 'started'
-                     AND json_extract(d.producedJson, '$.dispatch') IS NOT NULL
+                     -- Lazy on purpose: json_valid in an ON clause does not order evaluation, so a
+                     -- matched decision with an empty or broken producedJson would throw here.
+                     AND CASE
+                           WHEN json_valid(d.producedJson)
+                           THEN json_extract(d.producedJson, '$.dispatch')
+                         END IS NOT NULL
                 )
           LIMIT 1`
       )

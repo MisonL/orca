@@ -114,7 +114,10 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
     rule: 'budget-stop',
     applies: ({ snapshot, trigger }) =>
       budgetReached(snapshot) !== null &&
-      !snapshot.budgetStopOpen &&
+      // The card already written today only silences the *tick* that keeps observing it. A person's
+      // message or "approve this once" still reaches this rule: it records what it could not start
+      // (one decision, the card deduped onto today's) instead of leaving their answer with no trace.
+      (trigger.kind !== 'tick' || !snapshot.budgetStopOpen) &&
       (startsWork(trigger) || retryWanted(snapshot, trigger)),
     decide: ({ snapshot }) => {
       const reached = budgetReached(snapshot) ?? 'project'

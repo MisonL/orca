@@ -47,7 +47,8 @@ export type RouterSnapshot = {
    * Today already holds a `budget-stop` card, read from the same bounded decision window as the
    * queue. The budget is asked on every tick, so without this the spent day would write an 8 KB
    * `budget-stop` conclusion a minute and push every narrative decision out of the view's window;
-   * with it the day's first card is the one record, and the next day opens a new one.
+   * with it the day's first card is the one record, and the next day opens a new one. Only ticks are
+   * silenced: a message or an approval still records that the budget stopped it (no new card).
    */
   budgetStopOpen: boolean
   overrides: { rule: RouterRule; taskId: string | null }[]

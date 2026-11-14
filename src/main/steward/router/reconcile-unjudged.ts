@@ -43,9 +43,10 @@ export type ReconcileUnjudgedSummary = {
   /** Triggers handed to the router, including ones that answered `already-settled` or threw. */
   submitted: number
   /**
-   * Ended runs the sweep did not re-ask: no provable exit fact in their events, an event read that
-   * failed, a run outside the router's own dispatches (no task row, or a task with no stored plan),
-   * or a run past the per-boot batch (`deferred`). All stay exactly as they were before the sweep.
+   * Ended runs the sweep did not re-ask: no provable exit fact in their events, a read that failed, a
+   * run that is not the router's own dispatch (no task row, or no `started` event naming a router
+   * dispatch decision), or a run past the per-boot batch (`deferred`). All stay exactly as they were
+   * before the sweep.
    */
   skipped: number
   /** Runs that qualified but wait for the next start because this one reached its batch. */

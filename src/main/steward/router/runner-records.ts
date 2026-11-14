@@ -94,8 +94,8 @@ function producedJsonOf(produced: ProducedJson | DeferralRecord | null): string 
 
 /**
  * Write one escalation card, at most once per dedupe key. The key is what makes one card for one
- * thing however often the loop is redelivered; a card about no run at all falls back to the task, so
- * `failure:null` can never let two projects' failures swallow each other.
+ * thing however often the loop is redelivered; a failure with neither a run nor a task falls back to
+ * its project, so `failure-project:<id>` can never let two projects' failures swallow each other.
  */
 export function writeCard(claim: ClaimFacts, input: CardInput): number {
   const { deps, decisionId, trigger, draft, snapshot } = claim
@@ -143,7 +143,7 @@ function dedupeKeyOf(
     case 'budget-stop':
       return `budget:${where.trigger.projectId}:${dayKey(where.now)}`
     case 'router-error':
-      return cardKeyForFailure(input.runId, where.taskId, where.decisionId)
+      return cardKeyForFailure(input.runId, where.taskId, where.trigger.projectId)
     case 'stalled':
       // One stall card per task, not per run: a task that stalls across two attempts is one question
       // (design §2.4), and the second attempt's stall must not ask it again.
@@ -152,20 +152,19 @@ function dedupeKeyOf(
 }
 
 /**
- * A failure card is about its run; without one it is about a task, and only then about the decision.
- * The task-id segment is flattened, because it becomes one path of this key: task ids are
+ * A failure card is about its run; without one it is about a task, and without either it is about the
+ * project — never about the decision, because a tick mints a new decision every minute and a card per
+ * tick would make the badge climb with nothing new to say. The decision row itself is not deduped:
+ * its `triggerId` is what keeps the claim idempotent, and its snapshot is the empty `'{}'`. The
+ * task-id segment is flattened, because it becomes one path of this key: task ids are
  * `window:<path>:<line>:<column>`, and an unflattened one would read as `:7:3` inside the key.
  */
-function cardKeyForFailure(
-  runId: string | null,
-  taskId: string | null,
-  decisionId: number
-): string {
+function cardKeyForFailure(runId: string | null, taskId: string | null, projectId: string): string {
   if (runId !== null) {
     return `failure:${runId}`
   }
   return taskId === null
-    ? `failure-decision:${String(decisionId)}`
+    ? `failure-project:${projectId}`
     : `failure-task:${taskId.replace(/\//gu, '-')}`
 }
 

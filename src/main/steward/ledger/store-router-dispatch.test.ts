@@ -5,7 +5,9 @@ import {
   claim,
   freshFileLedger,
   makeStore,
-  seedRuns
+  seedRun,
+  seedRuns,
+  settle0
 } from './store-router-fixtures.test-support'
 
 // The M3 ledger writes: the decision claim and its settlement, overrides, run outcomes, and the
@@ -350,6 +352,45 @@ describe('the run a decision produced', () => {
       state: 'launching',
       attemptOf: null
     })
+  })
+})
+
+describe('the run a dispatch started', () => {
+  it('reads the dispatch pair a real begin wrote', () => {
+    const s = makeStore()
+    const c = claim(s)
+    s.settleDecision(
+      c.id,
+      settle0({
+        rule: 'dispatch-task',
+        verdictKind: 'dispatch',
+        producedJson: JSON.stringify({ dispatch: { runId: 'r-x', taskId: 't1' } })
+      })
+    )
+    const { runId } = begin(s, c.id)
+
+    expect(s.findRouterDispatchRun(runId)?.id).toBe(runId)
+  })
+
+  it('answers null, without throwing, for a matched decision whose produced record is empty', () => {
+    // `json_valid` inside a join's ON clause does not order evaluation: a bare json_extract on '' is
+    // a malformed-JSON error, which the sweep turns into a permanently skipped run.
+    const s = makeStore()
+    const c = claim(s)
+    s.settleDecision(
+      c.id,
+      settle0({ rule: 'dispatch-task', verdictKind: 'dispatch', producedJson: '' })
+    )
+    const { runId } = begin(s, c.id)
+
+    expect(() => s.findRouterDispatchRun(runId)).not.toThrow()
+    expect(s.findRouterDispatchRun(runId)).toBeNull()
+  })
+
+  it('answers null for a hand-started run, whatever its task carries', () => {
+    const s = makeStore()
+    seedRun(s, 'r-hand')
+    expect(s.findRouterDispatchRun('r-hand')).toBeNull()
   })
 })
 

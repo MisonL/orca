@@ -562,6 +562,33 @@ describe('router runner', () => {
     expect(String(logged.mock.calls[0]?.[1])).toContain('SECRET=s3cr3t-token')
   })
 
+  it('writes one failure card for a project whose snapshot keeps failing, not one per tick', async () => {
+    // n7: no run and no task, so the card is about the project. A decision id in the key would mint a
+    // new card every tick and the badge would climb with nothing new to say.
+    const r = makeRunner({
+      snapshot: () => {
+        throw new Error('the ledger is unreadable')
+      }
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    // The spy is implemented once per call: re-spying wraps the previous spy in this file.
+    logged.mockClear()
+
+    for (const minute of [1, 2, 3]) {
+      await expect(r.submit(tick(minute))).resolves.toMatchObject({ stage: 'failed' })
+    }
+
+    const cards = s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'router-error')
+    expect(cards).toHaveLength(1)
+    expect(cards[0].dedupeKey).toBe('failure-project:p1')
+    expect(
+      logged.mock.calls.filter((call) => String(call[0]).includes('failed to judge'))
+    ).toHaveLength(3)
+    // The decisions are not deduped: the trigger id is what keeps a claim idempotent, and each one
+    // records the failure that was actually judged.
+    expect(s.state.store.listDecisions().filter((d) => d.stage === 'applied')).toHaveLength(3)
+  })
+
   it('an idle tick claims, decides nothing, and leaves no decision row behind', async () => {
     const r = makeRunner()
     const trigger = { kind: 'tick' as const, id: 'tick:p1:1', projectId: 'p1', now: 1 }
@@ -606,6 +633,64 @@ describe('router runner', () => {
       handled: false,
       reason: 'nothing-to-do'
     })
+    expect(s.state.dispatched).toHaveLength(0)
+  })
+
+  it('records that a message met the spent budget, on the day’s one card', async () => {
+    // n4: the written card silences the ticking observation, not a person's intent. The message
+    // still gets its decision (and no second card), so the ledger shows why nothing was started.
+    const r = makeRunner()
+    seedRunsToday(s.state.store, 20)
+    await r.submit(tick(1))
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'budget-stop')
+    const before = s.state.store.listDecisions().length
+
+    await expect(r.submit(msg('m-over'))).resolves.toMatchObject({
+      handled: true,
+      rule: 'budget-stop'
+    })
+
+    const decisions = s.state.store.listDecisions()
+    expect(decisions).toHaveLength(before + 1)
+    expect(decisions.at(-1)).toMatchObject({
+      stage: 'applied',
+      rule: 'budget-stop',
+      produced: { escalation: { projectEventId: card?.id, kind: 'budget-stop' } }
+    })
+    expect(
+      s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'budget-stop')
+    ).toHaveLength(1)
+    expect(s.state.dispatched).toHaveLength(0)
+  })
+
+  it('records an approval the spent budget could not act on, on the day’s one card', async () => {
+    const r = makeRunner()
+    seedRunsToday(s.state.store, 20)
+    await r.submit(tick(1))
+    // A card a person can approve: a full-access project's report-less run, which carries its plan.
+    seedPlannedEndedRun(s.state.store, 'r1')
+    s.state.store.setProjectPermission('p1', 'full')
+    await r.submit(runEnded('r1'))
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    const budgetCard = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'budget-stop')
+    const before = s.state.store.listDecisions().length
+
+    await r.handleHumanAction({
+      action: 'approve-dispatch-once',
+      targetId: `event:${String(card?.id)}`
+    })
+
+    const decisions = s.state.store.listDecisions()
+    expect(decisions).toHaveLength(before + 1)
+    // `answerPending` wrote its own decision for the answer; the judgement then recorded the budget.
+    const judged = decisions.filter((d) => d.rule === 'budget-stop')
+    expect(judged.length).toBeGreaterThanOrEqual(2)
+    expect(judged.at(-1)?.produced).toMatchObject({
+      escalation: { projectEventId: budgetCard?.id, kind: 'budget-stop' }
+    })
+    expect(
+      s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'budget-stop')
+    ).toHaveLength(1)
     expect(s.state.dispatched).toHaveLength(0)
   })
 
