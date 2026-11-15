@@ -29,6 +29,7 @@ import {
   type StewardSetProjectPermissionArgs,
   type StewardWriteResult
 } from '../../shared/steward-view-types'
+import { registerStewardOutcomeHandlers } from './steward-outcomes'
 import { registerStewardM3Handlers } from './steward-m3'
 import {
   INVALID_INPUT,
@@ -48,6 +49,8 @@ const RUN_NOT_FOUND: StewardError = { error: { code: 'steward_run_not_found' } }
 const EVENT_NOT_FOUND: StewardError = { error: { code: 'steward_event_not_found' } }
 
 export function registerStewardHandlers(): void {
+  registerStewardOutcomeHandlers()
+
   // The subscriber is process-wide and last-install-wins, so registering twice replaces the push
   // target instead of stacking a second one. The payload is exactly `{ scope, projectId? }`.
   setStewardChangeNotifier((scope, projectId) => {

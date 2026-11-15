@@ -8,6 +8,7 @@ import type {
   StewardHumanActionArgs,
   StewardListDecisionsArgs,
   StewardListDecisionsResult,
+  StewardListOutcomeRowsResult,
   StewardListOutcomesArgs,
   StewardListOutcomesResult,
   StewardListProjectEventsArgs,
@@ -32,6 +33,9 @@ export const stewardApi = {
     ipcRenderer.invoke('steward:listProjectEvents', args),
   listRuns: (args?: StewardListRunsArgs): Promise<StewardListRunsResult> =>
     ipcRenderer.invoke('steward:listRuns', args),
+  // 成果段 (§10): a projection over rows the ledger already holds; it writes nothing.
+  listOutcomeRows: (): Promise<StewardListOutcomeRowsResult> =>
+    ipcRenderer.invoke('steward:listOutcomeRows'),
   getRun: (args: StewardGetRunArgs): Promise<StewardGetRunResult> =>
     ipcRenderer.invoke('steward:getRun', args),
   setProjectPermission: (args: StewardSetProjectPermissionArgs): Promise<StewardWriteResult> =>

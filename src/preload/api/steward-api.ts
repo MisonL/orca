@@ -6,6 +6,7 @@ import type {
   StewardHumanActionArgs,
   StewardListDecisionsArgs,
   StewardListDecisionsResult,
+  StewardListOutcomeRowsResult,
   StewardListOutcomesArgs,
   StewardListOutcomesResult,
   StewardListProjectEventsArgs,
@@ -30,6 +31,8 @@ export type StewardApi = {
   listProjectEvents: (args: StewardListProjectEventsArgs) => Promise<StewardListProjectEventsResult>
   /** Sessions, most recently touched first. Sensitive launch fields are stripped unless opted in. */
   listRuns: (args?: StewardListRunsArgs) => Promise<StewardListRunsResult>
+  /** 成果段 (§10): five-state projection over rows the ledger already holds. */
+  listOutcomeRows: () => Promise<StewardListOutcomeRowsResult>
   /** One run plus its most recent events (payload hidden unless opted in). */
   getRun: (args: StewardGetRunArgs) => Promise<StewardGetRunResult>
   /** Record a project permission level; idempotent when the level is unchanged. */

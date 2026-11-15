@@ -260,6 +260,41 @@ export type StewardListProjectEventsResult = { events: StewardProjectEventView[]
 export type StewardWriteResult = { ok: true } | StewardError
 
 /**
+ * 成果段 (M4 §10): what the steward produced, as the ledger recorded it. Its shape comes from the
+ * view's pure projection (`steward-outcome-projection.ts`), restated here because the type crosses
+ * IPC — a renderer that had to re-derive it would be a second implementation of the same rule.
+ */
+export type StewardOutcomeState =
+  | 'accepted'
+  | 'awaiting-review'
+  | 'running'
+  | 'retrying'
+  | 'abandoned'
+
+/** Every number here is a recorded fact: `command` events, or the change set the acceptance read. */
+export type StewardOutcomeEvidence = {
+  commands: number
+  filesChanged: number
+  insertions: number
+  deletions: number
+}
+
+export type StewardOutcomeRow = {
+  projectId: string
+  taskId: string
+  title: string
+  state: StewardOutcomeState
+  /** Which attempt this row describes: 1 for a task that never retried. */
+  attempt: number
+  evidence: StewardOutcomeEvidence
+  /** Null until the worktree task exists (M4 §7); never derived from the worker's own text. */
+  branch: string | null
+  prUrl: string | null
+}
+
+export type StewardListOutcomeRowsResult = { rows: StewardOutcomeRow[] } | StewardError
+
+/**
  * One router judgement as the view reads it (design §5): the facts a replay works from, with the
  * recorded text masked unless the caller opts in. `snapshotJson` is deliberately absent — it is the
  * canonical input `--verify` re-digests, and a display read has no use for it.

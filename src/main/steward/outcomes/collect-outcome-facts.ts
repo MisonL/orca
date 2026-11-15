@@ -1,0 +1,147 @@
+/**
+ * 成果段's ledger-side assembly (design §10, M4 Task 1): turn the ledger's rows into the inputs the
+ * view's pure projection reads.
+ *
+ * Two rules the rest of M1–M3 already established, restated here because this is the first place
+ * that reads them together:
+ *
+ * 1. **Nothing is the worker's account.** A row's numbers come from `command` events (what the run
+ *    actually executed through `orca steward verify`) and from git (what actually changed). A report
+ *    that says "changed five files" while git shows zero produces zero.
+ * 2. **Unreadable is not empty.** When git cannot be asked for the change set, `changed` is `null`
+ *    and the projection reports `filesChanged: 0`; the row does not claim "no changes".
+ *
+ * The evidence gate's verdict is read from the run's outcome: `evidence-passed`, `accepted` and
+ * `not-verified` are the states a report can reach *after* the evidence step judged it. A `failed`
+ * outcome without a report is the run never producing one.
+ */
+import type { ChangedFiles } from '../router/changed-files'
+import type { LedgerStore } from '../ledger/store'
+import type { RunState, StewardEvent } from '../ledger/types'
+
+/** What the assembly needs from git; injected so tests need no repository. */
+export type OutcomeGitReader = {
+  /** Repo-relative paths + completeness, exactly as the acceptance step computes them. */
+  changed: (cwd: string, baseSha: string) => ChangedFiles
+  /** Line counts for `changed`'s paths; null when git could not answer. */
+  lines: (
+    cwd: string,
+    baseSha: string
+  ) => { files: number; insertions: number; deletions: number } | null
+}
+
+export type OutcomeTaskFacts = {
+  taskId: string
+  projectId: string
+  goal: string
+  attemptCount: number
+  runs: {
+    runId: string
+    state: RunState
+    handled: boolean
+    startedAt: number
+    endedAt: number | null
+    outcome: 'evidence-passed' | 'accepted' | 'rejected' | 'failed' | 'not-verified' | null
+    commandCount: number
+    hasReport: boolean
+    changed: { files: number; insertions: number; deletions: number } | null
+    branch: string | null
+    prUrl: string | null
+  }[]
+}
+
+/** The outcomes after which a report exists and the evidence step let it through. */
+const EVIDENCE_PASSED: ReadonlySet<string> = new Set(['evidence-passed', 'accepted'])
+
+/**
+ * Read every task with at least one run. `git` may be null: the section still lists the rows, with
+ * file counts zero and `changed: null` — the honest answer when git cannot be asked.
+ */
+export function collectOutcomeTaskFacts(input: {
+  store: LedgerStore
+  git: OutcomeGitReader | null
+}): OutcomeTaskFacts[] {
+  const { store } = input
+  const tasks = store.listTasks()
+  const runs = store.listRuns({})
+  const byTask = new Map<string, typeof runs>()
+  for (const run of runs) {
+    const list = byTask.get(run.taskId) ?? []
+    list.push(run)
+    byTask.set(run.taskId, list)
+  }
+  const facts: OutcomeTaskFacts[] = []
+  for (const task of tasks) {
+    const taskRuns = byTask.get(task.id)
+    if (taskRuns === undefined || taskRuns.length === 0) {
+      continue
+    }
+    facts.push({
+      taskId: task.id,
+      projectId: task.projectId,
+      goal: task.goal,
+      attemptCount: task.attemptCount,
+      runs: taskRuns.map((run) => runFacts(store, run, input.git))
+    })
+  }
+  return facts
+}
+
+function runFacts(
+  store: LedgerStore,
+  run: ReturnType<LedgerStore['listRuns']>[number],
+  git: OutcomeGitReader | null
+): OutcomeTaskFacts['runs'][number] {
+  // One event read feeds both questions: how many commands the run recorded, and whether it left a
+  // report. `listEvents` is ascending, and only the newest commands matter for the count.
+  const events = store.listEvents(run.id)
+  const commandCount = events.filter((event) => event.kind === 'command').length
+  const hasReport = events.some((event) => event.kind === 'report')
+  const outcome = store.getOutcome(run.id)
+  const changed = changeSetOf(run.cwd, run.baseSha ?? '', git)
+  return {
+    runId: run.id,
+    state: run.state,
+    handled: run.handled,
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    outcome: outcome?.outcome ?? null,
+    commandCount,
+    hasReport,
+    changed,
+    // M4 does not create branches or PRs yet (worktree task later); both stay null rather than
+    // being derived from anything the worker wrote.
+    branch: null,
+    prUrl: null
+  }
+}
+
+function changeSetOf(
+  cwd: string,
+  baseSha: string,
+  git: OutcomeGitReader | null
+): { files: number; insertions: number; deletions: number } | null {
+  if (git === null || baseSha === '') {
+    return null
+  }
+  const changed = git.changed(cwd, baseSha)
+  if (changed.unreadable) {
+    return null
+  }
+  const lines = git.lines(cwd, baseSha)
+  return {
+    files: changed.paths.length,
+    insertions: lines?.insertions ?? 0,
+    deletions: lines?.deletions ?? 0
+  }
+}
+
+/** Whether the evidence step let this run's report through. Exported for the assembly's tests. */
+export function evidencePassedFor(outcome: string | null): boolean {
+  return outcome !== null && EVIDENCE_PASSED.has(outcome)
+}
+
+/** Where a run's report event would be, for callers that only have the event list. */
+export function hasReportEvent(events: readonly StewardEvent[]): boolean {
+  return events.some((event) => event.kind === 'report')
+}
