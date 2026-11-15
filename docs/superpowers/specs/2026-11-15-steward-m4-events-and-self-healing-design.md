@@ -306,14 +306,15 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 
 - **读路径**：orcad 已启动 `desktop-push-service`（`orcad-entry.ts:313-319`），手机 push 在守护形态下可用——M4 的卡片产生与「早班成果清单」都经它推送。
 - **查看路径**：通过 `orca serve` 既有的**配对客户端**（web client）读 steward 数据。为此 §6.2-3 的只读 RPC 是 **M4 必做项**，不是 nice-to-have：它要暴露「接班会 / 项目台账 / 决策列表 / 成果清单」四个只读查询。
-- **桌面也在跑时的读源**（回应建造者第 3 问，**v3 改判**）：桌面**不再**对账本文件做同文件只读打开。`open-ledger-readonly.ts:15-23` 已实测记录：SQLite 即便 `readonly: true` 也会在原库旁创建 `-wal`/`-shm`，崩溃 WAL 状态下还会改写 `-shm`；现有只读 API 因此先复制快照。照 v2 的写法实现会改变崩溃矩阵的观察对象、违反它自己的验收。**v3 改为**：桌面经本机 RPC（`steward.read.*`，与 web client 用同一套只读查询）读 orcad 的账本；桌面进程自己持有写权限（窗口常开形态），读自己的账本走既有 IPC，不经 RPC。刷新靠 `steward:changed` 事件 + 桌面侧每次查询带 `sinceAt` 增量拉取（RPC 响应里回带最新的 `ledgerMaxAt`），不引入跨进程文件观察。验收：守护形态下桌面能秒级看到新卡片；桌面进程**不打开**账本文件（用 `lsof` 在测试里断言桌面对 `steward.sqlite*` 无句柄）。
+- **桌面也在跑时的读源**（回应建造者第 3 问，**v3 改判**）：桌面**不再**对账本文件做同文件只读打开。`open-ledger-readonly.ts:15-23` 已实测记录：SQLite 即便 `readonly: true` 也会在原库旁创建 `-wal`/`-shm`，崩溃 WAL 状态下还会改写 `-shm`；现有只读 API 因此先复制快照。照 v2 的写法实现会改变崩溃矩阵的观察对象、违反它自己的验收。**v3 改为**：桌面经本机 RPC（`steward.read.*`，与 web client 用同一套只读查询）读 orcad 的账本；桌面进程自己持有写权限（窗口常开形态），读自己的账本走既有 IPC，不经 RPC。刷新靠 `steward:changed` 事件 + 桌面侧每次查询带 `sinceAt` 增量拉取（RPC 响应里回带最新的 `ledgerMaxUpdatedAt`），不引入跨进程文件观察。验收：守护形态下桌面能秒级看到新卡片；桌面进程**不打开**账本文件（用 `lsof` 在测试里断言桌面对 `steward.sqlite*` 无句柄）。
 - **控制器裁定 C-M4-18（只读 RPC 的范围与远端 DTO 白名单，回应 codex B4）**：RPC 走网络，比 IPC 暴露面大得多，因此**不复用 M3 的桌面投影函数**，而是新增一层远端 DTO 转换：
   - **新 scope**：新增 `steward-read`（只读）与 `steward-answer`（动作转发，见 §6.2 的 C-M4-6）。**不复用** `RUNTIME_PAIRED_STANDARD`（`rpc-caller-scope.ts:17`）——它含 `workspace` / `settings-write` / `accounts-admin` / `skills-admin` / `host-admin`，任何一项都比「看管家进度」大得多。新增 scope 在 OOB 配对流程里单独授权，用户可只授予 `steward-read`。
   - **方法集**：`steward.read.summary` / `steward.read.projects` / `steward.read.decisions` / `steward.read.outcomes` 四个只读方法 + `steward.humanAction`（唯一写方法，需 `steward-answer`）。不暴露其它 steward IPC。
   - **DTO 白名单（剔除项写死在这个列表里，实现时以它为准）**：项目 DTO 去掉 `worktreeId`；run DTO 去掉 `ptyId`、`worktreeId`、`cwd`；决策 DTO 去掉 `triggerId`、`originKey` 里的本地标识段之外的外部原文；一切 DTO **不含**：本地绝对路径、PTY/终端句柄、环境变量、`snapshotJson`、命令事件原文（只给「命令已执行」与退出码）、IM/GitHub 凭证或 token 片段、`includeSensitive` 展开路径（那只在桌面本地开）。
   - **远端 DTO 用独立的 TypeScript 类型**（`StewardRemote*`），不复用 `steward-decision-view.ts` 里的桌面类型，避免以后加字段时无意泄漏。
   - **去掉 `triggerId` 后怎么关联（自审补的一条）**：`triggerId` 在 M3 里既是幂等键也是「这条决策由哪个触发引起」的唯一线索，不能直接删了事。远端 DTO 用一个**不透明 id** 代替：`originRef = 'origin-' + sha256(triggerId).slice(0, 16)`（同一 trigger 在同一次运行内稳定、不可反推原文，因为外部 id 里可能带仓库名/群 id）。远端四个查询之间都用 `originRef` 关联；`steward.humanAction` 的 `HumanAction` 本来就携带 `decisionId`（M3 既有），**不需要** triggerId，所以写路径不受影响。
-  - **`steward.read.outcomes` 的 `sinceAt` 语义**：`sinceAt` 是「上一次响应里的 `ledgerMaxAt`」，读方只取 `at > sinceAt` 的行；没有 `ledgerMaxAt` 时（首次或超时）全量拉最近 N 条。`ledgerMaxAt` 必须是**单调**的（取 max(at)，不取写入时间），否则时钟回拨会让读方漏行。
+  - **`steward.read.outcomes` 的 `sinceAt` 语义（codex 第三轮指出、已核）**：账本不是纯追加——`store-router-answers.ts:205-222` 用 `UPDATE steward_decisions … SET … at = ?` 把 pending 行改写成最终结论，`store-router-decisions.ts:310` 也 `UPDATE steward_project_events SET handledAt`。所以**只用 `at > sinceAt` 会漏**：① 与 `ledgerMaxUpdatedAt` 同毫秒写入的行；② 时钟回拨后落在 `sinceAt` 之前的更新。M4 的口径是 **`updatedAt` 单调游标**：所有会改写的表加一列 `updatedAt`（= 每次 INSERT/UPDATE 时由**账本内**的单调计数器赋值，不取 `Date.now()`），远端 `sinceAt` 传的就是上一次的 `ledgerMaxUpdatedAt`，读取条件为 `updatedAt > sinceAt`。这样与系统时钟完全解耦，同毫秒与回拨都不会漏。这条写进 §12 的 v9 登记清单（`updatedAt` 计数器表 `steward_cursor` 或每表一列的取最大值方案，实现者二选一并写测试）。
+  - **验收**：Vitest 构造「同一毫秒内先 INSERT 再 UPDATE」与「把 `Date.now()` 往回拨 5 秒后再更新」两种序列，断言两次增量拉取合起来不丢失任何一行；再变异成 `at > sinceAt` 证明用例会红。
   - **验收（Vitest）**：对四个只读方法逐个断言响应 JSON 序列化后不含 `snapshotJson` / `ptyId` / `worktreeId` / `cwd` / 绝对路径前缀 / `triggerId`；再断言只有 `steward-read` scope 的 caller 调 `steward.humanAction` 被拒（403），只有 `steward-answer` 的 caller 调 `steward.read.*` 被拒。
 - **手机推送的内容上限**：推送只放标题与一句话，不放 diff、不放命令、不放文件路径（通知会在锁屏显示）。
 
@@ -340,14 +341,27 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 
 | 看门狗                                    | 判定                                                                                                              | 动作                                                                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **停滞看门狗**（升级 M3 的 `stall-scan`） | 在飞 run 连续 N 分钟无 `command`/`report` 事件（默认 120，可配）                                                  | 先写一张 `stalled` 卡（M3 已有）；再过 M 分钟仍无事件 → 终止该 run（`stop-run` 走的同一通道），记 `watchdog-terminated`，走重试或升级                                                                                                                                                                                                             |
+| **停滞看门狗**（升级 M3 的 `stall-scan`） | 在飞 run 连续 N 分钟无 `command`/`report` 事件（默认 120，可配）                                                  | 先写一张 `stalled` 卡（M3 已有）；再过 M 分钟仍无事件 → **终止并走自动失败路径**（见 C-M4-22），记 `watchdog-terminated`                                                                                                                                                                                                                          |
 | **进展看门狗**                            | run 有事件但**没有可观察的推进**：同一条失败命令重复 ≥ 3 次；或连续 K 分钟没有新的 `changed-files`/`command` 事件 | **v3 改判**：不向 worker 终端发纠偏文字——`StewardDispatchRuntime`（`dispatch-task.ts:84-100`）只有 create/close/句柄查询，**没有终端输入接口**，v2 写的动作在现有能力上落不了地（codex SF-2）。改为：**第一次**出 `progress-stalled` 卡（不杀进程，等人）；**再过 L 分钟仍无推进**或重复失败达到阈值 → 由 `stop-run` 同一通道终止，走重试或升级。 |
 
-**控制器裁定 C-M4-20（进展看门狗能做什么，回应 codex SF-2）**：M4 **不**给 `StewardDispatchRuntime` 加终端输入能力。理由：给自动系统向 worker 终端注入文字，等价于让管家替人敲命令，与「永不自动合并/部署/删数据」同一条安全线冲突，且需要一个可审计的输入契约（谁能发、发什么、发多少、如何防注入）——那是独立一块，不在 M4 里假做。因此进展看门狗的动作**只有两种**：出卡（通知人）与终止（走既有 stop-run 通道，记 `watchdog-terminated`）。若后续要做纠偏输入，先写一份输入契约（有界、可审计、只能发预定义纠偏模板、计入账本事件），再单独实现。
-**看门狗的判定数据源**：重复失败命令与无新证据，都读**账本里该 run 的 `command` / `changed-files` 事件**（M3 已写），不新增内存状态、不解析 worker 输出。
+**控制器裁定 C-M4-20（进展看门狗能做什么，回应 codex SF-2）**：M4 **不**给 `StewardDispatchRuntime` 加终端输入能力。理由：给自动系统向 worker 终端注入文字，等价于让管家替人敲命令，与「永不自动合并/部署/删数据」同一条安全线冲突，且需要一个可审计的输入契约（谁能发、发什么、发多少、如何防注入）——那是独立一块，不在 M4 里假做。因此进展看门狗的动作**只有两种**：出卡（通知人）与终止（走 C-M4-22 的自动失败路径，记 `watchdog-terminated`）。若后续要做纠偏输入，先写一份输入契约（有界、可审计、只能发预定义纠偏模板、计入账本事件），再单独实现。
+
+**控制器裁定 C-M4-22（看门狗的终止≠人工 stop，回应 codex 第三轮的发现）**：v3 初稿写「终止走 `stop-run` 同一通道」，但人工 stop 的语义是 `operator_close`，**会把 run 写成 `finished` 而不是失败**：
+
+- 终端关闭时 `runStateForExit`（`run-lifecycle.ts:64-65`）对 `operator_close` 一律返回 `finished`；
+- 人工 `stop-run`（`runner-human.ts:217-238`）在 runtime 接受后直接 `finishRun(run.id, 'needs-human')`，**不写任何失败结论**；
+- 升级路径里「操作员关了、且没有报告」只到 `not-verified`（`escalationOutcome`，`runner-settlement.ts:325-342`），也不是 `failed`。
+
+照 v3 初稿实现，看门狗杀了卡死的 run，之后 `retry-run` 看不到失败 → **不重试、也不升级，任务静静留在 finished**，正是「卡住无声无息」这个 M4 要消灭的问题。所以：
+
+- **终止通道复用，但结论单独写**：先走 `createStopRun`（`router-runtime.ts:80-118`，按 pty→pane→handle 关闭终端），成功后在**同一个事务**里写 `watchdog-terminated` 事件 + `finishRun(runId, 'failed', at, {kind:'watchdog-terminated', …})`，让 M3 的既有失败路径（`retry-run` 在 `MAX_ATTEMPTS` 内重试，耗尽后出 `router-error` 卡）照常接管。
+- **不用 `stop-run` 这个 `HumanAction`**：它是人在卡片上的动作，混进自动路径会让人误以为是有人按的。
+- **验收（Vitest，fake clock）**：一个 in-flight run 无事件达 N+M → 断言终端被关、run 状态是 `failed`（不是 `finished`/`needs-human`）、账本里有 `watchdog-terminated`，且下一 tick 出现重试或失败卡；再用变异把 `'failed'` 换成 `'needs-human'` 证明用例会红。
+  **看门狗的判定数据源**：重复失败命令与无新证据，都读**账本里该 run 的 `command` / `changed-files` 事件**（M3 已写），不新增内存状态、不解析 worker 输出。
 
 **控制器裁定 C-M4-12（回应建造者第 6 问）**：进展看门狗只做**可观察的**判断（重复失败命令、无新证据），**不**做「语义偏离目标」判断——验收标准是自然语言，从里面解析文件路径只能靠猜测，猜错会把正常任务杀掉。语义偏离留给验收环节（M3 的 accept-report 已经会拒绝不合格产出）。
-**停滞看门狗与 M3 的衔接**：M3 的 `stall-scan` 在 120 分钟无事件时写一条 `stalled` 事件、**不**改 run 状态。M4 不改 `stall-scan` 本身，而是在它之上加一层判定：`stalled` 卡写出后**再过 M 分钟**该 run 仍无新事件 → 由 `stop-run` 同一通道终止（`createStopRun`），记 `watchdog-terminated`，再走 M3 的失败路径（重试或出卡）。「卡已写过」这一状态直接读账本里该 run 的 `stalled` 事件，不新增内存状态。
+**停滞看门狗与 M3 的衔接**：M3 的 `stall-scan` 在 120 分钟无事件时写一条 `stalled` 事件、**不**改 run 状态。M4 不改 `stall-scan` 本身，而是在它之上加一层判定：`stalled` 卡写出后**再过 M 分钟**该 run 仍无新事件 → 用 `createStopRun` 关终端，然后按 **C-M4-22** 写 `watchdog-terminated` + `finishRun(…, 'failed')`，再走 M3 的失败路径（重试或出卡）。「卡已写过」这一状态直接读账本里该 run 的 `stalled` 事件，不新增内存状态。
+**崩溃窗口（必须如实写）**：终端关掉、`finishRun` 还没落库时进程崩溃 → 终端已没了但 run 仍在飞。这不是新问题，M1 的 boot 判活会把它判成「进程不在」并交给人（`needs-human`）；M4 额外要求这类 run 在账本里可辨（有 `stalled` 事件、无 `watchdog-terminated`），以便下一次 tick 把它当「停滞超时」重试一次，而不是永远挂着。
 
 **控制器裁定 C-M4-8**：两种看门狗都**只做 M3 已经定的两件事——终止并重试（在 `MAX_ATTEMPTS` 内）或升级出卡**；不新造「自动换模型」「自动降级验收」「向终端注入纠偏指令」这类动作。
 
@@ -441,6 +455,15 @@ codex 结论「不通过」，7 blocking / 7 should-fix / 2 nit，我逐条回�
 | nit 1 | `externalId` 缺 host/tenant 段              | §5.1 去重键已含 `gh:<host>` / `im:<tenant>`                                                          |
 | nit 2 | PID 不能作持久 fencing 身份                 | §6.1 已改：pid 只是减少误接管的二次确认，权威身份是 fencing token + heartbeatAt                      |
 
+### 11.2 v3 之后自查发现、codex 第三轮同时指出的两处（已修）
+
+这两条不是 codex 第二轮提出的，是 v3 改写时自己核实代码发现的；codex 第三轮独立发现了同样的点，说明它们是真问题：
+
+| 问题                           | 事实                                                                                                                                                                                                                                                                                                                                 | 修法                                                                                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 看门狗的终止被记成「人工关闭」 | `operator_close` 在 `runStateForExit`（`run-lifecycle.ts:64-65`）一律映射 `finished`；人工 `stop-run`（`runner-human.ts:217-238`）直接 `finishRun(…, 'needs-human')`；无报告的 `operator_close` 只到 `not-verified`（`runner-settlement.ts:325-342`）。照 v3 初稿「走 stop-run 同一通道」，卡死的 run 被打断后**不会重试也不会升级** | 新增 **C-M4-22**：复用 `createStopRun` 关终端，但**单独写** `watchdog-terminated` + `finishRun(…, 'failed')`（同一事务），不借 `stop-run` 这个 `HumanAction` |
+| 增量游标会漏行                 | 账本不是纯追加：`store-router-answers.ts:205-222` `UPDATE steward_decisions … SET at = ?`；`store-router-decisions.ts:310` `UPDATE steward_project_events SET handledAt`。`at > sinceAt` 会漏同毫秒新行与回拨后的更新                                                                                                                | 改为 **`updatedAt` 单调游标**（账本内计数器赋值，不取 `Date.now()`），登记进 §12 的 v9 清单，并给「同毫秒 INSERT+UPDATE」「回拨 5 秒」两个用例 + 变异验证    |
+
 ---
 
 ## 12. 留给实现者的判断
@@ -454,14 +477,15 @@ codex 结论「不通过」，7 blocking / 7 should-fix / 2 nit，我逐条回�
 
 **schema v9 的登记清单（必须一次改齐，漏一处老库直接变 unreadable）**：
 
-| 位置                                                  | 内容                                                                                                                                  |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema.ts:3` `LEDGER_SCHEMA_VERSION`                 | 8 → 9                                                                                                                                 |
-| `schema.ts:26-38` `LEDGER_TABLES_ADDED_IN`            | 登记 `steward_origin_claims`、`steward_triggers`、`steward_schedule_occurrences`、`steward_lease`、`steward_run_costs` 都属 v9        |
-| `schema.ts:55-133` `LEDGER_TABLE_COLUMNS`             | 新表的列白名单；`steward_projects.autoPausedUntil/autoPausedReason`、`steward_decisions.originKey` 等新列                             |
-| `schema.ts:134-260` `CREATE_LEDGER_SQL`               | 新表建表语句（含 `UNIQUE(projectId, originKey)` 等约束）                                                                              |
-| `migration-steps.ts:19-60` + 新 `migrate-v8-to-v9.ts` | 新步骤追加到**每个**源版本 tier 末尾；迁移必须**纯追加**（见 C-M4-19 的免迁移通道前提：不删列、不重命名、不加无默认值的 NOT NULL 列） |
-| `steward-m3-types.ts:12-19` `RouterRule`              | 加 `'external-task'`（C-M4-15），并同步决策读写校验与 `--verify` 复算                                                                 |
+| 位置                                                  | 内容                                                                                                                                                                          |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema.ts:3` `LEDGER_SCHEMA_VERSION`                 | 8 → 9                                                                                                                                                                         |
+| `schema.ts:26-38` `LEDGER_TABLES_ADDED_IN`            | 登记 `steward_origin_claims`、`steward_triggers`、`steward_schedule_occurrences`、`steward_lease`、`steward_run_costs` 都属 v9                                                |
+| `schema.ts:55-133` `LEDGER_TABLE_COLUMNS`             | 新表的列白名单；`steward_projects.autoPausedUntil/autoPausedReason`、`steward_decisions.originKey` 等新列                                                                     |
+| `schema.ts:134-260` `CREATE_LEDGER_SQL`               | 新表建表语句（含 `UNIQUE(projectId, originKey)` 等约束）                                                                                                                      |
+| `migration-steps.ts:19-60` + 新 `migrate-v8-to-v9.ts` | 新步骤追加到**每个**源版本 tier 末尾；迁移必须**纯追加**（见 C-M4-19 的免迁移通道前提：不删列、不重命名、不加无默认值的 NOT NULL 列）                                         |
+| `steward-m3-types.ts:12-19` `RouterRule`              | 加 `'external-task'`（C-M4-15），并同步决策读写校验与 `--verify` 复算                                                                                                         |
+| 增量游标（C-M4-18 的 `sinceAt`）                      | `steward_cursor` 单调计数器表，或给会被 UPDATE 的表（`steward_decisions`/`steward_project_events`/`steward_runs`）加 `updatedAt INTEGER`；v9 迁移要为存量行回填，且仍属纯追加 |
 
 **v8 旧决策的复算兼容（C-M4-15 的验收）**：v8 时写入的决策只有七种规则；v9 的 `--verify` 复算必须对它们得出相同结论。验收：Vitest 用 v8 夹具账本在新 codec 下跑 `--verify`，断言复算结论与原结论一致、0 差异。
 
