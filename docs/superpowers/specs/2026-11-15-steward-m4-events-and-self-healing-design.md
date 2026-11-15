@@ -276,7 +276,7 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 **控制器裁定 C-M4-6（回应 codex B2：守护形态下桌面必须能回答卡片）**：
 
 - 原稿「动作只在桌面注册」与「orcad 持 router」互斥——`steward:humanAction` 靠本进程的 `getRouterActions()`（`steward-m3.ts:128`），桌面没有 router 就只会返回 `steward_router_unavailable`。所以必须有一条**动作转发**路径：
-  1. orcad 在 RPC 上注册一个**唯一的写方法** `steward.humanAction`，权限是新增的 `steward-answer` scope（见 C-M4-18），且只接受**桌面配对**这一种 caller（不接受手机配对）。
+  1. orcad 在 RPC 上注册**两个写方法之一** `steward.humanAction`，权限是新增的 `steward-answer` scope（见 C-M4-18），且只接受**桌面配对**这一种 caller（不接受手机配对）。另一个是 `steward.control`（暂停/恢复，见 §8.2 的 C-M4-23）。
   2. 桌面点卡 → 本地`ipcMain` handler 发现「本进程无 router」→ 经已配对的 orcad 连接转发同一条 `HumanAction` → orcad 内执行 → 结果原样回传。桌面侧对用户仍是同一个按钮、同一套错误码。
   3. **安全**：这条写方法只转发 `HumanAction` 的七种动作（`steward-m3-types.ts:22-30`），**不**接受任意命令；每次回答都在 orcad 侧按 M3 的既有校验（卡片已处理、run 归属）执行，桌面的会话身份由配对凭证确认。**`redo-output` 的 `feedback` 是经网络的人写自由文本**（`steward-view-types.ts:249-255`），而且**已被拼进下一次 worker 的目标文本**（`runner-dispatch.ts:91-101`：`${goal}\n\nFeedback on the previous attempt: ${feedback}`，**无围栏**）。跨机转发后它就是一条外部输入，orcad 侧必须：限长（2 KB）、按 M3 既有掩码规则落账本、**拼接前套 §5.1 的 UNTRUSTED 围栏**——不能因为「是人写的」就放行。
   4. **降级**：orcad 不可达时，桌面按钮显示「管家实例不可达」，并把这次点击本地记为一条 `answer-undelivered` 事件（不写决策），人稍后可重试——**不静默丢弃**。
@@ -339,7 +339,7 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
     2. `RUNTIME_DEVICE_GRANTS`（`:24-27`）——**当前只有 `'desktop-control'`**，`steward-answer`/`steward-admin` 必须加进这里才可能作为**配对时授予**的权限；
     3. `denyRpcMethodForCaller`（`rpc-caller-scope.ts:36-56`）的判定顺序。
   - **必须如实写的现实约束**：`RUNTIME_PAIRED_STANDARD`（`rpc-caller-scope.ts:16-23`）是**无条件放行**集合——`workspace`（= 以本机用户身份跑命令）/`settings-write`/`accounts-admin`/`skills-admin`/`host-admin`/`device-self`，`denyRpcMethodForCaller` 对它们**不看 grants 直接返回 null**。所以 v3 写的「用户可只授予 `steward-read`」**做不到**：只要客户端是 runtime-paired，它就同时拥有 `workspace`。要让「只读配对」成立，必须把 `workspace` 等从无条件集合移出（那是**改动所有既有配对客户端**的大动作，不在 M4 范围）。M4 的诚实口径是：**`steward-read` 只保证「读 steward 数据不需要额外权限」，不保证「只读配对客户端拿不到别的权限」**；真正的只读设备要么用手机（方法白名单）、要么另开一个窄配对模式，登记为 M4 之后的工作。验收只断言：只有 `steward-read` 的 caller 调 `steward.humanAction`/`steward.control` 被拒——第 2、3 处改动生效即成立。
-  - **方法集**：`steward.read.summary` / `steward.read.projects` / `steward.read.decisions` / `steward.read.outcomes` 四个只读方法 + `steward.humanAction`（唯一写方法，需 `steward-answer`）。不暴露其它 steward IPC。
+  - **方法集**：四个只读方法 `steward.read.summary` / `steward.read.projects` / `steward.read.decisions` / `steward.read.outcomes`，加**两个**写方法 `steward.humanAction`（答题，需 `steward-answer`）与 `steward.control`（控制面，需 `steward-admin`）。除此以外 orcad 不暴露任何 steward RPC。
   - **DTO 白名单（剔除项写死在这个列表里，实现时以它为准）**：项目 DTO 去掉 `worktreeId`；run DTO 去掉 `ptyId`、`worktreeId`、`cwd`；决策 DTO 去掉 `triggerId`；一切 DTO **不含**：本地绝对路径、PTY/终端句柄、环境变量、`snapshotJson`、命令事件原文（只给「命令已执行」与退出码）、IM/GitHub 凭证或 token 片段、`includeSensitive` 展开路径（那只在桌面本地开）。
   - **`projectId` 本身就是路径（codex 第三轮 B4，已核）**：`projectIdForWorktree` = `project:${worktreeId}`（`record-launch.ts:352-354`），而 `worktreeId` 形如 `<repoId>::<绝对路径>`。所以只删 `worktreeId` 字段**不够**——`projectId` 里就带着绝对路径。远端 DTO 必须把 `projectId` 映射成随机 `projectRef`（同一张 `steward_remote_refs` 表，`refType='project'`），并在**所有**嵌套引用（决策、任务、事件、成果）里统一替换；远端不得出现任何形如 `/Users/…`、`/Volumes/…`、`<id>::/` 的字符串。验收把这条写成断言：远端四个方法的响应序列化后，正则 `/[/][A-Za-z]/` 匹配数为 0（并给一条能匹配到 `project:repo::/abs/path` 的反例证明断言有效）。
   - **远端 DTO 用独立的 TypeScript 类型**（`StewardRemote*`），不复用 `steward-decision-view.ts` 里的桌面类型，避免以后加字段时无意泄漏。
