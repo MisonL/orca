@@ -205,11 +205,12 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 
 ### 5.4 定时器适配器
 
-- 复用 automations 的 RRULE 解析与 60s 调度（`automations/service.ts:45`），**不复用它的存储与语义**：steward 自己的 schedule 表存 `id, projectId, rrule, text, parserVersion, enabled, nextAt`。
+- 复用 automations 的调度（`automations/service.ts:45` 的 60s tick），**不复用它的存储与语义**：steward 自己的 schedule 表存 `id, projectId, rrule, text, parserVersion, enabled, nextAt`。
+- **v3 核实到的重要事实（codex SF-5 顺带查出来的）**：底座里**没有 `rrule` npm 依赖**，也没有完整 RRULE 实现。`parseSchedule`（`automation-schedule-parsing.ts:162-168`）按「含 `=` 就当 RRULE」分派，而 `parseRrule`（`:39-68`）只支持 **`FREQ=HOURLY|DAILY|WEEKLY` + `BYHOUR/BYMINUTE/BYDAY`**，其它一律抛错；无 `=` 的走 5 字段 cron。所以 §5.4 不能写「复用 RRULE 解析」——实际是「复用这套**受限方言**的解析」，用户要「每月 1 号」「每季度」目前**表达不了**。M4 的决定：schedule 文本接受的就是这套方言（cron 或受限 RRULE），界面上如实列出支持的形式；`parserVersion` 指的是**这份方言解析器的版本**，不是某个 RRULE 库的版本。
 - 到点时产生 `external` trigger（`source: 'schedule'`，`externalId = sched:<id>:<occurrence>`）。
 - **控制器裁定 C-M4-3**：schedule 的 prompt 必须显式可验收（用户在创建时写；草拟不出验收标准的 schedule 创建时即拒绝），避免定时器变成「每天产生一张要人填的卡」。
 - **解析器版本变化怎么办（codex SF-5）**：只存版本号 + 出卡不够——新版里旧文本会被按新语义解释，任务时点会悄悄变化。M4 改为 **occurrence 物化**：每条 schedule 保存 `nextAt` 与一条 `materializedUntil`（默认滚动物化未来 30 天的 occurrence，落一张 `steward_schedule_occurrences` 表）。升级解析器时**已物化的 occurrence 不变**（它们已经变成具体时间点），只影响之后滚出来的部分；若新解析器对同一文本算出的 `nextAt` 与旧值不同，出卡问「按新语义/按旧时点」并暂停该 schedule 的滚动物化直到回答。这样「漏跑」和「悄悄改时点」都不会发生。
-- 复用 automations 的已知事故教训：`schedule-drift-report.ts` 记录过「cron 解析修复导致已存 schedule 含义变化」，上述物化就是针对它的。
+- 复用 automations 的已知事故教训：`schedule-drift-report.ts` / `automation-schedule-drift.ts` 记录过「cron 解析修复导致已存 schedule 含义变化」（前后每年次数对比，`DRIFT_SCAN_DAYS = 730`），上述物化就是针对它的。steward 自己的 schedule 也应做同款诊断。
 
 ### 5.5 外部事件如何变成「一条能验收的任务」
 
@@ -258,7 +259,7 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 - 原稿「动作只在桌面注册」与「orcad 持 router」互斥——`steward:humanAction` 靠本进程的 `getRouterActions()`（`steward-m3.ts:128`），桌面没有 router 就只会返回 `steward_router_unavailable`。所以必须有一条**动作转发**路径：
   1. orcad 在 RPC 上注册一个**唯一的写方法** `steward.humanAction`，权限是新增的 `steward-answer` scope（见 C-M4-18），且只接受**桌面配对**这一种 caller（不接受手机配对）。
   2. 桌面点卡 → 本地`ipcMain` handler 发现「本进程无 router」→ 经已配对的 orcad 连接转发同一条 `HumanAction` → orcad 内执行 → 结果原样回传。桌面侧对用户仍是同一个按钮、同一套错误码。
-  3. **安全**：这条写方法只转发 `HumanAction` 的七种动作，**不**接受任意命令；每次回答都在 orcad 侧按 M3 的既有校验（卡片已处理、run 归属）执行，桌面的会话身份由配对凭证确认。
+  3. **安全**：这条写方法只转发 `HumanAction` 的七种动作（`steward-m3-types.ts:22-30`），**不**接受任意命令；每次回答都在 orcad 侧按 M3 的既有校验（卡片已处理、run 归属）执行，桌面的会话身份由配对凭证确认。**`redo-output` 的 `feedback` 是经网络的人写自由文本**（`steward-view-types.ts:249-255`），而且**已被拼进下一次 worker 的目标文本**（`runner-dispatch.ts:91-101`：`${goal}\n\nFeedback on the previous attempt: ${feedback}`，**无围栏**）。跨机转发后它就是一条外部输入，orcad 侧必须：限长（2 KB）、按 M3 既有掩码规则落账本、**拼接前套 §5.1 的 UNTRUSTED 围栏**——不能因为「是人写的」就放行。
   4. **降级**：orcad 不可达时，桌面按钮显示「管家实例不可达」，并把这次点击本地记为一条 `answer-undelivered` 事件（不写决策），人稍后可重试——**不静默丢弃**。
   5. 验收：守护形态下从桌面点「批准这一次」→ orcad 里的决策变为 applied；断掉 orcad → 按钮变「不可达」，事件可见。
 - **只读 RPC 的范围（回应 codex B4）**见 C-M4-18。
@@ -278,7 +279,13 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 
 **这条依赖的边界必须验证，不能假设**：
 
-- daemon 跨版本存活的前提是**协议兼容**（`daemon-bundle-staleness.ts:13` 的陈旧性判断）——升级后新 orcad 能否接管旧 daemon 里的 PTY，取决于两版 daemon 协议是否兼容。M4 的验收必须包含：连续两个版本（N → N+1）升级时 worker 不掉；若协议不兼容，降级为「续跑」并在卡片上标注，**不声称不中断**。
+- daemon 跨版本存活的前提是**协议兼容**——这一点底座里**有明确机制，不是假设**（v3 补齐证据）：
+  - 设计意图写在源码注释里：`daemon-protocol-version.ts:1`「daemons survive app updates, so wire behavior must be version-gated」。`PREVIOUS_DAEMON_PROTOCOL_VERSIONS`（`:50-54`）列出**1..54 全部**可接受的旧版本，`PROTOCOL_VERSION = 55`。
+  - 新代码向旧 daemon 发请求前先按版本门判能力，例如 `supportsPtyStartupIngress`、`supportsColorQueryReplyColors`（`:56-67`），注释说明「older daemons reject `setColorQueryReplyColors` as an unknown request type」（`:26`）。
+  - 陈旧判定按 **appVersion**：`isDaemonStaleForCurrentBundle`（`daemon-bundle-staleness.ts:13-52`）在 `parsedPid.appVersion !== currentAppVersion` 时为陈旧；无 build metadata 的老 daemon 一律视为陈旧。
+  - **陈旧 ≠ 被杀**：`daemon-pty-daemon-recovery.ts:222-241` 在陈旧时先数活会话——`liveSessionCount > 0`（或活会话数无法核实）时**保留旧 daemon**、只打 warn；只有零活会话且能核实时才 `respawn` 到当前 bundle。所以「升级后 worker 的 PTY 还在」是既有实现的**显式行为**，不是巧合。
+  - **必须如实写的边界**：旧 daemon 被保留意味着跑在它上面的会话**看不到新 daemon 侧的修复**（v55 之类的「rolls the daemon-side terminal fixes into a fresh daemon」要等这些会话排空才生效）。M4 的结论是「steward 的 run 不中断」成立，但**不声称**「升级后立刻拿到新 daemon 的全部修复」。
+- M4 的验收必须包含：连续两个版本（N → N+1）升级时 worker 不掉；若实测被 `respawn` 或被 kill，降级为「续跑」并在卡片上标注，**不声称不中断**。
 - steward 的 run 不是裸 PTY：它还依赖 `orca steward verify`（worker 调用 CLI 写命令证据）、会话 hooks（`SessionStart` 等）在同一版本下写账本。「schema 追加式」**不等于**旧二进制能读新 schema，v2 在这里给了比事实更强的承诺，v3 必须写清并给验收（回应 codex B1）：
   - **现状机制**：`open-ledger.ts:107` 在 `version !== LEDGER_SCHEMA_VERSION && !(version in MIGRATION_STEPS)` 时抛 `STEWARD_LEDGER_UNREADABLE`；`MIGRATION_STEPS` 只含**旧版本 → 新版本**的单向迁移。verify CLI 在执行命令前打开账本（`steward-verify.ts:61`），命令结束后**再次打开**写 `command` 事件（`:83`、`:187`）。若旧版本 verifier 的一条长命令跨越了升级、而新 orcad 已把 v8 迁到 v9，旧进程第二次打开会失败——命令执行成功但没有证据。
   - **跨版本写入协议（C-M4-19）**：
@@ -305,6 +312,8 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
   - **方法集**：`steward.read.summary` / `steward.read.projects` / `steward.read.decisions` / `steward.read.outcomes` 四个只读方法 + `steward.humanAction`（唯一写方法，需 `steward-answer`）。不暴露其它 steward IPC。
   - **DTO 白名单（剔除项写死在这个列表里，实现时以它为准）**：项目 DTO 去掉 `worktreeId`；run DTO 去掉 `ptyId`、`worktreeId`、`cwd`；决策 DTO 去掉 `triggerId`、`originKey` 里的本地标识段之外的外部原文；一切 DTO **不含**：本地绝对路径、PTY/终端句柄、环境变量、`snapshotJson`、命令事件原文（只给「命令已执行」与退出码）、IM/GitHub 凭证或 token 片段、`includeSensitive` 展开路径（那只在桌面本地开）。
   - **远端 DTO 用独立的 TypeScript 类型**（`StewardRemote*`），不复用 `steward-decision-view.ts` 里的桌面类型，避免以后加字段时无意泄漏。
+  - **去掉 `triggerId` 后怎么关联（自审补的一条）**：`triggerId` 在 M3 里既是幂等键也是「这条决策由哪个触发引起」的唯一线索，不能直接删了事。远端 DTO 用一个**不透明 id** 代替：`originRef = 'origin-' + sha256(triggerId).slice(0, 16)`（同一 trigger 在同一次运行内稳定、不可反推原文，因为外部 id 里可能带仓库名/群 id）。远端四个查询之间都用 `originRef` 关联；`steward.humanAction` 的 `HumanAction` 本来就携带 `decisionId`（M3 既有），**不需要** triggerId，所以写路径不受影响。
+  - **`steward.read.outcomes` 的 `sinceAt` 语义**：`sinceAt` 是「上一次响应里的 `ledgerMaxAt`」，读方只取 `at > sinceAt` 的行；没有 `ledgerMaxAt` 时（首次或超时）全量拉最近 N 条。`ledgerMaxAt` 必须是**单调**的（取 max(at)，不取写入时间），否则时钟回拨会让读方漏行。
   - **验收（Vitest）**：对四个只读方法逐个断言响应 JSON 序列化后不含 `snapshotJson` / `ptyId` / `worktreeId` / `cwd` / 绝对路径前缀 / `triggerId`；再断言只有 `steward-read` scope 的 caller 调 `steward.humanAction` 被拒（403），只有 `steward-answer` 的 caller 调 `steward.read.*` 被拒。
 - **手机推送的内容上限**：推送只放标题与一句话，不放 diff、不放命令、不放文件路径（通知会在锁屏显示）。
 
@@ -320,7 +329,7 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 - **git 项目**：每个 task 建一棵独立 worktree，base = 项目当前分支（或用户指定的 base），命名 `steward/<taskId 短哈希>`；worker 的 cwd 是该 worktree；完成后**不自动合并**，在成果清单里给出分支名与 diff 摘要。
 - **非 git 项目**：每 task 一个子目录 `runs/<taskId>/`，共享只读输入区；worker 的产出打包成 patch 放回项目根（`patches/<taskId>.patch`），不直接写主目录。
 - **清理**：任务验收后保留 worktree 直到用户合并或标记放弃；放弃时自动 `worktree remove`（复用 `runtime/worktree-teardown.ts`）。磁盘水位超过阈值时先提示、不静默删。
-- **并发**：复用 Orca 已有的 spawn 准入闸门（`host-spawn-admission.ts`，自动 3 并发 / 活动 8），不自建限流；worktree 创建本身也计入。
+- **并发**：复用 Orca 已有的 spawn 准入闸门（`DEFAULT_SPAWN_ADMISSION_LIMITS`，`host-spawn-admission.ts:128-135`：`automaticConcurrency: 3` / `maxLiveAutomatic: 8`，另有限速 `automaticTokensPerSecond: 1` + `burst: 3`），不自建限流；worktree 创建本身也计入。**这三个数不是 M4 能随便动的**，所以 M4 的并发承诺只能是「有上限 + 排队」（C-M4-16），不能写「每个 issue 同时跑」。
 - **控制器裁定 C-M4-7**：M4 的隔离只到 worktree/子目录这一层，**不**承诺容器或低权账号级的隔离（那是总设计 §12 里列的 v1.1；M4 文档里明确写出这一点，避免给出比实际更强的安全承诺）。
 
 ---
