@@ -355,8 +355,9 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 照 v3 初稿实现，看门狗杀了卡死的 run，之后 `retry-run` 看不到失败 → **不重试、也不升级，任务静静留在 finished**，正是「卡住无声无息」这个 M4 要消灭的问题。所以：
 
 - **终止通道复用，但结论单独写**：先走 `createStopRun`（`router-runtime.ts:80-118`，按 pty→pane→handle 关闭终端），成功后在**同一个事务**里写 `watchdog-terminated` 事件 + `finishRun(runId, 'failed', at, {kind:'watchdog-terminated', …})`，让 M3 的既有失败路径（`retry-run` 在 `MAX_ATTEMPTS` 内重试，耗尽后出 `router-error` 卡）照常接管。
+- **光写 `failed` 还不够（往下追了一层才看到）**：`retryWanted`（`rules.ts:337-351`）要求 `hasEnded(targetRun)` **且** `provesTheExit(trigger.cause)`，而 `provesTheExit`（`rules.ts:163-165`）只认 `'exited' | 'operator_close'`。`RouterTrigger.run-ended.cause` 是 `string | null`（`steward-m3-types.ts:96-102`），所以 watchdog 提交的 trigger 若带 `cause: 'watchdog-terminated'`，**`retryWanted` 会返回 false**，仍然不重试。因此这条裁定包含三处同步：① `provesTheExit` 接受 `'watchdog-terminated'`（它确实证明进程已由管家自己停掉，比 `operator_close` 更强的证据）；② watchdog 提交 `run-ended` trigger 时带 `cause: 'watchdog-terminated'`、`exitCode: null`，id 沿用 `run:<runId>:<ptyId>:cause:watchdog-terminated` 的既有形状；③ `escalationOutcome`（`runner-settlement.ts:325-342`）不能把这条映射成 `not-verified`——它是管家主动判定的失败，映射为 `failed`。
 - **不用 `stop-run` 这个 `HumanAction`**：它是人在卡片上的动作，混进自动路径会让人误以为是有人按的。
-- **验收（Vitest，fake clock）**：一个 in-flight run 无事件达 N+M → 断言终端被关、run 状态是 `failed`（不是 `finished`/`needs-human`）、账本里有 `watchdog-terminated`，且下一 tick 出现重试或失败卡；再用变异把 `'failed'` 换成 `'needs-human'` 证明用例会红。
+- **验收（Vitest，fake clock）**：一个 in-flight run 无事件达 N+M → 断言终端被关、run 状态是 `failed`（不是 `finished`/`needs-human`）、账本里有 `watchdog-terminated`，**且下一 tick 确实产出了 `retry` 结论**（只断言前三条不够——那正是 v3 初稿假绿的地方）。变异三连：把 `'failed'` 换成 `'needs-human'`、把 `cause` 换成 `'operator_close'`、把 `provesTheExit` 的放行去掉，三个变异都必须让用例变红。
   **看门狗的判定数据源**：重复失败命令与无新证据，都读**账本里该 run 的 `command` / `changed-files` 事件**（M3 已写），不新增内存状态、不解析 worker 输出。
 
 **控制器裁定 C-M4-12（回应建造者第 6 问）**：进展看门狗只做**可观察的**判断（重复失败命令、无新证据），**不**做「语义偏离目标」判断——验收标准是自然语言，从里面解析文件路径只能靠猜测，猜错会把正常任务杀掉。语义偏离留给验收环节（M3 的 accept-report 已经会拒绝不合格产出）。
