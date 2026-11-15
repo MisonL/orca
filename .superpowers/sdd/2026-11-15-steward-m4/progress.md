@@ -1,0 +1,173 @@
+# SDD ledger — M4 设计阶段（事件、守护与自愈）
+
+- 设计稿：`docs/superpowers/specs/2026-11-15-steward-m4-events-and-self-healing-design.md`（提交 `77b335ac3d`，`docs/**` 被 gitignore，用 `-f` 入库——与 M1/M2/M3 同处理）
+- 底座事实：`.superpowers/sdd/2026-11-15-steward-m4/facts.md`
+- 建造者通读：完成，10 问全部处理（见设计稿 §11）；控制器裁定 C-M4-1..14（§5–§13）
+- 状态：**draft v2 待用户评审**；未开工、未建计划。
+
+Ruling: M4 设计先于计划，计划在用户评审设计后按 §13 顺序（成果段 → 守护外壳 → worktree → Trigger → Watchdog → 计费 → 升级续跑验收）单独立 — 依据 brainstorming 工作流 — 代价：若用户想在评审前看到任务拆解，需多一轮。
+
+## 2026-11-15 续：codex 复核派出 + 设计稿自纠
+
+- 用户指示「继续推进，也让 codex 审查一下」→ `codex exec -s read-only` 已在后台启动（`codex-run.log`，输出目标 `reviews/codex-m4-design-review.md`）。
+- 评审到达前我先修了四处会被指出的硬伤（提交 `468271e4f0`）：
+  1. 触发器契约缺 `originKey`，且 §5.2 的 `externalId` 与 §5.1 的「对象身份」混用 → 两层拆开（事件 vs 对象）。
+  2. IM **没有任何信任边界**（群里谁都能 @）→ 白名单账号、IM 来源只跑受限档、文本进草拟器前套 M3 围栏、每 chat 每分钟限流。
+  3. 只读 RPC 与手机 push 是数据离开本机的两处 → 只复用 M3 脱敏投影、**不提供** includeSensitive、push 只放标题。
+  4. §6.3「真不中断」依赖 daemon 跨版本 **协议兼容** 与 verify/hook 的一版本读兼容 → 写出依赖并给「不兼容则降级续跑」的出口。
+
+Ruling: 评审到达前先自纠而非等它指出 — 这些是通读设计即可发现的矛盾，等待只浪费一轮 — 代价：与 codex 发现可能重复，重复项合并时无损失。
+
+### codex 第一轮：无结论（2026-11-15）
+
+`codex exec -s read-only` 跑满约 20 分钟、读了大量代码后**没有产出报告就退出**：它最后发现 HEAD 从 `77b335ac3d` 变成 `468271e4f0`（我中途提交了设计稿修订），在核对完新版本后会话结束，未写 `reviews/codex-m4-design-review.md`。日志 `codex-run.log` 约 17k 行。
+
+Ruling：不改 prompt，改用 `-o <file>` 让 codex 把最终回复直接写进文件（服务端产出的最终消息不依赖它自己调工具写盘），并在提示里加一句「HEAD 可能移动，以读到的当前内容为准」 — 依据：退出前它已核对完新 HEAD 并读到了修订后的 §5.1/§5.2/§6，缺的只是落盘 — 代价：多花一轮时间。
+
+### codex 第二轮：不通过（2026-11-15，基线 `468271e4f0`）
+
+报告 `reviews/codex-m4-design-review.md`（用 `-o` 落盘；它自己在只读沙箱里写不了文件）。**7 blocking / 7 should-fix / 2 nit**。控制器逐条核实：
+
+| #                                     | 结论     | 证据                                                                                                                                                                                                                                |
+| ------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B1 跨版本 verify 写入不兼容           | **成立** | `open-ledger.ts:107`：`version !== LEDGER_SCHEMA_VERSION && !(version in MIGRATION_STEPS)` → 抛 unreadable。M4 把 schema 升到 v9 后，升级前启动的旧 `orca steward verify` 第二次 `openLedger` 会失败 → 验收命令跑成功但证据写不进去 |
+| B2 守护形态下桌面无法答卡             | **成立** | `steward-m3.ts:128` 的 `steward:humanAction` 依赖本进程 `getRouterActions()`；router handle 是进程内状态（`router-actions.ts:14`）。orcad 持 router 时桌面点卡只会得到 `steward_router_unavailable`                                 |
+| B3 租约/对象去重无跨进程原子占有      | **成立** | `claimTrigger` 只按 triggerId 唯一；派发事务只保护同一个 decision（`store-router-dispatch.ts:126`），不约束同 originKey 的不同事件；TTL + pid 检查不是 CAS                                                                          |
+| B4 远程只读投影范围不足               | **成立** | 项目投影带 `worktreeId`、run 投影带 `ptyId/worktreeId/cwd`（`steward.ts:266,283-285`）；`RUNTIME_PAIRED_STANDARD` 没有 steward 只读 scope，且含 `workspace/settings-write/host-admin`                                               |
+| B5 草拟提示词未围栏 + 凭证同 UID 可读 | **成立** | `router-session.ts:93-95` `draftPlanPrompt` 直接拼 `request.text`；fence 只用在验收（`:103`）                                                                                                                                       |
+| B6 同文件只读 WAL 与既有实测冲突      | **成立** | `open-ledger-readonly.ts:15-23` 明确记录：即使 `readonly:true` 也会在旁创建 `-wal`/`-shm`，崩溃态还会改写 `-shm`                                                                                                                    |
+| B7 「不新增规则类型」自相矛盾         | **成立** | `steward-m3-types.ts:12-19` 七种规则；`external-task` 是第八种                                                                                                                                                                      |
+
+should-fix 同样成立：SF-1 只读 token 不能评论（自相矛盾）、SF-2 `StewardDispatchRuntime` 无终端输入能力（`dispatch-task.ts:84-100`）、SF-3 顺序把安全门前置放到 trigger 之后、SF-4 admission 3/8 上限与「每个 issue 同时跑」冲突、SF-5 RRULE 版本滞留、SF-6 企微入站待核、SF-7 facts 基线落后。
+
+Ruling：设计稿重写为 v3，B1–B7 全部改为「契约写清 + 验收写死」，不靠措辞回避 — 依据：这些是设计级的可兑现性问题，实现期才发现会返工 — 代价：v3 变长（多出跨版本协议、动作转发、fencing 三节）。
+
+### v3 落地（2026-11-15，提交 `a6a45e2b6f`）
+
+设计稿改写为 draft v3，新增裁定 C-M4-15..21，§11.1 是 codex 17 条意见的逐条对照表：
+
+- **C-M4-15**：正式新增 `RouterRule = 'external-task'`（第八条），三处同步 + v8 旧决策在新 codec 下 `--verify` 复算 0 差异的验收。
+- **C-M4-16**（SF-4）：并发改为「有上限并发 + 排队」；FIFO、失败项目排队尾、项目间轮转、24h 过期出卡、派发时预算预占。
+- **C-M4-17**（B5）：`draftPlanPrompt` 围栏前移至 Trigger 之前；同 UID 凭证暴露诚实说明。
+- **C-M4-18**（B4）：独立 `steward-read` / `steward-answer` RPC scope（不复用 `RUNTIME_PAIRED_STANDARD`）+ 四个只读方法 + `StewardRemote*` DTO 白名单（剔除 `ptyId/worktreeId/cwd/triggerId/绝对路径/snapshotJson/命令原文`）+ Vitest 泄漏断言。
+- **C-M4-19**（B1）：跨版本 verify——① 免迁移「已知更高版本」追加写通道；② 升级不主动迁移（桌面无 in-flight 时或维护窗口才迁）；③ 实测 `recordCommand` 抛错会冒成 exit 1 与「命令失败」撞码 → 改用专用退出码 3 + stderr 一行 + `verify-evidence-missing` 卡。验收含集成：升级前启动的长命令升级后仍写出 `command` 事件。
+- **C-M4-20**（SF-2）：进展看门狗**不加终端输入能力**，动作只有出卡 + 终止；纠偏输入若要做须先写有界可审计的输入契约。
+- **C-M4-21**（SF-3）：§13 重排，停滞终止与跨版本 verify 前移到 Trigger 之前，并给 trigger 派发加 `prerequisite-missing` 准入闸门。
+- §6.4（B6）：桌面改经 RPC 读 orcad，不再同文件只读打开；验收用 `lsof` 断言桌面无 `steward.sqlite*` 句柄。
+- §6.3-1（B2）已在上一轮改写：`steward.humanAction` 动作转发 + `answer-undelivered`，v3 补上 scope 与 caller 限制。
+- §5.4（SF-5）occurrence 物化、§5.2（SF-1）读写分权、§5.3（SF-6）企微仅写回、§12（SF-7）基线说明 + v9 登记清单。
+
+Ruling: v3 不做实现前的行为实验（免迁移通道的双向读写、动作转发的 RPC 实际注册）而只在设计里写死契约与验收 — 依据：这些需要写代码才能证，属实现期第一件事；设计阶段核实到「现状会怎样失败」这一层即可 — 代价：C-M4-19/C-M4-18 的可行性最终由实现期验收裁决，若不过则按写好的降级出口走（verify 降级为重启重跑、桌面读降级为 copy 快照）。
+
+- 下一步：codex 第三轮复核 v3（`codex-prompt-v3.md` → `reviews/codex-m4-design-review-v3.md`），Result 待回。
+
+### v3 自审补的三处（codex 第三轮跑动期间）
+
+1. C-M4-18 去掉 `triggerId` 后远端怎么关联：用 `originRef = 'origin-' + sha256(triggerId)[:16]` 不透明 id（外部 id 里可能带仓库名/群 id，不能原样下发）；`steward.humanAction` 只带 `decisionId`，写路径不受影响。
+2. `sinceAt` / `ledgerMaxAt` 语义写死：`ledgerMaxAt = max(at)` 而非写入时间，单调，否则时钟回拨漏行。
+3. 设计页 §15 的 C-M4-5 旧口径（「桌面只作观察者」）已与新 C-M4-6 冲突，改判为「判断与派发在 orcad；桌面读进度、答卡片，作答经动作转发生效」。
+
+### v3 补的实测事实（提交 `cd9c0645e7`）
+
+自查设计里「引用底座」的每一条，发现三处与事实有出入，已改：
+
+1. **§6.3 daemon 跨版本**：原来只写「取决于协议是否兼容」，实际底座有明确机制——`daemon-protocol-version.ts:1` 注释「daemons survive app updates, so wire behavior must be version-gated」、`PREVIOUS_DAEMON_PROTOCOL_VERSIONS` 列了 1..54（`PROTOCOL_VERSION = 55`）、按版本门判能力（`supportsPtyStartupIngress` 等）。关键在 `daemon-pty-daemon-recovery.ts:222-241`：陈旧时**先数活会话，有活的就保留旧 daemon 只打 warn**，零活会话才 respawn。所以「升级后 worker 的 PTY 还在」是显式行为；但要如实写「保留旧 daemon ⇒ 那些会话拿不到新 daemon 侧修复」。
+2. **§5.4 定时器**：底座**没有 `rrule` 依赖**，也没有完整 RRULE。`parseSchedule` 含 `=` 就当 RRULE，而 `parseRrule`（`automation-schedule-parsing.ts:39-68`）只认 `FREQ=HOURLY|DAILY|WEEKLY` + `BYHOUR/BYMINUTE/BYDAY`，其余抛错。原文「复用 automations 的 RRULE 解析」是错的，改为「复用这套受限方言」；「每月 1 号 / 每季度」目前表达不了，界面上要如实列出支持的形式。
+3. **§7 并发**：闸门数值定位到 `DEFAULT_SPAWN_ADMISSION_LIMITS`（`host-spawn-admission.ts:128-135`），还有限速 `automaticTokensPerSecond: 1` + `burst: 3` —— 比 v2 写的「3 并发 / 8 活动」更严，进一步支撑 C-M4-16 的「有上限 + 排队」。
+
+另两处是自查出来的安全隐患：
+
+4. **C-M4-6**：`redo-output` 的 `feedback` 被无围栏拼进下一次 worker 目标文本（`runner-dispatch.ts:91-101`）。跨机转发后它就是外部输入，已要求限长 2 KB + 落账本按既有掩码 + 拼接前套 UNTRUSTED 围栏。
+5. **C-M4-18**：去掉 `triggerId` 后远端用 `originRef = 'origin-' + sha256(triggerId)[:16]` 关联（外部 id 含仓库名/群 id，不能原样下发）；`ledgerMaxAt` 取 `max(at)` 保证单调，否则时钟回拨漏行。
+
+### codex 第三轮：仍不通过（2026-11-15，基线 f394c2e598）
+
+报告 `reviews/codex-m4-design-review-v3.md`。结论：B2/B3 已关闭；**B1 未关闭**；B4/B5/B6/B7 部分；**2 个新 blocking（NB-1/NB-2）+ 5 个 should-fix（NSF-1..5）**。逐条回源码核实，**全部成立**，其中五条是我 v3 写错事实或验收假绿：
+
+| #                              | 核实结果                 | 证据                                                                                                                                                                                                                                                                                                             |
+| ------------------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| NB-1 停止请求被当成已死        | **成立**                 | `createStopRun`（`router-runtime.ts:100-102`）`await closeTerminal(handle)` 后直接 `return 'stopped'`，**丢弃返回值**；`RuntimeTerminalClose`（`runtime-terminal-contracts.ts:302-311`）带 `ptyKilled` 与 `ptyStopVerdict:'live'\|'unverifiable'`；`stopExplicitlyClosedTabPtys`（`:16-40`）允许 `stopped:false` |
+| NB-2 守护形态暂停/恢复无写路径 | **成立（设计自相矛盾）** | `steward-m3-types.ts:22-30` 七种 HumanAction 里没有「恢复项目/全局暂停」，而 §6.4 说桌面只读                                                                                                                                                                                                                     |
+| B1 兼容方向错                  | **成立**                 | 给新二进制加免迁移分支改变不了**已启动的旧 verifier 进程**（`steward-verify.ts:182` 执行前打开、`:188` 结束后再打开）                                                                                                                                                                                            |
+| B4 originRef 可枚举            | **成立**                 | 公开 `sha256(triggerId)[:16]` 对 `gh:<host>:<repo>:<kind>:<number>` 可离线穷举；另 `RUNTIME_DEVICE_GRANTS` 只有 `['desktop-control']`，`RUNTIME_PAIRED_STANDARD` 无条件放行（grants 收不窄）；`projectIdForWorktree = project:${worktreeId}`（`record-launch.ts:352-354`）**本身就是路径**                       |
+| B6 文件名写错                  | **成立（我写错）**       | `LEDGER_FILE_NAME = 'steward-ledger.db'`（`store.ts:294`），我写的 `steward.sqlite*` 根本不存在                                                                                                                                                                                                                  |
+| B7 验收假绿                    | **成立（我写错）**       | `verifyDecision` → `verifySnapshot` 只比 `snapshotDigest`（`steward-decision-format.ts:48-59`），**不复算规则**；改 rule/verdict 仍 `matched:true`                                                                                                                                                               |
+| NSF-1 退出码撞码               | **成立**                 | `exitCodeOf`（`steward-verify.ts:119-125`）原样透传子命令退出码                                                                                                                                                                                                                                                  |
+| NSF-2 RRULE 静默忽略           | **成立（我写错）**       | `parseRrule` 只 `entries.get()` 四个键，`COUNT=1`/`INTERVAL=2` **静默丢弃**（v3 写「一律抛错」是错的）；cron 能表达 `0 9 1 * *`                                                                                                                                                                                  |
+| NSF-3 targetId 必填            | **成立**                 | `StewardHumanActionArgs`（`steward-view-types.ts:249-255`）`targetId` 必填、`decisionId` 可选                                                                                                                                                                                                                    |
+| NSF-4 占位释放漏终态           | **成立**                 | M3 还有 `not-verified`（`runner-settlement.ts:301`）                                                                                                                                                                                                                                                             |
+| NSF-5 changed-files 事件不存在 | **成立（我写错）**       | `StewardEvent.kind`（`ledger/types.ts:89-106`）没有 `changed-files`；`'changed-files'` 只是验收 prompt 的围栏名（`router-session.ts:142`）；改动集合是验收时 `collectChangedFiles` 现算（`evidence.ts:158-176`）                                                                                                 |
+
+Ruling: v4 新增 C-M4-22（看门狗终止以退出事实为准）、C-M4-23（`steward.control` 控制面），并重写 B1 的过渡模式、B4 的随机映射与「只读配对做不到」、B5 的收缩授权面、B7 的二选一、NSF-1..5 全部 —— 依据：这些是「照做会出事故」的级别（NB-1 会让两个 attempt 同改一棵 worktree；B7 让「语义兼容」的验收恒真） —— 代价：设计稿到 590 行，实现前的第一件事变成「先做过渡模式与 verify 复算二选一的裁定」。
+
+- 遗留：SF-7 的 facts.md 重采样仍未做（实现第一步必须做）；B7 的 A/B 二选一留给用户/实现者裁定。
+
+### v4 自审又修一处（提交 d59410aa60）
+
+v4 初稿引入 `watchdog-stall:<runId>` 当「已计时」标记，**是我自己写错的**：`appendProjectEventOnce` 的 `(projectId, dedupeKey)` 是 UNIQUE 且每个 key **只写一次**（`store-router-dispatch.ts:151-155`、`schema.ts:192-194`），所以只能 arm 一次；一个 run 在 armed 后恢复、之后再卡住就再也 arm 不了 —— 比原来更漏。
+
+改为**纯时间戳判定**：`run.state` 在飞 + 该 run 最后一条事件时间（无事件取 `run.startedAt`，与 `stall-scan.ts:35` 同一式子）距今 ≥ N+M + 无 `report` 事件 → 终止。每个 attempt 各自计时，per-task 的 `stall:<taskId>` 去重只影响提示卡、不影响终止。**不需要新表、新列、新事件**，只需一个 `watchdog-terminated` 结果事件。
+
+- 第四轮 codex 复核已派出（`codex-prompt-v4.md` → `reviews/codex-m4-design-review-v4.md`），结果待回。
+
+### codex 第四轮：仍不通过（2026-11-15，含可执行探针，基线 ~23415cae）
+
+报告 `reviews/codex-m4-design-review-v4.md`（598 行快照，SHA256 `6ff32914…`）。这轮 codex 跑了 Node 探针（提取 `finishRun` 源码 + 真实 v8 DDL 内存 SQLite、evaluate 三输入对照、路径正则、规则变体），**反证了我 v4 的几个方案在物理上做不到**。逐条核实全部成立：
+
+| 编号                 | 探针/源码反证                                                                                                                                                                                                                                                                                          | 结论                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| V4-B1（新 blocking） | `evaluate(snapshot, trigger, draft)` 三输入；`decisionInputOf`（`runner.ts:130-139`）只存 `{message, runIds, taskIds}`；同一 snapshot 配 message/tick 得 dispatch/wait 三结论；`recordDeferral`/`escalateUnjudged` 会改写结论；`git show cac5c3e259` 改过 `budget-stop.applies` 而 `RULE_VERSION` 恒 1 | **v4 的 A 方案不可行** → 新增 C-M4-24（存全输入 + 可执行规则副本 + 旧行 `legacy-unverifiable`） |
+| V4-B2（新 blocking） | `retry-run.applies` → `retryWanted`，不经 `dispatch-task`；`runner-actions.ts:21-27` 只查预算                                                                                                                                                                                                          | 暂停必须在创建 attempt 的唯一入口拦                                                             |
+| NB-1                 | 探针：`finishRun('finished')` 后 `finishRun('failed')` **两次都成功**，事件并存；SQL 无状态条件                                                                                                                                                                                                        | 必须加终态 CAS                                                                                  |
+| B1                   | 探针：v8 DDL 上查 triggers/lease → `no such table`；`open-ledger.ts:46` 会自动迁移；`reconcile-unjudged.ts:147` 的占位永不消失；verifier 先验后等子命令                                                                                                                                                | v4 的过渡模式跑不起来 → 重写 + marker 写屏障                                                    |
+| B7                   | 元数据哈希对「改 applies 不改元数据」**恒绿**；「v8 夹具用 v2 复算必须不匹配」是**错误的负向对照**（第八条规则不命中旧 trigger，结论本就相同）                                                                                                                                                         | 并入 C-M4-24                                                                                    |
+| B5                   | `steward-m3-types.ts:198` 明写权限不是安全边界；worker 可 `curl` 带 token 直连平台                                                                                                                                                                                                                     | A 只能保证「管家不发」，已如实写清 + 剩余风险入接班会                                           |
+| B6                   | 周期采样在采样间隙仍假绿                                                                                                                                                                                                                                                                               | 改注入 `fs.open` 记录器 + 变异对照                                                              |
+
+Ruling: 把「每条验收必须写出使它变红的变异」定为 M4 的硬规则写进 §11.4 —— 依据：codex 三轮共抓到我 5 次「验收恒真」（元数据哈希、周期采样、错误负向对照、`steward.sqlite` 文件名、`--verify` 比摘要），不立这条规则下一轮还会犯 —— 代价：每条验收要配变异，实现期工作量上升。
+
+Ruling: §13 把「账本 v9 + 迁移过渡态」提到第 2 段 —— 依据：后面每一段都写 v9 结构，若先上守护外壳就等于**先把用户库迁到 v9**，而跨版本 verify 兼容还没做（SF-3） —— 代价：第 2 段变重，但它是后面所有段的前提。
+
+- 状态：v5（691 行，C-M4-1..24），提交 `adac87981f`。**下一步是第五轮 codex 复核**，但从三轮的收敛速度看（7→12→12 条，且每轮都有新的可实现性反证），继续「改设计稿 → 复核」的收益在下降。
+
+### 定稿与转实现计划（2026-11-15，用户裁定）
+
+用户裁定：**v5 冻结为定稿**，实现级问题转实现计划与代码评审处理，不再回头改设计稿。
+
+- 设计稿状态改为「定稿 v5（用户裁定）」并写明三轮复核与「不再回头改本文」。
+- 新建 `docs/superpowers/plans/2026-11-15-steward-m4-events-and-self-healing.md`（406 行，提交 `07bc0c98da`）：
+  - **Task 0 事实重采样**（必做）：facts.md 基线 `09423b122e` 已落后，三轮复核都是重查当前源码得出的结论；列出 8 条争点逐一复核。
+  - Task 1 成果段 → 2 账本 v9 + 过渡态 + C-M4-24 复算 → 3 守护外壳 → 4 看门狗与统一闸门 → 5 verify 写入契约 → 6 worktree → 7 Trigger → 8 定时器物化 → 9 计费预占 → 10 升级续跑验收。
+  - **硬规则**：每条验收必须写出使它变红的变异（22 处「变异」）。
+  - **已知不做清单** 6 条写进计划末尾，要求同时出现在 PR 描述与接班会。
+
+Ruling: 把「账本 v9 + 迁移过渡态」放在第 2 段（设计 §13 也是这个顺序），而不是按原 v4 的「守护外壳优先」 —— 依据：后面每一段都写 v9 结构，先上守护外壳等于先把用户库迁到 v9 而跨版本 verify 兼容还没做（SF-3） —— 代价：第 2 段最重，但它是所有后续段的前提，绕不过。
+
+- 状态：**设计定稿、计划就绪、未开工**。下一步是 Task 0（事实重采样）→ Task 1（成果段）。
+
+## 实现进展
+
+### Task 0：事实重采样（`c75bc5f0fa`）
+
+重新采样基线 `07bc0c98da`。设计稿 85 条 `文件:行` 引用**行号全部在范围内**；计划点名的 8 条争点逐条重核，**结论全部不变**（open-ledger 版本拒绝 / `finishRun` 无 CAS / `decisionInputOf` 丢 trigger+draft / `runner-actions` 只查预算 / verify 两次打开 / 配对标准权限无条件放行 / `dedupeKey` 唯一 / `stall-scan` 按 task 去重）。另核 7 条同名文件引用（`store.ts:294` 的 `steward-ledger.db`、`ledger/types.ts:89` 的 kind 集合无 `changed-files`、`runtime-terminal-contracts.ts:302` 的 `ptyKilled`/`ptyStopVerdict`、`steward-view-types.ts:249` 的 `targetId` 必填、`steward.ts:229`、`automations/service.ts:45`、`schema.ts:3`）——全部一致。
+
+细节写进 `facts.md` 顶部的「重采样核对表」。
+
+### Task 1：成果段（`fa86407639`）
+
+`feat/steward-m4` 分支。四部分：`shared/steward-outcome-projection.ts`（五态纯投影）、`main/steward/outcomes/collect-outcome-facts.ts`（账本+git 组装）、`StewardOutcomes.tsx`（组件）、`ipc/steward-outcomes.ts`（IPC，拆文件守 300 行）。
+
+- 新增 32 例测试；`src/main/steward` + `src/shared` 投影 + `src/renderer/.../steward` 共 **57 文件 980 例全绿**，无回归。
+- `node` tsc 干净。
+- **变异四连全部变红并已还原**（`shasum` 校验）：accepted 判定改「有报告即接受」→5 例红；取最早 attempt→1 例红；不可读改动集当空集→1 例红；命令计数恒 0→1 例红。
+
+实现中踩到并记下的三个坑（都是**计划里预判过的类型**）：
+
+1. **esbuild 不查类型**：`vitest` 12 例全绿时 `tsc` 仍报 `StewardRunOutcomeKind` / `isPendingProjectEvent` 不存在——名字在 `shared/steward-view-types.ts` 而非 `shared/steward-m3-types.ts`，且正确名是 `isPendingProjectEventView` / `isPendingRunView`。**教训：每段必须跑 tsc，不能只看 vitest 绿。**
+2. **分层错误**：第一版把投影函数放在 `renderer/components/steward/`，然后从主进程 `import` 它——跨进程边界反向依赖。已移到 `src/shared/`。
+3. **`max-lines` 300 上限**：`ipc/steward.ts` 加完 handler 到 356 行，pre-commit 直接拒。拆出 `ipc/steward-outcomes.ts`。
+4. **类型名撞车**：`StewardListOutcomesResult` 在 M2 已存在（表示 run outcome 列表），新类型改名 `StewardListOutcomeRowsResult`。
+
+Ruling: 成果段的改动集在**读时**用 `collectChangedFiles` + `git diff --numstat` 现算，不新增持久化列 — 依据：C-M4-13 说成果段是纯投影、不新增写者；且验收步已经在用同一函数，读时算与它判的是同一份仓库状态 — 代价：每次读有 git 调用开销（已由「只取每 task 最新 run」限定）。
+
+Ruling: `branch` / `prUrl` 在 Task 1 一律返回 null（不猜） — 依据：M4 的 worktree 分支是 Task 6 才有的东西；从任务标题或 worker 自述里猜分支名等于编造证据 — 代价：成果段暂时只有「文件数 + 命令数」，等 Task 6 才有分支名。
