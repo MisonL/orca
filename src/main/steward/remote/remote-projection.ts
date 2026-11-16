@@ -1,0 +1,302 @@
+/**
+ * The four read-only answers a paired client gets, projected by whitelist (M4 design §6.4, C-M4-18).
+ *
+ * Every field is copied by name: a row's `cwd`, `ptyId`, `worktreeId`, `triggerId`, `snapshotJson`,
+ * `agentEnv` and `launchCommand` are never touched, so adding a column to the ledger cannot leak it
+ * here. Identities go through `steward_remote_refs`: `projectId` (a path) becomes `projectRef`,
+ * `originKey` (enumerable) becomes `originRef`, `decisionId` becomes `decisionRef`, and the only
+ * internal id that crosses is the card's `targetId` — the answer has to name the card it answers.
+ *
+ * The incremental cursor is `updatedAt` (§6.4): read as `pointer > sinceAt`, never `at > sinceAt`.
+ * The ledger rewrites rows in place (a pending decision becomes applied, a card becomes handled), so
+ * a clock-based cursor would miss same-millisecond rewrites and anything after a clock step back.
+ */
+import type SyncDatabase from '../../sqlite/sync-database'
+import type {
+  StewardRemoteDecision,
+  StewardRemoteOutcome,
+  StewardRemoteProject,
+  StewardRemoteReadArg,
+  StewardRemoteReadResult,
+  StewardRemoteSummary
+} from '../../../shared/steward-remote-types'
+import { evidencePassedFor } from '../outcomes/collect-outcome-facts'
+import { outcomeStateOf, type OutcomeState } from '../../../shared/steward-outcome-projection'
+import type { StewardRunOutcomeKind, StewardRunView } from '../../../shared/steward-view-types'
+import { remoteRefFor } from '../ledger/store-remote-refs'
+
+const DEFAULT_LIMIT = 200
+const MAX_LIMIT = 500
+
+/** Whether a row's cursor is inside the requested window. `null` cursors are pre-v9 and never move. */
+function rowsAfter<T extends { updatedAt?: unknown }>(
+  rows: readonly T[],
+  arg: StewardRemoteReadArg
+): T[] {
+  const since = arg.sinceAt ?? -1
+  const limit = Math.min(Math.max(1, arg.limit ?? DEFAULT_LIMIT), MAX_LIMIT)
+  return rows
+    .filter((row) => typeof row.updatedAt === 'number' && row.updatedAt > since)
+    .sort((a, b) => Number(a.updatedAt) - Number(b.updatedAt))
+    .slice(0, limit)
+}
+
+/** The cursor a client passes back next time: the highest `updatedAt` it can still be handed. */
+function cursorOf(rows: readonly { updatedAt?: unknown }[], sinceAt: number): number {
+  let max = sinceAt
+  for (const row of rows) {
+    if (typeof row.updatedAt === 'number' && row.updatedAt > max) {
+      max = row.updatedAt
+    }
+  }
+  return max
+}
+
+type ProjectRow = {
+  id: string
+  kind: string
+  permissionLevel: string
+  autoPausedUntil: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+type DecisionRow = {
+  id: number
+  projectId: string
+  stage: string
+  rule: string
+  verdictKind: string | null
+  reason: string | null
+  triggerJson: string | null
+  updatedAt: number | null
+  eventId: number | null
+}
+
+/**
+ * The card a decision is answered through: the `decision-pending` project event keyed `decision:<id>`
+ * (`runner-records.ts`'s `dedupeKeyOf`). The event row carries no decision id, so the dedupe key is
+ * the link — spelled here exactly once, in the same one-function-per-fact file.
+ */
+function cardEventId(db: SyncDatabase, decisionId: number): number | null {
+  const row = db
+    .prepare(
+      "SELECT id FROM steward_project_events WHERE dedupeKey = ? AND kind = 'decision-pending'"
+    )
+    .get(`decision:${String(decisionId)}`)
+  return row === undefined ? null : Number(row.id)
+}
+
+/** The origin key a decision was judged for, read out of the recorded trigger, or null. */
+function originKeyOf(triggerJson: string | null): string | null {
+  if (triggerJson === null) {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(triggerJson)
+    if (typeof parsed !== 'object' || parsed === null || !('originKey' in parsed)) {
+      return null
+    }
+    const key = (parsed as { originKey: unknown }).originKey
+    return typeof key === 'string' && key !== '' ? key : null
+  } catch {
+    return null
+  }
+}
+
+export function remoteSummary(
+  db: SyncDatabase,
+  sinceAt: number
+): StewardRemoteSummary & { ledgerMaxUpdatedAt: number } {
+  const count = (sql: string): number => Number(db.prepare(sql).get()?.n ?? 0)
+  const ledgerMaxUpdatedAt = Number(
+    db.prepare("SELECT value FROM steward_cursor WHERE name = 'updatedAt'").get()?.value ?? sinceAt
+  )
+  return {
+    ledgerMaxUpdatedAt,
+    projects: count('SELECT COUNT(*) AS n FROM steward_projects'),
+    openRuns: count(
+      "SELECT COUNT(*) AS n FROM steward_runs WHERE state IN ('launching', 'running', 'recovering')"
+    ),
+    pendingDecisions: count("SELECT COUNT(*) AS n FROM steward_decisions WHERE stage = 'pending'"),
+    pendingCards: count('SELECT COUNT(*) AS n FROM steward_project_events WHERE handledAt IS NULL')
+  }
+}
+
+export function remoteProjects(
+  db: SyncDatabase,
+  arg: StewardRemoteReadArg,
+  now: number
+): StewardRemoteReadResult<StewardRemoteProject> {
+  const rows = db
+    .prepare(
+      'SELECT id, kind, permissionLevel, autoPausedUntil, createdAt FROM steward_projects ORDER BY createdAt, id'
+    )
+    .all()
+    .map((row) => ({ ...row, updatedAt: Number(row.createdAt) })) as ProjectRow[]
+  const window = rowsAfter(rows, arg)
+  return {
+    ledgerMaxUpdatedAt: cursorOf(rows, arg.sinceAt ?? 0),
+    rows: window.map((row) => ({
+      projectRef: remoteRefFor(db, 'project', String(row.id), now),
+      kind: String(row.kind) as StewardRemoteProject['kind'],
+      permissionLevel: String(row.permissionLevel) as StewardRemoteProject['permissionLevel'],
+      autoPaused: row.autoPausedUntil !== null && Number(row.autoPausedUntil) > now,
+      createdAt: Number(row.createdAt)
+    }))
+  }
+}
+
+/**
+ * Decisions, newest cursor first in the window. `targetId` is the card when one exists; a decision
+ * that never produced a card (a `wait`) is not answerable, so it is not offered here — the remote
+ * client's only use for a decision is to answer it.
+ */
+export function remoteDecisions(
+  db: SyncDatabase,
+  arg: StewardRemoteReadArg,
+  now: number
+): StewardRemoteReadResult<StewardRemoteDecision> {
+  const rows = db
+    .prepare(
+      `SELECT id, projectId, stage, rule, verdictKind, reason, triggerJson, updatedAt
+       FROM steward_decisions ORDER BY id`
+    )
+    .all() as DecisionRow[]
+  const window = rowsAfter(rows, arg)
+  const projected: StewardRemoteDecision[] = []
+  for (const row of window) {
+    const eventId = cardEventId(db, Number(row.id))
+    if (eventId === null) {
+      continue
+    }
+    const originKey = originKeyOf(row.triggerJson)
+    projected.push({
+      decisionRef: remoteRefFor(db, 'decision', String(row.id), now),
+      projectRef: remoteRefFor(db, 'project', String(row.projectId), now),
+      targetId: `event:${String(eventId)}`,
+      stage: row.stage === 'applied' ? 'applied' : 'pending',
+      rule: row.rule,
+      verdictKind: row.verdictKind ?? '',
+      reason: row.reason ?? '',
+      originRef:
+        originKey === null
+          ? null
+          : remoteRefFor(db, 'origin', `${String(row.projectId)}\u0000${originKey}`, now),
+      at: Number(row.updatedAt ?? 0)
+    })
+  }
+  return { ledgerMaxUpdatedAt: cursorOf(rows, arg.sinceAt ?? 0), rows: projected }
+}
+
+/** The outcome states a 成果 row can carry, in the words the remote label uses. */
+/**
+ * 成果清单 for remote clients (§6.4): one row per task with a run, in the same five states the
+ * desktop's section shows, plus a row per card. The state comes from the shared pure rule
+ * (`outcomeStateOf`) over recorded facts only; the label is a fixed phrase per state — never the
+ * worker's goal text, which is what a lockscreen would otherwise display.
+ *
+ * The cursor for these rows is the task's newest run `updatedAt`: tasks are rewritten in place and
+ * carry no counter of their own, so "which task changed since `sinceAt`" is answered by its runs.
+ */
+const STATE_LABEL: Record<OutcomeState, string> = {
+  accepted: '已验收',
+  'awaiting-review': '待过目',
+  running: '进行中',
+  retrying: '重试中',
+  abandoned: '已放弃'
+}
+
+export function remoteOutcomes(
+  db: SyncDatabase,
+  arg: StewardRemoteReadArg,
+  now: number
+): StewardRemoteReadResult<StewardRemoteOutcome> {
+  const taskRows = db
+    .prepare(
+      `SELECT t.id AS taskId, t.projectId, t.goal, t.attemptCount, t.state AS taskState,
+              MAX(o.outcome) AS outcome,
+              MAX(CASE WHEN e.kind = 'report' THEN 1 ELSE 0 END) AS hasReport,
+              MAX(COALESCE(r.endedAt, r.startedAt, 0)) AS updatedAt
+       FROM steward_tasks t
+       JOIN steward_runs r ON r.taskId = t.id
+       LEFT JOIN steward_run_outcomes o ON o.runId = r.id
+       LEFT JOIN steward_events e ON e.runId = r.id
+       GROUP BY t.id
+       HAVING COUNT(r.id) > 0
+       ORDER BY t.id`
+    )
+    .all()
+  const cardRows = db
+    .prepare(
+      `SELECT id, projectId, kind, handledAt, updatedAt FROM steward_project_events
+       WHERE kind IN ('decision-pending', 'evidence-passed', 'budget-stop', 'stalled', 'router-error', 'interrupted')
+       ORDER BY id`
+    )
+    .all()
+  const rows: StewardRemoteOutcome[] = [
+    ...rowsAfter(taskRows, arg).map((row) => {
+      const outcome = outcomeKindOf(row.outcome)
+      const state = outcomeStateOf({
+        outcome,
+        runState: runStateOf(row.taskState),
+        hasReport: Number(row.hasReport) === 1,
+        evidencePassed: evidencePassedFor(outcome),
+        attempt: Number(row.attemptCount)
+      })
+      return {
+        ref: `task-${String(row.taskId)}`,
+        projectRef: remoteRefFor(db, 'project', String(row.projectId), now),
+        kind: 'task' as const,
+        state,
+        label: STATE_LABEL[state],
+        at: Number(row.updatedAt ?? 0)
+      }
+    }),
+    ...rowsAfter(cardRows, arg).map((row) => ({
+      ref: `card-${String(row.id)}`,
+      projectRef: remoteRefFor(db, 'project', String(row.projectId), now),
+      kind: 'card' as const,
+      state: row.handledAt === null ? 'pending' : 'handled',
+      label: row.handledAt === null ? '待答卡片' : '已答卡片',
+      at: Number(row.updatedAt ?? 0)
+    }))
+  ]
+  rows.sort((a, b) => a.at - b.at)
+  return {
+    ledgerMaxUpdatedAt: cursorOf([...taskRows, ...cardRows], arg.sinceAt ?? 0),
+    rows
+  }
+}
+
+const RUN_OUTCOME_KINDS: ReadonlySet<string> = new Set([
+  'evidence-passed',
+  'accepted',
+  'rejected',
+  'failed',
+  'not-verified'
+])
+
+const RUN_STATES: ReadonlySet<string> = new Set([
+  'launching',
+  'running',
+  'recovering',
+  'needs-human',
+  'finished',
+  'failed',
+  'abandoned'
+])
+
+/** A stored outcome as the shared rule's type, or null when the row holds something else. */
+function outcomeKindOf(value: unknown): StewardRunOutcomeKind | null {
+  return typeof value === 'string' && RUN_OUTCOME_KINDS.has(value)
+    ? (value as StewardRunOutcomeKind)
+    : null
+}
+
+/** A task row's state, narrowed to the view's own state type; anything unknown reads as null. */
+function runStateOf(value: unknown): StewardRunView['state'] | null {
+  return typeof value === 'string' && RUN_STATES.has(value)
+    ? (value as StewardRunView['state'])
+    : null
+}

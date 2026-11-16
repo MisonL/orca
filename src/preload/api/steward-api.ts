@@ -16,6 +16,8 @@ import type {
   StewardListRunsResult,
   StewardListTasksArgs,
   StewardListTasksResult,
+  StewardRemoteAnswerResult,
+  StewardRemoteReadResult,
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardSubmitMessageArgs,
@@ -66,6 +68,20 @@ export type StewardApi = {
    * conclusion is absent from the answer; `evidenceJson` never crosses IPC.
    */
   listOutcomes: (args: StewardListOutcomesArgs) => Promise<StewardListOutcomesResult>
+  /**
+   * Daemon shape (§6.2/§6.4): read orcad's ledger through the paired connection. Only the four
+   * `steward.read.*` methods are accepted; anything else answers `reachable: false`.
+   */
+  remoteRead: (args: {
+    method:
+      | 'steward.read.summary'
+      | 'steward.read.projects'
+      | 'steward.read.decisions'
+      | 'steward.read.outcomes'
+    params?: { sinceAt?: number; limit?: number }
+  }) => Promise<StewardRemoteReadResult>
+  /** Daemon shape: forward one card answer to orcad; an unreachable host is a recorded non-delivery. */
+  remoteAnswer: (args: StewardHumanActionArgs) => Promise<StewardRemoteAnswerResult>
   /** Subscribe to ledger changes; the returned function unsubscribes. */
   onChanged: (callback: (payload: StewardChangedPayload) => void) => () => void
 }

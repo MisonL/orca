@@ -1,3 +1,4 @@
+import { nextUpdatedAt } from './ledger-cursor'
 import { PROJECT_EVENT_COLUMNS, requireRow, toStewardProjectEvent } from './rows'
 import { SerializedProjectWriter } from './store-project'
 import type { StewardProjectEvent } from './types'
@@ -76,9 +77,16 @@ export abstract class SerializedDecisionWriter extends SerializedProjectWriter {
     if ((row.handledAt !== null) === handled) {
       return false
     }
+    // A handled marker is a rewrite the remote cursor must see (§6.4); runs carry no cursor of their
+    // own in M4, so only the project-event table is stamped.
+    const stamp = table === 'steward_project_events' ? nextUpdatedAt(this.db) : null
     this.db
-      .prepare(`UPDATE ${table} SET handledAt = ? WHERE id = ?`)
-      .run(handled ? (now ?? Date.now()) : null, key)
+      .prepare(
+        table === 'steward_project_events'
+          ? `UPDATE ${table} SET handledAt = ?, updatedAt = ? WHERE id = ?`
+          : `UPDATE ${table} SET handledAt = ? WHERE id = ?`
+      )
+      .run(...(handled ? [now ?? Date.now()] : [null]), ...(stamp === null ? [] : [stamp]), key)
     return true
   }
 }

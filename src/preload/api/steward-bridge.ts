@@ -18,6 +18,8 @@ import type {
   StewardListRunsResult,
   StewardListTasksArgs,
   StewardListTasksResult,
+  StewardRemoteAnswerResult,
+  StewardRemoteReadResult,
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardSubmitMessageArgs,
@@ -59,6 +61,10 @@ export const stewardApi = {
   /** M3 (R11B-2): the conclusions of the given runs; a run without one is absent. */
   listOutcomes: (args: StewardListOutcomesArgs): Promise<StewardListOutcomesResult> =>
     ipcRenderer.invoke('steward:listOutcomes', args),
+  remoteRead: (args): Promise<StewardRemoteReadResult> =>
+    ipcRenderer.invoke('steward:remote:read', args),
+  remoteAnswer: (args: StewardHumanActionArgs): Promise<StewardRemoteAnswerResult> =>
+    ipcRenderer.invoke('steward:remote:answer', args),
   onChanged: (callback: (payload: StewardChangedPayload) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: StewardChangedPayload) =>
       callback(payload)

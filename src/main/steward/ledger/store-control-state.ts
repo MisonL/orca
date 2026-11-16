@@ -39,3 +39,37 @@ export abstract class SerializedControlStateReader extends SerializedLedgerWrite
     )
   }
 }
+
+/**
+ * The writes behind `steward.control` (M4 §8.2, C-M4-23). They live on the same class that reads
+ * these facts, so the snapshot's pause answer and the person's pause write can never disagree about
+ * a key name or a column. `null` clears: a resume is the absence of the row/column, not a past time.
+ */
+export abstract class SerializedControlStateWriter extends SerializedControlStateReader {
+  /** The global pause: one control-state row, written by the lease holder on a person's command. */
+  setGlobalPauseUntil(until: number | null, now: number): void {
+    this.runSerializedWrite(() => {
+      if (until === null) {
+        this.db.prepare("DELETE FROM steward_control_state WHERE key = 'global-paused-until'").run()
+        return
+      }
+      this.db
+        .prepare(
+          `INSERT INTO steward_control_state (key, value, at) VALUES ('global-paused-until', ?, ?)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value, at = excluded.at`
+        )
+        .run(String(until), now)
+    })
+  }
+
+  /** A project's pause: the two columns the project row already has for exactly this. */
+  setProjectAutoPauseUntil(projectId: string, until: number | null, reason: string | null): void {
+    this.runSerializedWrite(() => {
+      this.db
+        .prepare(
+          'UPDATE steward_projects SET autoPausedUntil = ?, autoPausedReason = ? WHERE id = ?'
+        )
+        .run(until, reason, projectId)
+    })
+  }
+}

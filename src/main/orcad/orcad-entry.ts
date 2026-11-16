@@ -201,9 +201,7 @@ async function startOrcadRuntime(
     ],
     // WSL must retain desktop-pushed CODEX_HOME instead of host-selected resolvers.
     ...accountLaunch?.runtimeDeps,
-    ...agentHookRuntimeDeps(agentHookServer, observedPaneIdentities, () =>
-      profileStore.getSettings()
-    ),
+    ...agentHookRuntimeDeps(agentHookServer, observedPaneIdentities, profileStore.getSettings),
     // Resolve lazily because daemon swaps replace the provider after construction.
     getLocalProvider: () => getLocalPtyProvider(),
     // Read current daemon ownership; failed/degraded launch cannot claim fresh PTY persistence.
@@ -310,11 +308,11 @@ async function startOrcadRuntime(
   registerCleanup(() => rpc.stop())
   await timed('rpc', () => rpc.start())
   startOrcadAutomations(runtime, profileStore, registerCleanup)
-  const pushService = DesktopPushService.create({
-    runtime,
-    runtimeRpc: rpc,
-    gatewayUrl: resolvePushGatewayOrigin(process.env, getAppEnvironment().isPackaged())
-  })
+  // Daemon shape (M4 §6.2): never fatal.
+  const steward = await import('./orcad-steward')
+  steward.startStewardHostForOrcad(() => runtime, daemonStartup)
+  const gatewayUrl = resolvePushGatewayOrigin(process.env, getAppEnvironment().isPackaged())
+  const pushService = DesktopPushService.create({ runtime, runtimeRpc: rpc, gatewayUrl })
   pushService?.start()
   getAppEnvironment().onWillQuit(() => pushService?.stop())
   console.error(`[orcad] ${describeOrcadBindExposure(bindHost)}`)
@@ -339,7 +337,8 @@ async function startOrcadRuntime(
     rpc,
     agentStates: () => agentHookServer.getStatusSnapshot(),
     hasStagedMigration: () => profileStore.hasStagedOrcadMigrationCatalog(),
-    automationsBusy: () => orcadAutomationsKeepHostBusy(profileStore),
+    automationsBusy: () =>
+      orcadAutomationsKeepHostBusy(profileStore) || steward.stewardHasOpenRuns(),
     emulatorsBusy: async () =>
       (await runtime.getEmulatorBridge()?.hasLiveManagedSessions()) ?? false,
     registerCleanup

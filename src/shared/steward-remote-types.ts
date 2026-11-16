@@ -1,0 +1,93 @@
+/**
+ * What a paired client may see of the steward (M4 design §6.4, C-M4-18).
+ *
+ * These types are deliberately not the desktop view types: RPC crosses a network, so the boundary is
+ * an explicit whitelist of fields rather than a projection that happens to be complete today. A
+ * field added to `StewardDecisionView` tomorrow stays inside the desktop unless someone adds it here
+ * on purpose.
+ *
+ * Two identities never cross this boundary in raw form:
+ *
+ * 1. **`projectId` is a path.** `projectIdForWorktree` builds it as `project:<worktreeId>`, and a
+ *    worktree id is `<repoId>::<absolute path>`. The remote side sees a random `projectRef` and
+ *    every nested reference uses the same one.
+ * 2. **`originKey` is enumerable.** A GitHub origin key names host/repo/PR, so even a digest of it
+ *    can be brute-forced; the remote side sees a random `originRef`.
+ *
+ * `decisionId` is an autoincrement id — a counter is not a path and not an external identifier, but
+ * it is still an internal key, so it too becomes a `decisionRef`. The one internal id that does cross
+ * is the card's `targetId` (`event:<id>`): a human action must name the card it answers, and writing
+ * the card's own internal id is exactly what the answer is keyed on.
+ */
+
+/** A `steward_remote_refs` reference (`'ref-' + 22 bytes base64url`). Opaque, random, stable. */
+export type StewardRemoteRef = string
+
+export type StewardRemoteSummary = {
+  /** The cursor an incremental read passes back as `sinceAt` next time (§6.4, `updatedAt`). */
+  ledgerMaxUpdatedAt: number
+  projects: number
+  openRuns: number
+  pendingDecisions: number
+  pendingCards: number
+}
+
+export type StewardRemoteProject = {
+  projectRef: StewardRemoteRef
+  kind: 'git' | 'folder'
+  permissionLevel: 'restricted' | 'standard' | 'full'
+  autoPaused: boolean
+  createdAt: number
+}
+
+export type StewardRemoteDecision = {
+  decisionRef: StewardRemoteRef
+  projectRef: StewardRemoteRef
+  /** The card a person answers, harmless to expose: an internal event id with no path in it. */
+  targetId: string
+  stage: 'pending' | 'applied'
+  rule: string
+  verdictKind: string
+  /** The rule's own reason text. It is written by this build, never by a worker. */
+  reason: string
+  /** The external object this judgement was about, when it had one. */
+  originRef: StewardRemoteRef | null
+  at: number
+}
+
+export type StewardRemoteOutcome = {
+  ref: string
+  projectRef: StewardRemoteRef
+  /** `run`/`task`/`card` — what the row is, kept as a plain discriminator, not an internal id. */
+  kind: 'run' | 'task' | 'card'
+  state: string
+  /** A short label the client renders; never the worker's own text. */
+  label: string
+  at: number
+}
+
+export type StewardRemoteReadArg = {
+  /** Only rows touched after this cursor. Omitted reads everything. */
+  sinceAt?: number
+  limit?: number
+}
+
+export type StewardRemoteReadResult<T> = {
+  /** Pass back as `sinceAt` for the next incremental read. */
+  ledgerMaxUpdatedAt: number
+  rows: T[]
+}
+
+/** What a paired client may do through `steward.control` (M4 §8.2, C-M4-23). */
+export type StewardRemoteControlArg =
+  | { action: 'pause-project'; projectRef: StewardRemoteRef; until: number }
+  | { action: 'resume-project'; projectRef: StewardRemoteRef }
+  | { action: 'pause-global'; until: number }
+  | { action: 'resume-global' }
+
+/** The card answer as it crosses RPC: the same seven actions, refs instead of internal ids. */
+export type StewardRemoteHumanActionArg = {
+  action: string
+  targetId: string
+  feedback?: string
+}

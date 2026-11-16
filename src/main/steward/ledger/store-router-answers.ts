@@ -5,6 +5,7 @@ import type {
   StewardRunOutcome
 } from '../../../shared/steward-m3-types'
 import { toNullableString, toRouterRule, toVerdictKind } from './router-rows'
+import { nextUpdatedAt } from './ledger-cursor'
 import { requireRow } from './rows'
 import { SerializedRouterDispatchWriter } from './store-router-dispatch'
 
@@ -215,6 +216,9 @@ export abstract class SerializedRouterAnswerWriter extends SerializedRouterDispa
 
   /** The one UPDATE that applies a verdict to a claimed row. Nothing here decides what to write. */
   protected writeDecisionRow(id: number, input: SettleDecisionInput, at: number): void {
+    // The remote cursor's stamp rides the same UPDATE, so "the row changed" and "the client will
+    // see it" are one transaction (M4 §6.4).
+    const stamp = nextUpdatedAt(this.db)
     this.db
       .prepare(
         `UPDATE steward_decisions
@@ -222,7 +226,7 @@ export abstract class SerializedRouterAnswerWriter extends SerializedRouterDispa
                 snapshotJson = ?, snapshotDigest = ?, ruleVersion = ?, at = ?,
                 triggerJson = COALESCE(?, triggerJson),
                 draftJson = COALESCE(?, draftJson),
-                draftDigest = COALESCE(?, draftDigest)
+                draftDigest = COALESCE(?, draftDigest), updatedAt = ?
           WHERE id = ?`
       )
       .run(
@@ -237,6 +241,7 @@ export abstract class SerializedRouterAnswerWriter extends SerializedRouterDispa
         input.triggerJson ?? null,
         input.draftJson ?? null,
         input.draftDigest ?? null,
+        stamp,
         id
       )
   }

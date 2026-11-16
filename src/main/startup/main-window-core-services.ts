@@ -152,7 +152,17 @@ export function attachMainWindowCoreServices(
       isRecoveryReloadInFlight,
       onCodexHomePtySpawned: handleCodexHomePtySpawned,
       onPtyExit: handlePtyExit,
-      onBeforeUpdateQuit: () => preserveStateBeforeUpdateRestart({ codexRuntimeHome, store }),
+      onBeforeUpdateQuit: async () => {
+        // Before the PTYs die (§6.3): whichever runs the update interrupts get a visible card.
+        const { markStewardRunsForUpdateRestart, updateVersionOf } =
+          await import('../steward/updater/update-interrupt-hook')
+        const { getUpdateStatus } = await import('../updater/updater-service')
+        const pending = updateVersionOf(getUpdateStatus())
+        if (pending !== null) {
+          markStewardRunsForUpdateRestart(pending)
+        }
+        await preserveStateBeforeUpdateRestart({ codexRuntimeHome, store })
+      },
       onBeforeUpdateQuitFailure: 'abort',
       updateInstallMode: resolveUpdateInstallMode(state.isServeMode),
       onWorktreeLifecycle: emitPluginWorktreeLifecycle

@@ -99,6 +99,11 @@ export type RpcContext = {
   structuredAgentCliSourceEvidence?: StructuredAgentCliSourceEvidence
   // Multiplexed streams need request-scoped cleanup within their shared socket.
   requestId?: string
+  /**
+   * The params exactly as the request carried them, before the method's schema parsed them. A handler
+   * uses it only to refuse a key the schema would otherwise silently strip.
+   */
+  requestParams?: unknown
   // Device-scoped handlers release owned state when that client disconnects.
   clientId?: string
   // Key navigation by revocable device identity, never bearer token or socket id.

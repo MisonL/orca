@@ -131,6 +131,11 @@ export type LedgerStore = {
   isProjectAutoPaused(projectId: string, now: number): boolean
   /** Whether another task already holds this external object (v9, design §5.1). */
   hasOriginClaim(projectId: string, originKey: string): boolean
+  /** Set or clear the global pause (`steward.control`, M4 §8.2). `null` clears. */
+  setGlobalPauseUntil(until: number | null, now: number): void
+  /** Set or clear a project's own pause; the snapshot rule reads these two columns back. */
+  setProjectAutoPauseUntil(projectId: string, until: number | null, reason: string | null): void
+
   /** Every task, oldest first: the snapshot the router judges from reads them all. */
   listTasks(): StewardTask[]
   startRun(input: StartRunInput): { run: StewardRun; created: boolean }

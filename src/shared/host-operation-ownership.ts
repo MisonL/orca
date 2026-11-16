@@ -67,6 +67,8 @@ export const HOST_OPERATION_OWNERSHIP = {
   ssh: 'host',
   stats: 'host',
   status: 'host',
+  // The steward's RPC answers are served by the host holding its ledger (M4 §6.4).
+  steward: 'host',
   terminal: 'host',
   terminalDaemon: 'host',
   ui: 'host',

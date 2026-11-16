@@ -38,6 +38,9 @@ vi.mock('./ui', () => ({ sendToTrustedUIRenderer: sendToTrustedUIRendererMock })
 vi.mock('../steward/router/router-actions', () => ({ getRouterActions: routerMock }))
 
 export const CHANNELS = [
+  // M4 observer channels (§6.2/§6.4): the daemon-shape read and the forwarded answer.
+  'steward:remote:read',
+  'steward:remote:answer',
   'steward:listProjects',
   'steward:listProjectEvents',
   'steward:listRuns',
@@ -49,7 +52,8 @@ export const CHANNELS = [
   'steward:submitMessage',
   'steward:humanAction',
   'steward:listTasks',
-  'steward:listOutcomes'
+  'steward:listOutcomes',
+  'steward:listOutcomeRows'
 ]
 
 export function runSummary(overrides: Partial<StewardRunSummary> = {}): StewardRunSummary {

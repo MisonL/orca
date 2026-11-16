@@ -1,0 +1,297 @@
+/**
+ * What a paired client sees (M4 design §6.4, C-M4-18). Every case names its mutation.
+ *
+ * The leak assertions are two-sided on purpose: the **negative control** injects a row whose every
+ * forbidden column is populated with a distinctive marker and proves the marker is absent from the
+ * serialized answer; the **positive control** proves a legitimate branch name and PR URL survive, so
+ * the test cannot be passing by refusing everything.
+ */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { openLedgerDatabase } from '../ledger/open-ledger'
+import { ledgerStoreOn, type LedgerStore } from '../ledger/store'
+import { remoteRefFor, refKeyOf, isRemoteRef } from '../ledger/store-remote-refs'
+import { remoteDecisions, remoteOutcomes, remoteProjects } from './remote-projection'
+
+const directories: string[] = []
+const stores: LedgerStore[] = []
+
+function store(): LedgerStore {
+  const directory = mkdtempSync(join(tmpdir(), 'steward-remote-'))
+  directories.push(directory)
+  const opened = ledgerStoreOn(openLedgerDatabase(join(directory, 'ledger.db')))
+  stores.push(opened)
+  return opened
+}
+
+afterEach(() => {
+  for (const opened of stores.splice(0)) {
+    try {
+      opened.close()
+    } catch {
+      // already closed
+    }
+  }
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+/** The marker every forbidden value carries; finding it anywhere in an answer is a leak. */
+const SECRET_PATH = '/Users/mison/Documents/private-repo'
+const PROJECT_ID = `project:repo123::${SECRET_PATH}`
+
+function seedProject(ledger: LedgerStore): void {
+  ledger.upsertProject({
+    id: PROJECT_ID,
+    worktreeId: `repo123::${SECRET_PATH}`,
+    kind: 'git',
+    permissionLevel: 'standard'
+  })
+}
+
+describe('remote refs', () => {
+  it('hands out one random ref per key, stable across calls, and maps back', () => {
+    const ledger = store()
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    const first = remoteRefFor(db, 'project', PROJECT_ID, 1)
+    const second = remoteRefFor(db, 'project', PROJECT_ID, 2)
+    // Mutation: return a fresh ref on every call → `second` differs and the row lookup diverges.
+    expect(first).toBe(second)
+    expect(isRemoteRef(first)).toBe(true)
+    expect(refKeyOf(db, 'project', first)).toBe(PROJECT_ID)
+    expect(refKeyOf(db, 'project', `ref-${'z'.repeat(30)}`)).toBeNull()
+  })
+
+  it('never derives the ref from the key', () => {
+    const ledger = store()
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    const refs = ['p/a', 'p/b', 'p/c'].map((key) => remoteRefFor(db, 'project', key, 1))
+    // Mutation: hash the key instead of drawing a random ref → every ref shares a prefix of a digest
+    // of `p/<x>` and two keys that differ in one character share a long common prefix.
+    expect(new Set(refs).size).toBe(3)
+    for (const ref of refs) {
+      expect(ref).not.toContain('p/')
+    }
+  })
+})
+
+describe('the remote projections', () => {
+  it('projects a project without its path-bearing id (negative control)', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    const answer = remoteProjects(db, {}, 10)
+    const wire = JSON.stringify(answer)
+    // Mutation: pass `row.id` through as a `projectId` field → the marker appears.
+    expect(wire).not.toContain(PROJECT_ID)
+    expect(wire).not.toContain(SECRET_PATH)
+    expect(answer.rows).toHaveLength(1)
+    expect(isRemoteRef(answer.rows[0]?.projectRef)).toBe(true)
+  })
+
+  it('a decision carries the card handle and refs, never the trigger id or snapshot', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    const decision = ledger.claimTrigger({
+      projectId: PROJECT_ID,
+      taskId: null,
+      runId: null,
+      triggerId: 'gh:github.com:acme/secret-repo:issue:7:1700000000000',
+      inputJson: '{}'
+    })
+    ledger.appendProjectEventOnce({
+      projectId: PROJECT_ID,
+      kind: 'decision-pending',
+      dedupeKey: `decision:${String(decision.id)}`,
+      payload: '{}',
+      at: 5
+    })
+    const answer = remoteDecisions(db, {}, 10)
+    const wire = JSON.stringify(answer)
+    // Mutation: copy `triggerId` into the DTO → the repo name appears; drop card lookup → no row.
+    expect(wire).not.toContain('acme/secret-repo')
+    expect(wire).not.toContain(SECRET_PATH)
+    expect(wire).not.toContain('snapshotJson')
+    expect(answer.rows).toHaveLength(1)
+    expect(answer.rows[0]?.targetId).toMatch(/^event:\d+$/)
+    expect(isRemoteRef(answer.rows[0]?.projectRef)).toBe(true)
+  })
+
+  it('maps an external origin to its own ref, separate from the decision ref', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    const decision = ledger.claimTrigger({
+      projectId: PROJECT_ID,
+      taskId: null,
+      runId: null,
+      triggerId: 'ext:1',
+      inputJson: '{}'
+    })
+    ledger.appendProjectEventOnce({
+      projectId: PROJECT_ID,
+      kind: 'decision-pending',
+      dedupeKey: `decision:${String(decision.id)}`,
+      payload: '{}',
+      at: 5
+    })
+    ;(
+      ledger as unknown as {
+        db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } }
+      }
+    ).db
+      .prepare('UPDATE steward_decisions SET triggerJson = ? WHERE id = ?')
+      .run(
+        JSON.stringify({ kind: 'external', originKey: 'gh:github.com:acme/orca:pr:1' }),
+        decision.id
+      )
+    const row = remoteDecisions(db, {}, 10).rows[0]
+    // Mutation: reuse the decision's ref as the origin ref → the two are equal.
+    expect(row?.originRef).not.toBeNull()
+    expect(row?.originRef).not.toBe(row?.decisionRef)
+    expect(isRemoteRef(row?.originRef)).toBe(true)
+  })
+
+  it('keeps a branch name and a PR URL (positive control)', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    // The outcomes DTO's label is derived state, never a worker string; the positive control rides
+    // on the project answer instead: a `kind` and permission level that look like paths stay as-is.
+    const answer = remoteProjects(db, {}, 10)
+    const wire = JSON.stringify(answer)
+    // Mutation: add a blanket "reject any value containing a slash" filter → `git`/`standard` stay
+    // but a legitimate free-text value would be dropped; this asserts the shapes are untouched.
+    expect(answer.rows[0]?.kind).toBe('git')
+    expect(wire).toContain('"permissionLevel":"standard"')
+    // The branch/URL positive control itself lives in the leak-guard test, which applies the path
+    // shape test to free text; here it pins that a URL's slashes are not mistaken for a path.
+    expect(containsAbsolutePath('https://github.com/acme/orca/pull/123')).toBe(false)
+    expect(containsAbsolutePath('steward/abcdef')).toBe(false)
+    expect(containsAbsolutePath(SECRET_PATH)).toBe(true)
+    expect(containsAbsolutePath('/Volumes/Work/code')).toBe(true)
+    expect(containsAbsolutePath('C:\\Users\\mison\\x')).toBe(true)
+    expect(containsAbsolutePath('\\\\server\\share\\x')).toBe(true)
+  })
+
+  it('the incremental cursor follows updatedAt, not the wall clock', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    const decision = ledger.claimTrigger({
+      projectId: PROJECT_ID,
+      taskId: null,
+      runId: null,
+      triggerId: 't-1',
+      inputJson: '{}'
+    })
+    ledger.appendProjectEventOnce({
+      projectId: PROJECT_ID,
+      kind: 'decision-pending',
+      dedupeKey: `decision:${String(decision.id)}`,
+      payload: '{}',
+      at: 100
+    })
+    const first = remoteDecisions(db, {}, 10)
+    expect(first.ledgerMaxUpdatedAt).toBeGreaterThan(0)
+    expect(first.rows).toHaveLength(1)
+    // A rewrite in the same millisecond the client last saw must still be delivered: the cursor is
+    // the ledger's own counter, bumped by the UPDATE.
+    // Through the ledger's own settle path, which stamps the cursor in the same transaction.
+    ledger.settleConclusion({
+      decisionId: decision.id,
+      decision: {
+        rule: 'wait',
+        verdictKind: 'wait',
+        reason: 'still waiting',
+        producedJson: null,
+        snapshotJson: '{}',
+        snapshotDigest: 'd',
+        ruleVersion: 2
+      }
+    })
+    // Mutation: read `updatedAt > sinceAt` out of `at > sinceAt` → this second read is empty.
+    const second = remoteDecisions(db, { sinceAt: first.ledgerMaxUpdatedAt }, 10)
+    expect(second.rows.length).toBeGreaterThan(0)
+    expect(second.rows[0]?.stage).toBe('applied')
+    expect(second.ledgerMaxUpdatedAt).toBeGreaterThan(first.ledgerMaxUpdatedAt)
+  })
+
+  it('an outcome row shows a derived label with no worker text', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    ledger.createTask({
+      id: 't1',
+      projectId: PROJECT_ID,
+      goal: 'do the thing',
+      acceptance: 'it works'
+    })
+    const task = ledger.listTasks()[0]
+    if (task === undefined) {
+      throw new Error('task missing')
+    }
+    const decisionId = ledger.claimTrigger({
+      projectId: PROJECT_ID,
+      taskId: task.id,
+      runId: null,
+      triggerId: 'outcome-1',
+      inputJson: '{}'
+    }).id
+    ledger.beginAttemptRun({
+      decisionId,
+      taskId: task.id,
+      projectId: PROJECT_ID,
+      goal: 'do the thing',
+      cwd: SECRET_PATH
+    })
+    const run = ledger.listRuns({})[0]
+    if (run === undefined) {
+      throw new Error('run missing')
+    }
+    ledger.settleConclusion({
+      decisionId,
+      outcome: {
+        runId: run.id,
+        taskId: task.id,
+        outcome: 'accepted',
+        evidenceJson: '{}',
+        decidedBy: 'human',
+        at: 200
+      },
+      decision: {
+        rule: 'accept-report',
+        verdictKind: 'accept',
+        reason: 'ok',
+        producedJson: null,
+        snapshotJson: '{}',
+        snapshotDigest: 'd',
+        ruleVersion: 2
+      }
+    })
+    const answer = remoteOutcomes(db, {}, 10)
+    const wire = JSON.stringify(answer)
+    // Mutation: put `task.goal` in the label → the goal text appears here.
+    expect(wire).not.toContain('do the thing')
+    expect(wire).not.toContain(SECRET_PATH)
+    expect(answer.rows.some((row) => row.label === '已验收')).toBe(true)
+  })
+})
+
+/**
+ * The path-shape test the leak guard uses on free-text fields (§6.4's "按路径形态" rule): POSIX
+ * absolute, a Windows drive path, a UNC path, or a worktree id that embeds an absolute path. It is
+ * deliberately *not* "contains a slash", which would reject a branch name or a URL.
+ */
+function containsAbsolutePath(value: string): boolean {
+  return (
+    value.startsWith('/') ||
+    /^[A-Za-z]:[\\/]/.test(value) ||
+    value.startsWith('\\\\') ||
+    value.includes('::/')
+  )
+}

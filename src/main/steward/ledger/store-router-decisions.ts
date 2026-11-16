@@ -12,6 +12,7 @@ import {
   toNullableString,
   toStewardDecision
 } from './router-rows'
+import { nextUpdatedAt } from './ledger-cursor'
 import { requireRow } from './rows'
 import {
   SerializedRouterAnswerWriter,
@@ -46,12 +47,13 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterAns
     inputJson: string
   }): { claimed: boolean; id: number; stage: 'pending' | 'applied' } {
     return this.runSerializedWrite(() => {
+      const stamp = nextUpdatedAt(this.db)
       const inserted = this.db
         .prepare(
           `INSERT INTO steward_decisions
              (projectId, taskId, runId, triggerId, stage, ruleVersion, snapshotJson,
-              snapshotDigest, at, rule, verdictKind, reason, inputJson, producedJson)
-           VALUES (?, ?, ?, ?, 'pending', 1, '', '', ?, 'wait', 'wait', '', ?, NULL)
+              snapshotDigest, at, rule, verdictKind, reason, inputJson, producedJson, updatedAt)
+           VALUES (?, ?, ?, ?, 'pending', 1, '', '', ?, 'wait', 'wait', '', ?, NULL, ?)
            ON CONFLICT (triggerId) DO NOTHING`
         )
         .run(
@@ -60,7 +62,8 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterAns
           input.runId,
           input.triggerId,
           Date.now(),
-          input.inputJson
+          input.inputJson,
+          stamp
         )
       const row = requireRow(
         this.db
@@ -307,9 +310,9 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterAns
       }
       this.db
         .prepare(
-          'UPDATE steward_project_events SET handledAt = COALESCE(handledAt, ?) WHERE id = ?'
+          'UPDATE steward_project_events SET handledAt = COALESCE(handledAt, ?), updatedAt = ? WHERE id = ?'
         )
-        .run(at, input.eventId)
+        .run(at, nextUpdatedAt(this.db), input.eventId)
       if (input.decisionId !== undefined) {
         // Only the verdict kind moves: the rule and the evidence stay as the router recorded them.
         const kind = verdictOfHumanAction(action)

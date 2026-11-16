@@ -9,6 +9,11 @@ export abstract class SerializedLedgerWriter {
   private closed = false
   private writeInProgress = false
 
+  /**
+   * The connection every write in this chain goes through. Also the one handle that knows the file it
+   * was opened on: code that must open the same ledger again (the lease's own connection) asks
+   * `ledgerDatabasePathOf` rather than re-deriving the path.
+   */
   constructor(protected readonly db: SyncDatabase) {}
 
   close(): void {
@@ -58,4 +63,10 @@ export abstract class SerializedLedgerWriter {
       this.writeInProgress = false
     }
   }
+}
+
+/** The file a store's connection was opened on; `undefined` for an in-memory database. */
+export function ledgerDatabasePathOf(store: unknown): string | undefined {
+  const db = (store as { db?: SyncDatabase }).db
+  return db?.path
 }

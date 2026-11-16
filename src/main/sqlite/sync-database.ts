@@ -72,10 +72,14 @@ class SyncDatabase {
   private readonly db: DatabaseSync
   private readonly statementCache = new Map<string, SqliteStatement>()
 
+  /** The file this connection was opened on; `undefined` for an in-memory database. */
+  readonly path: string | undefined
+
   constructor(path: SqlitePath, options: SyncDatabaseOptions = {}) {
     if (options.fileMustExist && path !== ':memory:' && !existsSync(path)) {
       throw new Error(`SQLite database does not exist: ${String(path)}`)
     }
+    this.path = typeof path === 'string' && path !== ':memory:' ? path : undefined
     const DatabaseSync = loadDatabaseSync()
     this.db = new DatabaseSync(path, {
       readOnly: options.readonly,

@@ -30,6 +30,7 @@ import {
   type StewardWriteResult
 } from '../../shared/steward-view-types'
 import { registerStewardOutcomeHandlers } from './steward-outcomes'
+import { registerStewardObserverHandlers } from './steward-remote-observer'
 import { registerStewardM3Handlers } from './steward-m3'
 import {
   INVALID_INPUT,
@@ -48,8 +49,14 @@ import { sendToTrustedUIRenderer } from './ui'
 const RUN_NOT_FOUND: StewardError = { error: { code: 'steward_run_not_found' } }
 const EVENT_NOT_FOUND: StewardError = { error: { code: 'steward_event_not_found' } }
 
+/**
+ * The steward IPC's two halves. The M2/M3 channels read this process's ledger; the M4 observer
+ * channels (§6.2/§6.4) read orcad's over the paired connection when the daemon owns it. Both are
+ * registered here so a process that registers the steward registers all of it.
+ */
 export function registerStewardHandlers(): void {
   registerStewardOutcomeHandlers()
+  registerStewardObserverHandlers()
 
   // The subscriber is process-wide and last-install-wins, so registering twice replaces the push
   // target instead of stacking a second one. The payload is exactly `{ scope, projectId? }`.

@@ -19500,6 +19500,9 @@
           "saveFailed": "The permission level could not be saved.",
           "saveUnavailable": "The ledger is not open on this machine, so the level was not saved.",
           "saveProjectMissing": "The ledger no longer knows this project, so the level was not saved."
+        },
+        "StewardRemoteRead": {
+          "title": "Stable history"
         }
       }
     },

@@ -6,6 +6,7 @@ import {
   toStewardProjectEvent
 } from './rows'
 import type SyncDatabase from '../../sqlite/sync-database'
+import { nextUpdatedAt } from './ledger-cursor'
 import type { ProjectEventInsert } from './store-inputs'
 import { SerializedRunWriter } from './store-run-writes'
 import type { StewardProject, StewardProjectEvent } from './types'
@@ -149,8 +150,8 @@ export function insertProjectEventRow(
 ): { inserted: boolean; id: number } {
   const { changes, lastInsertRowid } = db
     .prepare(
-      `INSERT INTO steward_project_events (projectId, kind, payload, at, runId, taskId, dedupeKey)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO steward_project_events (projectId, kind, payload, at, runId, taskId, dedupeKey, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (projectId, dedupeKey) WHERE dedupeKey IS NOT NULL DO NOTHING`
     )
     .run(
@@ -160,7 +161,10 @@ export function insertProjectEventRow(
       input.at,
       input.runId ?? null,
       input.taskId ?? null,
-      input.dedupeKey ?? null
+      input.dedupeKey ?? null,
+      // Taken before the INSERT: a deduped repeat leaves the cursor alone, so a write that changed
+      // nothing does not make every client re-read (M4 §6.4).
+      nextUpdatedAt(db)
     )
   if (Number(changes) === 1) {
     return { inserted: true, id: Number(lastInsertRowid) }

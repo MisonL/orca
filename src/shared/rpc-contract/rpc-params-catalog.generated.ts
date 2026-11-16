@@ -603,6 +603,11 @@ import {
   SshTargetUpdate
 } from './ssh-params'
 import { StatusGetParams } from './status-params'
+import {
+  StewardRemoteControlParams,
+  StewardRemoteHumanActionParams,
+  StewardRemoteReadParams
+} from './steward-remote-params'
 import { ContinueInterruptedParams } from './structured-agent-session-continue-params'
 import { ContinuationContextParams } from './structured-agent-session-identifiers'
 import {
@@ -1481,6 +1486,12 @@ export const RPC_PARAMS_BY_METHOD = {
   'ssh.updateTarget': SshTargetUpdate,
   'stats.summary': null,
   'status.get': StatusGetParams,
+  'steward.control': StewardRemoteControlParams,
+  'steward.humanAction': StewardRemoteHumanActionParams,
+  'steward.read.decisions': StewardRemoteReadParams,
+  'steward.read.outcomes': StewardRemoteReadParams,
+  'steward.read.projects': StewardRemoteReadParams,
+  'steward.read.summary': null,
   'terminal.adoptOrphans': TerminalAdoptOrphans,
   'terminal.agentStatus': TerminalHandle,
   'terminal.clearBuffer': TerminalHandle,

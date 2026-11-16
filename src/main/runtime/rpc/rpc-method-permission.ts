@@ -19,10 +19,32 @@ export type RpcMethodPermission =
   | 'host-admin'
   /** Changes only the caller's own paired-device credential (never another device's). */
   | 'device-self'
+  /**
+   * Reads the steward's ledger over RPC (M4 §6.4, C-M4-18): the four `steward.read.*` methods.
+   * Independent of every other steward scope — a client granted `steward-answer` can answer a card
+   * and still cannot read the project list, and `steward-read` cannot answer anything.
+   */
+  | 'steward-read'
+  /** Answers a steward card (`steward.humanAction`, M4 §6.2 C-M4-6). Never answers for other scopes. */
+  | 'steward-answer'
+  /** Pauses and resumes projects globally or per project (`steward.control`, M4 §8.2 C-M4-23). */
+  | 'steward-admin'
 
-/** Administrative permissions a paired runtime client holds only when granted at pairing time. */
+/**
+ * Administrative permissions a paired runtime client holds only when granted at pairing time.
+ *
+ * The three steward scopes are here so a pairing can hand out **any subset** of them; none of them is
+ * implied by another, and none is in `RUNTIME_PAIRED_STANDARD` (rpc-caller-scope.ts), which is the
+ * unconditionally allowed set. That standard set includes `workspace`, i.e. running commands as this
+ * host's user — so in M4 an on-host "read-only steward device" is still a device that could run any
+ * command. Making a genuinely read-only pairing means taking `workspace` out of that set, which
+ * changes every existing paired client and is explicitly out of M4's scope (design §6.4).
+ */
 export const RUNTIME_DEVICE_GRANTS = [
-  'desktop-control'
+  'desktop-control',
+  'steward-read',
+  'steward-answer',
+  'steward-admin'
 ] as const satisfies readonly RpcMethodPermission[]
 export type RuntimeDeviceGrant = (typeof RUNTIME_DEVICE_GRANTS)[number]
 
@@ -34,5 +56,8 @@ export const RPC_METHOD_PERMISSIONS: readonly RpcMethodPermission[] = [
   'skills-admin',
   'pairing-admin',
   'host-admin',
-  'device-self'
+  'device-self',
+  'steward-read',
+  'steward-answer',
+  'steward-admin'
 ]
