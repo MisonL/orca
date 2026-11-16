@@ -19374,6 +19374,7 @@
               "eventEvidencePassed": "Evidence passed",
               "eventBudgetStop": "Budget used up",
               "eventStalled": "No progress",
+              "eventProgressStalled": "Commands failing",
               "eventRouterError": "Run failed",
               "eventInterrupted": "Interrupted",
               "eventAdmissionDeferred": "Queued"
@@ -19403,6 +19404,7 @@
               "titleBudgetStop": "Today’s budget is used up",
               "budgetResume": "No new tasks today; dispatch resumes tomorrow at 00:00",
               "titleStalled": "No progress for 2 hours",
+              "titleProgressStalled": "Commands keep failing",
               "approveOnce": "Approve this one dispatch",
               "giveUp": "Give up",
               "reject": "Reject",

@@ -331,6 +331,11 @@ export function escalationOutcome(
   if (ctx.trigger.kind !== 'run-ended' || run === null || !hasEnded(run)) {
     return undefined
   }
+  if (ctx.snapshot.watchdogEnded) {
+    // C-M4-22: the watchdog's kill is the steward's own verdict that this attempt failed. It is not an
+    // operator close (that one is `not-verified`), and the failure path that follows is the retry.
+    return outcomeOf(run, 'failed', 'auto', detail)
+  }
   if (ctx.trigger.cause === 'operator_close' && reportOf(ctx.snapshot) === null) {
     return outcomeOf(run, 'not-verified', 'auto', detail)
   }

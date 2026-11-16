@@ -15,14 +15,22 @@
 import { existsSync } from 'node:fs'
 import SyncDatabase from '../../sqlite/sync-database'
 import { isMigrationInFlight } from './ledger-transition'
+import { LEDGER_SCHEMA_VERSION } from './schema'
 
 export type AppendCommandEvidenceResult =
   | { written: true }
   | {
       written: false
-      reason: 'migration-in-progress' | 'no-such-run' | 'unreadable'
+      reason: 'migration-in-progress' | 'schema-too-new' | 'no-such-run' | 'unreadable'
       detail?: string
     }
+
+/**
+ * What the caller knows about the command, when it has not serialized the payload itself. The payload
+ * this produces is the shape every reader already parses (`steward-verify.ts` writes it verbatim), so
+ * a caller can hand the facts and nobody has to keep two spellings of the same JSON in step.
+ */
+export type CommandEvidenceInput = { command: string; exitCode: number }
 
 /** The event kind the worker's acceptance reads as command evidence, as recorded since M1. */
 export const COMMAND_EVENT_KIND = 'command'
@@ -35,7 +43,7 @@ export const COMMAND_EVENT_KIND = 'command'
 export function appendCommandEvidence(
   ledgerPath: string,
   runId: string,
-  payload: string,
+  payload: string | CommandEvidenceInput,
   now: number = Date.now()
 ): AppendCommandEvidenceResult {
   if (!existsSync(ledgerPath)) {
@@ -44,6 +52,7 @@ export function appendCommandEvidence(
   if (isMigrationInFlight(ledgerPath)) {
     return { written: false, reason: 'migration-in-progress' }
   }
+  const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload)
   let db: SyncDatabase
   try {
     db = new SyncDatabase(ledgerPath)
@@ -54,6 +63,11 @@ export function appendCommandEvidence(
     return { written: false, reason: 'unreadable', detail: describe(error) }
   }
   try {
+    // A file stamped newer than this build is one whose owner this process is not: a migration it
+    // cannot run already happened, and a v1-shaped row would be invisible (or wrong) to that owner.
+    if (ledgerVersionOf(db) > LEDGER_SCHEMA_VERSION) {
+      return { written: false, reason: 'schema-too-new' }
+    }
     // A ledger that belongs to nobody else, or an in-memory one, has no run table yet.
     const run = db.prepare('SELECT id FROM steward_runs WHERE id = ?').get(runId)
     if (run === undefined) {
@@ -64,7 +78,7 @@ export function appendCommandEvidence(
       db.prepare('INSERT INTO steward_events (runId, kind, payload, at) VALUES (?, ?, ?, ?)').run(
         runId,
         COMMAND_EVENT_KIND,
-        payload,
+        serialized,
         now
       )
       db.exec('COMMIT')
@@ -80,6 +94,12 @@ export function appendCommandEvidence(
   } finally {
     db.close()
   }
+}
+
+/** The file's stamped schema version; 0 for a file no ledger has opened yet. */
+function ledgerVersionOf(db: SyncDatabase): number {
+  const row = db.prepare('PRAGMA user_version').get()
+  return Number(row === undefined ? 0 : (row.user_version ?? 0))
 }
 
 function describe(error: unknown): string {

@@ -286,7 +286,9 @@ function contextOf(claim: Claim & { snapshot: RouterSnapshot }): ActionContext {
         runId: input.runId,
         taskId: input.taskId
       }),
-    fail: (detail, runId, taskId) => failClaim(facts, detail, runId, taskId)
+    fail: (detail, runId, taskId) => failClaim(facts, detail, runId, taskId),
+    failSkipCard: (detail, runId, taskId) =>
+      failClaim(facts, detail, runId, taskId, { writeCard: false })
   }
 }
 /** What `evaluate` was given and answered: the failure path records it so `--verify` can rejudge. */

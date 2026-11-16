@@ -126,6 +126,11 @@ function projectEventKindLabel(kind: StewardProjectEventKind): string {
       )
     case 'stalled':
       return translate('auto.components.steward.steward.history.copy.eventStalled', 'No progress')
+    case 'progress-stalled':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventProgressStalled',
+        'Commands failing'
+      )
     case 'router-error':
       return translate(
         'auto.components.steward.steward.history.copy.eventRouterError',

@@ -178,17 +178,6 @@ export function attemptsRemain(task: StewardTask | null): boolean {
   return task === null || task.attemptCount <= MAX_ATTEMPTS
 }
 
-/**
- * The auto-retry half of v1's attempt rule, as M4 left it (C-M4-22): a watchdog's kill is never
- * replaced automatically — it fired because the attempt was failing.
- */
-export function autoRetryAfterFailure(
-  snapshot: RouterSnapshotV1,
-  task: StewardTask | null
-): boolean {
-  return attemptsRemain(task) && snapshot.watchdogEnded !== true
-}
-
 /** Which run budget, if either, is spent; a project cap is reported before the global one. */
 export function budgetReached(snapshot: RouterSnapshotV1): 'project' | 'global' | null {
   if (snapshot.budget.projectRunsToday >= PROJECT_RUN_CAP) {

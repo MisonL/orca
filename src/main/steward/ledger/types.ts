@@ -136,6 +136,11 @@ export type StewardProjectEvent = {
     | 'evidence-passed'
     | 'budget-stop'
     | 'stalled'
+    /**
+     * M4: the progress watchdog's alert (C-M4-20) — the run keeps failing its commands. A card, not a
+     * verdict: no state is written, and the run is only stopped if nothing new arrives before L.
+     */
+    | 'progress-stalled'
     | 'router-error'
     | 'interrupted'
     /** Schema v8: deferred at admission. Silent by design — it is not a pending decision. */

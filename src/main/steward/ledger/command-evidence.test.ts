@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
 import { appendCommandEvidence } from './command-evidence'
+import { LEDGER_SCHEMA_VERSION } from './schema'
 import { raiseTransitionMarker, transitionMarkerPath } from './ledger-transition'
 import { openLedger } from './store'
 import { createV8Ledger } from './store-schema-v8-fixture.test-support'
@@ -136,6 +137,38 @@ describe('appendCommandEvidence', () => {
       written: false,
       reason: 'unreadable'
     })
+  })
+
+  it('refuses a ledger a newer build stamped, instead of writing into a shape it cannot see', () => {
+    // The migration-in-flight marker covers "a migration is running now"; a file stamped newer than
+    // this build covers "a migration this build cannot run already happened". Writing v1 columns into
+    // the second is legal but unreadable by whoever owns that file, so the honest answer is a refusal.
+    const path = temporaryLedgerPath()
+    createV8Ledger(path)
+    const db = new SyncDatabase(path)
+    try {
+      db.exec(`PRAGMA user_version = ${String(LEDGER_SCHEMA_VERSION + 1)}`)
+    } finally {
+      db.close()
+    }
+    // Mutation: drop the version check → the write lands in a ledger whose schema this build cannot
+    // read back, and the caller claims `evidence: written`.
+    expect(appendCommandEvidence(path, 'run1', '{"command":"ls","exitCode":0}')).toEqual({
+      written: false,
+      reason: 'schema-too-new'
+    })
+    expect(commandEvents(path)).toEqual([])
+  })
+
+  it('accepts the structured input as well as the pre-serialized payload', () => {
+    const path = temporaryLedgerPath()
+    createV8Ledger(path)
+    // The plan's contract is an object, not a string: a caller that hands a command and its code gets
+    // exactly the payload shape the verifier has always written, so old readers keep working.
+    expect(
+      appendCommandEvidence(path, 'run1', { command: "npm test -- 'a b'", exitCode: 3 }, 7)
+    ).toEqual({ written: true })
+    expect(commandEvents(path)).toEqual([{ command: "npm test -- 'a b'", exitCode: 3 }])
   })
 
   it('the marker path it consults is the one the migration raises', () => {

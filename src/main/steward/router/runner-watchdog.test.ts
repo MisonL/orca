@@ -5,8 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
-import { evaluate } from './evaluate'
-import { DEFERRED_RETRY_MINUTES, hasEnded, reportOf } from './rules'
+import { DEFERRED_RETRY_MINUTES } from './rules'
 import * as s from './runner.test-support'
 import { seedEndedRun } from './runner-runs.test-support'
 import { buildSnapshot } from './snapshot'
@@ -39,55 +38,62 @@ function watchdogEnded(runId: string): RouterTrigger {
   })
   return {
     kind: 'run-ended',
-    id: `run:${runId}:pty-1:exit:137`,
+    id: `run:${runId}:pty-1:cause:watchdog-terminated`,
     projectId: 'p1',
     runId,
-    // What the daemon reports after the kill: a plain exit, indistinguishable from the agent's own.
-    cause: 'exited',
-    exitCode: 137
+    // C-M4-22 ②: the watchdog's own trigger names the cause, which is the proof the retry path needs
+    // when the exit that follows carries nothing provable.
+    cause: 'watchdog-terminated',
+    exitCode: null
   }
 }
 
 describe('a run the watchdog stopped', () => {
-  it('is not retried automatically, and the judgement is recorded instead of disappearing', async () => {
+  it('follows M3’s failure path: it is retried while attempts remain', async () => {
     const r = makeRunner()
     const trigger = watchdogEnded('r1')
     // The fact is taken from the ledger, never from the exit's summary.
-    expect(buildSnapshot(s.state.store, trigger, NOW).watchdogEnded).toBe(true)
-    // The exit proves the process is gone and there is nothing to settle, and the task has an attempt
-    // left — every fact the retry rule reads, except who ended the run.
     const snapshot = buildSnapshot(s.state.store, trigger, NOW)
-    expect({
-      ended: hasEnded(snapshot.targetRun),
-      report: reportOf(snapshot),
-      attempts: snapshot.tasks[0]?.attemptCount
-    }).toEqual({ ended: true, report: null, attempts: 1 })
-    expect(evaluate(snapshot, trigger, null)).toMatchObject({ rule: 'wait' })
-    expect({
-      wd: snapshot.watchdogEnded,
-      ev: s.state.store.listEvents('r1').map((e) => e.kind)
-    }).toEqual({ wd: true, ev: ['watchdog-terminated'] })
+    expect(snapshot.watchdogEnded).toBe(true)
+    expect(snapshot.evidence?.commandEvents).toBeDefined()
     await r.submit(trigger)
-    // Mutation: drop the watchdog hold from `autoRetryAfterFailure` → a replacement is dispatched
-    // immediately and the task's last attempt is spent on the same failure.
-    expect(s.state.dispatched).toHaveLength(0)
-    expect(s.state.store.listTasks()[0].attemptCount).toBe(1)
-  })
-
-  it('is retried when a person asks for one', async () => {
-    const r = makeRunner()
-    watchdogEnded('r1')
-    await r.submit({
-      kind: 'human-action',
-      id: 'human:1:retry-once',
-      projectId: 'p1',
-      action: 'retry-once',
-      targetId: 'r1'
-    })
-    // Mutation: apply the watchdog hold to a human's retry too → the person cannot restart a task the
-    // watchdog stopped, and it is stuck until a plan is re-drafted.
+    // C-M4-22: the watchdog's kill is the steward's own verdict that the attempt failed, so the M3
+    // failure path takes over — one more attempt while MAX_ATTEMPTS allows one.
+    // Mutation: hold the retry back for a watchdog kill → nothing is dispatched and the task stalls on
+    // a card nobody was asked about.
     expect(s.state.dispatched).toHaveLength(1)
     expect(s.state.dispatched[0]).toMatchObject({ taskId: 't1', attemptOf: 'r1' })
+    expect(s.state.store.listTasks()[0].attemptCount).toBe(2)
+  })
+
+  it('records the kill as a failure, never as an operator close', async () => {
+    const r = makeRunner()
+    seedTask(s.state.store, 2)
+    const trigger = watchdogEnded('r1')
+    // An operator close with no report is `not-verified` (escalationOutcome); a watchdog kill must not
+    // borrow that mapping — it is the steward's own verdict that the attempt failed.
+    await r.submit(trigger)
+    const outcome = s.state.store.getOutcome('r1')
+    expect({
+      ended: s.state.store.getRun('r1')?.state,
+      wd: buildSnapshot(s.state.store, trigger, NOW).watchdogEnded
+    }).toEqual({ ended: 'failed', wd: true })
+    // Mutation: drop the `watchdogEnded` branch in `escalationOutcome` → this stays `undefined`.
+    expect(outcome?.runId).toBe('r1')
+    expect(outcome?.outcome).not.toBe('not-verified')
+  })
+
+  it('offers a person the card once the attempts are spent', async () => {
+    const r = makeRunner()
+    seedTask(s.state.store, 2)
+    const trigger = watchdogEnded('r1')
+    await r.submit(trigger)
+    // Mutation: suppress the `router-error` card for a watchdog kill → the last failure ends with no
+    // question, which is the "stuck, silently" M4 exists to prevent.
+    expect(s.state.dispatched).toHaveLength(0)
+    expect(
+      s.state.store.listProjectEvents('p1').filter((event) => event.kind === 'router-error')
+    ).not.toHaveLength(0)
   })
 })
 
@@ -145,6 +151,42 @@ describe('the pause gate at startAttempt', () => {
     s.state.store.setProjectAutoPauseUntil('p1', null, null)
     await r.submit({ kind: 'message', id: 'm2', projectId: 'p1', text: 'fix the build' })
     expect(s.state.dispatched).toHaveLength(1)
+  })
+
+  it('holds every automatic path that would create a new attempt', async () => {
+    const r = makeRunner()
+    seedTask(s.state.store, 1)
+    s.state.store.setProjectAutoPauseUntil('p1', NOW + 3_600_000, 'auto')
+    // ① a run that exited badly would normally be retried;
+    seedEndedRun('r-exit', 'exited')
+    await r.submit({
+      kind: 'run-ended',
+      id: 'run:r-exit:pty-1:exit:1',
+      projectId: 'p1',
+      runId: 'r-exit',
+      cause: 'exited',
+      exitCode: 1
+    })
+    // ② a person asking for one more attempt;
+    await r.submit({
+      kind: 'human-action',
+      id: 'human:7:retry-once',
+      projectId: 'p1',
+      action: 'retry-once',
+      targetId: 'r-exit'
+    })
+    // ③ an approved dispatch.
+    await r.submit({
+      kind: 'human-action',
+      id: 'human:8:approve-dispatch-once',
+      projectId: 'p1',
+      action: 'approve-dispatch-once',
+      targetId: 't1'
+    })
+    // Mutation: gate only the `dispatch-task` rule → ① still dispatches, because a retry never reaches
+    // that rule.
+    expect(s.state.dispatched).toHaveLength(0)
+    expect(s.state.store.listRuns({ onlyOpen: true })).toHaveLength(0)
   })
 
   it('dispatches a queued attempt exactly once after the pause is lifted', async () => {

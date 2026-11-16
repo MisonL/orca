@@ -1,0 +1,52 @@
+import { runPlate, silentAtLeast } from './run-silence'
+import { SILENT_ALERT_MINUTES, STALL_STOP_DELAY_MINUTES, act, judgeable } from './watchdog-scan'
+import type { WatchdogScanInput } from './watchdog-scan'
+
+/**
+ * The stall watchdog (design §8.1, C-M4-22): a run with no event for N minutes gets an alert, and one
+ * with no event for N+M gets stopped. The two stages are one comparison against the same timestamp —
+ * no "already alerted" marker, because a per-run marker written once could never fire twice and a
+ * per-task one is wrong for a task's second attempt (C-M4-22's own argument).
+ *
+ * A run that already recorded a `report` is never stopped: the worker said what it did, and how long
+ * the agent then idles is the router's problem at the exit.
+ */
+export async function startWatchdogScan(input: WatchdogScanInput): Promise<string[]> {
+  const alert = input.silentMinutes ?? SILENT_ALERT_MINUTES
+  const kill = alert + (input.alertMinutes ?? STALL_STOP_DELAY_MINUTES)
+  const killed: string[] = []
+  for (const run of input.store.listRuns({ onlyOpen: true })) {
+    if (!judgeable(input.store, run.id)) {
+      continue
+    }
+    const plate = runPlate(input.store, run)
+    if (silentAtLeast(plate, input.now, kill)) {
+      const outcome = await act(input, run, 'silent', silentDetail(kill))
+      if (outcome.kind === 'settled-failed') {
+        killed.push(run.id)
+      }
+      continue
+    }
+    if (silentAtLeast(plate, input.now, alert)) {
+      // The alert is the same card M3's stall scan wrote, so the view and its "stop" action need no
+      // change; what is new is that silence now has a deadline behind it.
+      input.store.appendProjectEventOnce({
+        projectId: run.projectId,
+        kind: 'stalled',
+        dedupeKey: `stall:${run.id}`,
+        payload: JSON.stringify({
+          detail: `${silentDetail(alert)} It is stopped after ${String(kill)} minutes of silence.`
+        }),
+        runId: run.id,
+        taskId: run.taskId,
+        at: input.now
+      })
+    }
+  }
+  return killed
+}
+
+/** The one sentence both stages quote, so the alert and the kill say the same thing. */
+export function silentDetail(minutes: number): string {
+  return `The run recorded nothing for ${String(minutes)} minutes.`
+}

@@ -26,11 +26,6 @@ export function retryWanted(snapshot: RouterSnapshotV1, trigger: RouterTrigger):
   return (
     trigger.kind === 'run-ended' &&
     provesTheExit(trigger.cause) &&
-    // A run the watchdog stopped is retried only when someone asks: the watchdog fired because the
-    // attempt was failing, and an automatic second attempt would spend the task's last one on the
-    // same failure. v1 learned this in M4 (C-M4-22) and carries the fact; the trigger's own summary
-    // cannot say who killed the process, so v1 asks its host for the fact instead.
-    snapshot.watchdogEnded !== true &&
     snapshot.projectPermission !== 'full' &&
     hasEnded(snapshot.targetRun) &&
     reportOf(snapshot) === null &&

@@ -61,8 +61,9 @@ export type RouterSnapshot = {
    */
   paused: { global: boolean; project: boolean; globalUntil: number | null }
   /**
-   * Whether a watchdog, not the agent, ended the target run (C-M4-22). Such an ending is never
-   * replaced automatically: the watchdog fired because the attempt was failing.
+   * Whether a watchdog, not the agent, ended the target run (C-M4-22). A killed run follows M3's
+   * failure path like any other failure — it is only *how* it ended that differs, and the outcome
+   * record must not call a kill an operator close.
    */
   watchdogEnded: boolean
   /**
@@ -206,27 +207,9 @@ export function taskOf(snapshot: RouterSnapshot): StewardTask | null {
   return taskId === undefined ? null : (snapshot.tasks.find((task) => task.id === taskId) ?? null)
 }
 
-/**
- * Whether the run a trigger names was ended by a watchdog (C-M4-22). Read from the snapshot, which
- * takes it from the run's own `watchdog-terminated` record: the exit a kill produces says nothing
- * about who did the killing, so the trigger's summary is not asked.
- */
-export function watchdogEndedRun(snapshot: Pick<RouterSnapshot, 'watchdogEnded'>): boolean {
-  return snapshot.watchdogEnded
-}
-
 /** A task we cannot see cannot be judged: an unknown attempt count is not "spent". */
 export function attemptsRemain(task: StewardTask | null): boolean {
   return task === null || task.attemptCount <= MAX_ATTEMPTS
-}
-
-/**
- * Whether a failed ending gets an automatic replacement: an attempt is left, and it was not a watchdog
- * that ended the run (C-M4-22) — the watchdog fired because the attempt was failing, so an automatic
- * second attempt would spend the task's last one on the same failure. A person can still ask for one.
- */
-export function autoRetryAfterFailure(snapshot: RouterSnapshot, task: StewardTask | null): boolean {
-  return attemptsRemain(task) && !snapshot.watchdogEnded
 }
 
 /** Which run budget, if either, is spent; a project cap is reported before the global one. */
@@ -393,10 +376,6 @@ export function retryWanted(snapshot: RouterSnapshot, trigger: RouterTrigger): b
   return (
     trigger.kind === 'run-ended' &&
     provesTheExit(trigger.cause) &&
-    // A run the watchdog stopped is retried only when someone asks (C-M4-22): the watchdog fired
-    // because the attempt was failing, and an automatic second attempt would spend the task's last
-    // one on the same failure.
-    !(trigger.kind === 'run-ended' && watchdogEndedRun(snapshot)) &&
     snapshot.projectPermission !== 'full' &&
     hasEnded(snapshot.targetRun) &&
     reportOf(snapshot) === null &&

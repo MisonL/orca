@@ -155,6 +155,11 @@ export type ActionContext = {
   silentDeferral(input: { taskId: string; retryAt: number | null; runId: string | null }): void
   /** Escalate a failed judgement or action, without a second card for a run that already has one. */
   fail(detail: string, runId: string | null, taskId: string | null): SubmitOutcome
+  /**
+   * Record the failure with no card at all, for a case where the card that explains it already exists
+   * (a watchdog kill). The decision and its outcome are still written; only the escalation is skipped.
+   */
+  failSkipCard(detail: string, runId: string | null, taskId: string | null): SubmitOutcome
 }
 
 /** The card id a `targetId` names, or null when it names something else (a run, most often). */

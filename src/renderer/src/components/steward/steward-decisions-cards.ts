@@ -84,6 +84,12 @@ const CARD_SPECS: Readonly<Record<StewardProjectEventKind, CardSpecDefinition | 
     category: 'stalled',
     actions: ['acknowledge', 'stop-run']
   },
+  // The progress watchdog's alert: the same two answers as a stall, because the question is the same
+  // one — keep waiting, or stop it now.
+  'progress-stalled': {
+    category: 'stalled',
+    actions: ['acknowledge', 'stop-run']
+  },
   'launch-failed': {
     category: 'legacy',
     actions: ['mark-handled']
@@ -130,6 +136,11 @@ export function cardTitle(kind: StewardProjectEventKind): string | null {
       return translate(
         'auto.components.steward.steward.decisions.cards.titleStalled',
         'No progress for 2 hours'
+      )
+    case 'progress-stalled':
+      return translate(
+        'auto.components.steward.steward.decisions.cards.titleProgressStalled',
+        'Commands keep failing'
       )
     case 'launch-failed':
       return translate(
@@ -202,7 +213,7 @@ function actionLabel(kind: StewardProjectEventKind, action: StewardCardActionId)
     case 'stop-run':
       // Both spellings are literal calls, so the localization catalog can see each one and a
       // dynamic fallback never hides a key from the runtime catalog (review 11A B1).
-      return kind === 'stalled'
+      return kind === 'stalled' || kind === 'progress-stalled'
         ? translate('auto.components.steward.steward.decisions.cards.stopStalled', 'Ask it to stop')
         : translate('auto.components.steward.steward.decisions.cards.stop', 'Stop')
     case 'mark-handled':

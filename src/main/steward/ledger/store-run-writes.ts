@@ -255,12 +255,19 @@ export abstract class SerializedRunWriter extends SerializedControlStateWriter {
     at: number,
     event?: Omit<StewardEvent, 'id' | 'runId'>
   ): FinishRunResult {
+    // C-M4-22, the rule the design writes in full: "once the watchdog has written its termination,
+    // the exit observer settles the run `failed`". That only holds if the termination is in the table
+    // *before* anyone decides the state — the watchdog writes it first and kills afterwards, so an
+    // exit that arrives mid-kill already sees it, and this read is what makes the outcome independent
+    // of which of the two arrived first. Same transaction as the UPDATE, so no reader sees a state
+    // that contradicts the events beside it.
+    const settledAs = this.watchdogTerminated(id) ? 'failed' : state
     const { changes } = this.db
       .prepare(
         `UPDATE steward_runs SET state = ?, endedAt = ?, updatedAt = ?
           WHERE id = ? AND state IN ${IN_FLIGHT_RUN_STATES_SQL}`
       )
-      .run(state, at, nextUpdatedAt(this.db), id)
+      .run(settledAs, at, nextUpdatedAt(this.db), id)
     if (Number(changes) === 0) {
       // No row at all is a caller bug; a row already terminal is a race the CAS just decided.
       const row = this.db.prepare('SELECT state FROM steward_runs WHERE id = ?').get(id)
@@ -278,6 +285,17 @@ export abstract class SerializedRunWriter extends SerializedControlStateWriter {
       this.insertEvent({ ...event, runId: id })
     }
     return { settled: true }
+  }
+
+  /** Whether a watchdog recorded that it — not the agent — ended this run. */
+  protected watchdogTerminated(runId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "SELECT 1 FROM steward_events WHERE runId = ? AND kind = 'watchdog-terminated' LIMIT 1"
+        )
+        .get(runId) !== undefined
+    )
   }
 
   protected insertEvent(input: Omit<StewardEvent, 'id'>): void {

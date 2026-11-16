@@ -176,6 +176,8 @@ export type LedgerStore = {
     result: FinishRunResult
     cardId: number | null
   }
+  /** Record a watchdog kill without settling the run: the exit that follows settles it `failed`. */
+  recordWatchdogTermination(input: Omit<WatchdogSettleInput, 'card'>): void
   appendEvent(input: Omit<StewardEvent, 'id'>): void
   /**
    * Record that a person answered a blocked run, or took that answer back. Idempotent, and the run's

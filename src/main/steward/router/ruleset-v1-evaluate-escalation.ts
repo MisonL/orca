@@ -1,6 +1,6 @@
 import type { EscalationIntent, RuleContext } from './ruleset-v1-rules'
 import {
-  autoRetryAfterFailure,
+  attemptsRemain,
   deferredEscalation,
   dispatchableDeferred,
   hasEnded,
@@ -109,12 +109,9 @@ export function escalationOfV1({ snapshot, trigger, draft }: RuleContext): Escal
             'the run ended without a report, and its task has no acceptance plan to retry against'
         }
       }
-      if (autoRetryAfterFailure(snapshot, task)) {
-        return null
-      }
-      // A watchdog's kill is not "the attempts are spent": its own card asks the person whether to
-      // try again (C-M4-22), and a second card would ask the same question twice.
-      return snapshot.watchdogEnded === true
+      // A run a watchdog killed takes this same path (C-M4-22): it is a failure like any other, and
+      // what follows is the retry while attempts remain, then the card.
+      return attemptsRemain(task)
         ? null
         : {
             card: 'router-error',

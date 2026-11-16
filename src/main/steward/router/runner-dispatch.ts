@@ -99,6 +99,12 @@ function holdAttempt(
   if (rule === 'retry-run' && intent.taskId !== null) {
     return queueRetry(ctx, intent, `${reason}; ${detail}`)
   }
+  if (intent.attemptOf !== null) {
+    // C-M4-22: a run the watchdog stopped is never replaced automatically, so a start held back here
+    // is not a failure to report — the watchdog's own card is what asks the person. A second
+    // `router-error` would say the same thing in a louder voice.
+    return ctx.failSkipCard(detail, intent.attemptOf, intent.taskId)
+  }
   return ctx.fail(detail, intent.attemptOf, intent.taskId)
 }
 

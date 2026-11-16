@@ -39,4 +39,20 @@ export abstract class SerializedWatchdogWriter extends SerializedRunWriter {
       return { result, cardId: id }
     })
   }
+
+  /**
+   * Record that a watchdog ended this run, without settling it (C-M4-22's unverifiable branch). The
+   * state is left alone on purpose: the stop was not proven, and the exit that follows is what settles
+   * the run — through the same record, which `settleRunOnce` reads.
+   */
+  recordWatchdogTermination(input: Omit<WatchdogSettleInput, 'card'>): void {
+    this.runSerializedWrite(() => {
+      this.insertEvent({
+        runId: input.run.id,
+        kind: 'watchdog-terminated',
+        payload: JSON.stringify({ reason: input.reason, detail: input.detail }),
+        at: input.at
+      })
+    })
+  }
 }

@@ -280,7 +280,8 @@ export function failClaim(
   claim: ClaimFacts,
   detail: string,
   runId: string | null,
-  taskId: string | null
+  taskId: string | null,
+  options: { writeCard?: boolean } = {}
 ): SubmitOutcome {
   const run = runId === null ? null : claim.deps.store.getRun(runId)
   // `runId !== null` restates what `run !== null` already means; the compiler cannot see it.
@@ -289,7 +290,9 @@ export function failClaim(
   const endedFailed = run !== null && run.state === 'failed'
   const outcome = endedFailed && !owned ? outcomeOf(run, 'failed', 'auto', detail) : undefined
   const card =
-    owned || endedFailed ? null : writeCard(claim, { kind: 'router-error', taskId, runId, detail })
+    owned || endedFailed || options.writeCard === false
+      ? null
+      : writeCard(claim, { kind: 'router-error', taskId, runId, detail })
   conclude(claim, {
     rule: 'escalate-ambiguous',
     verdictKind: 'escalate',

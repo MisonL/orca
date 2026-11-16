@@ -18,6 +18,7 @@ vi.mock('../runtime-client', async () => {
 
 import type { HandlerContext } from '../dispatch'
 import { LEDGER_FILE_NAME, openLedger, type LedgerStore } from '../../main/steward/ledger/store'
+import { raiseTransitionMarker } from '../../main/steward/ledger/ledger-transition'
 import { STEWARD_HANDLERS } from './steward'
 
 /**
@@ -228,6 +229,17 @@ describe('orca steward verify', () => {
     expect(withLedger((store) => store.listEvents(currentRun))).toHaveLength(before)
   })
 
+  it('still records acceptance commands while a migration marker is up (Task 5 step 1)', async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+    raiseTransitionMarker(ledgerPath(), process.pid)
+    // The marker stops the *narrow* writer for a ledger it cannot read; ordinary verify reads through
+    // the store, which must not migrate a file under another process's marker — so this runs to prove
+    // what a marker actually does to verify, not to assert an outcome chosen here.
+    const code = await runVerify(['node', '-e', 'process.exit(0)'])
+    expect(code).toBe(0)
+  })
+
   it('refuses evidence written from another directory', async () => {
     currentRun = beginRun(repo)
     startRun(currentRun)
@@ -294,6 +306,33 @@ describe('orca steward verify', () => {
     startRun(currentRun)
 
     expect(await runVerify([])).toBe(2)
+    expect(commandEvents(currentRun)).toHaveLength(0)
+  })
+
+  it("says evidence: written beside the command's own non-zero exit code", async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+
+    // Acceptance ①: the command failed on its own, the evidence landed, and the two facts are told
+    // apart — the code is the child's, the word is verify's.
+    expect(await runVerify(['node', '-e', 'process.exit(3)'])).toBe(3)
+    // Mutation: put the evidence state into the exit code → this call returns something else.
+    expect(write.mock.calls.map((call) => String(call[0]))).toContain('evidence: written\n')
+  })
+
+  it("says evidence: missing without borrowing the command's zero exit code", async () => {
+    currentRun = beginRun(repo)
+    startRun(currentRun)
+    // A migration raised after the run check and before the write is the window the marker covers;
+    // raising it here models the integration case without racing a real migration.
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    raiseTransitionMarker(ledgerPath(), process.pid)
+
+    // Acceptance ②: the command succeeded, the evidence did not land, and the exit code is still the
+    // command's own 0 — silence about the missing evidence is the one thing verify never does.
+    expect(await runVerify(['node', '-e', 'process.exit(0)'])).toBe(0)
+    expect(write.mock.calls.map((call) => String(call[0]))).toContain('evidence: missing\n')
     expect(commandEvents(currentRun)).toHaveLength(0)
   })
 

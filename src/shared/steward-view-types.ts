@@ -62,6 +62,8 @@ export type StewardProjectEventKind =
   | 'evidence-passed'
   | 'budget-stop'
   | 'stalled'
+  /** M4: the progress watchdog's alert — commands keep failing; no state is written yet. */
+  | 'progress-stalled'
   | 'router-error'
   | 'interrupted'
   | 'admission-deferred'
@@ -416,6 +418,7 @@ const PENDING_PROJECT_EVENT_KINDS: ReadonlySet<StewardProjectEventKind> =
     'evidence-passed',
     'budget-stop',
     'stalled',
+    'progress-stalled',
     'router-error',
     'interrupted'
   ])
