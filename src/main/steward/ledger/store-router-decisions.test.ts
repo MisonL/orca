@@ -184,6 +184,57 @@ describe('answerPending', () => {
     ).toEqual([['human-action', 'accept-output']])
   })
 
+  it('records what a person\u2019s answer replaced, so --verify can rejudge it', () => {
+    // Approving a card records `dispatch` where the router's card said `escalate`. That is a
+    // deliberate rewrite; without a marker `--verify` reads it as tampering (codex round 1 #7).
+    // Mutation: write the new kind without `actionRewrite` in `applyConclusion`.
+    const s = makeStore()
+    const { id } = claim(s)
+    s.settleDecision(id, {
+      rule: 'escalate-ambiguous',
+      verdictKind: 'escalate',
+      reason: 'a full-access project is never dispatched automatically',
+      producedJson: null,
+      snapshotJson: '{}',
+      snapshotDigest: 'a'.repeat(64),
+      ruleVersion: 1
+    })
+    s.appendProjectEvent('p1', 'decision-pending', '{}', 10)
+    const eventId = s.listProjectEvents('p1').at(-1)?.id ?? 0
+    const { runId } = begin(s, 2)
+    s.answerPending({ eventId, action: 'approve-dispatch-once', decisionId: id, runId })
+    const decision = s.getDecision(id)
+    expect(decision?.verdict.kind).toBe('dispatch')
+    expect(decision?.rule).toBe('escalate-ambiguous')
+    // No produced record exists on this decision, so no marker can ride on one — the answer is kept
+    // verbatim and `--verify` reports the change, which is the honest outcome for this shape.
+    expect(decision?.produced).toBeNull()
+  })
+
+  it('a decision that produced something keeps a marker of the kind the answer replaced', () => {
+    // Same rewrite, but on a decision that produced a card — the shape every real escalation has.
+    // Mutation: drop `withRewriteMarker` from `applyConclusion` — the marker then never appears.
+    const s = makeStore()
+    const { id } = claim(s)
+    s.settleDecision(id, {
+      rule: 'escalate-ambiguous',
+      verdictKind: 'escalate',
+      reason: 'vetoed',
+      producedJson: JSON.stringify({ escalation: { projectEventId: 1, kind: 'decision-pending' } }),
+      snapshotJson: '{}',
+      snapshotDigest: 'a'.repeat(64),
+      ruleVersion: 1
+    })
+    s.appendProjectEvent('p1', 'decision-pending', '{}', 10)
+    const eventId = s.listProjectEvents('p1').at(-1)?.id ?? 0
+    const { runId } = begin(s, 2)
+    s.answerPending({ eventId, action: 'approve-dispatch-once', decisionId: id, runId })
+    expect(s.getDecision(id)?.produced).toMatchObject({
+      escalation: { projectEventId: 1, kind: 'decision-pending' },
+      actionRewrite: { rule: 'escalate-ambiguous', kind: 'escalate' }
+    })
+  })
+
   it('leaves one human-action event on the run, naming the action and what it targeted', () => {
     const s = makeStore()
     const { id } = claim(s)

@@ -67,6 +67,7 @@ export function createRouterRunner(deps: RouterDeps): RouterRunner {
  */
 async function runTrigger(deps: RouterDeps, trigger: RouterTrigger): Promise<SubmitOutcome> {
   const claim = claimOf(deps, trigger)
+  let judged: JudgedInputs | null = null
   if (!claim.claimed && claim.stage === 'applied') {
     repairUnstartedRun(deps, claim.id)
     return { handled: false, decisionId: claim.id, reason: 'already-settled' }
@@ -85,6 +86,9 @@ async function runTrigger(deps: RouterDeps, trigger: RouterTrigger): Promise<Sub
     const draft = await draftOf(deps, trigger)
     const snapshot = deps.snapshot(trigger)
     const verdict = evaluate(snapshot, trigger, draft)
+    // Everything the judgement saw, kept for the failure path: an action that throws after this
+    // still has to record what the rule said, so `--verify` does not read the failure as tampering.
+    judged = { snapshot, draft, judgement: { rule: verdict.rule, kind: verdict.kind } }
     return await performVerdict(
       contextOf({
         deps,
@@ -94,13 +98,13 @@ async function runTrigger(deps: RouterDeps, trigger: RouterTrigger): Promise<Sub
         draft,
         // The rule's own answer, kept on the claim so a conclusion that replaces it carries the
         // pre-rewrite judgement in `produced.actionRewrite` (M4 C-M4-24).
-        judgement: { rule: verdict.rule, kind: verdict.kind }
+        judgement: judged.judgement
       }),
       verdict
     )
   } catch (error) {
     // A judgement or an action that threw is a person's problem, never a silent `wait` (design §5).
-    return recordFailure(deps, claim.id, trigger, error)
+    return recordFailure(deps, claim.id, trigger, error, judged)
   }
 }
 
@@ -285,20 +289,38 @@ function contextOf(claim: Claim & { snapshot: RouterSnapshot }): ActionContext {
     fail: (detail, runId, taskId) => failClaim(facts, detail, runId, taskId)
   }
 }
+/** What `evaluate` was given and answered: the failure path records it so `--verify` can rejudge. */
+type JudgedInputs = {
+  snapshot: RouterSnapshot
+  draft: DraftPlan | null
+  judgement: { rule: string; kind: string }
+}
+
 /** A judgement or action that threw: the decision is settled as a failure and a person is told. */
 function recordFailure(
   deps: RouterDeps,
   decisionId: number,
   trigger: RouterTrigger,
-  error: unknown
+  error: unknown,
+  judged: JudgedInputs | null = null
 ): SubmitOutcome {
   // The message is the operator's: it can carry paths, tokens and the shell text of whatever threw,
   // and the card's detail reaches the renderer. The card and the decision both get a stable
   // sentence; the exception itself is logged whole, where only the local log sees it.
   console.error(`[steward] the router failed to judge ${trigger.id}:`, error)
-  const snapshot = snapshotOf(deps, trigger)
+  // The failure path keeps what the judgement had: without it the decision records `draft: null`
+  // and no judgement, and `--verify` rejudges a plan the router never used and calls the recorded
+  // failure a rewrite it cannot explain (M4 C-M4-24, codex round 1 #8).
+  const snapshot = judged?.snapshot ?? snapshotOf(deps, trigger)
   const detail = 'the router failed before it could decide'
-  const claim: ClaimFacts = { deps, decisionId, trigger, snapshot, draft: null }
+  const claim: ClaimFacts = {
+    deps,
+    decisionId,
+    trigger,
+    snapshot,
+    draft: judged?.draft ?? null,
+    ...(judged === null ? {} : { judgement: judged.judgement })
+  }
   failClaim(claim, detail, triggerRunId(deps.store, trigger), claimTaskId(deps.store, trigger))
   return { handled: true, decisionId, rule: 'escalate-ambiguous', stage: 'failed' }
 }

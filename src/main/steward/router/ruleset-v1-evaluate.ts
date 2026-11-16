@@ -8,21 +8,18 @@ import type {
 } from './ruleset-v1-rules'
 import {
   budgetReached,
-  budgetTally,
   dispatchIntent,
   dispatchPermission,
   dispatchableDeferred,
   hasEnded,
   planOf,
   reportOf,
-  retryAttemptOf,
-  retryWanted,
-  scopeTaskIdOf,
   startsWork,
   taskOf,
   vetoed,
   waitingDeferred
 } from './ruleset-v1-rules'
+import { budgetTally, retryAttemptOf, retryWanted, scopeTaskIdOf } from './ruleset-v1-predicates'
 import { escalationOfV1 } from './ruleset-v1-evaluate-escalation'
 
 /**

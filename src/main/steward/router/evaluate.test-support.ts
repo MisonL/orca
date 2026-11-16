@@ -6,6 +6,7 @@
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import type { StewardRun, StewardTask } from '../ledger/types'
 import type { DraftPlan, RouterSnapshot } from './rules'
+import type { RunEvidence } from './evidence'
 
 export const NOW = 1_700_000_000_000
 
@@ -34,6 +35,39 @@ const task = (): StewardTask =>
     attemptCount: 1,
     acceptanceJson: JSON.stringify({ criteria: ['pnpm test passes'], readonly: false })
   }) as StewardTask
+
+/** A run that ended, for the triggers whose judgement reads its state. */
+export function endedRun(): StewardRun {
+  return { ...run(), id: 'r9', state: 'finished' } as StewardRun
+}
+
+/** The evidence of a run that left a report saying it ran the acceptance command successfully. */
+export function passingEvidence(): RunEvidence {
+  return {
+    commandEvents: [{ id: 'c1', command: 'pnpm test', exitCode: 0 }],
+    report: { summary: 'done', commands: [{ command: 'pnpm test', exitCode: 0 }], risks: '' },
+    changedFiles: ['src/a.ts'],
+    changedFilesUnreadable: false,
+    readonly: false,
+    readonlyUnreadable: false,
+    reportUnreadable: false,
+    baseSha: 'b',
+    resultSha: 'r',
+    bypassDetected: false
+  }
+}
+
+/** A `run-ended` trigger for `endedRun()`. */
+export function runEndedTrigger(): RouterTrigger {
+  return {
+    kind: 'run-ended',
+    id: 'run:r9:inc1:exit:0',
+    projectId: 'p1',
+    runId: 'r9',
+    cause: 'exited',
+    exitCode: 0
+  }
+}
 
 export function routedSnapshot(over: Partial<RouterSnapshot> = {}): RouterSnapshot {
   return {

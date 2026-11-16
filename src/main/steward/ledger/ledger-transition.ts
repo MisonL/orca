@@ -104,41 +104,55 @@ export type DrainReport = { drained: boolean; reason: string }
 export function readDrainReport(ledgerPath: string): DrainReport {
   const db = new SyncDatabase(ledgerPath)
   try {
-    const inFlight = db
-      .prepare(`SELECT id FROM steward_runs WHERE state IN ${IN_FLIGHT_RUN_STATES_SQL} ORDER BY id`)
-      .all()
-      .map((row) => String(row.id))
-    if (inFlight.length > 0) {
-      return {
-        drained: false,
-        reason: `${String(inFlight.length)} run(s) still in flight: ${inFlight.join(', ')}`
-      }
-    }
-    if (!tableExists(db, 'steward_decisions')) {
-      return { drained: true, reason: 'no claims table to wait on' }
-    }
-    const pending = db
-      .prepare(
-        `SELECT d.id AS id FROM steward_decisions d
-          WHERE d.stage = 'pending'
-            AND NOT EXISTS (
-              SELECT 1 FROM steward_project_events e
-               WHERE e.dedupeKey = ? || CAST(d.id AS TEXT)
-            )
-          ORDER BY d.id`
-      )
-      .all(STALLED_CLAIM_KEY_PREFIX)
-      .map((row) => String(row.id))
-    if (pending.length > 0) {
-      return {
-        drained: false,
-        reason: `${String(pending.length)} unresolved claim(s): ${pending.join(', ')}`
-      }
-    }
-    return { drained: true, reason: 'nothing in flight and nothing waiting to be judged' }
+    return drainReportOf(db)
   } finally {
     db.close()
   }
+}
+
+/**
+ * The same three conditions, judged **inside the caller's write transaction**. This is the form the
+ * migration uses: a drain check outside the lock that protects the migration is a check another
+ * writer can invalidate between the look and the write (a new run starts, and the file is migrated
+ * under it — the exact stranding the whole window exists to prevent).
+ */
+export function inTransactionDrainReport(db: SyncDatabase): DrainReport {
+  return drainReportOf(db)
+}
+
+function drainReportOf(db: SyncDatabase): DrainReport {
+  const inFlight = db
+    .prepare(`SELECT id FROM steward_runs WHERE state IN ${IN_FLIGHT_RUN_STATES_SQL} ORDER BY id`)
+    .all()
+    .map((row) => String(row.id))
+  if (inFlight.length > 0) {
+    return {
+      drained: false,
+      reason: `${String(inFlight.length)} run(s) still in flight: ${inFlight.join(', ')}`
+    }
+  }
+  if (!tableExists(db, 'steward_decisions')) {
+    return { drained: true, reason: 'no claims table to wait on' }
+  }
+  const pending = db
+    .prepare(
+      `SELECT d.id AS id FROM steward_decisions d
+        WHERE d.stage = 'pending'
+          AND NOT EXISTS (
+            SELECT 1 FROM steward_project_events e
+             WHERE e.dedupeKey = ? || CAST(d.id AS TEXT)
+          )
+        ORDER BY d.id`
+    )
+    .all(STALLED_CLAIM_KEY_PREFIX)
+    .map((row) => String(row.id))
+  if (pending.length > 0) {
+    return {
+      drained: false,
+      reason: `${String(pending.length)} unresolved claim(s): ${pending.join(', ')}`
+    }
+  }
+  return { drained: true, reason: 'nothing in flight and nothing waiting to be judged' }
 }
 
 function tableExists(db: SyncDatabase, table: string): boolean {

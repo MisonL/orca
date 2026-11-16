@@ -234,3 +234,28 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 **测试**：`ruleset-versions.test.ts`（9 例，含哈希、两个版本各自「按传入 trigger 判」、v1/v2 各自规则数）、`steward-verify-rules.test.ts`（12 例，四条验收各配变异）、`steward-migrate.test.ts`（5 例，临时目录真文件端到端）。变异验证：`judgeV1` 固定 trigger → 2 例红；v1 复用 `judgeV2` → 1 例红；legacy 返回 `matched:true` → 1 例红；删掉 rule 比对 → 4 例红；去掉排空检查 → migrate 用例红。
 
 **codex 复查（只读）抓到 2 条真问题并已修**：① v1 副本漏导入 `dispatchPermission`（运行期 `ReferenceError`）、`RunEvidence` 导入路径错（`../evidence` → `./evidence`）；② 哈希只锁文件字节，**锁不住 `ruleset-versions.ts` 里的 judge 装配**——据此把 `judgeV1` 挪进冻结文件，并给两个版本各加一条「按传入 trigger 判」的用例。第 3 条「简化版本登记层」已采纳。
+
+### Task 2 修复轮（codex 只读复查两轮，14 条，逐条核实后全部成立）
+
+**第一轮（8 条）**，代码复现或源码确认：
+
+1. [P1] `boot.ts` 仍走自动迁移的 `openLedger` → **成立**。改为 `openLedgerForBoot`：先看 marker（在迁移就本次不打开）、`openLedgerTransitioning` 不迁移打开、未排空则**不交 store**、排空则调共享迁移后再开。
+2. [P1] 排空检查与迁移取锁之间可插入新 run → **成立**。`runLedgerMigration` 改为 `BEGIN IMMEDIATE` 内重读 stamp + `inTransactionDrainReport` + 迁移 + `migration-done` + `COMMIT` 一个事务。
+3. [P1] 提交后崩溃留下永久 marker，重跑退出 0 → **成立**。两处修：stamp 已是 v9 时**清掉遗留 marker**（提交即证明迁移完成）；未排空路径也清自己的 marker。每次开始前先清陈旧 marker 再升起。
+4. [P1] 损坏输入被当 legacy、退出 0 → **成立**。`readDecisionInputs` 拆成 `absent` / `corrupt` / `inputs`，`corrupt` → `content-changed`；`draftIntact` 提到 ruleset 查找之前。
+5. [P1] 伪造 `actionRewrite` 可掩盖篡改 → **成立**。改写白名单改成「改写前→改写后」**成对**表，且要求 `produced` 带改写证据（defer 要 queue 事实、escalate 要卡片）。
+6. [P2] 白名单漏真实路径（拒绝后替补 `accept-report→retry-run` 等）→ **成立**，补齐三对；`completeClaim`/`completeUnstarted` 用 `judgeNow` 补记真答案。
+7. [P2] 人工答卡改 verdict 漏标记 → **成立**。`applyConclusion` 在 kind 变化且 `produced` 可解析时写 `actionRewrite`。
+8. [P2] 动作抛错丢失原判断与真 draft → **成立**。`runTrigger` 把 `{snapshot, draft, judgement}` 交给 `recordFailure`。
+
+**第二轮（6 条，行号指向修复前提交）**：第 1/2/3/4/5 条与第一轮同题，核对修复后代码已覆盖；第 6/7/8 条同第一轮 6/7/8，已修。
+
+**Ruling（v1 冻结副本补齐 helper）**：v1 三个文件里其实缺 `retryWanted`/`retryAttemptOf`/`budgetTally`/`scopeTaskIdOf`/`dispatchIntent`/`canonicalJson`（第一轮 codex 只查了 `dispatchPermission` 一处），v1 的 `evaluate` 副本引用它们会 `ReferenceError`。补法：从 M3 原文逐字复制，拆成 `ruleset-v1-predicates.ts`（重试/预算谓词）与 `ruleset-v1-canonical.ts`（规范化序列化），避开 `max-lines` 300。哈希清单从 3 个文件扩到 5 个，测试同步。
+
+**工程坑**：
+
+1. **`applyConclusion` 里用 `{ ...previous, verdictKind: undefined }` 会把 kind 写回 null**：既有的「answerPending maps each deciding answer」用例立刻红（`wait`）。修法：`verdictOfHumanAction(action)` 为 undefined 时显式传 `{}`，并在 `applyConclusion` 里用三元组装 `{}`。
+2. **`oxfmt` 在 `max-lines` 之前跑**：格式化会改变冻结文件的 sha256。**顺序必须是 oxfmt → oxlint → 再钉哈希**。
+3. **`readDecisionInputs`/`draftIntact` 的判定顺序**：digest 必须早于 ruleset 查找，否则「未知 ruleVersion + 改过 draft」会走 legacy 分支。
+
+**新增测试**：`run-migration.test.ts`（7 例：锁内排空、遗留 marker、未排空不留 marker、陈旧 marker、migration-done 同事务、新版本拒改、step runner 的 stamp 最后写）、boot 升级三例、runner 两条失败路径回归、answerPending 两条改写标记、verify-rules 五条。变异逐一验证：boot 换回 `openLedger` → 2 例红；去掉 `judged` → 1 例红；去掉 `withRewriteMarker` → 1 例红；删 `accept-report→retry-run` 对 → 2 例红；排空移到事务外 → `run-migration` 例红。

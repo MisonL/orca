@@ -48,25 +48,32 @@ export function serializeDecisionInputs(input: {
   }
 }
 
-/** The triggers and drafts a row holds, or `null` when it predates v9 (or holds nonsense). */
+/**
+ * The triggers and drafts a row holds. Three answers, and they are deliberately not two:
+ * - `{ kind: 'absent' }`: the row predates v9. Nothing can be rejudged, and saying so is honest.
+ * - `{ kind: 'corrupt' }`: the row **says** it has inputs and they do not parse. That is a damaged
+ *   row, not an old one, and reporting it as "legacy" would let a hand-edited draft pass as merely
+ *   unverifiable.
+ * - `{ kind: 'inputs', … }`: the recorded judgement's inputs.
+ */
+export type DecisionInputsRead =
+  | { kind: 'absent' }
+  | { kind: 'corrupt'; detail: string }
+  | { kind: 'inputs'; trigger: RouterTrigger; draft: DraftPlan | null }
+
 export function readDecisionInputs(row: {
   triggerJson: string | null
   draftJson: string | null
-}): { trigger: RouterTrigger; draft: DraftPlan | null } | null {
+}): DecisionInputsRead {
   if (row.triggerJson === null || row.draftJson === null) {
-    return null
+    return { kind: 'absent' }
   }
   try {
     const trigger: unknown = JSON.parse(row.triggerJson)
     const draft: unknown = JSON.parse(row.draftJson)
-    return {
-      trigger: trigger as RouterTrigger,
-      draft: draft as DraftPlan | null
-    }
-  } catch {
-    // A row that will not parse is not rejudgeable, which is the same answer as a row without the
-    // columns: `legacy-unverifiable`, never a match.
-    return null
+    return { kind: 'inputs', trigger: trigger as RouterTrigger, draft: draft as DraftPlan | null }
+  } catch (error) {
+    return { kind: 'corrupt', detail: error instanceof Error ? error.message : String(error) }
   }
 }
 

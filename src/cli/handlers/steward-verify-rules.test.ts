@@ -21,8 +21,11 @@ import { serializeDecisionInputs } from '../../main/steward/router/decision-inpu
 import { canonicalJson } from '../../main/steward/router/rules'
 import {
   draftPlan,
+  endedRun,
+  passingEvidence,
   messageTrigger,
   routedSnapshot,
+  runEndedTrigger,
   tickTrigger
 } from '../../main/steward/router/evaluate.test-support'
 import { verifyRules } from './steward-verify-rules'
@@ -164,6 +167,67 @@ describe('verifyRules', () => {
       matched: null,
       reason: 'legacy-unverifiable'
     })
+  })
+
+  // ---------------------------------------------------------------- codex round 1's findings, pinned
+
+  it('a forged rewrite with no evidence behind it is reported, not excused', () => {
+    // A plain dispatch relabelled `admission-deferred` and given a matching marker, with none of the
+    // queue facts a real deferral records. Mutation: drop `rewriteHasEvidence`.
+    const forged = decision({
+      rule: 'admission-deferred',
+      verdict: { kind: 'defer', reason: 'relabelled' },
+      produced: { actionRewrite: { rule: 'dispatch-task', kind: 'dispatch' } }
+    })
+    expect(verifyRules(forged)).toMatchObject({ matched: false, reason: 'rewrite-invalid' })
+  })
+
+  it('a corrupt input column is a damaged row, not a legacy one', () => {
+    // Mutation: fold `corrupt` back into `absent` — this then reports `matched: null` and exits 0.
+    const corrupt = decision({ draftJson: '{' })
+    expect(verifyRules(corrupt)).toMatchObject({ matched: false, reason: 'content-changed' })
+  })
+
+  it('a row with a corrupt draft is caught before any rule version is consulted', () => {
+    const corrupt = decision({ draftJson: '{', ruleVersion: 9 })
+    expect(verifyRules(corrupt)).toMatchObject({ matched: false, reason: 'content-changed' })
+  })
+
+  it('on a refused report the rule says accept-report, and the retry-over-it row verifies', () => {
+    // The one shape where a refused report's replacement is a match: the rule rejudges
+    // `accept-report/accept`, and the row records that same pair rewritten into `retry-run/retry`.
+    // Mutation: drop that pair from `LEGAL_REWRITES` — this becomes `rewrite-invalid`.
+    const snapshot = routedSnapshot({ targetRun: endedRun(), evidence: passingEvidence() })
+    const snapshotJson = canonicalJson(snapshot)
+    const trigger = runEndedTrigger()
+    const inputs = serializeDecisionInputs({ trigger, draft: null })
+    const retry: StewardDecision = {
+      ...decision(),
+      triggerId: trigger.id,
+      rule: 'retry-run',
+      verdict: { kind: 'retry', reason: 'the rejected report is replaced by one more attempt' },
+      produced: { actionRewrite: { rule: 'accept-report', kind: 'accept' } },
+      snapshotJson,
+      snapshotDigest: snapshotDigestOf(snapshotJson),
+      ...inputs
+    }
+    const result = verifyRules(retry)
+    expect({ matched: result.matched, reason: result.reason }).toEqual({
+      matched: true,
+      reason: null
+    })
+  })
+
+  it('the retry-over-refusal pair is legal, and a rejudged dispatch over it is not', () => {
+    // The loop records `accept-report/accept` replaced by `retry-run/retry` when a refused report's
+    // replacement starts. With this fixture the rule rejudges `dispatch-task`, so the row is a real
+    // mismatch — but it is a *mismatch*, not `rewrite-invalid` (the pair is one the loop can write).
+    const retry = decision({
+      rule: 'retry-run',
+      verdict: { kind: 'retry', reason: 'the rejected report is replaced by one more attempt' },
+      produced: { actionRewrite: { rule: 'accept-report', kind: 'accept' } }
+    })
+    expect(verifyRules(retry)).toMatchObject({ matched: false, reason: 'rule-changed' })
   })
 
   it('a snapshot edited in place is caught before the rules are asked', () => {

@@ -43,13 +43,15 @@ afterEach(() => {
 
 describe('migrateLedgerNow', () => {
   it('refuses a v8 ledger whose run is still in flight, and changes nothing', () => {
-    // Mutation: let `migrateLedgerNow` skip the drain check — the file is stamped v9 and the
+    // Mutation: let `runLedgerMigration` skip the drain check — the file is stamped v9 and the
     // "changes nothing" assertions fail.
     const path = temporaryLedgerPath()
     createV8Ledger(path)
     const result = migrateLedgerNow(path, 1_700_000_000_000)
     expect(result).toMatchObject({ kind: 'drained-false' })
     expect(userVersion(path)).toBe(8)
+    // The marker a refused attempt raised must not outlive it: a stale marker makes every later
+    // verifier report `evidence: missing` for ever. Mutation: leave it up on the not-drained path.
     expect(existsSync(transitionMarkerPath(path))).toBe(false)
   })
 

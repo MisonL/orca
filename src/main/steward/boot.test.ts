@@ -6,6 +6,7 @@ import SyncDatabase from '../sqlite/sync-database'
 import { bootStewardLedger, resetStewardBootForTests, type RecoveryStep } from './boot'
 import { setStewardChangeNotifier } from './ledger/change-notifier'
 import { getLedger, setLedger } from './ledger/ledger-singleton'
+import { clearTransitionMarker, raiseTransitionMarker } from './ledger/ledger-transition'
 import { openLedger, type LedgerStore } from './ledger/store'
 import type { StewardRun } from './ledger/types'
 
@@ -507,5 +508,78 @@ describe('bootStewardLedger', () => {
     expect(error).toHaveBeenCalled()
     // The ledger stays installed: a failed recovery must not also stop launch recording.
     expect(getLedger()).not.toBeNull()
+  })
+})
+
+describe('boot during an upgrade', () => {
+  it('never migrates a ledger whose drain point is not reached', async () => {
+    // The pre-M4 boot opened the file and let the open migrate it — the stranding C-M4-19 exists to
+    // prevent: a `verify` started before this build then cannot record its evidence. A v8 ledger with
+    // a run still in flight must stay v8, and boot must continue without a ledger.
+    // Mutation: give `openLedgerForBoot` back `openLedger` — the stamp becomes 9 and this fails.
+    const path = ledgerPath()
+    const seed = openLedger(path)
+    const run = startRun(seed, { cwd: '/w/upgrade' })
+    seed.close()
+    expect(run.state).toBe('running')
+    // The seed's own writes left the file at v9; put it back to the shape the previous build wrote.
+    const downgrade = new SyncDatabase(path)
+    try {
+      downgrade.exec('PRAGMA user_version = 8')
+    } finally {
+      downgrade.close()
+    }
+
+    const recover = vi.fn(async () => [])
+    await bootStewardLedger({ ledgerPath: path, recover, probeLive: completeProbe([]) })
+
+    const db = new SyncDatabase(path)
+    try {
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+    } finally {
+      db.close()
+    }
+    expect(getLedger()).toBeNull()
+    expect(recover).not.toHaveBeenCalled()
+  })
+
+  it('migrates a drained v8 ledger and then boots normally', async () => {
+    const path = ledgerPath()
+    const seed = openLedger(path)
+    seed.close()
+    // A drained v8 ledger: the file the previous build left with nothing running.
+    const db = new SyncDatabase(path)
+    try {
+      db.exec('PRAGMA user_version = 8')
+    } finally {
+      db.close()
+    }
+    await bootStewardLedger({
+      ledgerPath: path,
+      recover: async () => [],
+      probeLive: completeProbe([])
+    })
+    const check = new SyncDatabase(path)
+    try {
+      expect(Number(check.prepare('PRAGMA user_version').get()?.user_version)).toBe(9)
+    } finally {
+      check.close()
+    }
+  })
+
+  it('waits for a migration another process started', async () => {
+    const path = ledgerPath()
+    const seed = openLedger(path)
+    seed.close()
+    raiseTransitionMarker(path, 1)
+    // Mutation: drop the `isMigrationInFlight` guard — boot would open (and here, migrate) the file
+    // while the other process holds the barrier.
+    await bootStewardLedger({
+      ledgerPath: path,
+      recover: async () => [],
+      probeLive: completeProbe([])
+    })
+    expect(getLedger()).toBeNull()
+    clearTransitionMarker(path)
   })
 })

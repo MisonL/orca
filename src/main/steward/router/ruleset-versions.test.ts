@@ -39,10 +39,12 @@ const here = import.meta.dirname
  * turns this red.
  */
 const FROZEN_V1_FILES: Record<string, string> = {
-  'ruleset-v1-rules.ts': 'd61b9e5aebf8746badfee86d8668fd4af0f09813e5aa2b3c9f6553b9419372fa',
-  'ruleset-v1-evaluate.ts': '6214662c51017c23a8aa00f4364e5efe0c19748c2924644ffd3247c1758ad469',
+  'ruleset-v1-rules.ts': '4cc3b2480216c2264a9a6ab5a960925ad674da2eb7c41787c7dd01dc820ff870',
+  'ruleset-v1-evaluate.ts': '223212b0773dec20b79caf7c35d1737a30e29a2fb829cb1ec52dfb526c03ad9d',
   'ruleset-v1-evaluate-escalation.ts':
-    'fdba7161e587b97c9577561ef73669a74ee3ee8901e789f8dafc94bb7f6aac4b'
+    'fdba7161e587b97c9577561ef73669a74ee3ee8901e789f8dafc94bb7f6aac4b',
+  'ruleset-v1-predicates.ts': '48672716bc3d9f0be3740681502beb3eec9dcf3e85e35a7b6804c094dde2fb57',
+  'ruleset-v1-canonical.ts': '4cf34255a1ef808745675dff2ae1ff5294201594c43b1b669f35b7e0143bd994'
 }
 
 function hashOf(file: string): string {

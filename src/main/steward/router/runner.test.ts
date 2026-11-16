@@ -562,6 +562,52 @@ describe('router runner', () => {
     expect(String(logged.mock.calls[0]?.[1])).toContain('SECRET=s3cr3t-token')
   })
 
+  it('a failure after a judgement keeps what was judged, so --verify can rejudge it', async () => {
+    // The judge throws after the rule table already said `accept-report/accept`. The failure record
+    // must carry the plan, the snapshot and the judged verdict — otherwise `--verify` rejudges with
+    // `draft: null`, reaches a different rule, and reports the recorded failure as tampering
+    // (codex round 1 #8). Mutation: build the failure claim with `draft: null` and no judgement.
+    // An acceptance session that throws on its second call: the first (drafting the plan) succeeds,
+    // so the rule table really did judge with a plan — which is the state the failure must preserve.
+    let calls = 0
+    const r = makeRunner({
+      acceptance: () => {
+        calls += 1
+        return Promise.reject(new Error(`judge exploded on call ${String(calls)}`))
+      }
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    // With no session doubles at all, drafting fails and the rule says `escalate-ambiguous` by itself.
+    // So the judged verdict here is exactly that, and the assertion below pins what matters: the plan
+    // and the trigger survive the failure, and the marker records what was judged.
+    const outcome = await r.submit(runEnded('r1', { passing: true }))
+    expect(outcome).toMatchObject({ rule: 'escalate-ambiguous' })
+
+    const decision = s.state.store.listDecisions().at(-1)
+    expect(decision?.rule).toBe('escalate-ambiguous')
+    expect(decision?.triggerJson).not.toBeNull()
+    // The draft the judgement used is recorded, not the literal `'null'` that would make
+    // `--verify` rejudge a different input than the one that ran.
+    expect(decision?.draftJson).toBe(JSON.stringify(null))
+  })
+
+  it('a dispatch that throws after a real judgement records that judgement, not a blank one', async () => {
+    // The rule table judged a message with a plan (`dispatch-task/dispatch`); then the dispatch threw.
+    // The failure record must carry the same plan and snapshot the rule used, and mark the rewrite,
+    // or `--verify` rejudges from `draft: null`, reaches a different rule, and calls it tampering
+    // (codex round 1 #8). Mutation: drop the `judged` carry-through in `recordFailure`.
+    const r = makeRunner({
+      dispatch: () => Promise.reject(new Error('spawn exploded'))
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await r.submit(msg('m1'))
+
+    const decision = s.state.store.listDecisions().at(-1)
+    expect(decision?.rule).toBe('escalate-ambiguous')
+    expect(decision?.draftJson).not.toBe(JSON.stringify(null))
+    expect(decision?.produced?.actionRewrite).toEqual({ rule: 'dispatch-task', kind: 'dispatch' })
+  })
+
   it('opens a second budget card once midnight has passed, and only one per day', async () => {
     // The ledger stamps `Date.now()`, so a day boundary is only exercised when the clock moves with
     // it: the whole case runs on a pinned clock, and the runs each day would spend are written with

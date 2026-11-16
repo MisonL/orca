@@ -1,5 +1,8 @@
 import { setLedger } from './ledger/ledger-singleton'
-import { defaultLedgerPath, openLedger, type LedgerStore } from './ledger/store'
+import { isMigrationInFlight } from './ledger/ledger-transition'
+import { openLedgerTransitioning, type TransitioningLedger } from './ledger/ledger-transition'
+import { runLedgerMigration } from './ledger/run-migration'
+import { defaultLedgerPath, type LedgerStore } from './ledger/store'
 import { emitStewardChanged } from './ledger/change-notifier'
 import type { StewardRun } from './ledger/types'
 import { applyRecovery, type RecoveryOutcome, type RecoverySpawn } from './recovery/apply-recovery'
@@ -29,6 +32,48 @@ export type StewardBootOptions = {
   canSpawn?: () => Promise<boolean>
 }
 
+/**
+ * Open the ledger the way an upgrade-safe boot must (M4 design §6.3, C-M4-19).
+ *
+ * The old behaviour — open, and let the open migrate — is exactly the stranding the transition mode
+ * exists to prevent: a `verify` that started before this build may still open the file after its
+ * command ends, and migrating under it loses that write with no record. So boot opens **without**
+ *  migrating, asks the shared migration step whether the file has drained, and only then hands out a
+ * store:
+ *
+ *   - already at this version: a store, and the process continues normally;
+ *   - older and drained: migrate now (the daemon is the owner and nothing is in flight), then open;
+ *   - older and not drained: **no store at all**. The caller loses launch recording and recovery for
+ *     this run, which is the honest cost of not interrupting a running task — and the next boot, or
+ *     `orca steward migrate`, finishes the upgrade once it drains.
+ *
+ * Returns null when the ledger is transitioning; throws when it is unreadable.
+ */
+function openLedgerForBoot(ledgerPath: string): LedgerStore | null {
+  // A migration started (by `orca steward migrate`, or by an attempt that crashed) owns the barrier:
+  // this boot does not open the file at all until it finishes, so two whole processes never race the
+  // same upgrade.
+  if (isMigrationInFlight(ledgerPath)) {
+    console.warn('[steward] a ledger migration is in progress; this boot waits for the next one')
+    return null
+  }
+  const transitioning: TransitioningLedger = openLedgerTransitioning(ledgerPath)
+  if ('store' in transitioning) {
+    return transitioning.store
+  }
+  const outcome = runLedgerMigration(ledgerPath)
+  if (outcome.kind === 'not-drained' || outcome.kind === 'too-new') {
+    console.warn(
+      `[steward] the ledger is at v${String(transitioning.version)} and stays there for now ` +
+        `(${outcome.kind === 'not-drained' ? outcome.reason : 'it belongs to a newer build'}); ` +
+        'launch recording and recovery wait for the upgrade'
+    )
+    return null
+  }
+  const after = openLedgerTransitioning(ledgerPath)
+  return 'store' in after ? after.store : null
+}
+
 /** Set once per process; a second call must not re-run recovery over the same ledger. */
 let bootPromise: Promise<void> | null = null
 
@@ -54,9 +99,14 @@ export function resetStewardBootForTests(): void {
 }
 
 async function runBoot(options: StewardBootOptions): Promise<void> {
+  const ledgerPath = options.ledgerPath ?? defaultLedgerPath()
   let store: LedgerStore
   try {
-    store = openLedger(options.ledgerPath ?? defaultLedgerPath())
+    const opened = openLedgerForBoot(ledgerPath)
+    if (opened === null) {
+      return
+    }
+    store = opened
   } catch (error) {
     // No ledger this run: launches record nothing (getLedger warns once) and nothing is recovered.
     report('ledger unavailable; no launch will be recorded and nothing is recovered', error)

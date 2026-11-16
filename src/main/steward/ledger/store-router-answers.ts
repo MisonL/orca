@@ -198,8 +198,18 @@ export abstract class SerializedRouterAnswerWriter extends SerializedRouterDispa
     at: number
   ): void {
     const previous = this.readConclusion(id)
-    // An action with no verdict of its own (`acknowledge`) keeps the kind it found.
-    const verdict = change.verdictKind === undefined ? {} : { verdictKind: change.verdictKind }
+    // A person's answer can replace the verdict the rule reached — approving a card over a vetoed or
+    // ambiguous judgement records `dispatch` where the row said `escalate`. That is a deliberate
+    // rewrite, and `--verify` has to be told which conclusion it replaced, or a legitimate answer
+    // reads as tampering (M4 C-M4-24). One with no verdict of its own (`acknowledge`) keeps the kind
+    // it found.
+    const verdict =
+      change.verdictKind === undefined || change.verdictKind === previous.verdictKind
+        ? {}
+        : {
+            verdictKind: change.verdictKind,
+            producedJson: withRewriteMarker(previous.producedJson, previous)
+          }
     this.writeDecisionRow(id, { ...previous, ...verdict }, at)
   }
 
@@ -230,4 +240,32 @@ export abstract class SerializedRouterAnswerWriter extends SerializedRouterDispa
         id
       )
   }
+}
+
+/**
+ * The produced record with the pre-rewrite judgement attached, for a conclusion a person's answer
+ * changed. `produced` is the decision's free-form column, and `actionRewrite` is where `--verify`
+ * looks for what a rewrite replaced (M4 C-M4-24). A record that already carries one keeps it: only
+ * the first rewrite is the judgement's own.
+ */
+function withRewriteMarker(
+  producedJson: string | null,
+  previous: DecisionConclusion
+): string | null {
+  if (producedJson === null) {
+    return null
+  }
+  let produced: unknown
+  try {
+    produced = JSON.parse(producedJson)
+  } catch {
+    return producedJson
+  }
+  if (typeof produced !== 'object' || produced === null || 'actionRewrite' in produced) {
+    return producedJson
+  }
+  return JSON.stringify({
+    ...(produced as Record<string, unknown>),
+    actionRewrite: { rule: previous.rule, kind: previous.verdictKind }
+  })
 }

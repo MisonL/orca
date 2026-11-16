@@ -275,20 +275,30 @@ function createLedgerSchema(db: SyncDatabase): void {
 /** Upgrade an older ledger in place, one step at a time. A failure rolls back and propagates unchanged: the ledger is never rebuilt. */
 function migrateLedgerSchema(db: SyncDatabase, from: UpgradeSource): void {
   runTransaction(db, () => {
-    for (const step of MIGRATION_STEPS[from]) {
-      // Columns are data, applied by a probe: the steps a concurrent opener can race on are exactly
-      // the `ADD COLUMN` ones, and the loser must find each column already there and move on. The SQL
-      // of such a step, when it has any, runs first (idempotent by construction).
-      if (step.sql.trim() !== '') {
-        db.exec(step.sql)
-      }
-      if (step.columns) {
-        addMissingColumns(db, step.columns)
-      }
-    }
-    // The stamp is the last write of the transaction: a file never claims v8 before it has v8's shape.
-    db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION}`)
+    applyMigrationSteps(db, from)
   })
+}
+
+/**
+ * The steps of one upgrade, run inside a transaction **the caller owns**, with the stamp as their last
+ * write. Exported for the one migration that must decide something after taking the write lock: the
+ * drain point has to be read under the same lock that protects the upgrade, or a run started in
+ * between is migrated under (see `ledger-transition.ts`).
+ */
+export function applyMigrationSteps(db: SyncDatabase, from: UpgradeSource): void {
+  for (const step of MIGRATION_STEPS[from]) {
+    // Columns are data, applied by a probe: the steps a concurrent opener can race on are exactly the
+    // `ADD COLUMN` ones, and the loser must find each column already there and move on. The SQL of such
+    // a step, when it has any, runs first (idempotent by construction).
+    if (step.sql.trim() !== '') {
+      db.exec(step.sql)
+    }
+    if (step.columns) {
+      addMissingColumns(db, step.columns)
+    }
+  }
+  // The stamp is the last write of the transaction: a file never claims v9 before it has v9's shape.
+  db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION}`)
 }
 
 /**

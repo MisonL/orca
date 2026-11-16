@@ -312,7 +312,8 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterAns
         .run(at, input.eventId)
       if (input.decisionId !== undefined) {
         // Only the verdict kind moves: the rule and the evidence stay as the router recorded them.
-        this.applyConclusion(input.decisionId, { verdictKind: verdictOfHumanAction(action) }, at)
+        const kind = verdictOfHumanAction(action)
+        this.applyConclusion(input.decisionId, kind === undefined ? {} : { verdictKind: kind }, at)
       }
       if (input.outcome !== undefined) {
         this.advanceOutcome(input.outcome, at)
