@@ -19,7 +19,8 @@
  * the proof that the migration happened.
  */
 import SyncDatabase from '../../sqlite/sync-database'
-import { defaultLedgerPath, ledgerStoreOn } from './store'
+import { defaultLedgerPath } from './store'
+import { insertProjectEventRow } from './store-project'
 import {
   clearTransitionMarker,
   inTransactionDrainReport,
@@ -84,9 +85,9 @@ export function runLedgerMigration(ledgerPath: string, now: number = Date.now())
         return { kind: 'not-drained', reason: drain.reason }
       }
       applyMigrationSteps(db, stamp as UpgradeSource)
-      // A store over this connection, used only for its deduplicated event insert; the connection
-      // stays open (the caller closes it), so this is not `store.close()`-able state of its own.
-      ledgerStoreOn(db).insertProjectEventOnce({
+      // Written through the bare statement, not a store's serialized write: this event must land in
+      // the same transaction as the schema, and `runSerializedWrite` would open a nested BEGIN.
+      insertProjectEventRow(db, {
         projectId: '',
         kind: 'note',
         dedupeKey: `migration-done:${String(stamp)}:${String(LEDGER_SCHEMA_VERSION)}`,

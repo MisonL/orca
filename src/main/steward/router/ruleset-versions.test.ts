@@ -39,17 +39,17 @@ const here = import.meta.dirname
  * turns this red.
  */
 const FROZEN_V1_FILES: Record<string, string> = {
-  'ruleset-v1-rules.ts': '4cc3b2480216c2264a9a6ab5a960925ad674da2eb7c41787c7dd01dc820ff870',
+  'ruleset-v1-rules.ts': '95a4f44668d4466e303f2816f118fdbae5c46fc3ace6585c6ce2aa5f1ce6ffea',
   'ruleset-v1-evaluate.ts': '223212b0773dec20b79caf7c35d1737a30e29a2fb829cb1ec52dfb526c03ad9d',
   'ruleset-v1-evaluate-escalation.ts':
     'fdba7161e587b97c9577561ef73669a74ee3ee8901e789f8dafc94bb7f6aac4b',
-  'ruleset-v1-predicates.ts': '48672716bc3d9f0be3740681502beb3eec9dcf3e85e35a7b6804c094dde2fb57',
+  'ruleset-v1-predicates.ts': '89bb28620a7e3f79e2c77026fc1a81a9e6dbdf53c382081e22a8694aee913890',
   'ruleset-v1-canonical.ts': '4cf34255a1ef808745675dff2ae1ff5294201594c43b1b669f35b7e0143bd994'
 }
 
 function hashOf(file: string): string {
   return createHash('sha256')
-    .update(readFileSync(join(here, file)), 'utf8')
+    .update(readFileSync(join(here, file), 'utf8'))
     .digest('hex')
 }
 

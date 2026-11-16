@@ -5,6 +5,7 @@ import {
   toStewardProject,
   toStewardProjectEvent
 } from './rows'
+import type SyncDatabase from '../../sqlite/sync-database'
 import type { ProjectEventInsert } from './store-inputs'
 import { SerializedRunWriter } from './store-run-writes'
 import type { StewardProject, StewardProjectEvent } from './types'
@@ -132,32 +133,45 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
    * repeat answers with the card already there, not with a stale `lastInsertRowid`.
    */
   protected insertProjectEventOnce(input: ProjectEventInsert): { inserted: boolean; id: number } {
-    const { changes, lastInsertRowid } = this.db
-      .prepare(
-        `INSERT INTO steward_project_events (projectId, kind, payload, at, runId, taskId, dedupeKey)
+    return insertProjectEventRow(this.db, input)
+  }
+}
+
+/**
+ * The statement behind `insertProjectEventOnce`, reachable outside the class for the one caller that
+ * runs inside a transaction of its own: the ledger migration writes its `migration-done` event in the
+ * same transaction as the schema (design §6.3), so it cannot go through `runSerializedWrite`, which
+ * would open a second `BEGIN IMMEDIATE` inside the first.
+ */
+export function insertProjectEventRow(
+  db: SyncDatabase,
+  input: ProjectEventInsert
+): { inserted: boolean; id: number } {
+  const { changes, lastInsertRowid } = db
+    .prepare(
+      `INSERT INTO steward_project_events (projectId, kind, payload, at, runId, taskId, dedupeKey)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (projectId, dedupeKey) WHERE dedupeKey IS NOT NULL DO NOTHING`
-      )
-      .run(
-        input.projectId,
-        input.kind,
-        input.payload,
-        input.at,
-        input.runId ?? null,
-        input.taskId ?? null,
-        input.dedupeKey ?? null
-      )
-    if (Number(changes) === 1) {
-      return { inserted: true, id: Number(lastInsertRowid) }
-    }
-    // Only a repeat of a non-NULL key gets here: a NULL key never conflicts (`NULL` never collides
-    // in a unique index), so the SELECT below cannot be reached with one. Expected, not a bug.
-    const existing = requireRow(
-      this.db
-        .prepare('SELECT id FROM steward_project_events WHERE projectId = ? AND dedupeKey = ?')
-        .get(input.projectId, input.dedupeKey ?? null),
-      `project event ${input.projectId}/${String(input.dedupeKey)}`
     )
-    return { inserted: false, id: Number(existing.id) }
+    .run(
+      input.projectId,
+      input.kind,
+      input.payload,
+      input.at,
+      input.runId ?? null,
+      input.taskId ?? null,
+      input.dedupeKey ?? null
+    )
+  if (Number(changes) === 1) {
+    return { inserted: true, id: Number(lastInsertRowid) }
   }
+  // Only a repeat of a non-NULL key gets here: a NULL key never conflicts (`NULL` never collides
+  // in a unique index), so the SELECT below cannot be reached with one. Expected, not a bug.
+  const existing = requireRow(
+    db
+      .prepare('SELECT id FROM steward_project_events WHERE projectId = ? AND dedupeKey = ?')
+      .get(input.projectId, input.dedupeKey ?? null),
+    `project event ${input.projectId}/${String(input.dedupeKey)}`
+  )
+  return { inserted: false, id: Number(existing.id) }
 }

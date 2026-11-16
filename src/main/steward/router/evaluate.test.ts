@@ -64,6 +64,8 @@ const snap = (over: Partial<RouterSnapshot> = {}): RouterSnapshot => ({
   overrides: [],
   projectPermission: 'standard',
   deferred: [],
+  paused: { global: false, project: false },
+  originInFlight: null,
   ...over
 })
 const msg = (id: string, over = {}) => ({

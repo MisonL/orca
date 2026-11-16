@@ -27,9 +27,9 @@ const DEFERRED_ESCALATE_MINUTES = 30
  */
 const DEFERRED_RETRY_MINUTES = 5
 /** Runs started today in one project; at or above this the project stops dispatching. */
-const PROJECT_RUN_CAP = 20
+export const PROJECT_RUN_CAP = 20
 /** Runs started today across every project; at or above this nothing dispatches. */
-const GLOBAL_RUN_CAP = 200
+export const GLOBAL_RUN_CAP = 200
 
 /** Everything one judgement reads, read whole and never by a "recent" window (design §5). */
 export type RouterSnapshotV1 = {

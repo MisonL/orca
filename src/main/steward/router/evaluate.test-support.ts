@@ -10,12 +10,12 @@ import type { RunEvidence } from './evidence'
 
 export const NOW = 1_700_000_000_000
 
-export const CLEAN_ROUTE: Partial<RouterSnapshot> = {
+export const CLEAN_ROUTE = {
   budget: { projectRunsToday: 1, globalRunsToday: 1 },
   budgetStopOpen: false,
-  overrides: [],
-  projectPermission: 'standard'
-} as const
+  overrides: [] as RouterSnapshot['overrides'],
+  projectPermission: 'standard' as RouterSnapshot['projectPermission']
+} satisfies Partial<RouterSnapshot>
 
 const run = (): StewardRun =>
   ({
@@ -24,7 +24,7 @@ const run = (): StewardRun =>
     taskId: 't1',
     state: 'running',
     ptyId: 'pty-1'
-  }) as StewardRun
+  }) as unknown as StewardRun
 
 const task = (): StewardTask =>
   ({
