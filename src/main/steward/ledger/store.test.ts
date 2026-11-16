@@ -4,20 +4,30 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getAppEnvironment } from '../../../shared/app-environment'
 import SyncDatabase from '../../sqlite/sync-database'
+import { LEDGER_SCHEMA_VERSION } from './schema'
 import { defaultLedgerPath, openLedger } from './store'
 import type { StewardRun } from './types'
 
 // Spelled out literally rather than imported from the implementation: a constant renamed together
 // with its DDL would otherwise keep these tests green.
 const LEDGER_TABLE_NAMES = [
+  'steward_budget_reservations',
+  'steward_control_state',
+  'steward_cursor',
   'steward_decisions',
   'steward_events',
+  'steward_lease',
+  'steward_origin_claims',
   'steward_project_events',
   'steward_projects',
+  'steward_remote_refs',
   'steward_router_overrides',
+  'steward_run_costs',
   'steward_run_outcomes',
   'steward_runs',
-  'steward_tasks'
+  'steward_schedule_occurrences',
+  'steward_tasks',
+  'steward_triggers'
 ]
 const RUN_COLUMN_NAMES = [
   'id',
@@ -38,7 +48,7 @@ const RUN_COLUMN_NAMES = [
 ]
 const RUN_COLUMNS = RUN_COLUMN_NAMES.join(', ')
 /** v7 adds the decision marker and v8 two attempt columns to the run table; the seeding INSERT keeps the 15 writable ones. */
-const V8_RUN_COLUMN_NAMES = [...RUN_COLUMN_NAMES, 'handledAt', 'attemptOf', 'baseSha']
+const V8_RUN_COLUMN_NAMES = [...RUN_COLUMN_NAMES, 'handledAt', 'attemptOf', 'baseSha', 'updatedAt']
 
 const temporaryDirectories: string[] = []
 const openStores: { close(): void }[] = []
@@ -156,7 +166,7 @@ afterEach(() => {
 describe('openLedger', () => {
   it('creates the schema on a fresh file and reports its version', () => {
     const store = open(temporaryLedgerPath())
-    expect(store.getSchemaVersion()).toBe(8)
+    expect(store.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
     expect(store.listOpenRuns()).toEqual([])
   })
 
@@ -180,7 +190,7 @@ describe('openLedger', () => {
     const warn = vi.spyOn(console, 'warn')
     try {
       const store = open(path)
-      expect(store.getSchemaVersion()).toBe(8)
+      expect(store.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
       expect(store.listRuns()).toEqual([])
       // The degraded mode is observable: one line naming the file, not silence.
       expect(warn.mock.calls.map(([line]) => String(line))).toContainEqual(
@@ -197,7 +207,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     writeFileSync(path, '')
     const store = open(path)
-    expect(store.getSchemaVersion()).toBe(8)
+    expect(store.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
   })
 
   it('refuses to open a file that is not a ledger database and leaves it untouched', () => {
@@ -227,7 +237,7 @@ describe('openLedger', () => {
     const path = temporaryLedgerPath()
     open(path).close()
     const newer = new SyncDatabase(path)
-    newer.exec('PRAGMA user_version = 9')
+    newer.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION + 1}`)
     newer.close()
 
     expect(() => openLedger(path)).toThrow(/steward_ledger_unreadable/)
@@ -235,7 +245,7 @@ describe('openLedger', () => {
 
   it('supports an in-memory ledger', () => {
     const store = open(':memory:')
-    expect(store.getSchemaVersion()).toBe(8)
+    expect(store.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
     expect(store.listOpenRuns()).toEqual([])
   })
 })

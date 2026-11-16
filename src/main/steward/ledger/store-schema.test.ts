@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
+import { LEDGER_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION } from './schema'
 import { isAtCurrentSchema } from './open-ledger'
 import { openLedger, type LedgerStore } from './store'
 
@@ -12,14 +13,23 @@ import { openLedger, type LedgerStore } from './store'
  * with its DDL must not be able to keep these tests green.
  */
 const LEDGER_TABLE_NAMES = [
+  'steward_budget_reservations',
+  'steward_control_state',
+  'steward_cursor',
   'steward_decisions',
   'steward_events',
+  'steward_lease',
+  'steward_origin_claims',
   'steward_project_events',
   'steward_projects',
+  'steward_remote_refs',
   'steward_router_overrides',
+  'steward_run_costs',
   'steward_run_outcomes',
   'steward_runs',
-  'steward_tasks'
+  'steward_schedule_occurrences',
+  'steward_tasks',
+  'steward_triggers'
 ]
 // The v6 project-event shape. v7 adds the marker and v8 the dedupe columns; listings are written out.
 const PROJECT_EVENT_COLUMN_NAMES = ['id', 'projectId', 'kind', 'payload', 'at']
@@ -42,13 +52,21 @@ const V4_RUN_COLUMN_NAMES = [...V3_RUN_COLUMN_NAMES, 'pty_id']
 const V5_RUN_COLUMN_NAMES = [...V4_RUN_COLUMN_NAMES, 'worktree_id']
 const V5_RUN_COLUMNS_SQL = `${V3_RUN_COLUMN_NAMES.join(', ')}, pty_id, worktree_id`
 /** v7 adds the decision marker to both tables; the new-shape listings are written out for the same reason. */
-const V8_RUN_COLUMN_NAMES = [...V5_RUN_COLUMN_NAMES, 'handledAt', 'attemptOf', 'baseSha']
+// v9 adds the monotone cursor to every table a delta read follows.
+const V8_RUN_COLUMN_NAMES = [
+  ...V5_RUN_COLUMN_NAMES,
+  'handledAt',
+  'attemptOf',
+  'baseSha',
+  'updatedAt'
+]
 const V8_PROJECT_EVENT_COLUMN_NAMES = [
   ...PROJECT_EVENT_COLUMN_NAMES,
   'handledAt',
   'runId',
   'taskId',
-  'dedupeKey'
+  'dedupeKey',
+  'updatedAt'
 ]
 
 // Schema version 1 as Task 2 shipped it. Written out literally so the migration is tested
@@ -289,7 +307,9 @@ describe('schema v7', () => {
     const path = temporaryLedgerPath()
     openAt(path).close()
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+        CURRENT_SCHEMA_VERSION
+      )
       const tables = db
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -327,7 +347,7 @@ describe('schema v7', () => {
     const path = temporaryLedgerPath()
     createV1Ledger(path)
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(8)
+    expect(store.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -345,7 +365,9 @@ describe('schema v7', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+        CURRENT_SCHEMA_VERSION
+      )
       const columns = db
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
@@ -377,7 +399,7 @@ describe('schema v7', () => {
     })
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(8)
+    expect(store.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -395,7 +417,7 @@ describe('schema v7', () => {
     createV3Ledger(path)
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(8)
+    expect(store.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -415,7 +437,9 @@ describe('schema v7', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+        CURRENT_SCHEMA_VERSION
+      )
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
       const row = db
@@ -432,7 +456,7 @@ describe('schema v7', () => {
     createV4Ledger(path)
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(8)
+    expect(store.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION)
     const open = store.listOpenRuns()
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({
@@ -451,7 +475,9 @@ describe('schema v7', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+        CURRENT_SCHEMA_VERSION
+      )
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_events').get()?.c)).toBe(1)
       const row = db
@@ -467,7 +493,7 @@ describe('schema v7', () => {
     createV5Ledger(path)
 
     const store = openAt(path)
-    expect(store.getSchemaVersion()).toBe(8)
+    expect(store.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION)
     // Reads through the store still work, and the new table is usable through the new API.
     expect(store.listProjects().map((project) => project.id)).toEqual(['p1'])
     const open = store.listOpenRuns()
@@ -486,7 +512,9 @@ describe('schema v7', () => {
     store.close()
 
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+        CURRENT_SCHEMA_VERSION
+      )
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_projects').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_tasks').get()?.c)).toBe(1)
       expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
@@ -544,7 +572,9 @@ describe('schema v7', () => {
     const cause = error.cause instanceof Error ? error.cause.message : ''
     expect(cause).toContain('steward_runs.worktree_id')
     raw(path, (db) => {
-      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+      expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+        CURRENT_SCHEMA_VERSION
+      )
       const columns = db
         .prepare('PRAGMA table_info(steward_runs)')
         .all()
@@ -606,7 +636,9 @@ describe('schema v7', () => {
       const path = temporaryLedgerPath()
       openAt(path).close()
       raw(path, (db) => {
-        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+          CURRENT_SCHEMA_VERSION
+        )
         expect(tableColumns(db, 'steward_runs')).toEqual(V8_RUN_COLUMN_NAMES)
         expect(tableColumns(db, 'steward_project_events')).toEqual(V8_PROJECT_EVENT_COLUMN_NAMES)
       })
@@ -617,7 +649,7 @@ describe('schema v7', () => {
       createV6Ledger(path)
 
       const store = openAt(path)
-      expect(store.getSchemaVersion()).toBe(8)
+      expect(store.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION)
       const [run] = store.listRuns()
       expect(run).toMatchObject({ id: 'run-1', ptyId: 'pty-4', worktreeId: 'repo::/tmp/a' })
       expect(run?.handled).toBe(false)
@@ -627,7 +659,9 @@ describe('schema v7', () => {
       store.close()
 
       raw(path, (db) => {
-        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+          CURRENT_SCHEMA_VERSION
+        )
         expect(Number(db.prepare('SELECT count(*) AS c FROM steward_projects').get()?.c)).toBe(1)
         expect(Number(db.prepare('SELECT count(*) AS c FROM steward_tasks').get()?.c)).toBe(1)
         expect(Number(db.prepare('SELECT count(*) AS c FROM steward_runs').get()?.c)).toBe(1)
@@ -651,11 +685,13 @@ describe('schema v7', () => {
       createV1Ledger(path)
 
       const store = openAt(path)
-      expect(store.getSchemaVersion()).toBe(8)
+      expect(store.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION)
       expect(store.listOpenRuns()).toHaveLength(1)
       store.close()
       raw(path, (db) => {
-        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(8)
+        expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+          CURRENT_SCHEMA_VERSION
+        )
         expect(tableColumns(db, 'steward_runs')).toContain('handledAt')
       })
     })
@@ -670,7 +706,7 @@ describe('schema v7', () => {
       })
 
       const store = openAt(path)
-      expect(store.getSchemaVersion()).toBe(8)
+      expect(store.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION)
       expect(store.listRuns()[0]?.handled).toBe(false)
     })
 

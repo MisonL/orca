@@ -1,6 +1,8 @@
+import { V9_TABLES_ADDED_IN, V9_TABLE_DDL } from './schema-v9-tables'
+
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 8
+export const LEDGER_SCHEMA_VERSION = 9
 
 /** One column a migration adds: enough to rebuild `ADD COLUMN x TYPE [NOT NULL] [DEFAULT v]` exactly. */
 export type LedgerColumn = {
@@ -26,7 +28,8 @@ export const LEDGER_TABLES_ADDED_IN = {
   steward_project_events: 6,
   steward_decisions: 8,
   steward_router_overrides: 8,
-  steward_run_outcomes: 8
+  steward_run_outcomes: 8,
+  ...V9_TABLES_ADDED_IN
 } as const satisfies Record<string, number>
 
 type VersionedLedgerTable = keyof typeof LEDGER_TABLES_ADDED_IN
@@ -50,74 +53,7 @@ export function introducedIn(table: string): number {
  * one of these is not this build's schema — it would open as "ready" and then fail on the first query
  * that names the column — so the version stamp alone is not enough to accept a ledger.
  */
-export const LEDGER_TABLE_COLUMNS: Readonly<
-  Record<(typeof LEDGER_TABLES)[number], readonly string[]>
-> = {
-  steward_projects: ['id', 'worktreeId', 'kind', 'permissionLevel', 'createdAt'],
-  steward_tasks: [
-    'id',
-    'projectId',
-    'goal',
-    'acceptance',
-    'state',
-    'createdAt',
-    'parentTaskId',
-    'handledAt',
-    'attemptCount',
-    'acceptanceJson'
-  ],
-  steward_runs: [
-    'id',
-    'taskId',
-    'agent',
-    'agent_command',
-    'providerSessionId',
-    'launchCommand',
-    'cwd',
-    'environmentId',
-    'agent_args',
-    'agent_env',
-    'state',
-    'startedAt',
-    'endedAt',
-    'pty_id',
-    'worktree_id',
-    'handledAt',
-    'attemptOf',
-    'baseSha'
-  ],
-  steward_events: ['id', 'runId', 'kind', 'payload', 'at'],
-  steward_project_events: [
-    'id',
-    'projectId',
-    'kind',
-    'payload',
-    'at',
-    'handledAt',
-    'runId',
-    'taskId',
-    'dedupeKey'
-  ],
-  steward_decisions: [
-    'id',
-    'projectId',
-    'taskId',
-    'runId',
-    'triggerId',
-    'stage',
-    'ruleVersion',
-    'snapshotJson',
-    'snapshotDigest',
-    'at',
-    'rule',
-    'verdictKind',
-    'reason',
-    'inputJson',
-    'producedJson'
-  ],
-  steward_router_overrides: ['id', 'projectId', 'rule', 'taskId', 'createdAt'],
-  steward_run_outcomes: ['runId', 'taskId', 'outcome', 'evidenceJson', 'decidedBy', 'at']
-}
+export { LEDGER_TABLE_COLUMNS } from './schema-columns'
 
 // Idempotent: a ledger opened twice must never lose rows, so re-running this is a no-op.
 export const CREATE_LEDGER_SQL = `
@@ -126,7 +62,9 @@ CREATE TABLE IF NOT EXISTS steward_projects (
   worktreeId TEXT NOT NULL,
   kind TEXT NOT NULL,
   permissionLevel TEXT NOT NULL,
-  createdAt INTEGER NOT NULL
+  createdAt INTEGER NOT NULL,
+  autoPausedUntil INTEGER,
+  autoPausedReason TEXT
 );
 
 CREATE TABLE IF NOT EXISTS steward_tasks (
@@ -160,7 +98,8 @@ CREATE TABLE IF NOT EXISTS steward_runs (
   worktree_id TEXT NOT NULL DEFAULT '',
   handledAt INTEGER,
   attemptOf TEXT,
-  baseSha TEXT
+  baseSha TEXT,
+  updatedAt INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS steward_runs_taskId ON steward_runs (taskId);
@@ -184,7 +123,8 @@ CREATE TABLE IF NOT EXISTS steward_project_events (
   handledAt INTEGER,
   runId TEXT,
   taskId TEXT,
-  dedupeKey TEXT
+  dedupeKey TEXT,
+  updatedAt INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS steward_project_events_project ON steward_project_events (projectId, id);
@@ -208,7 +148,11 @@ CREATE TABLE IF NOT EXISTS steward_decisions (
   verdictKind TEXT NOT NULL,
   reason TEXT NOT NULL,
   inputJson TEXT NOT NULL,
-  producedJson TEXT
+  producedJson TEXT,
+  triggerJson TEXT,
+  draftJson TEXT,
+  draftDigest TEXT,
+  updatedAt INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS steward_decisions_project ON steward_decisions (projectId, id);
@@ -230,6 +174,7 @@ CREATE TABLE IF NOT EXISTS steward_run_outcomes (
   decidedBy TEXT NOT NULL DEFAULT 'auto',
   at INTEGER NOT NULL
 );
+${V9_TABLE_DDL}
 `
 
 /** v1 -> v2. In-place ALTERs only: an existing ledger is never rebuilt, dropped or truncated. */

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { isPendingProjectEventKind } from '../../../shared/steward-view-types'
 import SyncDatabase from '../../sqlite/sync-database'
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
+import { LEDGER_SCHEMA_VERSION } from './schema'
 import { openLedgerDatabase } from './open-ledger'
 import { ledgerStoreOn, openLedger, STEWARD_LEDGER_UNREADABLE, type LedgerStore } from './store'
 
@@ -265,7 +266,7 @@ describe('schema v8', () => {
       const file = makeLedgerFileAtVersion(version)
       const before = rawCounts(file)
       const store = openAt(file)
-      expect(rawUserVersion(file)).toBe(8)
+      expect(rawUserVersion(file)).toBe(LEDGER_SCHEMA_VERSION)
       expect(rawCounts(file)).toMatchObject({
         runs: before.runs,
         events: before.events,
@@ -277,7 +278,7 @@ describe('schema v8', () => {
     }
   )
 
-  it('creates the full v8 shape on a fresh ledger', () => {
+  it('creates the full current shape on a fresh ledger', () => {
     const db = openLedgerDatabase(':memory:')
     try {
       const tables = db
@@ -306,7 +307,11 @@ describe('schema v8', () => {
         'verdictKind',
         'reason',
         'inputJson',
-        'producedJson'
+        'producedJson',
+        'triggerJson',
+        'draftJson',
+        'draftDigest',
+        'updatedAt'
       ])
       expect(rawColumnInfo(db, 'steward_runs', 'attemptOf').type).toBe('TEXT')
       expect(rawColumnInfo(db, 'steward_runs', 'baseSha').type).toBe('TEXT')
@@ -352,7 +357,7 @@ describe('schema v8', () => {
       const [a, b] = await Promise.all([spawnOpenLedger(file), spawnOpenLedger(file)])
       // Both must survive the race: the loser's upgrade finds the winner's work already done.
       expect([a.exitCode, b.exitCode], a.stderr + b.stderr).toEqual([0, 0])
-      expect(rawUserVersion(file)).toBe(8)
+      expect(rawUserVersion(file)).toBe(LEDGER_SCHEMA_VERSION)
       expect(rawCounts(file)).toEqual(before)
     }
   )

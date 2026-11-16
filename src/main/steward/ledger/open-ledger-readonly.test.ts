@@ -214,7 +214,7 @@ describe('openLedgerReadOnly', () => {
     const directory = cleanLedger()
     const path = ledgerPathIn(directory)
     const newer = new SyncDatabase(path)
-    newer.exec('PRAGMA user_version = 9')
+    newer.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION + 1}`)
     newer.close()
     const before = directoryState(directory)
 
@@ -223,7 +223,9 @@ describe('openLedgerReadOnly', () => {
 
     const check = new SyncDatabase(path)
     try {
-      expect(Number(check.prepare('PRAGMA user_version').get()?.user_version)).toBe(9)
+      expect(Number(check.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+        LEDGER_SCHEMA_VERSION + 1
+      )
     } finally {
       check.close()
     }

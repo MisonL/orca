@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
+import { LEDGER_SCHEMA_VERSION } from './schema'
 import { openLedger, type LedgerStore } from './store'
 import type { StewardRun } from './types'
 
@@ -663,7 +664,7 @@ describe('opening and hardening', () => {
     const store = openAt(':memory:')
     const calls = spy.mock.calls.map(([sql]) => String(sql))
     expect(calls).not.toContain('journal_mode = WAL')
-    expect(store.getSchemaVersion()).toBe(8)
+    expect(store.getSchemaVersion()).toBe(LEDGER_SCHEMA_VERSION)
 
     const project = store.upsertProject({
       id: 'p1',
