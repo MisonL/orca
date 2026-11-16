@@ -14,6 +14,7 @@ import type {
   StewardTask
 } from './types'
 import type { StewardOccurrenceStore } from './store-occurrences'
+import type { StewardBudgetStore } from './store-budget'
 import type { StewardTriggerStore } from './store-triggers'
 import type { FinishRunResult, WatchdogSettleInput } from './store-run-writes'
 import type { BeginAttemptRunInput, TakeoverLaunchFacts } from './store-router-dispatch'
@@ -61,7 +62,8 @@ export type ListRunsOptions = {
 }
 
 export type LedgerStore = StewardTriggerStore &
-  StewardOccurrenceStore & {
+  StewardOccurrenceStore &
+  StewardBudgetStore & {
     close(): void
     getSchemaVersion(): number
     listOpenRuns(): StewardRun[]

@@ -452,3 +452,25 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 3. **升级后语义变化的「三态」只在 occurrence 层落地**（pending/current/pinned）：`parserVersion` 比对、出卡与暂停滚动属于调度器循环，随第二批。
 
 **验证**：`src/main/steward` + `src/renderer/src/components/steward` + `src/cli/handlers/steward-verify.test.ts` + `src/main/ipc/steward-outcomes.test.ts` 共 78 文件 / 1156 例全绿；oxlint / oxfmt 干净；node & web tsc 干净。
+
+## Task 9：计费三口径与预算预占（第一批，2026-11-17）
+
+**已交付**：`ledger/store-budget.ts`（Create）+ `store-api.ts` 交叉 —— `claimReservation`（全局 → 项目两查 + 插入，同一 `runSerializedWrite`；`runId` UNIQUE 让重复认领返回首条）、`settleReservation`（`settledAt IS NULL` 守卫，幂等）、`heartbeatReservations`、`reclaimOrphanReservations`（心跳停止 ≥3 周期才算孤儿，回收后**仍计入已用**）、`spentUsd`、`reservationOf`。
+
+**验收（全部实测）**
+
+- 5 个 task 并发抢 $5 → 5 个通过、第 6 个 `{reached:'project', spentUsd:5, capUsd:5}`（顺序执行模拟并发；真正的并发由单一事务的 `BEGIN IMMEDIATE` 保证）
+- 全局越限（两个项目各 $4 / 全局 $10）→ 第三个 $4 被 `reached:'global'` 拒
+- 全局先于项目：两者都满时报 `global`
+- 同一 run 二次认领 → 返回首条，`spentUsd` 不翻倍
+- 结算两次 → 第二次 `false` 且金额不变
+- 10 小时长 run 心跳保持 → 不被回收；心跳停 3 周期 → 被回收且已用金额不变（不是释放）；窗口内不回收
+
+**变异 → 结果**：去掉 `settledAt IS NULL` → 1 例红；心跳判据换 6 小时年龄 → 2 例红；去掉全局检查 → 2 例红；回收改成删除行 → 1 例红
+
+**Ruling（2026-11-17）**
+
+1. **`scope` 列记「本次派发是被哪一级认可的」，但额度统计不按 scope 分**：一次派发同时消耗全局与项目额度，所以全局总额统计**所有**行、项目总额统计该项目的所有行。原实现按 `scope` 分别统计，导致项目额度恒为 0（被自己的测试抓到并修正）。设计稿写「预占行同时记 scope，全局越限时不插入任何项目预占」，与此一致：只插一行。
+2. **并发 5 个 task 的验收用顺序调用模拟**：`runSerializedWrite` 的 `BEGIN IMMEDIATE` 保证读-判-写不可分割，顺序调用与并发调用对预算的判断等价；真正多进程的并发由 Task 3 的租约 fencing 挡在门外。若要更强的证据，第二批可用两个 `SyncDatabase` 连接做真实交错——本批未做，登记为未覆盖。
+
+**未覆盖（如实登记）**：`steward_run_costs` 的写入（三口径：provider 用量 / 估算 / 人工）未接；预占与派发事务的合并（目前是两个方法，由调用方顺序调用）未接进 `startAttempt`；心跳驱动（20s router 心跳同时刷新预占）未接——这三项都属「接进派发循环」，与第二批一起做。

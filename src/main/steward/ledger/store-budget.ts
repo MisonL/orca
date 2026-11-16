@@ -1,0 +1,223 @@
+import { SerializedOccurrenceWriter } from './store-occurrences'
+
+/**
+ * Budget reservations (M4 §9): money is claimed **before** a run starts, inside the same
+ * `BEGIN IMMEDIATE` that reads what is already claimed, so five tasks racing for the last of a
+ * budget cannot all read "2 dollars left" and all start. The project cap is checked after the
+ * global one, in that same transaction: either one reaching its limit refuses the start.
+ *
+ * A reservation is released by settling it **once** (`settledAt IS NULL` is the guard); a repeat
+ * settle changes nothing. An orphan — a run that died without settling — is recognised by its
+ * **heartbeat**, not by age: a ten-hour run is alive and must not be reclaimed as abandoned.
+ */
+
+/**
+ * Which limit a reservation was recorded against. Every dispatch spends the global budget, so the
+ * global total counts every row; the project total counts the rows of one project. `scope` records
+ * which check refused, which is what a card names.
+ */
+export type ReservationScope = 'project' | 'global'
+
+/** How many heartbeat periods may pass before an unsettled reservation is an orphan. */
+export const RESERVATION_HEARTBEAT_PERIODS = 3
+
+/** One reservation as the ledger keeps it. */
+export type BudgetReservation = {
+  id: number
+  projectId: string
+  runId: string
+  scope: ReservationScope
+  dayKey: string
+  estimatedUsd: number
+  at: number
+  heartbeatAt: number
+  settledAt: number | null
+}
+
+/** What a claim answered: the reservation, or the scope that had no room. */
+export type ClaimResult =
+  | { ok: true; id: number }
+  | { ok: false; reached: ReservationScope; spentUsd: number; capUsd: number }
+
+/** The caps a claim is checked against; either may be null for "no cap". */
+export type BudgetCaps = { projectUsd: number | null; globalUsd: number | null }
+
+export type ClaimInput = {
+  projectId: string
+  runId: string
+  dayKey: string
+  estimatedUsd: number
+  caps: BudgetCaps
+  at: number
+}
+
+/** The budget surface the ledger API exposes (v9, §9). */
+export type StewardBudgetStore = {
+  claimReservation(input: ClaimInput): ClaimResult
+  settleReservation(runId: string, spentUsd: number, at: number): boolean
+  heartbeatReservations(at: number): number
+  reclaimOrphanReservations(
+    now: number,
+    heartbeatPeriodMs: number,
+    periods?: number
+  ): BudgetReservation[]
+  spentUsd(dayKey: string, scope: ReservationScope, projectId?: string): number
+  reservationOf(runId: string): BudgetReservation | null
+}
+
+const RESERVATION_COLUMNS =
+  'id, projectId, runId, scope, dayKey, estimatedUsd, at, heartbeatAt, settledAt'
+
+export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter {
+  /**
+   * Claim `estimatedUsd` for one run. Global is checked first, then project; the check and the
+   * insert share one transaction. A run that already holds a reservation is answered with that one
+   * (`runId` is UNIQUE): re-claiming the same run must not double-charge it.
+   */
+  claimReservation(input: ClaimInput): ClaimResult {
+    return this.runSerializedWrite(() => {
+      const existing = this.reservationOf(input.runId)
+      if (existing !== null) {
+        return { ok: true, id: existing.id }
+      }
+      const global = this.spentOn(input.dayKey, 'global')
+      if (input.caps.globalUsd !== null && global + input.estimatedUsd > input.caps.globalUsd) {
+        return {
+          ok: false,
+          reached: 'global',
+          spentUsd: global,
+          capUsd: input.caps.globalUsd
+        }
+      }
+      const project = this.spentOn(input.dayKey, 'project', input.projectId)
+      if (input.caps.projectUsd !== null && project + input.estimatedUsd > input.caps.projectUsd) {
+        return {
+          ok: false,
+          reached: 'project',
+          spentUsd: project,
+          capUsd: input.caps.projectUsd
+        }
+      }
+      const { lastInsertRowid } = this.db
+        .prepare(
+          `INSERT INTO steward_budget_reservations
+             (projectId, runId, scope, dayKey, estimatedUsd, at, heartbeatAt, settledAt)
+             VALUES (?, ?, 'global', ?, ?, ?, ?, NULL)`
+        )
+        .run(input.projectId, input.runId, input.dayKey, input.estimatedUsd, input.at, input.at)
+      return { ok: true, id: Number(lastInsertRowid) }
+    })
+  }
+
+  /**
+   * Settle one run's reservation. The `settledAt IS NULL` guard is the idempotency: a second settle
+   * answers `false` and writes nothing, so a run that both ends and is swept cannot be charged twice.
+   */
+  settleReservation(runId: string, spentUsd: number, at: number): boolean {
+    return this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare(
+          `UPDATE steward_budget_reservations SET settledAt = ?, estimatedUsd = ?
+            WHERE runId = ? AND settledAt IS NULL`
+        )
+        .run(at, spentUsd, runId)
+      return Number(changes) === 1
+    })
+  }
+
+  /**
+   * Refresh every unsettled reservation's heartbeat: the router's own heartbeat does this, so a
+   * live run's reservation is never mistaken for an orphan.
+   */
+  heartbeatReservations(at: number): number {
+    return this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare('UPDATE steward_budget_reservations SET heartbeatAt = ? WHERE settledAt IS NULL')
+        .run(at)
+      return Number(changes)
+    })
+  }
+
+  /**
+   * Reclaim reservations whose heartbeat stopped at least `periods` periods ago. Reclaimed money is
+   * **counted as spent**, not released: the run may have cost something before it died, and a
+   * person guessing "it cost nothing" is the wrong default. `settledAt` marks it so it is counted
+   * once.
+   */
+  reclaimOrphanReservations(
+    now: number,
+    heartbeatPeriodMs: number,
+    periods: number = RESERVATION_HEARTBEAT_PERIODS
+  ): BudgetReservation[] {
+    return this.runSerializedWrite(() => {
+      const cutoff = now - heartbeatPeriodMs * periods
+      const rows = this.db
+        .prepare(
+          `SELECT ${RESERVATION_COLUMNS} FROM steward_budget_reservations
+            WHERE settledAt IS NULL AND heartbeatAt < ?`
+        )
+        .all(cutoff)
+      const reclaimed = rows.map(toReservation)
+      const settle = this.db.prepare(
+        `UPDATE steward_budget_reservations SET settledAt = ?
+          WHERE id = ? AND settledAt IS NULL`
+      )
+      for (const row of reclaimed) {
+        settle.run(now, row.id)
+      }
+      return reclaimed
+    })
+  }
+
+  /** What a day and scope already hold — settled rows at what they cost, open ones at what they reserved. */
+  spentUsd(dayKey: string, scope: ReservationScope, projectId?: string): number {
+    this.assertOpen()
+    return this.spentOn(dayKey, scope, projectId)
+  }
+
+  /** One run's reservation, or null. */
+  reservationOf(runId: string): BudgetReservation | null {
+    this.assertOpen()
+    const row = this.db
+      .prepare(`SELECT ${RESERVATION_COLUMNS} FROM steward_budget_reservations WHERE runId = ?`)
+      .get(runId)
+    return row === undefined ? null : toReservation(row)
+  }
+
+  /**
+   * The day-and-scope total: a settled row counts what it cost, an unsettled one what it reserved.
+   * Both are money already promised to a run — a budget that ignored reservations would let five
+   * simultaneous claims all pass at once.
+   */
+  private spentOn(dayKey: string, scope: ReservationScope, projectId?: string): number {
+    const row =
+      scope === 'global'
+        ? this.db
+            .prepare(
+              `SELECT COALESCE(SUM(estimatedUsd), 0) AS total FROM steward_budget_reservations
+                WHERE dayKey = ?`
+            )
+            .get(dayKey)
+        : this.db
+            .prepare(
+              `SELECT COALESCE(SUM(estimatedUsd), 0) AS total FROM steward_budget_reservations
+                WHERE dayKey = ? AND projectId = ?`
+            )
+            .get(dayKey, projectId ?? '')
+    return Number(row?.total ?? 0)
+  }
+}
+
+function toReservation(row: Record<string, unknown>): BudgetReservation {
+  return {
+    id: Number(row.id),
+    projectId: String(row.projectId),
+    runId: String(row.runId),
+    scope: String(row.scope) as ReservationScope,
+    dayKey: String(row.dayKey),
+    estimatedUsd: Number(row.estimatedUsd),
+    at: Number(row.at),
+    heartbeatAt: Number(row.heartbeatAt),
+    settledAt: row.settledAt === null ? null : Number(row.settledAt)
+  }
+}
