@@ -3,7 +3,8 @@ import type { RouterRule, RouterTrigger, StewardRunOutcome } from '../../../shar
 import type { DispatchAcceptance, DispatchTaskInput } from '../dispatch/dispatch-plan'
 import type { DispatchDeferral, DispatchResult } from '../dispatch/dispatch-task'
 import type { LedgerStore } from '../ledger/store'
-import { readResultSha } from './git-evidence'
+import { ensureTaskWorkspace } from '../worktree/per-task-worktree'
+import { readGitText, readResultSha } from './git-evidence'
 import { planOf, queueRetryAt, vetoed, type DispatchIntent } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
 import { queueRetry } from './runner-actions'
@@ -128,7 +129,10 @@ function planDispatch(
     return null
   }
   const taskId = task?.id ?? intent.taskId ?? randomUUID()
-  const where = workspaceOf(ctx, intent.attemptOf)
+  const where = workspaceOf(ctx, intent, taskId, rule)
+  if (where === null) {
+    return null
+  }
   return {
     input: {
       projectId: ctx.trigger.projectId,
@@ -194,22 +198,49 @@ function actionOf(payload: string): string | null {
 }
 
 /**
- * Where a run happens: the rejected attempt's own workspace when this replaces one, otherwise the
- * project's. The project row keeps Orca's workspace id (`<repoId>::<path>`), whose path half is the
- * directory the terminal starts in.
+ * Where a run happens (M4 §7): a retry keeps the workspace its own attempt started in — the same
+ * task, the same directory, so the work the previous attempt did is still there. A first attempt of
+ * a task gets a per-task workspace, created on demand: its own `git worktree` on its own branch for a
+ * git project, a directory in `runs/<taskId>/` otherwise. Two tasks of one project therefore never
+ * share a cwd, and a task's own retries never fight over the project's checkout.
  */
 function workspaceOf(
   ctx: ActionContext,
-  attemptOf: string | null
-): { cwd: string; worktreeId: string } {
-  const previous = attemptOf === null ? null : ctx.deps.store.getRun(attemptOf)
+  intent: DispatchIntent,
+  taskId: string,
+  rule: RouterRule
+): { cwd: string; worktreeId: string } | null {
+  const previous = intent.attemptOf === null ? null : ctx.deps.store.getRun(intent.attemptOf)
   if (previous !== null) {
     return { cwd: previous.cwd, worktreeId: previous.worktreeId }
   }
-  const worktreeId =
-    ctx.deps.store.getProject(ctx.trigger.projectId)?.worktreeId ?? ctx.trigger.projectId
+  const projectId = ctx.trigger.projectId
+  const projectWorktreeId = ctx.deps.store.getProject(projectId)?.worktreeId ?? projectId
+  const projectPath = pathOf(projectWorktreeId)
+  // A retry with no previous run is a task the ledger holds but has never started here; its own
+  // workspace is still the right one, and `taskId` names it.
+  const made = ensureTaskWorkspace({ projectPath, taskId }, (cwd, args) => {
+    const read = readGitText(cwd, args)
+    return read.ok ? read : { ok: false, text: read.text }
+  })
+  if (made.ok) {
+    // The terminal selector still names the project's workspace; only the directory moves. The
+    // host reads `cwd` from the create options (it allows a cwd outside the workspace, #7685).
+    return { cwd: made.workspace.cwd, worktreeId: projectWorktreeId }
+  }
+  // A workspace that could not be created is not a place to run in: fall back to the project's own
+  // directory only when the failure is a plain directory (a project with no repository can still
+  // run in place), and refuse otherwise — two attempts on one checkout is what §7 exists to stop.
+  if (made.reason === 'directory-failed' && rule !== 'retry-run') {
+    return { cwd: projectPath, worktreeId: projectWorktreeId }
+  }
+  return null
+}
+
+/** The directory half of Orca's `<repoId>::<path>` workspace id, or the id itself when it has none. */
+function pathOf(worktreeId: string): string {
   const separator = worktreeId.lastIndexOf('::')
-  return { worktreeId, cwd: separator === -1 ? worktreeId : worktreeId.slice(separator + 2) }
+  return separator === -1 ? worktreeId : worktreeId.slice(separator + 2)
 }
 
 /** `git rev-parse HEAD` in the workspace, or null when it cannot be read: an absent fact, not a guess. */

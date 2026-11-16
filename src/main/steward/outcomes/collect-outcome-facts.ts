@@ -28,6 +28,8 @@ export type OutcomeGitReader = {
     cwd: string,
     baseSha: string
   ) => { files: number; insertions: number; deletions: number } | null
+  /** The branch a checkout is on, or null when git could not answer (a plain directory has none). */
+  branch: (cwd: string) => string | null
 }
 
 export type OutcomeTaskFacts = {
@@ -109,11 +111,17 @@ function runFacts(
     commandCount,
     hasReport,
     changed,
-    // M4 does not create branches or PRs yet (worktree task later); both stay null rather than
-    // being derived from anything the worker wrote.
-    branch: null,
+    branch: stewardBranchOf(run.cwd, git),
+    // No PR is opened by the steward in M4 (§7: 不自动合并): the branch is the deliverable, and a
+    // person opens whatever review they want from it.
     prUrl: null
   }
+}
+
+/** The steward branch this run's workspace is on, or null: the worker's word never names a branch. */
+function stewardBranchOf(cwd: string, git: OutcomeGitReader | null): string | null {
+  const branch = git === null ? null : git.branch(cwd)
+  return branch !== null && /^steward\/[0-9a-f]{8}$/.test(branch) ? branch : null
 }
 
 function changeSetOf(

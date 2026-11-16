@@ -74,6 +74,7 @@ function fakeStore(input: {
 const git = (over: Partial<OutcomeGitReader> = {}): OutcomeGitReader => ({
   changed: () => ({ paths: ['a.ts', 'b.ts'], unreadable: false }),
   lines: () => ({ files: 2, insertions: 10, deletions: 3 }),
+  branch: () => 'main',
   ...over
 })
 
@@ -151,13 +152,25 @@ describe('collectOutcomeTaskFacts', () => {
     expect(facts[0].runs[0].outcome).toBe('accepted')
   })
 
-  it('does not invent a branch or a PR url', () => {
-    const facts = collectOutcomeTaskFacts({
+  it('names the steward branch a run worked on, and never one the worker claims', () => {
+    const named = collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run()] }),
-      git: git()
+      git: git({ branch: () => 'steward/1a2b3c4d' })
     })
-    expect(facts[0].runs[0].branch).toBeNull()
-    expect(facts[0].runs[0].prUrl).toBeNull()
+    expect(named[0].runs[0].branch).toBe('steward/1a2b3c4d')
+    // Mutation: accept whatever branch git reports → a run in the project's own checkout claims
+    // `main` as the steward's deliverable, and the outcomes list offers a branch nobody created.
+    const projectBranch = collectOutcomeTaskFacts({
+      store: fakeStore({ tasks: [task()], runs: [run()] }),
+      git: git({ branch: () => 'main' })
+    })
+    expect(projectBranch[0].runs[0].branch).toBeNull()
+    const noGit = collectOutcomeTaskFacts({
+      store: fakeStore({ tasks: [task()], runs: [run()] }),
+      git: null
+    })
+    expect(noGit[0].runs[0].branch).toBeNull()
+    expect(named[0].runs[0].prUrl).toBeNull()
   })
 })
 

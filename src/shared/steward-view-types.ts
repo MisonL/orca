@@ -291,7 +291,7 @@ export type StewardOutcomeRow = {
   /** Which attempt this row describes: 1 for a task that never retried. */
   attempt: number
   evidence: StewardOutcomeEvidence
-  /** Null until the worktree task exists (M4 §7); never derived from the worker's own text. */
+  /** The task's own `steward/<short>` branch (M4 §7); null for a non-git project or an unreadable checkout. */
   branch: string | null
   prUrl: string | null
 }

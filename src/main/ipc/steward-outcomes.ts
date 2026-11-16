@@ -60,6 +60,10 @@ function outcomeGitReader(): OutcomeGitReader {
         }
       }
       return { files: 0, insertions, deletions }
+    },
+    branch: (cwd) => {
+      const read = readGitText(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'])
+      return read.ok && read.text.trim() !== '' ? read.text.trim() : null
     }
   }
 }

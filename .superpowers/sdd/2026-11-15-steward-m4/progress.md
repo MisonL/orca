@@ -382,3 +382,34 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 - `if (answer === 'refused' || ...)` 去掉 `refused` → 等价变异，不红（见上）
 
 **验证**：`src/main/steward` + `src/cli/handlers/steward-verify.test.ts` + `src/renderer/src/components/steward` 共 71 文件 / 1100 例全绿；oxlint / oxfmt 干净；node & web tsc 干净（19,725 / 16,008 文件）。
+
+## Task 6：per-task worktree（完成，2026-11-17）
+
+**交付**
+
+| 文件                                                                      | 内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worktree/per-task-worktree.ts`（Create）                                 | `ensureTaskWorkspace`（git 项目 → `.orca/steward/worktrees/<taskId>` + 分支 `steward/<前 8 位>`，base 默认项目当前分支、可选 `base`；非 git 项目 → `.orca/steward/runs/<taskId>/`）；幂等（重入返回同一 workspace，保住上一个 attempt 的改动）；分支已存在但 worktree 不在时改用 `worktree add <path> <branch>` 接管；`removeTaskWorkspace`（git 走 `git worktree remove --force` 且保留分支；目录则连 patch 一起删）；`diskPressure`（`statfsSync` 读空闲，只报不删，读不到不报警）；`diffSummary`（`--shortstat`） |
+| `router/runner-dispatch.ts`（Modify）                                     | `workspaceOf(ctx, intent, taskId, rule)`：retry 沿用 `attemptOf` 那次 run 的 cwd；首次 attempt 用 `ensureTaskWorkspace`；worktreeId 仍是项目的（终端 selector 不变，cwd 指向 worktree——host 允许 workspace 外的 cwd，#7685）；创建失败且是「目录失败」才退回项目目录，其余返回 null 让 `planDispatch` 判失败                                                                                                                                                                                                         |
+| `outcomes/collect-outcome-facts.ts` + `ipc/steward-outcomes.ts`（Modify） | run 的 `branch` 从 cwd 的 HEAD 读，**只接受 `^steward/[0-9a-f]{8}$`**——项目自己的分支（`main`）不会被当成 steward 的交付物；`prUrl` 恒 null（§7 不自动合并）                                                                                                                                                                                                                                                                                                                                                         |
+
+**验收（全部实测，变异 → 结果）**
+
+- 同一 git 项目两个 task → 两棵 worktree、两条分支、cwd 不同（router 层用例 + 模块层用例）｜变异：cwd 改回项目目录 → 红
+- 同一 task 再建 → 同一 workspace，上一 attempt 写的文件仍在｜变异：去掉 `existsSync` 早退 → 红
+- 指定 base → 新 worktree 的 HEAD 等于该 base｜—
+- 放弃 → worktree 目录消失、`git worktree list` 不再列出、分支保留｜变异：`rmSync` 代替 `git worktree remove` → 红
+- diff 摘要：空时为 `''`，有改动时是 shortstat 行｜—
+- 非 git 项目 → `.orca/steward/runs/<taskId>/`｜变异：返回 projectPath 本身 → 3 例红
+- 只是落在别人 checkout 里的目录 → 当作非仓库处理｜变异：信任 `--show-toplevel` 不比较项目路径 → 红
+- 放弃非 git 任务 → 目录与 patch 一起删｜—
+- 磁盘压力：超阈值 `warning:true` 且文件不动；不可读 → `{warning:false, freeBytes:-1}`｜变异：不可读报 pressure → 红
+- 成果段 branch：`steward/1a2b3c4d` 采用，`main` 与无 git → null｜变异：去掉形状校验 → 红
+
+**Ruling（2026-11-17）**
+
+1. **worktree 落在项目内 `.orca/steward/worktrees/`**，而不是 Orca 全局 `~/.orca/worktrees`。理由：项目自带、随项目删除一起清；`steward/<short>` 分支名保证跨项目不冲突。代价：项目若把 `.orca/` 提交进版本库会看到这些目录——目前 `.orca/steward/reports/` 已经在那里，口径一致。
+2. **`planDispatch` 现在是同步的，worktree 创建也在其中**。首次 attempt 会有一次 `git worktree add`（实测 ~100ms 量级），之后 `existsSync` 直接返回；在 `runSerializedWrite` 之外，不占账本事务。若将来它变慢，应把创建挪到 dispatch 前的 async 步骤——Task 6 范围内不改。
+3. **没有接进 `runtime/worktree-teardown.ts`**：该模块做的是「杀掉该 worktree 的所有 PTY + 结构化会话」，`removeTaskWorkspace` 在任务放弃时调它需要 OrcaRuntimeService；放弃动作本身属于视图/控制面（尚未实现），因此 Task 6 交付的是纯函数 + 单测，接线留给用到它的那一段。
+
+**验证**：`src/main/steward` + `src/main/ipc/steward-outcomes.test.ts` + `src/shared/steward-outcome-projection.test.ts` + `src/renderer/src/components/steward` 共 72 文件 / 1108 例全绿；oxlint / oxfmt 干净；node & web tsc 干净（19,727 / 16,008）。

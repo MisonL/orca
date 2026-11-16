@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../../sqlite/sync-database'
@@ -829,5 +832,37 @@ describe('router runner', () => {
     expect(outcome).toMatchObject({ handled: false, reason: 'already-settled' })
     expect(s.state.store.getRun(runId)?.state).toBe('failed')
     expect(s.state.dispatched).toHaveLength(0)
+  })
+
+  it('runs two tasks of one git project in two different checkouts (M4 §7)', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'steward-dispatch-'))
+    try {
+      execFileSync('git', ['init', '-q', '-b', 'main', project], { stdio: 'ignore' })
+      writeFileSync(join(project, 'README.md'), '# p\n')
+      execFileSync('git', ['add', '-A'], { cwd: project, stdio: 'ignore' })
+      execFileSync(
+        'git',
+        ['-c', 'user.email=t@e.com', '-c', 'user.name=t', 'commit', '-qm', 'init'],
+        { cwd: project, stdio: 'ignore' }
+      )
+      const r = makeRunner()
+      s.state.store.upsertProject({
+        id: 'p1',
+        worktreeId: `repo::${project}`,
+        kind: 'git',
+        permissionLevel: 'standard'
+      })
+      await Promise.all([r.submit(msg('m-a')), r.submit(msg('m-b'))])
+      expect(s.state.dispatched).toHaveLength(2)
+      const [first, second] = s.state.dispatched
+      // Mutation: give every attempt the project's own `worktreeId` as its cwd → both dispatches
+      // name the project directory and this fails; two workers would edit one checkout at once.
+      expect(first.cwd).not.toBe(second.cwd)
+      expect(first.cwd).not.toBe(project)
+      expect(second.cwd).not.toBe(project)
+      expect(first.cwd).toContain('.orca/steward/worktrees')
+    } finally {
+      rmSync(project, { recursive: true, force: true })
+    }
   })
 })
