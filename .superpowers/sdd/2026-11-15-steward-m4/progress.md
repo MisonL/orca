@@ -259,3 +259,41 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 3. **`readDecisionInputs`/`draftIntact` 的判定顺序**：digest 必须早于 ruleset 查找，否则「未知 ruleVersion + 改过 draft」会走 legacy 分支。
 
 **新增测试**：`run-migration.test.ts`（7 例：锁内排空、遗留 marker、未排空不留 marker、陈旧 marker、migration-done 同事务、新版本拒改、step runner 的 stamp 最后写）、boot 升级三例、runner 两条失败路径回归、answerPending 两条改写标记、verify-rules 五条。变异逐一验证：boot 换回 `openLedger` → 2 例红；去掉 `judged` → 1 例红；去掉 `withRewriteMarker` → 1 例红；删 `accept-report→retry-run` 对 → 2 例红；排空移到事务外 → `run-migration` 例红。
+
+## Task 3：守护外壳（提交 2426e2c5be tsc 修补 + 0de4567254 + 70388f939a）
+
+**交付**
+
+| 文件                                           | 内容                                                                                                                                                                                                  | 变异 → 期望                                                                                |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `lease/steward-lease.ts`                       | `acquireLease`（`BEGIN IMMEDIATE` 内读行 + `UPDATE … WHERE fencing=? AND heartbeatAt<?`；无行 `INSERT OR IGNORE`）、`heartbeatLease`（`WHERE holder=? AND fencing=?`，`'busy'` 第三态）、`holdsLease` | 去掉 `fencing=?` → 6 例红；心跳去掉 `holder/fencing` → 3 例红（已实测）                    |
+| `lease/lease-owner.ts`                         | 20s 心跳定时器；失主一次性触发 `onLost`；`assertHoldsLease`                                                                                                                                           | 吞掉 `false` → 「loses the lease」红                                                       |
+| `runtime/rpc/rpc-method-permission.ts`         | 三个 scope + 入 `RUNTIME_DEVICE_GRANTS`/`RPC_METHOD_PERMISSIONS`；标准集不动并写明只读配对为何做不到                                                                                                  | —                                                                                          |
+| `runtime/rpc/steward-read-rpc.ts`              | 六个方法；`StewardRpcError` 透传 code；params 由 zod schema（`steward-remote-params.ts`）在 dispatcher 解析                                                                                           | 某读方法授权去掉 → 矩阵红；`denyRpcMethodForCaller` 让某 scope 隐含另一个 → 3 例红（实测） |
+| `steward/ledger/store-remote-refs.ts`          | `'ref-'+22B base64url`，get-or-create，`refKeyOf` 反查                                                                                                                                                | 每次新 ref → 稳定用例红                                                                    |
+| `steward/remote/remote-projection.ts`          | 四读投影；`projectId→projectRef`、`originKey→originRef`、`decisionId→decisionRef`；成果按任务五态                                                                                                     | 透传 projectId → 负控红（实测）                                                            |
+| `steward/ledger/ledger-cursor.ts` + 写入点     | `updatedAt` 由 `steward_cursor` 单调递增，与写入同事务                                                                                                                                                | 用 `at > sinceAt` → 增量用例红                                                             |
+| `steward/remote/steward-remote-gateway.ts`     | 四读 + 两写；ref→id 反查；两写前查租约；control 落审计 note                                                                                                                                           | —                                                                                          |
+| `orcad/orcad-steward.ts`                       | boot→租约→router→发布；抢不到即 viewer                                                                                                                                                                | 不抢租约 → owner 用例红；无 TTL → 第二 host 抢走                                           |
+| `orcad/orcad-entry.ts`                         | 接入 + idle-exit busy                                                                                                                                                                                 | —                                                                                          |
+| `ipc/steward-remote-observer.ts`               | `steward:remote:read` / `:remote:answer`；不可达记 `answer-undelivered`                                                                                                                               | 去掉 recordUndelivered → 用例红                                                            |
+| `renderer/…/StewardRemoteRead.tsx`             | 经 preload `remoteRead` 读 orcad                                                                                                                                                                      | 改调本地 `listOutcomeRows` → 用例红                                                        |
+| `steward/updater/update-interrupt*.ts`         | 窗口形态升级标记；守护形态 no-op                                                                                                                                                                      | 守护形态也写 → 用例红；密钥每次新 → 幂等用例红                                             |
+| `ipc/steward-desktop-ledger-isolation.test.ts` | 声明式检查 observer 模块不 import 账本打开器 / sqlite 值导入                                                                                                                                          | 加 `import { openLedgerDatabase }` → 红                                                    |
+
+**Ruling（与设计稿的偏差，逐条记）**
+
+1. **`steward-cursor` 打点范围**：设计稿要求「会被 UPDATE 的表加 `updatedAt`」。M4 实现给 `steward_decisions`（INSERT/settle）与 `steward_project_events`（INSERT/handled）打点，**`steward_runs` 未打点**——运行中的状态由 exit 通知驱动，远端 `steward.read.outcomes` 用任务的 run `endedAt/startedAt` 作为游标；代价：远端对「run 正在跑」的变化不增量。理由：改 run 的写入点分散在 launch/takeover/finishRun，M4 Task 4 会重写 `finishRun`（终态 CAS），届时一并打点。若错：远端进度更新滞后到任务 settlement。
+2. **「桌面不打开账本」的证明方式**：设计稿要求注入 `fs.open` 记录器 + 变异对照。Node 内置模块的具名导出不可改写（实测 `Cannot redefine property: openSync`），因此改为**声明式检查**（observer 模块的 import 不含账本打开器/sqlite 值导入）+ 一条「该检查能发现 opener」的对照（boot.ts）。边界：这是一跳检查，不证明整条桌面进程的模块图。若错：某深层模块间接打开账本时本用例仍绿（但那与 M4 新增面无关）。
+3. **手机收到卡片推送**（§6.4「早班成果清单」）不在 Task 3 落地：它依赖 Task 4 之后的卡片来源与 push 文案，单列。
+4. **只读配对做不到**：`RUNTIME_PAIRED_STANDARD` 含 `workspace`（无条件放行），未改；文档与代码注释已写明「steward-read 只保证读 steward 不需额外权限，不保证只读配对」。
+
+**工程坑（新发现，可复用）**
+
+- `node:sqlite` 的 busy 错误 `code` 是 `ERR_SQLITE_ERROR`，只有 message 含 `database is locked` —— 心跳判 busy 必须匹配 message。
+- 迁移里的 `migration-done` 事件不能用 store 的 `runSerializedWrite`（嵌套 BEGIN 报错），已抽 `insertProjectEventRow` 裸语句。
+- RPC schema 挂在 `params: null` 会让 dispatcher 跳过解析；`requestParams` 加进 `RpcContext` 供「schema 会 strip 的键」做语义拒绝（如 `decisionId`）。
+- 测试 harness `steward-test-support.ts` 的 `beforeEach` 清空 channel 表，观察者测试须在每个用例前注册。
+- `orcad-entry.ts` 与 `register-core-handlers.ts` 都贴着 300 行闸门；改动要顺带压缩邻行。
+
+**未完成 / 下一步**：Task 4（看门狗四态结算、`finishRun` 终态 CAS、停滞/进展、统一闸门）、Task 5–10 其余。
