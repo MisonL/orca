@@ -33,11 +33,6 @@ export const GLOBAL_RUN_CAP = 200
 
 /** Everything one judgement reads, read whole and never by a "recent" window (design §5). */
 export type RouterSnapshotV1 = {
-  /**
-   * Whether a watchdog ended the target run (C-M4-22), read from the run's own record: a killed
-   * process exits like any other, so the trigger cannot carry this fact. Absent means "no".
-   */
-  watchdogEnded?: boolean
   /** The judgement's clock; `evaluate` never reads a real one. */
   now: number
   openRuns: StewardRun[]

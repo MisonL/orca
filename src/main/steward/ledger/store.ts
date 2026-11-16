@@ -172,7 +172,7 @@ export type LedgerStore = {
     event?: Omit<StewardEvent, 'id' | 'runId'>
   ): FinishRunResult
   /** Settle a run the watchdog stopped (C-M4-22): state, its event and its card, in one transaction. */
-  terminateRunForWatchdog(input: WatchdogSettleInput): {
+  terminateRunForWatchdog(input: WatchdogSettleInput & { settle: 'failed' | 'needs-human' }): {
     result: FinishRunResult
     cardId: number | null
   }

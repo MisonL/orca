@@ -28,28 +28,50 @@ export async function startProgressScan(input: WatchdogScanInput): Promise<strin
     if (!notProgressing(recentCommands(input.store.listEvents(run.id)))) {
       continue
     }
-    if (silentAtLeast(runPlate(input.store, run), input.now, delay)) {
-      const outcome = await act(input, run, 'no-progress', noProgressDetail())
-      if (outcome.kind === 'settled-failed') {
-        killed.push(run.id)
-      }
+    // The grace runs from the alert, not from the run's start: L is "how long after we asked a person
+    // (and the worker) whether this is going anywhere", and a long run that has only just started
+    // failing has not been asked anything yet.
+    const alert = alertOf(input.store, run.projectId, run.id)
+    if (alert === null) {
+      // Stage one: the commands are failing and the watchdog is watching. No state is written and no
+      // attempt is replaced — a person reads the card, and the worker may still turn it around.
+      input.store.appendProjectEventOnce({
+        projectId: run.projectId,
+        kind: 'progress-stalled',
+        dedupeKey: progressCardKey(run.id),
+        payload: JSON.stringify({
+          detail: `${noProgressDetail()} It is stopped if nothing else happens for ${String(delay)} minutes.`
+        }),
+        runId: run.id,
+        taskId: run.taskId,
+        at: input.now
+      })
       continue
     }
-    // Stage one: the commands are failing and the watchdog is watching. No state is written and no
-    // attempt is replaced — a person reads the card, and the worker may still turn it around.
-    input.store.appendProjectEventOnce({
-      projectId: run.projectId,
-      kind: 'progress-stalled',
-      dedupeKey: progressCardKey(run.id),
-      payload: JSON.stringify({
-        detail: `${noProgressDetail()} It is stopped if nothing new arrives for ${String(delay)} minutes.`
-      }),
-      runId: run.id,
-      taskId: run.taskId,
-      at: input.now
-    })
+    // Stage two: the alert has stood for L minutes with no new event since. A worker that kept working
+    // after the alert (any event moves the plate) has answered the question by acting on it.
+    const since = Math.max(alert, runPlate(input.store, run))
+    if (!silentAtLeast(since, input.now, delay)) {
+      continue
+    }
+    const outcome = await act(input, run, 'no-progress', noProgressDetail())
+    if (outcome.kind === 'settled-failed') {
+      killed.push(run.id)
+    }
   }
   return killed
+}
+
+/** When this run's progress alert was written, or null if it never was. */
+function alertOf(
+  store: WatchdogScanInput['store'],
+  projectId: string,
+  runId: string
+): number | null {
+  const card = store
+    .listProjectEvents(projectId)
+    .find((event) => event.kind === 'progress-stalled' && event.runId === runId)
+  return card === undefined ? null : card.at
 }
 
 /** Exported for the test that asks what one decision wrote — or did not write. */

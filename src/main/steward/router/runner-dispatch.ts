@@ -100,9 +100,9 @@ function holdAttempt(
     return queueRetry(ctx, intent, `${reason}; ${detail}`)
   }
   if (intent.attemptOf !== null) {
-    // C-M4-22: a run the watchdog stopped is never replaced automatically, so a start held back here
-    // is not a failure to report — the watchdog's own card is what asks the person. A second
-    // `router-error` would say the same thing in a louder voice.
+    // Not a retry intent, yet it replaces an ended run (a resubmit the host deferred): the attempt is
+    // held, so there is nothing to queue and nothing a card would move forward. The decision records
+    // the hold without a second `router-error` for the run the watchdog already explained.
     return ctx.failSkipCard(detail, intent.attemptOf, intent.taskId)
   }
   return ctx.fail(detail, intent.attemptOf, intent.taskId)

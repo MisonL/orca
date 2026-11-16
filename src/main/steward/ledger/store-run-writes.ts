@@ -7,7 +7,7 @@ import type { StartRunInput } from './store'
 import type { ProjectEventInsert, TaskCreateInput } from './store-inputs'
 import type { RunState, StewardEvent, StewardRun, StewardTask } from './types'
 
-/** What `terminateRunForWatchdog` is told: the run, when, why, and the card that explains the kill. */
+/** What `terminateRunForWatchdog` is told: the run, when, why, and the card explaining the kill. */
 export type WatchdogSettleInput = {
   run: Pick<StewardRun, 'id'> & { projectId: string }
   at: number
@@ -239,29 +239,36 @@ export abstract class SerializedRunWriter extends SerializedControlStateWriter {
     event?: Omit<StewardEvent, 'id' | 'runId'>
   ): FinishRunResult {
     return this.runSerializedWrite(() =>
-      this.settleRunOnce(id, state, endedAt ?? Date.now(), event)
+      this.settleRunTo(id, state, endedAt ?? Date.now(), event, 'failed')
     )
   }
 
   /**
-   * The one terminal write, for callers that already hold the transaction. The UPDATE is a
-   * compare-and-swap on the in-flight states, so two settlers racing the same run (the exit observer
-   * and the watchdog are the two that do) cannot both write a terminal state: the loser learns it
-   * lost and writes only the event it still owes, never a second state.
+   * The one terminal write, corrected when a watchdog has recorded its termination: `failed` for the
+   * exit observer (C-M4-22) and `needs-human` for a person's own stop (a question, not a verdict).
+   * Named by the caller so neither silently inherits the other's.
    */
-  protected settleRunOnce(
+  protected settleRunTo(
     id: string,
     state: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
     at: number,
+    event: Omit<StewardEvent, 'id' | 'runId'> | undefined,
+    watchdogState: 'failed' | 'needs-human'
+  ): FinishRunResult {
+    // C-M4-22: once the watchdog has written its termination, the exit observer settles `failed`. The
+    // read and the write share this transaction, and the termination is written before the kill — so
+    // this sees it however the kill lands.
+    const settledAs = this.watchdogTerminated(id) ? watchdogState : state
+    return this.writeTerminal(id, settledAs, at, event)
+  }
+
+  /** The one UPDATE and the event beside it; the caller has already decided the state. */
+  private writeTerminal(
+    id: string,
+    settledAs: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
+    at: number,
     event?: Omit<StewardEvent, 'id' | 'runId'>
   ): FinishRunResult {
-    // C-M4-22, the rule the design writes in full: "once the watchdog has written its termination,
-    // the exit observer settles the run `failed`". That only holds if the termination is in the table
-    // *before* anyone decides the state — the watchdog writes it first and kills afterwards, so an
-    // exit that arrives mid-kill already sees it, and this read is what makes the outcome independent
-    // of which of the two arrived first. Same transaction as the UPDATE, so no reader sees a state
-    // that contradicts the events beside it.
-    const settledAs = this.watchdogTerminated(id) ? 'failed' : state
     const { changes } = this.db
       .prepare(
         `UPDATE steward_runs SET state = ?, endedAt = ?, updatedAt = ?
@@ -269,13 +276,12 @@ export abstract class SerializedRunWriter extends SerializedControlStateWriter {
       )
       .run(settledAs, at, nextUpdatedAt(this.db), id)
     if (Number(changes) === 0) {
-      // No row at all is a caller bug; a row already terminal is a race the CAS just decided.
+      // No row is a caller bug; a terminal row is a race the CAS decided. The event is still written:
+      // it records what happened to the process, not which write got there first.
       const row = this.db.prepare('SELECT state FROM steward_runs WHERE id = ?').get(id)
       if (row === undefined) {
         throw new Error(`steward ledger has no run ${id}`)
       }
-      // The event records what happened to the process, which is true whether or not this caller was
-      // the one who closed the run — so it is written either way.
       if (event) {
         this.insertEvent({ ...event, runId: id })
       }
@@ -285,6 +291,19 @@ export abstract class SerializedRunWriter extends SerializedControlStateWriter {
       this.insertEvent({ ...event, runId: id })
     }
     return { settled: true }
+  }
+
+  /**
+   * The same CAS with no correction: a watchdog's own kill and a person's own stop are their own
+   * decisions, so their termination record must not overwrite them — it exists for the later settler.
+   */
+  protected settleRunWithoutRecord(
+    id: string,
+    state: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
+    at: number,
+    event?: Omit<StewardEvent, 'id' | 'runId'>
+  ): FinishRunResult {
+    return this.writeTerminal(id, state, at, event)
   }
 
   /** Whether a watchdog recorded that it — not the agent — ended this run. */

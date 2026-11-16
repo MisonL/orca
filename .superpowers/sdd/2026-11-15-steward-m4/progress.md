@@ -316,9 +316,69 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 | `router/runner-dispatch.ts`       | `startAttempt` 前的统一闸门（全局暂停/项目暂停）；被闸的 retry 走 `queueRetry`                                                                                                         | 去掉闸门 → 4 例红；读不到项目暂停 → 1 例红；不给暂停截止 → 1 例红                    |
 | `ruleset-v1-*.ts`                 | v1 冻结副本同语义（`watchdogEnded?: boolean` 可选字段 + `autoRetryAfterFailure`），三处 hash 重钉                                                                                      | —                                                                                    |
 
-**Ruling**
+**Ruling**（2026-11-17 复审后修订：原 Ruling 1/3 与设计稿冲突，已按设计稿实现，见「复审返工」）
 
-1. **`stall-scan.ts` 删除**：生产接线已换成 `watchdog-scan`，旧「停滞卡片」扫描（每线程 120min 写 `stall:<taskId>`）不再运行；保留它只会写没人处理的卡片。任务级去重也随之移除——看门狗按 **run** 判。若错：丢失「任务级只问一次」的卡片语义（现已由每条 run 的 `interrupted` 卡片承担）。
+1. **`stall-scan.ts` 删除，但它的卡片语义保留在 `stall-watchdog.ts`**：先出 `stalled` 卡（N=120 分钟，按 **run** 去重 `stall:<runId>`——原实现按 task，第二次 attempt 会永远找不到自己的卡），再过 M=30 分钟仍无事件才终止。「按 task 去重」只在旧卡片上成立，终止判据只看时间戳。
 2. **`watchdogEnded` 取自账本而非 trigger.cause**：kill 之后的退出与普通退出无法区分（exit 0 / 137 都可能），所以事实来自 run 的 `watchdog-terminated` 记录；`provesTheExit` 仍认 `'watchdog-terminated'` 是为了覆盖「触发自带该 cause」的路径。
-3. **`MANUAL`（`needs-human`）不在 Task 4 覆盖范围**：M4 计划中 stop 三态保留 M3 语义，C-M4-22 的四态在本轮以「停/已结束/拒停 + 看门狗记录」落地；`stop-run` 卡片的 `needs-human` 写入保持不变。
+3. **`MANUAL`（`needs-human`）不在 Task 4 覆盖范围**：`stop-run` 卡片的 `needs-human` 写入保持不变。
 4. **测试夹具 `seedRunningRun` 改用 `lastEventAt` 作为 `startedAt`**（临时改 `Date.now`）：否则「两小时前就该静默」的 run 实际 `startedAt` 是当下，看门狗永远不判。副作用：`nowOf(trigger)` 让 tick 的 `now` 参与 snapshots。
+
+## Task 4 复审返工（2026-11-17，独立复审 3 阻断 + 5 应修）
+
+| 复审发现                                                                                                                                   | 处置                                                                                                                                                                                                                                                                       | 落点                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| 阻断：看门狗先 stop 后写，退出观察在 await 期间把 run 结算成 `finished`，看门狗 CAS 输掉只补卡 → 「被判失败」变成「显示完成」且无卡        | 改为 **先写终止记录、再停进程**；`settleRunOnce` 在 UPDATE 同事务内读 `watchdog-terminated`，有记录一律结算 `failed`（设计稿 §C-M4-22 第 4 条写死）                                                                                                                        | `store-run-writes.ts:settleRunOnce`、`stop-and-settle.ts`                                              |
+| 阻断：看门狗杀后**不自动重试**、且抑制 `router-error` —— 与 C-M4-22「M3 既有失败路径照常接管」相反                                         | 恢复自动重试：`retryWanted` 只看 `provesTheExit`（已认 `watchdog-terminated`）；`escalationOutcome` 把 watchdog 终止映射 `failed`；`autoRetryAfterFailure` 删除。看门狗自己的卡（interrupted）仍会写                                                                       | `rules.ts`、`evaluate-escalation.ts`、`runner-settlement.ts`                                           |
+| 阻断：停滞看门狗只有「直接杀」，没有 §8.1 的两段（先出卡、M 分钟后杀）；`stalled` 卡彻底消失；进展看门狗也应先出 `progress-stalled` 卡再杀 | 两段式实现：`stalled`（N=120，按 run 去重）/ `progress-stalled` 卡先出，N+M / L=30 后才终止                                                                                                                                                                                | `stall-watchdog.ts`、`progress-watchdog.ts`、`ledger/types.ts`、`shared/steward-view-types.ts`、渲染层 |
+| 应修：`'stopped'` 不证明已死；`createStopRun` 丢掉 `RuntimeTerminalClose`                                                                  | `createStopRunDetailed` 交出渲染器的 close；`stop-and-settle.ts` 四态：`ptyKilled` → 失败；`live` → 什么都不写、出 `stop-unconfirmed` 卡；`unverifiable` → **只写终止记录不写状态**，等退出回调结算；拒停 → 什么都不写。旧三态调用方按「unverifiable」折算（永不证明死亡） | `router-runtime.ts`、`stop-and-settle.ts`                                                              |
+| 应修：看门狗与 progress 看门狗可能对同一 run 各写一张卡                                                                                    | 卡片键改为 `watchdog:<runId>`（不区分 reason），每 run 至多一张                                                                                                                                                                                                            | `watchdog-scan.ts:watchdogCardKey`                                                                     |
+| 应修：v1 冻结副本新增的 `watchdogEnded?` 依赖外部可变事实                                                                                  | 行为不变，但记录在案：v1 副本只是 M4 强制变化（`provesTheExit` 认 `watchdog-terminated`）的载体，不另加规则                                                                                                                                                                | `ruleset-v1-*`                                                                                         |
+| 应修：被闸门挡下的非 retry 路径走 `ctx.fail` 出 `router-error` 卡                                                                          | 改为 `failSkipCard`（只记录决策与结论，不写卡）                                                                                                                                                                                                                            | `runner-dispatch.ts`、`runner-context.ts`、`runner-records.ts`                                         |
+| 应修：`setInterval` 里的 Promise 未 catch；`stopRun` 重复创建                                                                              | 定时器内统一 `.catch`；两条扫描共用一个 `stopRun`                                                                                                                                                                                                                          | `router-runtime.ts`                                                                                    |
+
+**返工后的变异清单（全部实测变红）**
+
+- 告警阈值与终止阈值合一 → 2 例红
+- 把 `'stopped'` 当已死（`if (true)`） → 3 例红
+- `settleRunOnce` 不读终止记录 → 1 例红
+- 拒停也写终止 → 1 例红
+- 进展看门狗直接杀（跳过告警） → 2 例红
+- 去掉 `schema-too-new` 检查 → 1 例红
+- `stop-and-settle` 去掉 `already-ended` 分支 → 1 例红
+- 去掉 `live` 分支 → 1 例红
+- 移除 `startAttempt` 闸门 → 5 例红
+
+**Task 5（跨版本 verify 写入契约）同批完成**：`appendCommandEvidence` 增加 `schema-too-new` 拒绝与结构化入参 `{command, exitCode}`；新增 2 例 + CLI 两条验收（`evidence: written` + 退出码 3 / `evidence: missing` + 退出码 0）+ marker 期间的 verify 行为 1 例。
+
+## 提交记录（2026-11-17）
+
+- `c961865ed2` feat(steward): M4 看门狗（四态结算 + 停滞/进展 + 统一闸门）——首版，复审后有 3 阻断
+- `0f2b1ce38e` fix(steward): M4 Task 4 复审返工 + Task 5 verify 写入契约——复审三阻断与五应修已全部处置；Task 5 完成
+
+**验证**（返工提交）：`src/main/steward` + `src/cli/handlers/steward-verify.test.ts` + `src/renderer/src/components/steward` 共 71 文件 / 1095 例全绿（含 orcad 与 ipc 的扩展跑：除 3 条既有失败外全绿）；node & web tsc 干净；oxlint / oxfmt 干净；CLI tsc 仍为 HEAD 基线同样的 9 条既有错误。
+**已知既有失败（与本分支无关，已在 HEAD 基线 worktree 复现或为环境相关）**：`orcad-forked-child-paths`（`/var` vs `/private/var` 路径字面量）、`orcad-push-startup` 两条（单独跑 3 次全绿，整套跑时超时——RPC 身份启动依赖真实 runtime，环境抖动）。后果：Task 4/5 已提交，尚待复审确认后进入 Task 6（per-task worktree）。
+
+## Task 4 第二轮复审返工（2026-11-17，复审再提 6 项 + C 类 6 条）
+
+| 复审发现                                                                   | 处置                                                                                                                | 落点                                              |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `ptyKilled:true` 仍是先停后写                                              | `stopAndSettle` 第一步 `recordWatchdogTermination`，再 `askToStop`                                                  | `stop-and-settle.ts`                              |
+| `stop()` 抛错中止整轮                                                      | `askToStop` try/catch → `'refused'`，记 `console.error` 并继续判其余 run                                            | `stop-and-settle.ts`                              |
+| 人工 stop 可能被改判 `failed`                                              | 新增 `settleRunWithoutRecord`：看门狗自己的 kill 与人工 `needs-human` 用 `input.settle` 原样写                      | `store-run-writes.ts`、`store-watchdog-writes.ts` |
+| 进展宽限从 run plate 起算                                                  | 从 `progress-stalled` 卡的时间起算，且任何新事件重置：`since = Math.max(alert, runPlate)`                           | `progress-watchdog.ts`                            |
+| v1 冻结副本 `watchdogEnded?` 无人读                                        | 删除字段，重钉 `ruleset-v1-rules.ts` hash（`4ec62544…720537099`）                                                   | `ruleset-v1-rules.ts`、`ruleset-versions.test.ts` |
+| 注释与代码不符（`runner-dispatch` 的「永不自动替换」、verify marker 用例） | 两处注释/用例名改成与实现一致，marker 用例补断言 `evidence: missing` 与 `commandEvents` 为空                        | `runner-dispatch.ts`、`steward-verify.test.ts`    |
+| C 类：`store-run-settlement` 缺「记录终止后退出结算 failed」用例           | 新增用例：先 `recordWatchdogTermination` 再 `finishRun('finished')` → 状态 `failed`                                 | `store-run-settlement.test.ts`                    |
+| C 类：进展看门狗缺两段式用例                                               | 新增三条：长 run 首扫只出卡（含第二次扫描仍因卡龄不足不杀）、卡后 L 分钟才杀、告警后新事件重新给宽限                | `watchdog-scans.test.ts`（`seedLongRun` 夹具）    |
+| C 类：拒停后「不出卡」无断言                                               | 拒停用例补 `listProjectEvents('p1')` 为空                                                                           | `watchdog-scans.test.ts`                          |
+| `stop-and-settle.ts` 的 `refused` 早退属等价变异                           | 记录在案：`refused` 去除后落到 `await-exit`，两者都不写状态，故该行无法被单点变异区分；可区分的判据是「不出任何卡」 | —                                                 |
+
+**Ruling（2026-11-17）**：设计稿 §8.1「崩溃窗口」说越过阈值的在飞 run「下一次 tick 再走一次 C-M4-22」。当前实现选择**不重复杀**（`judgeable` 排除已有 `watchdog-terminated` 的 run），因为无法区分「退出回调在途」与「回调丢失」，重复杀会每分钟关一次终端。退出丢失的 run 由 M1 boot 判活交给人（`needs-human`），与设计稿 §8.1 该段的落点一致。代价：若 boot 判活也认不出（终端在、进程已死），该 run 停在 running 直到人工介入。**若后续 Task 要补齐，应在 boot 恢复里加「越阈值 + 有终止记录 + 无 open pty」判定，而不是在看门狗里重复杀。**
+
+**第三轮变异实测（全部变红）**
+
+- `settleRunTo` 不读 `watchdogTerminated` → 2 例红（`unverifiable` 结算 + 新增的 `operator_close` 结算）
+- 进展宽限改为从 plate 起算 → 「long run」1 例红（需第二次扫描断言 `stopRun` 未调用；单次扫描在 plate 约束下不可区分）
+- `if (answer === 'refused' || ...)` 去掉 `refused` → 等价变异，不红（见上）
+
+**验证**：`src/main/steward` + `src/cli/handlers/steward-verify.test.ts` + `src/renderer/src/components/steward` 共 71 文件 / 1100 例全绿；oxlint / oxfmt 干净；node & web tsc 干净（19,725 / 16,008 文件）。

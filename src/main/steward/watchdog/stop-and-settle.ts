@@ -55,43 +55,54 @@ function inFlight(store: LedgerStore, runId: string): boolean {
 }
 
 /**
- * The four states of C-M4-22, in the order the design demands: record the termination, ask the host
- * to stop, then let the answer decide what — if anything — gets written.
+ * C-M4-22's four states, in the order the design demands: **record the termination, ask the host to
+ * stop, then let the answer decide what — if anything — else gets written.**
  *
- * The termination is written first on purpose. Writing it after the kill is what the review found
- * broken: the exit callback could settle the run `finished` in the gap, and the watchdog would then be
- * unable to correct it (the CAS only takes in-flight runs) while its card still said "killed".
+ * The termination goes first because of what the exit observer does. A stopped PTY reports
+ * `operator_close`, which settles `finished`; the observer runs synchronously inside the provider's
+ * exit fan-out, possibly before `stop()` has even resolved. An observer that reads the record
+ * therefore sees a watchdog kill, and settles `failed` — and an observer that read it first is
+ * settled by `settleRunTo`, which reads the same record in the same transaction as the state write.
+ * Recording it after the kill (the shape both reviews found) leaves a window in which `finished`
+ * wins and cannot be corrected, because a terminal run is never taken again.
  */
 export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndSettleOutcome> {
   if (!inFlight(input.store, input.run.id)) {
     return { kind: 'already-ended' }
   }
-  const admission = await input.stop(input.run.id)
-  if (!admission.stopped) {
-    // `already-ended`: the run ended on its own while this pass was deciding, and the exit observer
-    // owns its ending. `failed`: the runtime refused the stop and the run is still there — no
-    // conclusion, no card, no replacement, and the next pass sees the same silence.
-    return admission.kind === 'already-ended' ? { kind: 'already-ended' } : { kind: 'refused' }
+  // Before the host is told anything: the record the exit observer and `settleRunTo` both read.
+  input.store.recordWatchdogTermination({
+    run: { id: input.run.id, projectId: input.run.projectId },
+    at: input.at,
+    reason: input.reason,
+    detail: input.detail
+  })
+  const answer = await askToStop(input)
+  // `refused`: the runtime would not stop it and the run is still there — nothing else is written and
+  // the next pass retries. `already-ended`: it ended on its own while this pass was deciding, and the
+  // exit observer owns its ending. Both stop here, before the live/unverifiable branches, so a stop
+  // that never happened can never be read as one the host could not verify. The termination record
+  // stays for the refusals: it is why the run was *asked* to stop, and the caller's card says the host
+  // did not confirm it.
+  if (answer === 'refused' || answer === 'already-ended') {
+    return { kind: answer }
   }
+  const admission = answer
   if (admission.ptyKilled) {
     input.store.terminateRunForWatchdog({
       run: { id: input.run.id, projectId: input.run.projectId },
       at: input.at,
       reason: input.reason,
       detail: input.detail,
-      card: {
-        kind: 'interrupted',
-        taskId: input.run.taskId,
-        dedupeKey: input.cardKey(input.reason, input.run.id),
-        payload: JSON.stringify({ detail: input.detail, reason: input.reason, runId: input.run.id })
-      }
+      settle: 'failed',
+      card: interruptCard(input)
     })
     return { kind: 'settled-failed' }
   }
   if (admission.ptyStopVerdict === 'live') {
     // The process is provably alive. Writing `failed` here would put a replacement beside a live
-    // worker on the same worktree, which is the one thing C-M4-22's "stopped ≠ dead" rule exists to
-    // prevent; a person is asked instead.
+    // worker on the same worktree — the one thing C-M4-22's "stopped ≠ dead" rule exists to prevent —
+    // so no state is written and a person is asked.
     input.store.appendProjectEventOnce({
       projectId: input.run.projectId,
       kind: 'interrupted',
@@ -107,17 +118,36 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     })
     return { kind: 'still-live', card: 'stop-unconfirmed' }
   }
-  // Unverifiable (or no verdict at all): the kill was attempted and the process may already be gone.
-  // Record why it was killed, so the exit that follows settles `failed`, and wait for that exit.
-  // The kill was attempted and the process may already be gone: record *why* it was killed, without
-  // the state, and let the exit that follows settle it — `settleRunOnce` reads the record and settles
-  // `failed`. Writing `failed` here would mark a run dead on a stop the host never confirmed, and the
-  // very exit this branch is waiting for would then find nothing left to settle.
-  input.store.recordWatchdogTermination({
-    run: { id: input.run.id, projectId: input.run.projectId },
-    at: input.at,
-    reason: input.reason,
-    detail: input.detail
-  })
+  // Unverifiable (or no verdict at all): the kill was asked for and the process may already be gone.
+  // The record is already written; the exit that follows is what settles the run.
   return { kind: 'await-exit' }
+}
+
+/** The host's answer to one stop: a proven/attempted close, or why it did not close anything. */
+type StopAnswer = Extract<StopAdmission, { stopped: true }> | 'refused' | 'already-ended'
+
+/** The host's answer to one stop, or a refusal it raised: a thrown stop is a stop that did not happen. */
+async function askToStop(input: StopAndSettleInput): Promise<StopAnswer> {
+  try {
+    const admission = await input.stop(input.run.id)
+    if (admission.stopped) {
+      return admission
+    }
+    return admission.kind === 'already-ended' ? 'already-ended' : 'refused'
+  } catch (error) {
+    // One run the runtime could not reach must not abort the pass: the other runs are still judged,
+    // and the next pass retries this one.
+    console.error(`[steward] watchdog could not stop run ${input.run.id}:`, error)
+    return 'refused'
+  }
+}
+
+/** The card that says the watchdog stopped this run, written with the settlement. */
+function interruptCard(input: StopAndSettleInput) {
+  return {
+    kind: 'interrupted' as const,
+    taskId: input.run.taskId,
+    dedupeKey: input.cardKey(input.reason, input.run.id),
+    payload: JSON.stringify({ detail: input.detail, reason: input.reason, runId: input.run.id })
+  }
 }

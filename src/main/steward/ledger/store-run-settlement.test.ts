@@ -69,6 +69,7 @@ describe('terminateRunForWatchdog', () => {
       at: NOW,
       reason: 'silent',
       detail: 'no event for two hours',
+      settle: 'failed',
       card: {
         kind: 'interrupted',
         taskId: 't1',
@@ -93,11 +94,55 @@ describe('terminateRunForWatchdog', () => {
       at: NOW + 1,
       reason: 'silent',
       detail: 'lost the race',
+      settle: 'failed',
       card: { kind: 'interrupted', taskId: 't1', dedupeKey: 'watchdog:silent:r1', payload: '{}' }
     })
     // Mutation: skip the card when the CAS loses → the person never learns the watchdog tried.
     expect(result).toEqual({ settled: false, reason: 'already-settled' })
     expect(store.getRun('r1')?.state).toBe('finished')
     expect(store.getProjectEvent(cardId ?? 0)).toMatchObject({ kind: 'interrupted' })
+  })
+})
+
+describe('a person’s stop while a watchdog record exists', () => {
+  it('stays needs-human: the person asked, the steward did not kill', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    // The exit observer of the killed process would otherwise settle `operator_close` as `finished`.
+    // The watchdog asked first (an unverifiable kill), then a person pressed Stop on the same run.
+    store.recordWatchdogTermination({
+      run: { id: 'r1', projectId: 'p1' },
+      at: NOW,
+      reason: 'silent',
+      detail: 'asked, never confirmed'
+    })
+    store.terminateRunForWatchdog({
+      run: { id: 'r1', projectId: 'p1' },
+      at: NOW + 1,
+      reason: 'human-stop',
+      detail: 'a person stopped it',
+      settle: 'needs-human'
+    })
+    // Mutation: let the watchdog record force `failed` on a person's own stop → a stop a person made
+    // reads as the steward's own verdict, which is a different ending in every card and report.
+    expect(store.getRun('r1')?.state).toBe('needs-human')
+  })
+
+  it('an exit that follows an unconfirmed kill settles failed, not finished', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    // The host could not say whether the process died, so the watchdog recorded the termination and
+    // wrote no state. The process exits a moment later and the observer reads `operator_close`.
+    store.recordWatchdogTermination({
+      run: { id: 'r1', projectId: 'p1' },
+      at: NOW,
+      reason: 'silent',
+      detail: 'asked, never confirmed'
+    })
+    const result = store.finishRun('r1', 'finished', NOW + 5)
+    // Mutation: read the record only in the watchdog's own write path → the observer settles `finished`
+    // and the run the steward killed is reported as having completed.
+    expect(result).toEqual({ settled: true })
+    expect(store.getRun('r1')?.state).toBe('failed')
   })
 })

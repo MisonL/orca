@@ -39,7 +39,7 @@ const here = import.meta.dirname
  * turns this red.
  */
 const FROZEN_V1_FILES: Record<string, string> = {
-  'ruleset-v1-rules.ts': '1a4218a025cab8094557f85ba2b20d7b885b71484a88c4894743b443d95b1bf3',
+  'ruleset-v1-rules.ts': '4ec62544f01945b388966089481cc8e0c6976dc8f91b2147038b23e720537099',
   'ruleset-v1-evaluate.ts': '223212b0773dec20b79caf7c35d1737a30e29a2fb829cb1ec52dfb526c03ad9d',
   'ruleset-v1-evaluate-escalation.ts':
     'cd0f4b743253c44af2f75a2932665d5dc018dfc1906406c39870d118687cc691',

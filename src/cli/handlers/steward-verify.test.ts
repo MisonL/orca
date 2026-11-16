@@ -229,15 +229,16 @@ describe('orca steward verify', () => {
     expect(withLedger((store) => store.listEvents(currentRun))).toHaveLength(before)
   })
 
-  it('still records acceptance commands while a migration marker is up (Task 5 step 1)', async () => {
+  it('writes no evidence while a migration marker is up, and still reports the command exit (Task 5 step 1)', async () => {
     currentRun = beginRun(repo)
     startRun(currentRun)
     raiseTransitionMarker(ledgerPath(), process.pid)
-    // The marker stops the *narrow* writer for a ledger it cannot read; ordinary verify reads through
-    // the store, which must not migrate a file under another process's marker — so this runs to prove
-    // what a marker actually does to verify, not to assert an outcome chosen here.
-    const code = await runVerify(['node', '-e', 'process.exit(0)'])
-    expect(code).toBe(0)
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    // Another process is migrating this ledger: the narrow writer must not touch it. The command still
+    // ran, so the exit code is the command's own and the missing evidence is said out loud.
+    expect(await runVerify(['node', '-e', 'process.exit(0)'])).toBe(0)
+    expect(write.mock.calls.map((call) => String(call[0]))).toContain('evidence: missing\n')
+    expect(commandEvents(currentRun)).toHaveLength(0)
   })
 
   it('refuses evidence written from another directory', async () => {

@@ -34,7 +34,8 @@ function watchdogEnded(runId: string): RouterTrigger {
     run: { id: runId, projectId: 'p1' },
     at: NOW,
     reason: 'silent',
-    detail: 'no event for two hours'
+    detail: 'no event for two hours',
+    settle: 'failed'
   })
   return {
     kind: 'run-ended',
