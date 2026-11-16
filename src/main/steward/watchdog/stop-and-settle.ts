@@ -20,13 +20,13 @@ export type StopAndSettleOutcome =
   /** The host says the process is still alive: nothing is written, a person is asked, nobody is replaced. */
   | { kind: 'still-live'; card: 'stop-unconfirmed' }
   /**
-   * The host could not say whether it died. The termination stays on record — the exit that follows
-   * settles `failed` — but for a run this pass could not keep, the settlement waits for that exit: a
-   * watchdog that cannot confirm a kill must not take a terminal state on its own.
+   * The host could not say whether it died. The termination is on record — the exit that follows
+   * settles `failed` — and no state is written now: a watchdog that cannot confirm a kill must not
+   * take a terminal state on its own.
    */
   | { kind: 'await-exit' }
-  /** Like `await-exit`, but the termination was written: the exit observer will settle the run. */
-  | { kind: 'await-exit-recorded' }
+  /** The runtime refused the stop and the run is still there: nothing written, next pass retries. */
+  | { kind: 'refused' }
   /** The run was already terminal: the termination is still recorded, its state is not touched. */
   | { kind: 'already-ended' }
 
@@ -68,9 +68,10 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
   }
   const admission = await input.stop(input.run.id)
   if (!admission.stopped) {
-    // `failed`: the runtime refused the stop and the run is still there. No conclusion, no card, no
-    // replacement — the next pass sees the same silence.
-    return admission.kind === 'already-ended' ? { kind: 'already-ended' } : { kind: 'await-exit' }
+    // `already-ended`: the run ended on its own while this pass was deciding, and the exit observer
+    // owns its ending. `failed`: the runtime refused the stop and the run is still there — no
+    // conclusion, no card, no replacement, and the next pass sees the same silence.
+    return admission.kind === 'already-ended' ? { kind: 'already-ended' } : { kind: 'refused' }
   }
   if (admission.ptyKilled) {
     input.store.terminateRunForWatchdog({
@@ -118,5 +119,5 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     reason: input.reason,
     detail: input.detail
   })
-  return { kind: 'await-exit-recorded' }
+  return { kind: 'await-exit' }
 }
