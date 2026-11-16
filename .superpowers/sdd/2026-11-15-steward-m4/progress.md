@@ -193,3 +193,44 @@ Ruling: `branch` / `prUrl` 在 Task 1 一律返回 null（不猜） — 依据�
 4. **类型检查与 vitest 分离**：esbuild 不做类型检查，`tsc` 才抓得到未使用的 import 与错名字的类型。
 
 - 状态：Task 2 的 (a) 结构完成；**(b) 过渡态、(c) 规则复算还未做**。
+
+### Task 2b：过渡模式与跨版本证据写入
+
+**代码**：`ledger-transition.ts`（`openLedgerTransitioning` / `readDrainReport` / marker 三件套）、`open-ledger.ts` 新增 `OpenLedgerOptions.allowMigrate`、`command-evidence.ts`（窄 API `appendCommandEvidence`）、`steward-verify.ts` 改用它并输出 `evidence: written|missing`、`stalled-claim-key.ts`（卡片键的唯一拼写，写入方与排空方共用）。
+
+**排空点的第三条怎么实现**：`reconcile-unjudged` 的 stalled-claim 是**事件行**（`dedupeKey = stalled-claim:<decisionId>`），不是决策上的标记。所以排空查询写成 `NOT EXISTS (SELECT 1 FROM steward_project_events e WHERE e.dedupeKey = 'stalled-claim:' || CAST(d.id AS TEXT))`——这就是「被标 stalled-claim 的 pending 决策不算阻塞」的唯一可判定形态。
+
+**测试与变异**（均 3–4 例红后还原、`shasum -c` 验回）：
+
+- 去掉 `allowMigrate:false` → 「v8 库原样打开」红（文件被迁到 v9）。
+- 去掉 `NOT EXISTS` → 4 例红。
+- malformed marker 返回 null → 「坏 marker 仍算迁移中」红。
+- `appendCommandEvidence` 去掉 marker 检查 → 2 例红。
+
+Ruling: `openLedgerTransitioning` 在旧库上**不交出 `LedgerStore`**（返回 `{state, version}` 而非计划里写的 `{store, state}`）— 依据：store 的读路径 `DECISION_COLUMNS` 已含 v9 列，在 v8 库上任何决策查询都会 `no such column`；交一个「半可用」的 store 比不交更危险 — 代价：过渡模式下只能用窄 API，这正是设计 §6.3 要的。
+
+Ruling: `transitionMarkerPath(ledgerPath)` 收的是**账本路径**而非计划里写的 `baseDir` — 依据：marker 必须与账本同目录，而调用方手里有的就是账本路径；传 baseDir 还得再拼一次文件名，多一处可漂移的拼法。
+
+Ruling: `steward verify` 的**首次打开**也改成 `allowMigrate:false` — 依据：现状 verify 一打开就自动迁移，等于「给新二进制加分支」而旧进程照样会迁移；真正要守的是「任何 verify 都不许迁移」— 代价：没有 owner 跑 migrate 时库会一直停在 v8，所以 `orca steward migrate` 必须存在（已做）。
+
+**工程坑**：
+
+1. **v8 夹具缺唯一索引**：`migrateLedgerNow` 写 `migration-done` 事件走 `ON CONFLICT (projectId, dedupeKey) WHERE dedupeKey IS NOT NULL`，在夹具上直接报 `ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint`。修法：把 v8 的真实索引补进夹具（它是 v8 形状的一部分），**不是**在 v9 回填里补建索引——后者会让「stamp 是当前版本但缺列」的探测用例变成 `no such column: dedupeKey` 从 `missingColumns` 之前抛出。
+2. **`readUserVersion` 不能用 `openLedgerDatabase`**：它把「比本版本新」当不可读直接抛，而 migrate 恰恰要把这个状态**报告**出来。改用裸 `SyncDatabase` 只读 stamp。
+
+### Task 2c：规则表版本化 + `--verify` 复算 + `orca steward migrate`
+
+- v1 冻结副本三文件（`ruleset-v1-rules.ts` / `ruleset-v1-evaluate.ts` / `ruleset-v1-evaluate-escalation.ts`），sha256 写死在测试里；live 表加第八条 `external-task`，`RULESET_VERSIONS` 只剩「版本 → judge」。
+- `decision-inputs.ts`：`serializeDecisionInputs` / `readDecisionInputs` / `draftIntact`；`conclude` 写 `triggerJson`/`draftJson`/`draftDigest`，`ruleVersion` 从常量 1 改成 `CURRENT_RULESET_VERSION`。
+- **改写标记**：`produced.actionRewrite = {rule, kind}`，来源两级——动作自己声明的 `Conclusion.ruleJudgement`，否则 `Claim.judgement` 与结论比对（不同才写）。`completeClaim` / `completeUnstarted` 用 `judgeNow` 补上规则的真答案。
+- `verifyRules`：digest 先判 → 无输入 = **`matched: null`（legacy-unverifiable）** → 按 `ruleVersion` 取表 → 有 rewrite 就比 rewrite、并校验改写形态。
+
+Ruling: legacy 行返回 **`matched: null`** 而不是 `matched:false` — 依据：「没得到复算」既不是通过也不是不符；折进 false 会让既有 v8 行的 `--verify` 一律 exit 1（行为倒退），折进 true 就是设计明令禁止的假绿。退出码按 `matched === false` 判 1，`null` 保持 0，并在输出里写明 `not rejudged` — 代价：调用方读到 `matched: null` 必须自己决定怎么处理（JSON 里字段清晰可见）。
+
+Ruling: `verify` 里的「snapshot 解析不了」归 `content-changed`，不再单列 `unparsable-snapshot` — 依据：`matched:false` 分支要求带 `recomputed`，而解析失败时没有复算结果；digest 检查已经先跑过，坏 JSON 必然已被 `content-changed` 命中，此分支实际不可达 — 代价：几乎没有。
+
+Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）— 依据：冻结的是**语义**，一个无人读取的常量删掉不改变任何判断；保留它只会让 oxlint `no-unused-vars` 失败 — 代价：若将来有人想用 v1 的值必须另开 v2。
+
+**测试**：`ruleset-versions.test.ts`（9 例，含哈希、两个版本各自「按传入 trigger 判」、v1/v2 各自规则数）、`steward-verify-rules.test.ts`（12 例，四条验收各配变异）、`steward-migrate.test.ts`（5 例，临时目录真文件端到端）。变异验证：`judgeV1` 固定 trigger → 2 例红；v1 复用 `judgeV2` → 1 例红；legacy 返回 `matched:true` → 1 例红；删掉 rule 比对 → 4 例红；去掉排空检查 → migrate 用例红。
+
+**codex 复查（只读）抓到 2 条真问题并已修**：① v1 副本漏导入 `dispatchPermission`（运行期 `ReferenceError`）、`RunEvidence` 导入路径错（`../evidence` → `./evidence`）；② 哈希只锁文件字节，**锁不住 `ruleset-versions.ts` 里的 judge 装配**——据此把 `judgeV1` 挪进冻结文件，并给两个版本各加一条「按传入 trigger 判」的用例。第 3 条「简化版本登记层」已采纳。
