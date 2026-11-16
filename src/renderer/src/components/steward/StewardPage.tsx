@@ -20,6 +20,8 @@ import { StewardBriefingPane } from './steward-briefing-pane'
 import { StewardDecisionsPane } from './steward-decisions-pane'
 import { StewardLedgerPane } from './steward-ledger-pane'
 import { StewardMessageComposer } from './steward-message-composer'
+import { StewardOutcomesPane } from './StewardOutcomesPane'
+import { buildLedgerProjects } from './steward-ledger-model'
 import { mergePendingProjectEvents, mergePendingRuns, RUNS_LIMIT } from './steward-ledger-read'
 import { countPending, isStewardTab, STEWARD_TABS, type StewardTab } from './steward-view-types'
 import { useStewardLedger } from './use-steward-ledger'
@@ -260,6 +262,7 @@ export default function StewardPage(): React.JSX.Element {
               decisionsReadFailed={decisionsReadFailed}
               highlightFirstDecision={highlightFirstDecision}
               onChanged={refresh}
+              refreshKey={ledger.refreshing}
             />
           </>
         )}
@@ -285,7 +288,8 @@ function StewardBody({
   decisions,
   decisionsReadFailed,
   highlightFirstDecision,
-  onChanged
+  onChanged,
+  refreshKey
 }: {
   tab: StewardTab
   hasData: boolean
@@ -305,6 +309,8 @@ function StewardBody({
   decisionsReadFailed: boolean
   highlightFirstDecision: boolean
   onChanged: () => void
+  /** The ledger's change signal, so 成果段 re-reads with everything else. */
+  refreshKey: unknown
 }): React.JSX.Element {
   if (tab === 'ledger') {
     return hasData ? (
@@ -344,18 +350,26 @@ function StewardBody({
       />
     )
   }
+  // 成果段 first (§10: what the steward produced, above everything else). It renders nothing when
+  // there is no produced work, so the briefing's silence rule still governs an empty ledger.
+  const ledgerProjects = buildLedgerProjects(projects, runs, projectEvents)
+  const projectName = (projectId: string): string =>
+    ledgerProjects.find((row) => row.project.id === projectId)?.displayName ?? projectId
   // No empty state on briefing (§7.4: health is silence): the pane renders nothing to say nothing.
   return (
-    <StewardBriefingPane
-      runs={runs}
-      projectEvents={projectEvents}
-      // §2.1: "still waiting" is counted from the whole ledger, not from the display window.
-      pendingRuns={pendingRuns}
-      pendingProjectEvents={pendingProjectEvents}
-      lastSeenAt={lastSeenAt}
-      decisions={decisions}
-      // §7.4: a log that could not be read is named beside the briefing's own failure.
-      anchorReadFailed={lastSeenReadFailed || decisionsReadFailed}
-    />
+    <>
+      <StewardOutcomesPane refreshKey={refreshKey} projectName={projectName} />
+      <StewardBriefingPane
+        runs={runs}
+        projectEvents={projectEvents}
+        // §2.1: "still waiting" is counted from the whole ledger, not from the display window.
+        pendingRuns={pendingRuns}
+        pendingProjectEvents={pendingProjectEvents}
+        lastSeenAt={lastSeenAt}
+        decisions={decisions}
+        // §7.4: a log that could not be read is named beside the briefing's own failure.
+        anchorReadFailed={lastSeenReadFailed || decisionsReadFailed}
+      />
+    </>
   )
 }

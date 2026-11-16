@@ -51,6 +51,7 @@ function createHarness() {
       listRuns: vi.fn(async () => ({ runs: state.runs })),
       listTasks: vi.fn(async () => ({ tasks: [] })),
       listOutcomes: vi.fn(async () => ({ outcomes: [] })),
+      listOutcomeRows: vi.fn(async () => ({ rows: [] })),
       onChanged: vi.fn((_callback: (payload: StewardChangedPayload) => void) => () => {})
     },
     notifications: { dispatch: vi.fn(async () => ({ delivered: true })) }

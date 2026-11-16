@@ -70,6 +70,7 @@ function createHarness() {
       listRuns: vi.fn().mockResolvedValue({ runs: [] }),
       listTasks: vi.fn(async () => ({ tasks: [] })),
       listOutcomes: vi.fn(async () => ({ outcomes: [] })),
+      listOutcomeRows: vi.fn(async () => ({ rows: [] })),
       getRun: vi.fn(),
       setProjectPermission: vi.fn().mockResolvedValue({ ok: true }),
       addNote: vi.fn(),
