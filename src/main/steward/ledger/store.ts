@@ -3,7 +3,8 @@ import { getAppEnvironment } from '../../../shared/app-environment'
 import type SyncDatabase from '../../sqlite/sync-database'
 import { openLedgerDatabase } from './open-ledger'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
-import { SerializedRouterDecisionWriter } from './store-router-decisions'
+import { SerializedTriggerWriter } from './store-triggers'
+import type { StewardTriggerStore } from './store-triggers'
 import type { FinishRunResult, WatchdogSettleInput } from './store-run-writes'
 import type { BeginAttemptRunInput, TakeoverLaunchFacts } from './store-router-dispatch'
 import type { AnswerPendingInput, SettleDecisionInput } from './store-router-decisions'
@@ -71,7 +72,7 @@ export type StartRunInput = Omit<
   baseSha?: string | null
 }
 
-export type LedgerStore = {
+export type LedgerStore = StewardTriggerStore & {
   close(): void
   getSchemaVersion(): number
   listOpenRuns(): StewardRun[]
@@ -117,29 +118,21 @@ export type LedgerStore = {
     level: StewardProject['permissionLevel'],
     now?: number
   ): void
-  /** Leave a note for a project as one `note` event carrying the text. */
   addProjectNote(projectId: string, text: string, now?: number): void
   upsertProject(input: Omit<StewardProject, 'createdAt'>): StewardProject
   /** One project by id, or null when there is none: a read, so recovery can ask without writing. */
   getProject(id: string): StewardProject | null
   /** Record a task; `attemptCount` starts at 0 and the reserved v8 fields stay at their defaults. */
   createTask(input: TaskCreateInput): StewardTask
-  /** The project's task with this exact goal, so a caller can find the one it created instead of creating another. */
+  /** The project's task with this exact goal: find the one just created, not create another. */
   findTaskByGoal(projectId: string, goal: string): StewardTask | null
-  /** Whether a global pause is in effect for the day `midnight` starts (v9, design §8.2). */
   /** When a global pause ends, or null when none is set (the queue's retry time after a pause). */
   globalPauseUntil(): number | null
   isGloballyPaused(midnight: number): boolean
   /** Whether the project's own pause has not yet expired (v9, design §8.2). */
   isProjectAutoPaused(projectId: string, now: number): boolean
-  /** Whether another task already holds this external object (v9, design §5.1). */
-  hasOriginClaim(projectId: string, originKey: string): boolean
-  /** Set or clear the global pause (`steward.control`, M4 §8.2). `null` clears. */
-  setGlobalPauseUntil(until: number | null, now: number): void
-  /** Set or clear a project's own pause; the snapshot rule reads these two columns back. */
-  setProjectAutoPauseUntil(projectId: string, until: number | null, reason: string | null): void
 
-  /** Every task, oldest first: the snapshot the router judges from reads them all. */
+  /** Every task, oldest first: the snapshot reads them all. */
   listTasks(): StewardTask[]
   startRun(input: StartRunInput): { run: StewardRun; created: boolean }
   bindProviderSession(runId: string, providerSessionId: string): void
@@ -339,7 +332,7 @@ export function ledgerStoreOn(db: SyncDatabase): LedgerStore {
   return new SqliteLedgerStore(db)
 }
 
-class SqliteLedgerStore extends SerializedRouterDecisionWriter implements LedgerStore {
+class SqliteLedgerStore extends SerializedTriggerWriter implements LedgerStore {
   getSchemaVersion(): number {
     this.assertOpen()
     const row = this.db.prepare('PRAGMA user_version').get()

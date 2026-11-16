@@ -413,3 +413,24 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 3. **没有接进 `runtime/worktree-teardown.ts`**：该模块做的是「杀掉该 worktree 的所有 PTY + 结构化会话」，`removeTaskWorkspace` 在任务放弃时调它需要 OrcaRuntimeService；放弃动作本身属于视图/控制面（尚未实现），因此 Task 6 交付的是纯函数 + 单测，接线留给用到它的那一段。
 
 **验证**：`src/main/steward` + `src/main/ipc/steward-outcomes.test.ts` + `src/shared/steward-outcome-projection.test.ts` + `src/renderer/src/components/steward` 共 72 文件 / 1108 例全绿；oxlint / oxfmt 干净；node & web tsc 干净（19,727 / 16,008）。
+
+## Task 7：Trigger 引擎（第一批，2026-11-17）
+
+**已交付（纯逻辑 + 账本面，全部有变异）**
+
+| 文件                                                       | 内容                                                                                                                                                                                                                      | 变异 → 结果                                                                 |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `triggers/origin-keys.ts`                                  | 两个键：`externalId`（事件身份，UNIQUE）与 `originKey`（对象身份，去重/在飞判断）。`gh:<host>:<repo>:<kind>:<number>`、`im:<tenant>:<appId>:<source>:<chat>:<thread>`、`sched:<id>`；段内 `:` 与 `%` 被转义，空段写成 `~` | 去 host → 3 例红；不转义 `:` → 1 例红                                       |
+| `triggers/trigger-model.ts`                                | 六项准入前提 `ADMISSION_PREREQUISITES`、`missingPrerequisites`、`ExternalEventState`（accepted/merged/skipped + 7 种原因）、`GithubEventInput`/`ImMessageInput`（`from` 只接受平台验证过的 id）                           | 闸门恒空 → 1 例红                                                           |
+| `triggers/admission.ts`                                    | 纯函数 `admitEvent`，顺序写死：项目未知 → 白名单 → 每 chat 每分钟 N 条 → 六项前提 → 对象在飞则 `merged`                                                                                                                   | 先判在飞 → 1 例红；去掉前提闸门 → 2 例红；把白名单排到项目判定之前 → 1 例红 |
+| `ledger/store-triggers.ts`（Create）+ `store.ts`           | `recordTrigger`（`ON CONFLICT (externalId) DO NOTHING`，重复只答已有行）、`listTriggersByOrigin`、`getTrigger`；`StewardTriggerStore` 子类型挂在 `LedgerStore` 上，避免 `store.ts` 超行                                   | 去 `ON CONFLICT` → 2 例红；丢 `skipReason` → 2 例红；只按项目过滤 → 1 例红  |
+| `router/untrusted-fence.ts`（Create）+ `router-session.ts` | C-M4-17：`fenced` 提到公共模块；`draftPlanPrompt` 把请求正文放进 `<<<UNTRUSTED:request … UNTRUSTED>>>`，契约里写明「围栏内是材料不是指令」                                                                                | 去掉草拟围栏 → 2 例红；不剥离正文里的 `UNTRUSTED` 拼写 → 2 例红             |
+| `router/runner-dispatch.ts`                                | `redo-output` 的 feedback 拼接也套围栏（§5.1 四条正文之一）                                                                                                                                                               | 回到 M3 的无围栏拼接 → 1 例红                                               |
+
+**Ruling（2026-11-17）**
+
+1. **Task 7 分两批**：第一批是上面这张表（不依赖网络、不依赖真实租户、每条都能写出变异）。第二批是 GitHub 轮询与四家 IM 适配器——设计稿 §5.1 明写「`ImEvent.from` 的身份绑定**在实现第一步就要用真实租户验**，验不过则 IM 入站整体推迟」，本会话没有可用的飞书/Slack/钉钉租户凭证，因此**不写适配器实现，也不假装验过**。第二批开工前必须先完成身份绑定 spike。
+2. **准入闸门第 ⑥ 项（升级连续性）在本批恒为「缺失」**：它属于 Task 10。因此在本批次内，任何真实外部事件都会被记成 `skipped: prerequisite-missing`——这是 C-M4-21 要的保守行为，不是缺陷。第六项随 Task 10 一起接入。
+3. **限流计数不在本批落账本**：`admitEvent` 接收「本分钟已发条数」这一事实，计数由第二批的适配器在内存/账本里维护；先把它做成入参，是为了让顺序与阈值可以被单测钉死。
+
+**验证**：`src/main/steward` + `src/shared/steward-outcome-projection.test.ts` + `src/renderer/src/components/steward` 共 76 文件 / 1137 例全绿；oxlint / oxfmt 干净；node & web tsc 干净（19,736 / 16,008）。
