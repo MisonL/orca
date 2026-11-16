@@ -171,3 +171,25 @@ Ruling: 把「账本 v9 + 迁移过渡态」放在第 2 段（设计 §13 也是
 Ruling: 成果段的改动集在**读时**用 `collectChangedFiles` + `git diff --numstat` 现算，不新增持久化列 — 依据：C-M4-13 说成果段是纯投影、不新增写者；且验收步已经在用同一函数，读时算与它判的是同一份仓库状态 — 代价：每次读有 git 调用开销（已由「只取每 task 最新 run」限定）。
 
 Ruling: `branch` / `prUrl` 在 Task 1 一律返回 null（不猜） — 依据：M4 的 worktree 分支是 Task 6 才有的东西；从任务标题或 worker 自述里猜分支名等于编造证据 — 代价：成果段暂时只有「文件数 + 命令数」，等 Task 6 才有分支名。
+
+### Task 1 收尾 + Task 2a（`28b3017c80`、`2396024280`）
+
+**Task 1 收尾**：`StewardOutcomesPane`（自包含取数 + 空态，按 `ledger.refreshing` 重读，读失败经 `onReadFailed` 上报而不是假装「没有产出」）挂到 briefing 分支最前。5 例面板测试；**补齐 5 个既有测试文件的 `listOutcomeRows` 桩**（StewardPage / ledger-pane / decisions-pane / attention-count / AttentionBridge）——它们按 `window.api` 桩构造，新增 IPC 方法不补桩就整页崩。steward 全目录 59 文件 991 例全绿。
+
+**Task 2a（账本 v9 结构与迁移）**：
+
+- `LEDGER_SCHEMA_VERSION = 9`；四处登记齐改。
+- `migrate-v8-to-v9.ts` 三步：建表 → 加可空列（数据声明，防双开竞态）→ 回填 `updatedAt` 并推进 `steward_cursor`。
+- 新表九张、新列八条。
+- **纯追加**：有用例断言 v8 的列、类型、NOT NULL 全部原样保留，新列只追加在末尾。
+- `store-schema-v9.test.ts` 6 例：新建即 v9、游标种子、v8 迁移保行、回填、纯追加、新表列清单。
+- 变异：不建 v9 表 → 3 例红；不回填游标 → 1 例红（均还原 + `shasum -c`）。
+
+**这轮的四个工程坑**：
+
+1. **`max-lines` 300 是硬闸门**：pre-commit 拒了两次（`ipc/steward.ts` 356 行、`schema.ts` 365 行）。最终拆出 `ipc/steward-outcomes.ts`、`schema-v9-tables.ts`（DDL + 版本登记）、`schema-columns.ts`（列白名单），`schema.ts` 回到 259 行。
+2. **拆分时替换锚点匹配到错误位置**：我把 `${V9_TABLE_DDL}` 插进了 `MIGRATE_V6_TO_V7` 段而不是 `CREATE_LEDGER_SQL`，新库缺九张表 → `steward_ledger_unreadable`。**教训：插值后 grep 确认位置，并跑「新建库能打开」的用例。**
+3. **既有测试写死版本号**：`toBe(8)` 有 12 处、`user_version = 9` 当「比当前更新」的夹具 2 处。正确写法是 `LEDGER_SCHEMA_VERSION` 与 `+ 1`。
+4. **类型检查与 vitest 分离**：esbuild 不做类型检查，`tsc` 才抓得到未使用的 import 与错名字的类型。
+
+- 状态：Task 2 的 (a) 结构完成；**(b) 过渡态、(c) 规则复算还未做**。
