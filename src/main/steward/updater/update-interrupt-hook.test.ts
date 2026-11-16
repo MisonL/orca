@@ -55,7 +55,10 @@ afterEach(() => {
 describe('markStewardRunsForUpdateRestart', () => {
   it('marks when this process owns the router', () => {
     const store = storeWithOpenRun()
-    setRouterActions({ submit: async () => undefined, handleHumanAction: async () => undefined })
+    setRouterActions({
+      submit: async () => ({ handled: false, decisionId: 0, reason: 'nothing-to-do' }),
+      handleHumanAction: async () => undefined
+    })
     // Mutation: skip the router check's inverse (mark when there is NO router) → the viewer case below
     // writes into orcad's ledger.
     expect(markStewardRunsForUpdateRestart('2.0.0', { store, now: 5 })).toMatchObject({
@@ -75,7 +78,10 @@ describe('markStewardRunsForUpdateRestart', () => {
 
   it('answers no-ledger without a ledger, and never throws on a broken one', () => {
     expect(markStewardRunsForUpdateRestart('2.0.0')).toEqual({ skipped: 'no-ledger' })
-    setRouterActions({ submit: async () => undefined, handleHumanAction: async () => undefined })
+    setRouterActions({
+      submit: async () => ({ handled: false, decisionId: 0, reason: 'nothing-to-do' }),
+      handleHumanAction: async () => undefined
+    })
     const broken = {
       getRun: () => null,
       listOpenRuns: () => {

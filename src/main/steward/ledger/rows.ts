@@ -49,7 +49,8 @@ const EVENT_KINDS: ReadonlySet<string> = new Set<StewardEvent['kind']>([
   'archived',
   'human-action',
   'command',
-  'evidence-bypass'
+  'evidence-bypass',
+  'watchdog-terminated'
 ])
 
 /** Same for project-level events; `admission-deferred` is silent in the view, not absent from the ledger. */

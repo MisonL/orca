@@ -245,6 +245,25 @@ describe('closeRunsForExitedPty: exits that prove nothing', () => {
   })
 })
 
+describe('closeRunsForExitedPty: a run a watchdog ended', () => {
+  it('settles failed even though its exit looks clean', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    // The watchdog wrote its record and then killed the process; the daemon reports a plain exit 0.
+    store.appendEvent({
+      runId: run.id,
+      kind: 'watchdog-terminated',
+      payload: JSON.stringify({ reason: 'silent', detail: 'no event for two hours' }),
+      at: Date.now()
+    })
+
+    expect(closeRunsForExitedPty(store, exit())).toEqual([run.id])
+    // Mutation: pass `state` through unchanged → the killed run reads as a clean finish and the
+    // router settles a report the worker never wrote.
+    expect(stateOf(path, run.id)).toBe('failed')
+  })
+})
+
 describe('closeRunsForExitedPty', () => {
   it('closes the run that recorded the exiting pty, and only that one', () => {
     const { store, path } = temporaryStore()

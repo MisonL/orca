@@ -19392,7 +19392,8 @@
               "eventArchived": "Session archived",
               "eventHumanAction": "Answered by a person",
               "eventCommand": "Acceptance command ran",
-              "eventEvidenceBypass": "Acceptance command bypassed"
+              "eventEvidenceBypass": "Acceptance command bypassed",
+              "eventWatchdogTerminated": "Stopped by the watchdog"
             },
             "cards": {
               "titleDecisionPending": "Needs your call",

@@ -20,7 +20,7 @@
  */
 import SyncDatabase from '../../sqlite/sync-database'
 import { defaultLedgerPath } from './store'
-import { insertProjectEventRow } from './store-project'
+import { insertProjectEventRow } from './project-event-insert'
 import {
   clearTransitionMarker,
   inTransactionDrainReport,

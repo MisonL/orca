@@ -6,7 +6,7 @@ import type { LedgerStore } from '../ledger/store'
 import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
 import { markDispatched } from './runner-runs.test-support'
-import * as stallScan from './stall-scan'
+import * as watchdogScan from '../watchdog/watchdog-scan'
 import * as tickModule from './tick'
 import * as observerModule from '../../agent-hooks/agent-tool-call-observer'
 import * as reconcileModule from './reconcile-unjudged'
@@ -236,7 +236,7 @@ describe('startRouterRuntime', () => {
 
   it('runs one stall scan and one tick per minute', async () => {
     const { store } = bootLedger()
-    const stall = vi.spyOn(stallScan, 'startStallScan')
+    const stall = vi.spyOn(watchdogScan, 'startWatchdogScan')
     const tick = vi.spyOn(tickModule, 'startTick')
     wire(store)
 
@@ -254,7 +254,7 @@ describe('startRouterRuntime', () => {
   it('keeps its timers when a stall scan throws', async () => {
     const { store } = bootLedger()
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const scan = vi.spyOn(stallScan, 'startStallScan').mockImplementation(() => {
+    const scan = vi.spyOn(watchdogScan, 'startWatchdogScan').mockImplementation(() => {
       throw new Error('the ledger is closed')
     })
     wire(store)
@@ -269,7 +269,7 @@ describe('startRouterRuntime', () => {
 
   it('stops the tick, the scan, the exit subscription, the tool observation and the session on dispose', async () => {
     const { store } = bootLedger()
-    const stall = vi.spyOn(stallScan, 'startStallScan')
+    const stall = vi.spyOn(watchdogScan, 'startWatchdogScan')
     const wiring = startRouterRuntime({ store, runtime: makeRuntime() })
 
     wiring.dispose()

@@ -4,6 +4,7 @@ import type SyncDatabase from '../../sqlite/sync-database'
 import { openLedgerDatabase } from './open-ledger'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
 import { SerializedRouterDecisionWriter } from './store-router-decisions'
+import type { FinishRunResult, WatchdogSettleInput } from './store-run-writes'
 import type { BeginAttemptRunInput, TakeoverLaunchFacts } from './store-router-dispatch'
 import type { AnswerPendingInput, SettleDecisionInput } from './store-router-decisions'
 import {
@@ -126,6 +127,8 @@ export type LedgerStore = {
   /** The project's task with this exact goal, so a caller can find the one it created instead of creating another. */
   findTaskByGoal(projectId: string, goal: string): StewardTask | null
   /** Whether a global pause is in effect for the day `midnight` starts (v9, design §8.2). */
+  /** When a global pause ends, or null when none is set (the queue's retry time after a pause). */
+  globalPauseUntil(): number | null
   isGloballyPaused(midnight: number): boolean
   /** Whether the project's own pause has not yet expired (v9, design §8.2). */
   isProjectAutoPaused(projectId: string, now: number): boolean
@@ -167,7 +170,12 @@ export type LedgerStore = {
     state: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
     endedAt?: number,
     event?: Omit<StewardEvent, 'id' | 'runId'>
-  ): void
+  ): FinishRunResult
+  /** Settle a run the watchdog stopped (C-M4-22): state, its event and its card, in one transaction. */
+  terminateRunForWatchdog(input: WatchdogSettleInput): {
+    result: FinishRunResult
+    cardId: number | null
+  }
   appendEvent(input: Omit<StewardEvent, 'id'>): void
   /**
    * Record that a person answered a blocked run, or took that answer back. Idempotent, and the run's

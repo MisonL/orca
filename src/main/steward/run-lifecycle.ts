@@ -4,6 +4,7 @@ import { emitStewardChanged } from './ledger/change-notifier'
 import { getLedger } from './ledger/ledger-singleton'
 import type { LedgerStore } from './ledger/store'
 import type { RunState, StewardRun, StewardRunSummary } from './ledger/types'
+import { settledStateFor } from './watchdog/watchdog-facts'
 
 /**
  * What an exiting daemon PTY reports that the ledger cares about. A structural subset of the
@@ -111,8 +112,11 @@ export function closeRunsForExitedPty(
       continue
     }
     try {
-      store.finishRun(run.id, state, now, {
-        kind: state,
+      // A run a watchdog ended settles `failed` whatever its exit code says (C-M4-22): the exit that
+      // follows a kill looks exactly like the agent's own clean end otherwise.
+      const settled = settledStateFor(store, run, state)
+      store.finishRun(run.id, settled, now, {
+        kind: settled,
         payload: JSON.stringify({
           source: 'pty-exit',
           ptyId: exit.id,

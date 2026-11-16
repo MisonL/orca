@@ -15,8 +15,6 @@ import type { RunEvidence } from './evidence'
 
 /** One more attempt is allowed while `attemptCount <= MAX_ATTEMPTS`: a first attempt already counts. */
 export const MAX_ATTEMPTS = 1
-/** A run with no `command`/`report` event for this long is stalled (design §2.4). */
-export const STALL_MINUTES = 120
 /** A silent admission deferral older than this escalates to a person (design §2.2, step 1). */
 export const DEFERRED_ESCALATE_MINUTES = 30
 /**
@@ -61,7 +59,12 @@ export type RouterSnapshot = {
    * project's. Both only stop *new* attempts — a retry is gated where the attempt is created, not
    * here, because `retry-run`'s `applies` answers a different question.
    */
-  paused: { global: boolean; project: boolean }
+  paused: { global: boolean; project: boolean; globalUntil: number | null }
+  /**
+   * Whether a watchdog, not the agent, ended the target run (C-M4-22). Such an ending is never
+   * replaced automatically: the watchdog fired because the attempt was failing.
+   */
+  watchdogEnded: boolean
   /**
    * Whether work for this external object is already in flight (design §5.1, C-M4-15): read from the
    * origin claims the ledger holds, so two router instances judging the same object agree.
@@ -188,9 +191,13 @@ export function hasEnded(run: { state: RunState } | null): boolean {
   return run !== null && ENDED_RUN_STATES.has(run.state)
 }
 
-/** Only these exit causes prove the agent itself stopped; the rest leave the run in flight (§2.3). */
+/**
+ * The exit causes that prove the agent itself stopped; the rest leave the run in flight (§2.3).
+ * `watchdog-terminated` is the ledger's own report of who ended the run (C-M4-22): the kill proves
+ * the process is gone, and the run it settled is `failed`, which is the retry that follows.
+ */
 export function provesTheExit(cause: string | null): boolean {
-  return cause === 'exited' || cause === 'operator_close'
+  return cause === 'exited' || cause === 'operator_close' || cause === 'watchdog-terminated'
 }
 
 /** The task the target run belongs to, when the snapshot holds both. */
@@ -199,9 +206,27 @@ export function taskOf(snapshot: RouterSnapshot): StewardTask | null {
   return taskId === undefined ? null : (snapshot.tasks.find((task) => task.id === taskId) ?? null)
 }
 
+/**
+ * Whether the run a trigger names was ended by a watchdog (C-M4-22). Read from the snapshot, which
+ * takes it from the run's own `watchdog-terminated` record: the exit a kill produces says nothing
+ * about who did the killing, so the trigger's summary is not asked.
+ */
+export function watchdogEndedRun(snapshot: Pick<RouterSnapshot, 'watchdogEnded'>): boolean {
+  return snapshot.watchdogEnded
+}
+
 /** A task we cannot see cannot be judged: an unknown attempt count is not "spent". */
 export function attemptsRemain(task: StewardTask | null): boolean {
   return task === null || task.attemptCount <= MAX_ATTEMPTS
+}
+
+/**
+ * Whether a failed ending gets an automatic replacement: an attempt is left, and it was not a watchdog
+ * that ended the run (C-M4-22) — the watchdog fired because the attempt was failing, so an automatic
+ * second attempt would spend the task's last one on the same failure. A person can still ask for one.
+ */
+export function autoRetryAfterFailure(snapshot: RouterSnapshot, task: StewardTask | null): boolean {
+  return attemptsRemain(task) && !snapshot.watchdogEnded
 }
 
 /** Which run budget, if either, is spent; a project cap is reported before the global one. */
@@ -368,6 +393,10 @@ export function retryWanted(snapshot: RouterSnapshot, trigger: RouterTrigger): b
   return (
     trigger.kind === 'run-ended' &&
     provesTheExit(trigger.cause) &&
+    // A run the watchdog stopped is retried only when someone asks (C-M4-22): the watchdog fired
+    // because the attempt was failing, and an automatic second attempt would spend the task's last
+    // one on the same failure.
+    !(trigger.kind === 'run-ended' && watchdogEndedRun(snapshot)) &&
     snapshot.projectPermission !== 'full' &&
     hasEnded(snapshot.targetRun) &&
     reportOf(snapshot) === null &&

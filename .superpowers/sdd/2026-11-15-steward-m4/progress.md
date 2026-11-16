@@ -297,3 +297,28 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 - `orcad-entry.ts` 与 `register-core-handlers.ts` 都贴着 300 行闸门；改动要顺带压缩邻行。
 
 **未完成 / 下一步**：Task 4（看门狗四态结算、`finishRun` 终态 CAS、停滞/进展、统一闸门）、Task 5–10 其余。
+
+## Task 4：看门狗与停滞终止（进行中）
+
+**交付**
+
+| 文件                              | 内容                                                                                                                                                                                   | 变异 → 期望（全部实测）                                                              |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `ledger/store-run-writes.ts`      | `finishRun` 改终态 CAS（`WHERE id=? AND state IN ('launching','running','recovering')`），返回 `{settled:true}\|{settled:false,reason:'already-settled'}`；终态写入打 `steward_cursor` | 去掉 `AND state IN (…)` → 2 例红                                                     |
+| `ledger/store-watchdog-writes.ts` | `terminateRunForWatchdog`：终态 + `watchdog-terminated` 事件 + 卡片同事务；CAS 输了仍写卡片                                                                                            | 丢掉卡片 → 2 例红；已结算不写事件 → 1 例红                                           |
+| `ledger/project-event-insert.ts`  | 从 `store-project` 抽出 `insertProjectEventRow`，打断 store 的继承环                                                                                                                   | —                                                                                    |
+| `watchdog/run-silence.ts`         | plate = max(startedAt, 最后事件)；`silentAtLeast` 含边界                                                                                                                               | plate 只看 startedAt → 1 例红                                                        |
+| `watchdog/progress-streak.ts`     | 连续非零退出 ≥3 才判「没进展」；成功打断连续；不可解析不算失败                                                                                                                         | 累计失败替代连续 → 1 例红；不可解析当失败 → 1 例红                                   |
+| `watchdog/watchdog-facts.ts`      | `watchdogOf`（全量扫 `watchdog-terminated`）、`settledStateFor`                                                                                                                        | 只看最新一条 → 1 例红；无条件透传 exit → 1 例红                                      |
+| `watchdog/watchdog-scan.ts`       | 静默 N=120min / 无进展 M=30min；先停后结算；已判过不重判；`already-ended` 不覆盖；host 拒停仍记录并标 `stop-unconfirmed`                                                               | 去掉已判守卫 → 1 例红；已结束也结算 → 1 例红；拒停早退 → 1 例红；报告检查删 → 1 例红 |
+| `run-lifecycle.ts`                | `closeRunsForExitedPty` 用 `settledStateFor`：看门狗杀的一律 `failed`                                                                                                                  | 透传 exit state → 1 例红                                                             |
+| `router/rules.ts` + `snapshot.ts` | 新快照字段 `watchdogEnded`、`paused.globalUntil`；`autoRetryAfterFailure`；`provesTheExit` 认 `watchdog-terminated`；`queueRetry` 以暂停截止为 retryAt                                 | —                                                                                    |
+| `router/runner-dispatch.ts`       | `startAttempt` 前的统一闸门（全局暂停/项目暂停）；被闸的 retry 走 `queueRetry`                                                                                                         | 去掉闸门 → 4 例红；读不到项目暂停 → 1 例红；不给暂停截止 → 1 例红                    |
+| `ruleset-v1-*.ts`                 | v1 冻结副本同语义（`watchdogEnded?: boolean` 可选字段 + `autoRetryAfterFailure`），三处 hash 重钉                                                                                      | —                                                                                    |
+
+**Ruling**
+
+1. **`stall-scan.ts` 删除**：生产接线已换成 `watchdog-scan`，旧「停滞卡片」扫描（每线程 120min 写 `stall:<taskId>`）不再运行；保留它只会写没人处理的卡片。任务级去重也随之移除——看门狗按 **run** 判。若错：丢失「任务级只问一次」的卡片语义（现已由每条 run 的 `interrupted` 卡片承担）。
+2. **`watchdogEnded` 取自账本而非 trigger.cause**：kill 之后的退出与普通退出无法区分（exit 0 / 137 都可能），所以事实来自 run 的 `watchdog-terminated` 记录；`provesTheExit` 仍认 `'watchdog-terminated'` 是为了覆盖「触发自带该 cause」的路径。
+3. **`MANUAL`（`needs-human`）不在 Task 4 覆盖范围**：M4 计划中 stop 三态保留 M3 语义，C-M4-22 的四态在本轮以「停/已结束/拒停 + 看门狗记录」落地；`stop-run` 卡片的 `needs-human` 写入保持不变。
+4. **测试夹具 `seedRunningRun` 改用 `lastEventAt` 作为 `startedAt`**（临时改 `Date.now`）：否则「两小时前就该静默」的 run 实际 `startedAt` 是当下，看门狗永远不判。副作用：`nowOf(trigger)` 让 tick 的 `now` 参与 snapshots。

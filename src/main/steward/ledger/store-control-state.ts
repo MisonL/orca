@@ -16,6 +16,15 @@ export abstract class SerializedControlStateReader extends SerializedLedgerWrite
     return row !== undefined && Number(row.value) > midnight
   }
 
+  /** When a global pause ends, or null when none is set: the queue's retry time after a pause. */
+  globalPauseUntil(): number | null {
+    const row = this.db
+      .prepare("SELECT value FROM steward_control_state WHERE key = 'global-paused-until'")
+      .get()
+    const until = row === undefined ? null : Number(row.value)
+    return until !== null && Number.isFinite(until) ? until : null
+  }
+
   /** Whether the project's own pause has not yet expired. */
   isProjectAutoPaused(projectId: string, now: number): boolean {
     const row = this.db

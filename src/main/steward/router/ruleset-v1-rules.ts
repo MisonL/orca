@@ -33,6 +33,11 @@ export const GLOBAL_RUN_CAP = 200
 
 /** Everything one judgement reads, read whole and never by a "recent" window (design §5). */
 export type RouterSnapshotV1 = {
+  /**
+   * Whether a watchdog ended the target run (C-M4-22), read from the run's own record: a killed
+   * process exits like any other, so the trigger cannot carry this fact. Absent means "no".
+   */
+  watchdogEnded?: boolean
   /** The judgement's clock; `evaluate` never reads a real one. */
   now: number
   openRuns: StewardRun[]
@@ -161,7 +166,7 @@ export function hasEnded(run: { state: RunState } | null): boolean {
 
 /** Only these exit causes prove the agent itself stopped; the rest leave the run in flight (§2.3). */
 export function provesTheExit(cause: string | null): boolean {
-  return cause === 'exited' || cause === 'operator_close'
+  return cause === 'exited' || cause === 'operator_close' || cause === 'watchdog-terminated'
 }
 
 /** The task the target run belongs to, when the snapshot holds both. */
@@ -171,6 +176,17 @@ export function taskOf(snapshot: RouterSnapshotV1): StewardTask | null {
 }
 export function attemptsRemain(task: StewardTask | null): boolean {
   return task === null || task.attemptCount <= MAX_ATTEMPTS
+}
+
+/**
+ * The auto-retry half of v1's attempt rule, as M4 left it (C-M4-22): a watchdog's kill is never
+ * replaced automatically — it fired because the attempt was failing.
+ */
+export function autoRetryAfterFailure(
+  snapshot: RouterSnapshotV1,
+  task: StewardTask | null
+): boolean {
+  return attemptsRemain(task) && snapshot.watchdogEnded !== true
 }
 
 /** Which run budget, if either, is spent; a project cap is reported before the global one. */

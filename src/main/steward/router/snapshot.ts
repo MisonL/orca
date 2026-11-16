@@ -1,6 +1,7 @@
 import type { RouterTrigger, StewardDecision, WorkerReport } from '../../../shared/steward-m3-types'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
+import { watchdogOf } from '../watchdog/watchdog-facts'
 import { collectEvidence, type RunEvidence } from './evidence'
 import type { DeferredDispatch, RouterSnapshot } from './rules'
 
@@ -74,8 +75,13 @@ export function buildSnapshot(
     // `startAttempt` — a retry never consults `external-task`/`dispatch-task`.
     paused: {
       global: store.isGloballyPaused(midnight),
-      project: store.isProjectAutoPaused(trigger.projectId, now)
+      project: store.isProjectAutoPaused(trigger.projectId, now),
+      // The global pause's own deadline, so a retry held by it keeps a queue position that becomes due
+      // when the pause ends rather than the router's generic backoff (C-M4-23).
+      globalUntil: store.globalPauseUntil()
     },
+    // Read from the run's own record: the exit of a killed process looks like the agent's own end.
+    watchdogEnded: targetRun !== null && watchdogOf(store, targetRun.id) !== null,
     // An external object already being worked on merges instead of dispatching (design §5.1).
     originInFlight:
       trigger.kind === 'external'

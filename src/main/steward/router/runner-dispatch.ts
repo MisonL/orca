@@ -6,6 +6,7 @@ import type { LedgerStore } from '../ledger/store'
 import { readResultSha } from './git-evidence'
 import { planOf, queueRetryAt, vetoed, type DispatchIntent } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
+import { queueRetry } from './runner-actions'
 
 /**
  * Starting one attempt (design §2.2): turn a verdict's dispatch intent into the one input the dispatch
@@ -34,6 +35,14 @@ export async function startAttempt(
   reason: string,
   outcome?: StewardRunOutcome
 ): Promise<SubmitOutcome> {
+  // The pause gate, before anything is planned: whichever rule asked (a message, a tick, a retry a
+  // person answered), no new attempt starts while the switch is on. It lives here, and not in a
+  // rule's `applies`, because `retry-run` answers "is a retry wanted" — gating there would trade the
+  // ended run's rejection for nothing at all (C-M4-23).
+  const gate = startGate(ctx)
+  if (gate !== null) {
+    return holdAttempt(ctx, intent, rule, reason, gate)
+  }
   const planned = planDispatch(ctx, intent, rule)
   if (planned === null) {
     return ctx.fail(
@@ -44,6 +53,53 @@ export async function startAttempt(
   }
   const result = await ctx.deps.dispatch(planned.input)
   return recordDispatch(ctx, rule, reason, planned, result, outcome)
+}
+
+/** Why a new attempt may not start now: a pause, or a transition mode that holds work back. */
+type StartGate =
+  | { kind: 'global-pause'; until: number | null }
+  | { kind: 'project-pause' }
+  | { kind: 'transition' }
+
+/**
+ * The one place a new attempt is refused *before* it is planned (M4 §8.2, C-M4-23). Both pauses are
+ * read from the snapshot the judgement used, so what stopped the attempt is the same instant the
+ * decision records.
+ */
+function startGate(ctx: ActionContext): StartGate | null {
+  const paused = ctx.snapshot.paused
+  if (paused.global) {
+    return { kind: 'global-pause', until: paused.globalUntil }
+  }
+  if (paused.project) {
+    return { kind: 'project-pause' }
+  }
+  return null
+}
+
+/**
+ * A start the gate held: the retry keeps a queue position due when the pause ends (so it is not
+ * lost), and the ended run it replaces is still concluded as rejected. Anything that is not a retry
+ * has nothing to queue — a message or an approval already carries its own plan — so the decision
+ * records the refusal and the person's next attempt after the resume is a fresh trigger.
+ */
+function holdAttempt(
+  ctx: ActionContext,
+  intent: DispatchIntent,
+  rule: RouterRule,
+  reason: string,
+  gate: StartGate
+): SubmitOutcome {
+  const detail =
+    gate.kind === 'global-pause'
+      ? 'the steward is paused; no new attempt starts until it resumes'
+      : gate.kind === 'project-pause'
+        ? 'this project is paused; no new attempt starts until it resumes'
+        : 'the steward is in a transition and holds new work until it settles'
+  if (rule === 'retry-run' && intent.taskId !== null) {
+    return queueRetry(ctx, intent, `${reason}; ${detail}`)
+  }
+  return ctx.fail(detail, intent.attemptOf, intent.taskId)
 }
 
 /** The dispatch input one intent becomes, or null when the ledger cannot complete it. */

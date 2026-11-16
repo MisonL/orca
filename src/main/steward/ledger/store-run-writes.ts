@@ -1,10 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import { IN_FLIGHT_RUN_STATES, IN_FLIGHT_RUN_STATES_SQL, TERMINAL_RUN_STATES } from './run-states'
 import { RUN_COLUMNS, RUN_SELECT_COLUMNS, requireRow, toStewardRun, toRunState } from './rows'
+import { nextUpdatedAt } from './ledger-cursor'
 import { SerializedControlStateWriter } from './store-control-state'
 import type { StartRunInput } from './store'
-import type { TaskCreateInput } from './store-inputs'
+import type { ProjectEventInsert, TaskCreateInput } from './store-inputs'
 import type { RunState, StewardEvent, StewardRun, StewardTask } from './types'
+
+/** What `terminateRunForWatchdog` is told: the run, when, why, and the card that explains the kill. */
+export type WatchdogSettleInput = {
+  run: Pick<StewardRun, 'id'> & { projectId: string }
+  at: number
+  reason: string
+  detail: string
+  card?: Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'>
+}
+
+/** What `finishRun` did: the terminal write this call made, or the one it found already there. */
+export type FinishRunResult = { settled: true } | { settled: false; reason: 'already-settled' }
 
 /**
  * Every write that changes a run row. Split out of `store.ts` so the ledger API file stays readable:
@@ -213,26 +226,58 @@ export abstract class SerializedRunWriter extends SerializedControlStateWriter {
     })
   }
 
+  /**
+   * Move an in-flight run to a terminal state — once (M4 C-M4-22). The UPDATE is a compare-and-swap
+   * on the two in-flight states, so two settlers racing the same run (the exit observer and the
+   * watchdog are the two that do) cannot both write a terminal state: the loser learns it lost and
+   * writes only the event it still owes, never a second state.
+   */
   finishRun(
     id: string,
     state: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
     endedAt?: number,
     event?: Omit<StewardEvent, 'id' | 'runId'>
-  ): void {
-    this.runSerializedWrite(() => {
-      const { changes } = this.db
-        .prepare('UPDATE steward_runs SET state = ?, endedAt = ? WHERE id = ?')
-        .run(state, endedAt ?? Date.now(), id)
-      if (Number(changes) === 0) {
-        // Finishing an unknown run would otherwise look like success while nothing was recorded.
+  ): FinishRunResult {
+    return this.runSerializedWrite(() =>
+      this.settleRunOnce(id, state, endedAt ?? Date.now(), event)
+    )
+  }
+
+  /**
+   * The one terminal write, for callers that already hold the transaction. The UPDATE is a
+   * compare-and-swap on the in-flight states, so two settlers racing the same run (the exit observer
+   * and the watchdog are the two that do) cannot both write a terminal state: the loser learns it
+   * lost and writes only the event it still owes, never a second state.
+   */
+  protected settleRunOnce(
+    id: string,
+    state: Exclude<RunState, 'launching' | 'running' | 'recovering'>,
+    at: number,
+    event?: Omit<StewardEvent, 'id' | 'runId'>
+  ): FinishRunResult {
+    const { changes } = this.db
+      .prepare(
+        `UPDATE steward_runs SET state = ?, endedAt = ?, updatedAt = ?
+          WHERE id = ? AND state IN ${IN_FLIGHT_RUN_STATES_SQL}`
+      )
+      .run(state, at, nextUpdatedAt(this.db), id)
+    if (Number(changes) === 0) {
+      // No row at all is a caller bug; a row already terminal is a race the CAS just decided.
+      const row = this.db.prepare('SELECT state FROM steward_runs WHERE id = ?').get(id)
+      if (row === undefined) {
         throw new Error(`steward ledger has no run ${id}`)
       }
-      // Recovery must never be able to record "needs-human" without the failure event that says
-      // why. Both writes share this transaction, so they land together or not at all.
+      // The event records what happened to the process, which is true whether or not this caller was
+      // the one who closed the run — so it is written either way.
       if (event) {
         this.insertEvent({ ...event, runId: id })
       }
-    })
+      return { settled: false, reason: 'already-settled' }
+    }
+    if (event) {
+      this.insertEvent({ ...event, runId: id })
+    }
+    return { settled: true }
   }
 
   protected insertEvent(input: Omit<StewardEvent, 'id'>): void {

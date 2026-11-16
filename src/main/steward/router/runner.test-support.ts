@@ -101,12 +101,31 @@ export function seedTask(target: LedgerStore, attemptCount = 1): void {
   }
 }
 
-/** A running run and one `t0` event, which is what a stall scan reads as "last progress". */
+/**
+ * A running run and one `t0` event, which is what a stall scan reads as "last progress". The run is
+ * started as of `lastEventAt`, so a scan judged at `NOW` sees exactly the silence the case seeded —
+ * `startRun` otherwise stamps the real clock and a run seeded as "two hours silent" would read as
+ * started a moment ago.
+ */
 export function seedRunningRun(
   target: LedgerStore,
   input: { runId: string; taskId: string; lastEventAt: number }
 ): void {
   seedTask(target, 1)
+  const realNow = Date.now
+  Date.now = () => input.lastEventAt
+  try {
+    startRunAs(target, input)
+  } finally {
+    Date.now = realNow
+  }
+  target.appendEvent({ runId: input.runId, kind: 'prompt', payload: '{}', at: input.lastEventAt })
+}
+
+function startRunAs(
+  target: LedgerStore,
+  input: { runId: string; taskId: string; lastEventAt: number }
+): void {
   target.startRun({
     id: input.runId,
     taskId: input.taskId,
@@ -118,7 +137,6 @@ export function seedRunningRun(
     ptyId: 'pty-1',
     worktreeId: '/w'
   })
-  target.appendEvent({ runId: input.runId, kind: 'prompt', payload: '{}', at: input.lastEventAt })
 }
 
 /** `n` runs started today, one per id: only the budget counts them, and only ones that got a terminal. */
@@ -142,13 +160,22 @@ export function git(repo: string, args: string[]): string {
   return execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
 }
 
+/**
+ * The instant a judgement reads the ledger at: the trigger's own clock when it carries one (a tick
+ * does), `NOW` otherwise. A retry time is compared against this instant, so a case that queues a
+ * retry for "when the pause ends" only sees it due once a tick reads a clock past it.
+ */
+function nowOf(trigger: RouterTrigger): number {
+  return trigger.kind === 'tick' ? trigger.now : NOW
+}
+
 export const makeRunner = (over: Partial<RouterDeps> = {}) => {
   state.store = makeStore()
   state.dispatched = []
   state.stopRun = vi.fn(async () => 'stopped' as const)
   return createRouterRunner({
     store: state.store,
-    snapshot: (trigger) => buildSnapshot(state.store, trigger, NOW),
+    snapshot: (trigger) => buildSnapshot(state.store, trigger, nowOf(trigger)),
     // An empty message drafts a plan with nothing observable in it: that is why it needs a person.
     draftPlan: async (trigger) =>
       trigger.kind === 'message' && trigger.text === ''

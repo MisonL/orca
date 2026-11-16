@@ -215,6 +215,11 @@ export function runEventKindLabel(kind: StewardEventKind): string {
         'auto.components.steward.steward.decisions.model.eventEvidenceBypass',
         'Acceptance command bypassed'
       )
+    case 'watchdog-terminated':
+      return translate(
+        'auto.components.steward.steward.decisions.model.eventWatchdogTerminated',
+        'Stopped by the watchdog'
+      )
   }
 }
 

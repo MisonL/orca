@@ -83,7 +83,8 @@ export function routedSnapshot(over: Partial<RouterSnapshot> = {}): RouterSnapsh
     overrides: [],
     projectPermission: CLEAN_ROUTE.projectPermission,
     deferred: [],
-    paused: { global: false, project: false },
+    paused: { global: false, project: false, globalUntil: null },
+    watchdogEnded: false,
     originInFlight: null,
     ...over
   }

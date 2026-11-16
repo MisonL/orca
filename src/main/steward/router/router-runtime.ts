@@ -10,7 +10,7 @@ import { clearRouterActions, setRouterActions } from './router-actions'
 import { createRouterRunner, type RouterRunner } from './runner'
 import { createRouterSession } from './router-session'
 import { buildSnapshot } from './snapshot'
-import { startStallScan } from './stall-scan'
+import { startProgressScan, startWatchdogScan } from '../watchdog/watchdog-scan'
 import { startTick } from './tick'
 
 /**
@@ -142,6 +142,10 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
       return store.listTasks().find((task) => task.id === taskId)?.projectId ?? null
     }
   })
+  const stopRuntime = {
+    closeTerminal: (handle: string) => runtime.closeTerminal(handle),
+    getTerminalHandleForPaneKey: handleLookup
+  }
   const runner: RouterRunner = createRouterRunner({
     store,
     snapshot: (trigger) => buildSnapshot(store, trigger, Date.now()),
@@ -150,10 +154,7 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     // The input already names the workspace and cwd: the runner read them off the project and run
     // rows, so all this adds is where to start the process.
     dispatch: (task) => dispatchTask({ ...task, runtime }),
-    stopRun: createStopRun(store, {
-      closeTerminal: (handle) => runtime.closeTerminal(handle),
-      getTerminalHandleForPaneKey: handleLookup
-    })
+    stopRun: createStopRun(store, stopRuntime)
   })
 
   // Every step below is a subscription, and each one is undone by `teardown`. A wiring that throws
@@ -189,7 +190,14 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     )
     const stallTimer = setInterval(() => {
       try {
-        startStallScan({ store, now: Date.now() })
+        // One minute, one pass: the silent judge and the stuck judge decide from the same instant,
+        // so a run cannot be "silent" to one and "progressing" to the other in the same sweep.
+        // A host that cannot stop a run cannot be a watchdog: it would write `watchdog-terminated` and
+        // then leave the process running, which reads to every reader as "the watchdog did nothing".
+        // The two scans answer that by having no stop to call.
+        const now = Date.now()
+        startWatchdogScan({ store, now, stopRun: createStopRun(store, stopRuntime) })
+        startProgressScan({ store, now, stopRun: createStopRun(store, stopRuntime) })
       } catch (error) {
         // A closed ledger throws here; letting it escape the interval would reach the main-process
         // guard, and the next minute is the retry.

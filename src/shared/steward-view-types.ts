@@ -47,6 +47,8 @@ export type StewardEventKind =
   | 'command'
   /** Schema v8: a `Bash` call that skipped `steward verify`; the run becomes `not-verified`. */
   | 'evidence-bypass'
+  /** M4: the watchdog stopped this run; the payload names which one (`silent` / `no-progress`). */
+  | 'watchdog-terminated'
 
 /**
  * Schema v8. The six escalation kinds each own one pending-decision card (design §2.4);

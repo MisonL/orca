@@ -103,6 +103,12 @@ export type StewardEvent = {
     | 'command'
     /** Schema v8: a `Bash` call that did not go through `steward verify`; the run is downgraded to `not-verified`. */
     | 'evidence-bypass'
+    /**
+     * M4: the watchdog stopped this run, not its agent (C-M4-22). The payload names which watchdog
+     * (`silent` / `no-progress`) and why; the exit that follows reads it to settle `failed` rather
+     * than as a clean end.
+     */
+    | 'watchdog-terminated'
   /** JSON string. */
   payload: string
   at: number

@@ -46,7 +46,11 @@ export async function performVerdict(
  * replaces is recorded as rejected in the same conclusion — the same shape a refused report leaves
  * (design §2.3), so the two entrance points of the automatic retry cannot disagree.
  */
-function queueRetry(ctx: ActionContext, retry: DispatchIntent, reason: string): SubmitOutcome {
+export function queueRetry(
+  ctx: ActionContext,
+  retry: DispatchIntent,
+  reason: string
+): SubmitOutcome {
   const taskId = retry.taskId
   if (taskId === null) {
     return ctx.fail(
@@ -55,7 +59,7 @@ function queueRetry(ctx: ActionContext, retry: DispatchIntent, reason: string): 
       null
     )
   }
-  const retryAt = queueRetryAt(ctx.snapshot, null)
+  const retryAt = queueRetryAt(ctx.snapshot, pauseUntil(ctx.snapshot))
   const rejection = rejectionOf(ctx)
   ctx.silentDeferral({ taskId, retryAt, runId: retry.attemptOf })
   ctx.conclude({
@@ -71,6 +75,14 @@ function queueRetry(ctx: ActionContext, retry: DispatchIntent, reason: string): 
     ...(rejection === undefined ? {} : { outcome: rejection })
   })
   return { handled: true, decisionId: ctx.decisionId, rule: 'retry-run', stage: 'applied' }
+}
+
+/**
+ * The retry time a paused queue position is due at: the end of the global pause, so a held retry wakes
+ * when the steward resumes rather than after the generic backoff while the pause is still on.
+ */
+function pauseUntil(snapshot: ActionContext['snapshot']): number | null {
+  return snapshot.paused.global ? snapshot.paused.globalUntil : null
 }
 
 /**

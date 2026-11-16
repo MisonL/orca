@@ -5,10 +5,9 @@ import {
   toStewardProject,
   toStewardProjectEvent
 } from './rows'
-import type SyncDatabase from '../../sqlite/sync-database'
-import { nextUpdatedAt } from './ledger-cursor'
+import { insertProjectEventRow } from './project-event-insert'
 import type { ProjectEventInsert } from './store-inputs'
-import { SerializedRunWriter } from './store-run-writes'
+import { SerializedWatchdogWriter } from './store-watchdog-writes'
 import type { StewardProject, StewardProjectEvent } from './types'
 
 /**
@@ -16,10 +15,10 @@ import type { StewardProject, StewardProjectEvent } from './types'
  * event log. Split out of `store.ts` for the same reason `store-run-writes.ts` is: the API file
  * declares the shape, this file holds the statements, and the API class inherits both facets.
  *
- * It extends the run writer so a single inheritance chain reaches every writer from `store.ts`;
+ * It extends the watchdog writer so a single inheritance chain reaches every writer from `store.ts`;
  * what lives here is only "project-level facts", never how a run moves through its states.
  */
-export abstract class SerializedProjectWriter extends SerializedRunWriter {
+export abstract class SerializedProjectWriter extends SerializedWatchdogWriter {
   /** Every project, oldest first; the view groups runs under these. */
   listProjects(): StewardProject[] {
     this.assertOpen()
@@ -136,46 +135,4 @@ export abstract class SerializedProjectWriter extends SerializedRunWriter {
   protected insertProjectEventOnce(input: ProjectEventInsert): { inserted: boolean; id: number } {
     return insertProjectEventRow(this.db, input)
   }
-}
-
-/**
- * The statement behind `insertProjectEventOnce`, reachable outside the class for the one caller that
- * runs inside a transaction of its own: the ledger migration writes its `migration-done` event in the
- * same transaction as the schema (design §6.3), so it cannot go through `runSerializedWrite`, which
- * would open a second `BEGIN IMMEDIATE` inside the first.
- */
-export function insertProjectEventRow(
-  db: SyncDatabase,
-  input: ProjectEventInsert
-): { inserted: boolean; id: number } {
-  const { changes, lastInsertRowid } = db
-    .prepare(
-      `INSERT INTO steward_project_events (projectId, kind, payload, at, runId, taskId, dedupeKey, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (projectId, dedupeKey) WHERE dedupeKey IS NOT NULL DO NOTHING`
-    )
-    .run(
-      input.projectId,
-      input.kind,
-      input.payload,
-      input.at,
-      input.runId ?? null,
-      input.taskId ?? null,
-      input.dedupeKey ?? null,
-      // Taken before the INSERT: a deduped repeat leaves the cursor alone, so a write that changed
-      // nothing does not make every client re-read (M4 §6.4).
-      nextUpdatedAt(db)
-    )
-  if (Number(changes) === 1) {
-    return { inserted: true, id: Number(lastInsertRowid) }
-  }
-  // Only a repeat of a non-NULL key gets here: a NULL key never conflicts (`NULL` never collides
-  // in a unique index), so the SELECT below cannot be reached with one. Expected, not a bug.
-  const existing = requireRow(
-    db
-      .prepare('SELECT id FROM steward_project_events WHERE projectId = ? AND dedupeKey = ?')
-      .get(input.projectId, input.dedupeKey ?? null),
-    `project event ${input.projectId}/${String(input.dedupeKey)}`
-  )
-  return { inserted: false, id: Number(existing.id) }
 }
