@@ -434,3 +434,21 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 3. **限流计数不在本批落账本**：`admitEvent` 接收「本分钟已发条数」这一事实，计数由第二批的适配器在内存/账本里维护；先把它做成入参，是为了让顺序与阈值可以被单测钉死。
 
 **验证**：`src/main/steward` + `src/shared/steward-outcome-projection.test.ts` + `src/renderer/src/components/steward` 共 76 文件 / 1137 例全绿；oxlint / oxfmt 干净；node & web tsc 干净（19,736 / 16,008）。
+
+## Task 8：定时器方言与 occurrence 物化（第一批，2026-11-17）
+
+**已交付**
+
+| 文件                                     | 内容                                                                                                                                                                                                                                                                    | 变异 → 结果                                                                      |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `triggers/schedule-dialect.ts`（Create） | `readScheduleDialect`：cron（五段）或受限 RRULE（`FREQ/BYHOUR/BYMINUTE/BYDAY` 四键，**其余键创建时拒绝并点名**）；`FREQ` 大小写无关；`materializeOccurrences` 30 天窗口逐分钟匹配（cron 走 `parseCronExpression`+`cronMatches`，RRULE 自己匹配），`from` 那一分钟不重复 | 放行未知键 → 1 例红；cron 恒不匹配 → 2 例红；窗口 1 天 → 4 例红                  |
+| `ledger/store-occurrences.ts`（Create）  | `rollOccurrences`（`(scheduleId, at)` UNIQUE，重滚不重复）、`listOccurrences`、`dueOccurrence`（最早一条 `pending` 且 `at <= now`）、`markOccurrencesCurrent` / `markOccurrencesPinned`（幂等）                                                                         | 去 `ON CONFLICT` → 1 例红；due 忽略 state → 1 例红；pinned 写成 current → 1 例红 |
+| `ledger/store-api.ts`（Create）          | `LedgerStore`/`StartRunInput`/`ListRunsOptions` 从 `store.ts` 抽出，`store.ts` 只 re-export——三处 max-lines 超限的结构性解法                                                                                                                                            | —                                                                                |
+
+**Ruling（2026-11-17）**
+
+1. **cron 与受限 RRULE 的「下次时间」不另写一套**：cron 复用 `shared/automation-cron-occurrence.ts` 的 `cronMatches`，RRULE 在 `schedule-dialect.ts` 内逐分钟匹配；两者语义都从底座已有的本地时间实现来，不引入 RRULE 库（底座没有，§5.4 已写明）。
+2. **`steward_schedules` 表本身（`id, projectId, rrule, text, parserVersion, semanticsPinned, enabled, materializedUntil`）尚未建**：v9 表清单里只有 `steward_schedule_occurrences`（schema-v9-tables.ts），设计稿 §5.4 说 schedule 有自己的表但没登记进 v9 清单。这一项留到第二批，且**若需要建表必须走「只追加」迁移**——先在这里登记，避免悄悄改 schema。
+3. **升级后语义变化的「三态」只在 occurrence 层落地**（pending/current/pinned）：`parserVersion` 比对、出卡与暂停滚动属于调度器循环，随第二批。
+
+**验证**：`src/main/steward` + `src/renderer/src/components/steward` + `src/cli/handlers/steward-verify.test.ts` + `src/main/ipc/steward-outcomes.test.ts` 共 78 文件 / 1156 例全绿；oxlint / oxfmt 干净；node & web tsc 干净。

@@ -1,0 +1,146 @@
+import { SerializedTriggerWriter } from './store-triggers'
+
+/**
+ * Materialised schedule occurrences (M4 §5.4): a schedule's future is written down as concrete
+ * instants, so an upgrade that changes how a dialect is read cannot silently move times that were
+ * already promised. `(scheduleId, at)` is UNIQUE: rolling the window again after a restart writes
+ * nothing for minutes already in the table.
+ *
+ * Occurrence state (design §5.4 三态): `pinned` (a person chose the old times, keep rolling with the
+ * frozen parser), `current` (a person chose the new times), `pending` (nobody has answered — the
+ * already-written occurrences still fire, and rolling stops).
+ */
+
+export type OccurrenceState = 'pending' | 'current' | 'pinned'
+
+export type StewardOccurrence = {
+  id: string
+  scheduleId: string
+  projectId: string
+  at: number
+  state: OccurrenceState
+}
+
+/** What one roll wrote: how many rows were new, and the last one it knows about. */
+export type RollResult = { inserted: number; lastAt: number | null }
+
+/** The occurrence surface the ledger API exposes (v9, §5.4). */
+export type StewardOccurrenceStore = {
+  /** Write a schedule's 30-day window; repeats are skipped. */
+  rollOccurrences(
+    projectId: string,
+    occurrences: readonly { scheduleId: string; at: number }[]
+  ): RollResult
+  listOccurrences(scheduleId: string): StewardOccurrence[]
+  dueOccurrence(scheduleId: string, now: number): StewardOccurrence | null
+  markOccurrencesCurrent(scheduleId: string): number
+  markOccurrencesPinned(scheduleId: string): number
+}
+
+const OCCURRENCE_COLUMNS = 'id, scheduleId, projectId, at, state'
+
+export abstract class SerializedOccurrenceWriter extends SerializedTriggerWriter {
+  /**
+   * Write one schedule's 30-day window. A repeat of an instant already stored is skipped, so a
+   * restart re-rolls harmlessly; the first write wins over later ones for the same minute.
+   */
+  rollOccurrences(
+    projectId: string,
+    occurrences: readonly { scheduleId: string; at: number }[]
+  ): RollResult {
+    return this.runSerializedWrite(() => {
+      const insert = this.db.prepare(
+        `INSERT INTO steward_schedule_occurrences (id, scheduleId, projectId, at, state)
+           VALUES (?, ?, ?, ?, 'pending')
+           ON CONFLICT (scheduleId, at) DO NOTHING`
+      )
+      let inserted = 0
+      for (const occurrence of occurrences) {
+        const changes = insert.run(
+          `occ:${occurrence.scheduleId}:${String(occurrence.at)}`,
+          occurrence.scheduleId,
+          projectId,
+          occurrence.at
+        ).changes
+        inserted += Number(changes)
+      }
+      const last = this.db
+        .prepare('SELECT MAX(at) AS lastAt FROM steward_schedule_occurrences WHERE scheduleId = ?')
+        .get(occurrences[0]?.scheduleId ?? '')
+      return {
+        inserted,
+        lastAt: last?.lastAt === null || last === undefined ? null : Number(last.lastAt)
+      }
+    })
+  }
+
+  /** One schedule's occurrences, oldest first. */
+  listOccurrences(scheduleId: string): StewardOccurrence[] {
+    this.assertOpen()
+    const rows = this.db
+      .prepare(
+        `SELECT ${OCCURRENCE_COLUMNS} FROM steward_schedule_occurrences
+          WHERE scheduleId = ? ORDER BY at ASC`
+      )
+      .all(scheduleId)
+    return rows.map(toOccurrence)
+  }
+
+  /**
+   * The occurrence that is due at or before `now` and still `pending` for this schedule, if the
+   * schedule's semantics are settled for it. A `current` schedule fires its pending occurrences; a
+   * `pinned` one does too (the instants are already fixed); a window with no pending occurrence due
+   * answers null, and the caller decides whether to roll again.
+   */
+  dueOccurrence(scheduleId: string, now: number): StewardOccurrence | null {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        `SELECT ${OCCURRENCE_COLUMNS} FROM steward_schedule_occurrences
+          WHERE scheduleId = ? AND state = 'pending' AND at <= ?
+          ORDER BY at ASC LIMIT 1`
+      )
+      .get(scheduleId, now)
+    return row === undefined ? null : toOccurrence(row)
+  }
+
+  /**
+   * Mark every pending occurrence of a schedule as `current`: a person answered "use the new
+   * semantics", so the future is the new parser's — the rows already written stay, and their state
+   * says which reading produced them.
+   */
+  markOccurrencesCurrent(scheduleId: string): number {
+    return this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare(
+          `UPDATE steward_schedule_occurrences SET state = 'current'
+            WHERE scheduleId = ? AND state = 'pending'`
+        )
+        .run(scheduleId)
+      return Number(changes)
+    })
+  }
+
+  /** The same, for "keep the old times": nothing changes on disk, but the answer is recorded. */
+  markOccurrencesPinned(scheduleId: string): number {
+    return this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare(
+          `UPDATE steward_schedule_occurrences SET state = 'pinned'
+            WHERE scheduleId = ? AND state = 'pending'`
+        )
+        .run(scheduleId)
+      return Number(changes)
+    })
+  }
+}
+
+function toOccurrence(row: Record<string, unknown>): StewardOccurrence {
+  return {
+    id: String(row.id),
+    scheduleId: String(row.scheduleId),
+    projectId: String(row.projectId),
+    at: Number(row.at),
+    state: String(row.state) as OccurrenceState
+  }
+}
