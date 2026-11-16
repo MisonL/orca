@@ -55,6 +55,27 @@ export type RouterSnapshot = {
   projectPermission: 'standard' | 'restricted' | 'full'
   /** Dispatches queued by `admission-deferred`, from the latest such decision per task. */
   deferred: DeferredDispatch[]
+  /**
+   * M4's pause switches, read when the snapshot is built so the judgement stays pure (design §8.2,
+   * C-M4-23). `globalPaused` is the ledger's global pause for today; `projectPaused` is this
+   * project's. Both only stop *new* attempts — a retry is gated where the attempt is created, not
+   * here, because `retry-run`'s `applies` answers a different question.
+   */
+  paused: { global: boolean; project: boolean }
+  /**
+   * Whether work for this external object is already in flight (design §5.1, C-M4-15): read from the
+   * origin claims the ledger holds, so two router instances judging the same object agree.
+   * `null` means the trigger names no external object.
+   */
+  originInFlight: boolean | null
+}
+
+/** The external trigger's shape, as the rule needs to see it (design §5.1). */
+export type ExternalTriggerFacts = {
+  kind: 'external'
+  source: 'github' | 'im' | 'schedule'
+  summary: string
+  originKey: string
 }
 
 export type DeferredDispatch = {
@@ -126,6 +147,14 @@ export type DeferralIntent = { deferred: { taskId: string; retryAt: number | nul
 /** One judgement: the rule that fired, the verdict it concluded, and exactly what to act on. */
 export type RouterVerdict =
   | { rule: 'dispatch-task'; kind: 'dispatch'; reason: string; dispatch: DispatchIntent }
+  | {
+      rule: 'external-task'
+      kind: 'dispatch'
+      reason: string
+      dispatch: DispatchIntent
+      /** Where the work came from, so the task and its PR can link back to the event (C-M4-15). */
+      origin: { source: string; externalId: string }
+    }
   | { rule: 'retry-run'; kind: 'retry'; reason: string; retry: DispatchIntent }
   | { rule: 'accept-report'; kind: 'accept'; reason: string; settlement: SettlementIntent }
   | { rule: 'escalate-ambiguous'; kind: 'escalate'; reason: string; escalation: EscalationIntent }

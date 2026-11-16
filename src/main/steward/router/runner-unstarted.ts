@@ -4,6 +4,7 @@ import type { StewardRunSummary } from '../ledger/types'
 import { queueRetryAt, type RouterSnapshot } from './rules'
 import type { ClaimFacts, RouterDeps, SubmitOutcome } from './runner-context'
 import { conclude, failClaim } from './runner-records'
+import { judgeNow } from './ruleset-versions'
 
 /**
  * The two endings of a claim whose dispatch booked a run that never spawned, plus the snapshot read
@@ -36,12 +37,16 @@ export function completeUnstarted(
   trigger: RouterTrigger,
   run: Pick<StewardRunSummary, 'id' | 'taskId' | 'attemptOf'>
 ): SubmitOutcome {
+  const probe = snapshotOf(deps, trigger)
   const claim: ClaimFacts = {
     deps,
     decisionId,
     trigger,
-    snapshot: snapshotOf(deps, trigger),
-    draft: null
+    snapshot: probe,
+    draft: null,
+    // The claim is settled as `admission-deferred` although the rule table, over this snapshot, may
+    // have answered a dispatch: record the rule's answer so `--verify` compares like with like.
+    ...(probe === null ? {} : { judgement: judgeNow({ snapshot: probe, trigger, draft: null }) })
   }
   const deferred = admissionDeferralOf(deps.store, trigger.projectId, run.id)
   if (deferred === undefined) {

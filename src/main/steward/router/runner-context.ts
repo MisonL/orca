@@ -40,6 +40,12 @@ export type Claim = {
   trigger: RouterTrigger
   snapshot: RouterSnapshot | null
   draft: DraftPlan | null
+  /**
+   * What the rule table concluded for this claim, when an action would otherwise rewrite it (M4
+   * C-M4-24): the deferral of a dispatch, the repair of a run that never started. Unset for a
+   * conclusion that records exactly what `evaluate` reached.
+   */
+  judgement?: { rule: string; kind: string }
 }
 
 /** What a verdict's action needs, for the path where the snapshot could not be read at all. */
@@ -122,6 +128,12 @@ export type Conclusion = {
   produced: ProducedJson | DeferralRecord | null
   /** The business conclusion about a run, when the judgement reached one. */
   outcome?: StewardRunOutcome
+  /**
+   * What the rule table concluded before this action replaced it (M4 C-M4-24). Only the actions that
+   * deliberately rewrite a verdict set it — a deferred dispatch, an unjudged report — so `--verify`
+   * rejudges the rule and compares against this rather than against the rewrite.
+   */
+  ruleJudgement?: { rule: string; kind: string }
 }
 
 /**

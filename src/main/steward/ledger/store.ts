@@ -125,6 +125,12 @@ export type LedgerStore = {
   createTask(input: TaskCreateInput): StewardTask
   /** The project's task with this exact goal, so a caller can find the one it created instead of creating another. */
   findTaskByGoal(projectId: string, goal: string): StewardTask | null
+  /** Whether a global pause is in effect for the day `midnight` starts (v9, design §8.2). */
+  isGloballyPaused(midnight: number): boolean
+  /** Whether the project's own pause has not yet expired (v9, design §8.2). */
+  isProjectAutoPaused(projectId: string, now: number): boolean
+  /** Whether another task already holds this external object (v9, design §5.1). */
+  hasOriginClaim(projectId: string, originKey: string): boolean
   /** Every task, oldest first: the snapshot the router judges from reads them all. */
   listTasks(): StewardTask[]
   startRun(input: StartRunInput): { run: StewardRun; created: boolean }

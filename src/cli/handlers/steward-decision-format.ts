@@ -92,15 +92,38 @@ export function formatDecisions(views: readonly DecisionView[], ledgerPath: stri
 export function formatVerifyReport(
   decision: StewardDecision,
   verdict: SnapshotVerdict,
-  ledgerPath: string
+  ledgerPath: string,
+  rules?: {
+    matched: boolean | null
+    reason: string | null
+    recomputed?: { rule: string; kind: string }
+  }
 ): string {
-  return [
+  const lines = [
     UNMASKED_SNAPSHOT_NOTICE,
     `decision ${String(decision.id)}  ${digestWord(verdict)}  ${verdict.reason ?? 'digest-match'}`,
     `  recomputed digest ${snapshotDigestOf(decision.snapshotJson)}`,
-    `  recorded digest   ${decision.snapshotDigest}`,
-    '  snapshot:',
-    decision.snapshotJson,
-    `ledger: ${ledgerPath}`
-  ].join('\n')
+    `  recorded digest   ${decision.snapshotDigest}`
+  ]
+  if (rules !== undefined) {
+    // The line a person reads to know whether the judgement itself holds — the digest only proves
+    // the snapshot was not edited (M4 C-M4-24).
+    const verdictWord =
+      rules.matched === null
+        ? 'not rejudged'
+        : rules.matched
+          ? 'rule-match'
+          : (rules.reason ?? 'rule-mismatch')
+    const expected =
+      rules.recomputed === undefined
+        ? ''
+        : `  rejudged rule ${rules.recomputed.rule} / ${rules.recomputed.kind}`
+    lines.push(
+      `  rules v${String(decision.ruleVersion)}  ${
+        rules.matched === null ? 'unverifiable' : rules.matched ? 'matched' : 'mismatched'
+      }  ${verdictWord}${expected === '' ? '' : `\n${expected}`}`
+    )
+  }
+  lines.push('  snapshot:', decision.snapshotJson, `ledger: ${ledgerPath}`)
+  return lines.join('\n')
 }

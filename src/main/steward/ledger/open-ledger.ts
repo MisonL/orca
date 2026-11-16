@@ -18,11 +18,23 @@ import {
 /** What the probe found; `migrate` carries the version the ledger was stamped with. */
 type LedgerInspection = { kind: 'create' | 'ready' } | { kind: 'migrate'; from: UpgradeSource }
 
+export type OpenLedgerOptions = {
+  /**
+   * Whether an older ledger may be upgraded in place. True by default — the owner always wants the
+   * file at its own version. The transition mode (M4 design §6.3, C-M4-19) passes `false`: until the
+   * drain point, a `verify` started before the upgrade may still open this file, and upgrading under
+   * it is exactly what would strand that process. With `false` an older ledger opens as-is and the
+   * caller must decide what it can read; only `appendCommandEvidence` may write through it.
+   */
+  allowMigrate?: boolean
+}
+
 /**
  * Open (and if needed create or migrate) the ledger file. Returns the open connection; the caller
  * owns it. Any failure leaves the file exactly as it was: the ledger is never rebuilt or truncated.
  */
-export function openLedgerDatabase(dbPath: string): SyncDatabase {
+export function openLedgerDatabase(dbPath: string, options: OpenLedgerOptions = {}): SyncDatabase {
+  const allowMigrate = options.allowMigrate ?? true
   const inMemory = dbPath === ':memory:'
   if (!inMemory) {
     // SQLite will not create the parent directory itself. 0700: the ledger records every command.
@@ -46,7 +58,7 @@ export function openLedgerDatabase(dbPath: string): SyncDatabase {
   try {
     configurePragmas(db)
     const inspection = inspectLedger(db)
-    if (inspection.kind === 'migrate') {
+    if (inspection.kind === 'migrate' && allowMigrate) {
       // Migrate before switching to WAL so a failed migration leaves the file shape untouched.
       try {
         migrateLedgerSchema(db, inspection.from)

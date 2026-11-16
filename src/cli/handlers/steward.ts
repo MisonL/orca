@@ -29,6 +29,8 @@ import {
   toDecisionView,
   verifySnapshot
 } from './steward-decision-format'
+import { verifyRules } from './steward-verify-rules'
+import { migrateCommand } from './steward-migrate'
 import { runVerifyCommand } from './steward-verify'
 
 /** How many of a run's most recent events `show` prints; the ledger keeps every one of them. */
@@ -163,8 +165,10 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
     const views = decisions.map((decision) => toDecisionView(decision, includeSensitive))
     console.log(json ? JSON.stringify(views, null, 2) : formatDecisions(views, ledgerPath))
   },
-  // The one steward subcommand that writes: see `steward-verify.ts` for why and what it refuses.
-  'steward verify': runVerifyCommand
+  // The only steward subcommands that write: verify records one command event; migrate upgrades the
+  // file at the drain point. Everything else in this group reads a snapshot copy.
+  'steward verify': runVerifyCommand,
+  'steward migrate': migrateCommand
 }
 
 /** Throw the same "no ledger" error `show` uses, so a caller can tell it from "no such row". */
@@ -234,9 +238,15 @@ function verifyDecision(ledgerPath: string, decisionId: number, json: boolean): 
     )
   }
   const verdict = verifySnapshot(decision)
+  // The rules are rejudged too (M4 C-M4-24): a digest-only answer says the bytes are untouched, not
+  // that the judgement was honest. `rules` is null only when the row is not rejudgeable at all, and
+  // its own `matched` is what the exit code follows.
+  const rules = verifyRules(decision)
   // A mismatch exits 1, and --json carries that same number: a caller reading only stdout must not
   // have to guess what the process did.
-  const exitCode = verdict.matched ? 0 : 1
+  // `null` (legacy) is "nothing was shown to be wrong": the digest still counted, so it is not a
+  // failure of the command. A false is a mismatch.
+  const exitCode = rules.matched === false || !verdict.matched ? 1 : 0
   console.log(
     json
       ? JSON.stringify(
@@ -245,9 +255,11 @@ function verifyDecision(ledgerPath: string, decisionId: number, json: boolean): 
             projectId: decision.projectId,
             triggerId: decision.triggerId,
             rule: decision.rule,
+            ruleVersion: decision.ruleVersion,
             snapshotDigest: decision.snapshotDigest,
             digest: digestWord(verdict),
             reason: verdict.reason,
+            rules,
             snapshot: decision.snapshotJson,
             snapshotMasked: false,
             exitCode
@@ -255,7 +267,7 @@ function verifyDecision(ledgerPath: string, decisionId: number, json: boolean): 
           null,
           2
         )
-      : formatVerifyReport(decision, verdict, ledgerPath)
+      : formatVerifyReport(decision, verdict, ledgerPath, rules)
   )
   if (exitCode !== 0) {
     process.exitCode = exitCode

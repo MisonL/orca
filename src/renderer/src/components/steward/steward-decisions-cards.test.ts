@@ -54,6 +54,9 @@ function record(overrides: Partial<StewardDecision> = {}): StewardDecision {
     snapshotJson: '{}',
     snapshotDigest: 'a'.repeat(64),
     ruleVersion: 1,
+    triggerJson: null,
+    draftJson: null,
+    draftDigest: null,
     ...overrides
   }
 }

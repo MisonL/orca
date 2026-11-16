@@ -26,6 +26,11 @@ export type SettleDecisionInput = {
   snapshotJson: string
   snapshotDigest: string
   ruleVersion: number
+  /** The judgement's inputs (v9, M4 C-M4-24). Omitted by the human-answer path, which keeps what the
+   *  judgement recorded; `null` on a row written before v9. */
+  triggerJson?: string | null
+  draftJson?: string | null
+  draftDigest?: string | null
 }
 
 /** A person's answer to a card, as `answerPending` records it. */
@@ -204,7 +209,10 @@ export abstract class SerializedRouterAnswerWriter extends SerializedRouterDispa
       .prepare(
         `UPDATE steward_decisions
             SET stage = 'applied', rule = ?, verdictKind = ?, reason = ?, producedJson = ?,
-                snapshotJson = ?, snapshotDigest = ?, ruleVersion = ?, at = ?
+                snapshotJson = ?, snapshotDigest = ?, ruleVersion = ?, at = ?,
+                triggerJson = COALESCE(?, triggerJson),
+                draftJson = COALESCE(?, draftJson),
+                draftDigest = COALESCE(?, draftDigest)
           WHERE id = ?`
       )
       .run(
@@ -216,6 +224,9 @@ export abstract class SerializedRouterAnswerWriter extends SerializedRouterDispa
         input.snapshotDigest,
         input.ruleVersion,
         at,
+        input.triggerJson ?? null,
+        input.draftJson ?? null,
+        input.draftDigest ?? null,
         id
       )
   }

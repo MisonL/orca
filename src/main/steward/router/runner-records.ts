@@ -10,6 +10,8 @@ import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import { OUTCOME_SUCCESSORS } from '../ledger/router-rows'
 import { canonicalJson, type RouterSnapshot } from './rules'
+import { serializeDecisionInputs } from './decision-inputs'
+import { CURRENT_RULESET_VERSION } from './ruleset-versions'
 import type {
   CardInput,
   CardKind,
@@ -25,9 +27,6 @@ import { outcomeOf } from './runner-context'
  * the escalation card a person answers, and the failure path a thrown judgement takes. Every write is
  * deduplicated, and one run never grows a second pending card.
  */
-
-/** The rule table's version, recorded on every decision so a replay knows what judged it. */
-const RULE_VERSION = 1
 
 /**
  * Record a conclusion. When it settles a run, the outcome and the decision go together — one commit,
@@ -50,10 +49,16 @@ export function conclude(claim: ClaimFacts, conclusion: Conclusion): void {
       rule: conclusion.rule,
       verdictKind: conclusion.verdictKind,
       reason: conclusion.reason,
-      producedJson: producedJsonOf(conclusion.produced),
+      producedJson: producedJsonOf(conclusion.produced, rewriteMarker(claim, conclusion)),
       snapshotJson: record.snapshotJson,
       snapshotDigest: record.snapshotDigest,
-      ruleVersion: RULE_VERSION
+      // The version that judged, not a constant: a replay picks the rule table by this number.
+      ruleVersion: CURRENT_RULESET_VERSION,
+      // The inputs the judgement actually used, so `--verify` can rejudge instead of only rehash
+      // (M4 C-M4-24). A judgement without a snapshot records neither — it is not rejudgeable.
+      ...(snapshot === null
+        ? {}
+        : serializeDecisionInputs({ trigger: claim.trigger, draft: claim.draft }))
     }
   })
   // A conclusion the view shows — the narrative, the permission column — even when it wrote no card
@@ -88,9 +93,46 @@ function recordOf(snapshot: RouterSnapshot | null): {
   return { snapshotJson, snapshotDigest: snapshotDigestOf(snapshotJson) }
 }
 
-/** `producedJson`, or null: a decision that produced nothing keeps no produced record. */
-function producedJsonOf(produced: ProducedJson | DeferralRecord | null): string | null {
-  return produced === null ? null : JSON.stringify(produced)
+/**
+ * `producedJson`, or null: a decision that produced nothing keeps no produced record.
+ *
+ * The rewrite marker rides here because `produced` is the only free-form column a decision has: when
+ * an action replaced the rule table's verdict, the pre-rewrite answer must survive somewhere, or
+ * `--verify` would read a legitimate rewrite as tampering (M4 C-M4-24).
+ */
+function producedJsonOf(
+  produced: ProducedJson | DeferralRecord | null,
+  ruleJudgement: { rule: string; kind: string } | undefined
+): string | null {
+  if (ruleJudgement === undefined) {
+    return produced === null ? null : JSON.stringify(produced)
+  }
+  return JSON.stringify({ ...produced, actionRewrite: ruleJudgement })
+}
+
+/**
+ * The rewrite marker for a conclusion, or undefined when the conclusion *is* the rule's verdict.
+ *
+ * Two sources, in order: what the action itself declared (`conclusion.ruleJudgement`, for a
+ * conclusion that is about a run and therefore not the rule's own record), then the claim's
+ * judgement, compared with the conclusion. Comparing rather than setting the marker at every rewrite
+ * site means a new rewrite cannot forget it: a conclusion whose rule/kind differs from the judgement
+ * it was reached under carries the marker by construction, and one that agrees carries none.
+ */
+function rewriteMarker(
+  claim: ClaimFacts,
+  conclusion: Conclusion
+): { rule: string; kind: string } | undefined {
+  if (conclusion.ruleJudgement !== undefined) {
+    return conclusion.ruleJudgement
+  }
+  const judgement = claim.judgement
+  if (judgement === undefined) {
+    return undefined
+  }
+  return judgement.rule === conclusion.rule && judgement.kind === conclusion.verdictKind
+    ? undefined
+    : judgement
 }
 
 /**

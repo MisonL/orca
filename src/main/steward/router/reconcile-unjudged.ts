@@ -4,6 +4,7 @@ import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerReader, LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
 import { buildRunEndedTrigger, type RunExitFacts } from '../run-lifecycle'
+import { stalledClaimKey } from '../stalled-claim-key'
 
 /**
  * The ends the exit fan-out can lose (R12-1). `observeRunExit` notifies the router and *then* closes
@@ -183,7 +184,7 @@ export function reportStalledClaims(input: {
     const wrote = input.store.appendProjectEventOnce({
       projectId: decision.projectId,
       kind: 'router-error',
-      dedupeKey: `stalled-claim:${String(decision.id)}`,
+      dedupeKey: stalledClaimKey(decision.id),
       payload: JSON.stringify({
         detail: `A judgement was claimed ${String(
           Math.floor((input.now - decision.at) / 60_000)

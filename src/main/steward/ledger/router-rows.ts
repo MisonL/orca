@@ -16,7 +16,7 @@ import { STEWARD_LEDGER_UNREADABLE } from './errors'
 
 /** The decision columns in table order. */
 export const DECISION_COLUMNS =
-  'id, projectId, taskId, runId, triggerId, stage, ruleVersion, snapshotJson, snapshotDigest, at, rule, verdictKind, reason, inputJson, producedJson'
+  'id, projectId, taskId, runId, triggerId, stage, ruleVersion, snapshotJson, snapshotDigest, at, rule, verdictKind, reason, inputJson, producedJson, triggerJson, draftJson, draftDigest'
 
 /** The outcome columns in table order. */
 export const OUTCOME_COLUMNS = 'runId, taskId, outcome, evidenceJson, decidedBy, at'
@@ -70,7 +70,12 @@ export function toStewardDecision(row: SqliteRow): StewardDecision {
     produced: toProducedJson(row.producedJson),
     snapshotJson: String(row.snapshotJson),
     snapshotDigest: String(row.snapshotDigest),
-    ruleVersion: Number(row.ruleVersion)
+    ruleVersion: Number(row.ruleVersion),
+    // v9 (M4 C-M4-24): the inputs `--verify` rejudges with. A pre-v9 row reads them as null, which is
+    // exactly the "not rejudgeable" answer — never an empty string that looks like a real input.
+    triggerJson: toNullableString(row.triggerJson),
+    draftJson: toNullableString(row.draftJson),
+    draftDigest: toNullableString(row.draftDigest)
   }
 }
 

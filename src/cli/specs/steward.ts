@@ -55,7 +55,21 @@ export const STEWARD_COMMAND_SPECS: CommandSpec[] = [
       '--verify <decisionId> recomputes sha256 of the decision’s stored snapshot and compares it with the digest recorded beside it, then prints the verdict (matched or mismatched) and the complete snapshot. A mismatched digest exits 1; with --json the same number is in the output as `exitCode`.',
       'The snapshot is printed verbatim even without --include-sensitive — that is, it is NOT masked. Recomputing the digest needs the exact bytes that were digested, so the report’s first line says the snapshot below is unmasked (JSON: `snapshotMasked: false`). Do not share that output.',
       '--verify answers about one decision, so it cannot be combined with --project, --task or --include-sensitive; naming any of them is an invalid_argument rather than being ignored.',
-      'A missing ledger lists nothing and is never created. `--verify` on a missing ledger, or on a decision the ledger does not hold, is an error.'
+      'A missing ledger lists nothing and is never created. `--verify` on a missing ledger, or on a decision the ledger does not hold, is an error.',
+      '`--verify` also rejudges the rule (`rules` in the JSON, a second line in the report): the snapshot digest only proves the inputs were not edited, not that the judgement was the one the rule table reaches. A decision written before schema v9 carries no recorded trigger or plan, so it cannot be rejudged and is reported as `legacy-unverifiable` — never as a match.'
+    ]
+  },
+  {
+    path: ['steward', 'migrate'],
+    summary: 'Upgrade the steward ledger to this build’s schema once nothing is running',
+    usage: 'orca steward migrate [--json]',
+    allowedFlags: [...LOCAL_COMMAND_FLAGS],
+    examples: ['orca steward migrate', 'orca steward migrate --json'],
+    notes: [
+      'Writes: this is one of the two steward commands that change the ledger (the other is `steward verify`, which records one command event).',
+      'The upgrade only happens once the ledger has drained: no run is in flight, and no queued claim is still waiting to be judged. A pending claim that already has a stalled-claim card does not block it — that claim waits on a person, and nothing would ever answer it.',
+      'Exits 0 when the ledger is already current or was just upgraded, 3 when it has not drained (nothing is changed), 1 when there is no ledger or it belongs to a newer build.',
+      'A marker file is written beside the ledger for the duration of the upgrade: a `verify` that was already running when the upgrade started reports `evidence: missing` instead of writing into a half-migrated file.'
     ]
   }
 ]

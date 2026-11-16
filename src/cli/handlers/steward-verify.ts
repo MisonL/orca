@@ -4,7 +4,9 @@ import { resolve } from 'node:path'
 import { runProcess } from '@orca/process-host'
 import type { HandlerContext } from '../dispatch'
 import { STEWARD_RUN_ENV } from '../../main/steward/ledger/record-launch'
-import { openLedger } from '../../main/steward/ledger/store'
+import { appendCommandEvidence } from '../../main/steward/ledger/command-evidence'
+import { openLedgerDatabase } from '../../main/steward/ledger/open-ledger'
+import { ledgerStoreOn } from '../../main/steward/ledger/store'
 import type { StewardRunSummary } from '../../main/steward/ledger/types'
 import { acceptsVerifyCommands } from '../../main/steward/router/evidence'
 import { stewardLedgerPath } from './steward'
@@ -59,7 +61,12 @@ function commandLine(args: readonly string[]): string {
 
 /** The run this command is for, read back from the ledger; null when it may not be attributed. */
 function verifyRun(ledgerPath: string, runId: string, cwd: string): StewardRunSummary | null {
-  const store = openLedger(ledgerPath)
+  // Read without migrating: the one entry point allowed to upgrade the file is the owner's at the
+  // drain point (§6.3). A verify that migrated here would do it under whatever other verify is still
+  // running — the very stranding C-M4-19 exists to prevent. The run columns are v1..v8, so this read
+  // is legal on both shapes.
+  const db = openLedgerDatabase(ledgerPath, { allowMigrate: false })
+  const store = ledgerStoreOn(db)
   try {
     const run = store.getRun(runId)
     return run !== null && acceptsVerifyCommands(run) && sameDirectory(run.cwd, cwd) ? run : null
@@ -81,18 +88,18 @@ function sameDirectory(left: string, right: string): boolean {
 }
 
 /** Record one command on the run, at the moment it finished. */
-function recordCommand(ledgerPath: string, runId: string, args: string[], exitCode: number): void {
-  const store = openLedger(ledgerPath)
-  try {
-    store.appendEvent({
-      runId,
-      kind: 'command',
-      payload: JSON.stringify({ command: commandLine(args), exitCode }),
-      at: Date.now()
-    })
-  } finally {
-    store.close()
-  }
+function recordCommand(
+  ledgerPath: string,
+  runId: string,
+  args: string[],
+  exitCode: number
+): { written: boolean; detail?: string } {
+  const result = appendCommandEvidence(
+    ledgerPath,
+    runId,
+    JSON.stringify({ command: commandLine(args), exitCode })
+  )
+  return result.written ? { written: true } : { written: false, detail: result.reason }
 }
 
 /**
@@ -185,6 +192,22 @@ export async function runVerifyCommand(ctx: HandlerContext): Promise<void> {
     )
   }
   const exitCode = await runCommand(command, process.cwd())
-  recordCommand(ledgerPath, runId, command, exitCode)
+  reportEvidence(recordCommand(ledgerPath, runId, command, exitCode))
   process.exitCode = exitCode
+}
+
+/**
+ * Say whether the evidence landed, **beside** the command's exit code rather than through it (design
+ * §6.3 C-M4-19.3). The exit code is the command's own and cannot be borrowed: `exitCodeOf` passes the
+ * child's code through verbatim, so any number this command might pick is one the child could have
+ * returned. The machine-readable line is therefore the only channel a worker may read, and it is
+ * emitted on every path so its absence — not its value — is what would signal a broken verify.
+ */
+function reportEvidence(result: { written: boolean; detail?: string }): void {
+  if (result.written) {
+    process.stdout.write('evidence: written\n')
+    return
+  }
+  process.stderr.write(`steward verify: evidence not recorded (${result.detail ?? 'unknown'})\n`)
+  process.stdout.write('evidence: missing\n')
 }

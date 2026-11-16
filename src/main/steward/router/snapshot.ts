@@ -68,7 +68,19 @@ export function buildSnapshot(
     // queue position older than that window is treated as gone. Reading the whole table here made
     // every tick scan every decision the ledger ever wrote.
     deferred: deferredOf(recent),
-    budgetStopOpen: budgetStopOpenOf(recent, midnight)
+    budgetStopOpen: budgetStopOpenOf(recent, midnight),
+    // M4's pause switches (design §8.2, C-M4-23). Read here, judged in `evaluate`: the only place a
+    // new attempt can be stopped is where it is created, which is why these are *also* checked at
+    // `startAttempt` — a retry never consults `external-task`/`dispatch-task`.
+    paused: {
+      global: store.isGloballyPaused(midnight),
+      project: store.isProjectAutoPaused(trigger.projectId, now)
+    },
+    // An external object already being worked on merges instead of dispatching (design §5.1).
+    originInFlight:
+      trigger.kind === 'external'
+        ? store.hasOriginClaim(trigger.projectId, trigger.originKey)
+        : null
   }
 }
 

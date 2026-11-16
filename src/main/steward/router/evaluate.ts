@@ -153,6 +153,34 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
     }
   },
   {
+    // M4's eighth rule (design §5.1, C-M4-15). Deliberately above `dispatch-task`: an event from
+    // outside the project carries its own identity and its own gate, and folding it into the message
+    // rule would give one rule two unrelated sets of preconditions.
+    rule: 'external-task',
+    applies: ({ snapshot, trigger }) =>
+      trigger.kind === 'external' && !snapshot.budgetStopOpen && snapshot.originInFlight === false,
+    decide: ({ snapshot, trigger, draft }) => {
+      if (trigger.kind !== 'external') {
+        throw new Error('external-task decided a non-external trigger')
+      }
+      const task = taskOf(snapshot)
+      return {
+        rule: 'external-task',
+        kind: 'dispatch',
+        reason: 'an external event arrived for an object no task is working on',
+        dispatch: {
+          taskId: task?.id ?? null,
+          goal: draft?.goal ?? trigger.summary,
+          acceptance: draft?.acceptance ?? null,
+          agent: 'claude',
+          permission: dispatchPermission(snapshot),
+          attemptOf: null
+        },
+        origin: { source: trigger.source, externalId: trigger.rawRef.externalId }
+      }
+    }
+  },
+  {
     rule: 'dispatch-task',
     applies: ({ snapshot, trigger, draft }) => {
       // A spent budget whose card is already written closes the day to automatic starts. The rule

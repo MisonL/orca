@@ -4,6 +4,7 @@ import type { StewardRunSummary } from '../ledger/types'
 import { permissionEffectiveFromArgv } from '../dispatch/dispatch-plan'
 import { splitAgentArgs } from '../recovery/plan-recovery'
 import { evaluate } from './evaluate'
+import { judgeNow } from './ruleset-versions'
 import { planOf, type DraftPlan, type RouterSnapshot } from './rules'
 import { performVerdict } from './runner-actions'
 import {
@@ -85,7 +86,16 @@ async function runTrigger(deps: RouterDeps, trigger: RouterTrigger): Promise<Sub
     const snapshot = deps.snapshot(trigger)
     const verdict = evaluate(snapshot, trigger, draft)
     return await performVerdict(
-      contextOf({ deps, decisionId: claim.id, trigger, snapshot, draft }),
+      contextOf({
+        deps,
+        decisionId: claim.id,
+        trigger,
+        snapshot,
+        draft,
+        // The rule's own answer, kept on the claim so a conclusion that replaces it carries the
+        // pre-rewrite judgement in `produced.actionRewrite` (M4 C-M4-24).
+        judgement: { rule: verdict.rule, kind: verdict.kind }
+      }),
       verdict
     )
   } catch (error) {
@@ -204,12 +214,17 @@ function completeClaim(
   trigger: RouterTrigger,
   run: Pick<StewardRunSummary, 'id' | 'taskId' | 'agent' | 'agentArgs' | 'worktreeId' | 'attemptOf'>
 ): SubmitOutcome {
+  const probe = snapshotOf(deps, trigger)
   const claim: ClaimFacts = {
     deps,
     decisionId,
     trigger,
-    snapshot: snapshotOf(deps, trigger),
-    draft: null
+    snapshot: probe,
+    draft: null,
+    // This claim settles as a dispatch although it never reached `evaluate`; the rule's own answer
+    // over the snapshot the decision records is what `--verify` will recompute, so it is recorded
+    // beside the conclusion (M4 C-M4-24).
+    ...(probe === null ? {} : { judgement: judgeNow({ snapshot: probe, trigger, draft: null }) })
   }
   const task = deps.store.listTasks().find((candidate) => candidate.id === run.taskId) ?? null
   const acceptance = task === null ? null : planOf(task)

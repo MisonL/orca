@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { IN_FLIGHT_RUN_STATES, IN_FLIGHT_RUN_STATES_SQL, TERMINAL_RUN_STATES } from './run-states'
 import { RUN_COLUMNS, RUN_SELECT_COLUMNS, requireRow, toStewardRun, toRunState } from './rows'
-import { SerializedLedgerWriter } from './serialized-writer'
+import { SerializedControlStateReader } from './store-control-state'
 import type { StartRunInput } from './store'
 import type { TaskCreateInput } from './store-inputs'
 import type { RunState, StewardEvent, StewardRun, StewardTask } from './types'
@@ -11,7 +11,7 @@ import type { RunState, StewardEvent, StewardRun, StewardTask } from './types'
  * what lives here is how a run moves through its states, never how the ledger is opened or what a
  * project and task are. The API class inherits these and exposes them through `LedgerStore`.
  */
-export abstract class SerializedRunWriter extends SerializedLedgerWriter {
+export abstract class SerializedRunWriter extends SerializedControlStateReader {
   startRun(input: StartRunInput): { run: StewardRun; created: boolean } {
     return this.runSerializedWrite(() => {
       // Only a run with a provider session has an identity to dedupe on. A fresh launch does not

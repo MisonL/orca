@@ -8,7 +8,13 @@
  * to the type without adding it to the guard — or the other way round — is a type error.
  */
 
-/** The seven rules, in the order `evaluate` tries them (design §5). `wait` is the fallback. */
+/**
+ * The rules, in the order `evaluate` tries them (design §5). `wait` is the fallback.
+ * `external-task` is M4's eighth rule (design §5, C-M4-15): it judges events that arrived from
+ * outside the project (a GitHub item, an IM message) and is deliberately not folded into
+ * `dispatch-task` — its preconditions (no work in flight for the same object, the source's own
+ * switch) have nothing to do with that rule's.
+ */
 export type RouterRule =
   | 'dispatch-task'
   | 'retry-run'
@@ -16,6 +22,7 @@ export type RouterRule =
   | 'accept-report'
   | 'budget-stop'
   | 'admission-deferred'
+  | 'external-task'
   | 'wait'
 
 /** The seven things a person can answer on a card (design §2.4); each has a real consumer. */
@@ -45,6 +52,7 @@ const ROUTER_RULES: ReadonlySet<string> = new Set<RouterRule>([
   'accept-report',
   'budget-stop',
   'admission-deferred',
+  'external-task',
   'wait'
 ])
 
@@ -109,6 +117,21 @@ export type RouterTrigger =
       decisionId?: number
     }
   | { kind: 'tick'; id: string; projectId: string; now: number }
+  | {
+      kind: 'external'
+      /** Globally unique, minted per event: see design §5.1 for the naming. */
+      id: string
+      projectId: string
+      source: 'github' | 'im' | 'schedule'
+      /** One sentence for the card and the briefing; never the raw payload. */
+      summary: string
+      /** A pointer to the raw payload, which never crosses IPC. */
+      rawRef: { source: string; externalId: string }
+      /** Only a schedule names one; GitHub and IM leave it to the drafted plan (C-M4-10). */
+      plannedAt: number | null
+      /** The object's identity: dedupe and "in flight for this object" both key on it (§5.1). */
+      originKey: string
+    }
 
 /** One acceptance command the run executed through `orca steward verify`, with its real exit code. */
 export type CommandEvent = { id: string; command: string; exitCode: number }
@@ -227,6 +250,12 @@ export type ProducedJson = {
   consumedQueue?: string
   /** The person's "approve this once" overrode a veto for this one judgement (design §2.4). */
   overrideBypassed?: boolean
+  /**
+   * What the rule table concluded **before** an action replaced it (M4 design C-M4-24). A deferred
+   * dispatch is recorded as `admission-deferred`, a report nobody could judge as `escalate-ambiguous`;
+   * `--verify` rejudges the rule and compares against this, not against the rewritten conclusion.
+   */
+  actionRewrite?: { rule: string; kind: string }
 }
 
 /**
@@ -255,4 +284,10 @@ export type StewardDecision = {
    */
   snapshotDigest: string
   ruleVersion: number
+  /** The trigger as judged (v9). `null` on a row written before v9: not rejudgeable. */
+  triggerJson: string | null
+  /** The plan as judged, or the string `'null'` (v9). `null` on a pre-v9 row. */
+  draftJson: string | null
+  /** `sha256` of `draftJson` (v9). `null` on a pre-v9 row. */
+  draftDigest: string | null
 }
