@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isStewardRouterRule, type RouterRule } from '../../../shared/steward-m3-types'
+import { reserveBudgetInTransaction, type ReserveBudgetInput } from './dispatch-budget-reservation'
 import { cardTargetId, toNullableString, toRouterRule } from './router-rows'
 import { requireRow } from './rows'
 import { SerializedRouterRunReader } from './store-router-run-reads'
@@ -35,7 +36,17 @@ export type BeginAttemptRunInput = {
   attemptOf?: string | null
   /** `git rev-parse HEAD` at dispatch: the base the change set is judged against. */
   baseSha?: string | null
+  /**
+   * The day's budget this attempt is claimed against (M4 §9). Omitted means "no budget configured":
+   * nothing is reserved and the gate is not consulted. Present means the claim is decided **inside
+   * this transaction** — read what the day already holds, compare with both caps, insert the
+   * reservation — so two dispatches racing for the last of a day cannot both read the same leftover.
+   */
+  budget?: ReserveBudgetInput
 }
+
+export { BudgetRefusedError } from './dispatch-budget-reservation'
+export type { ReserveBudgetInput } from './dispatch-budget-reservation'
 
 /**
  * What a spawn commit learns about the launch that a dispatch already recorded (design §2.2 step 4).
@@ -72,6 +83,14 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterRun
       const runId = randomUUID()
       const at = Date.now()
       this.checkRunAlignsWithDecision(input)
+      if (input.budget !== undefined) {
+        reserveBudgetInTransaction(this.db, {
+          runId,
+          projectId: input.projectId,
+          at,
+          budget: input.budget
+        })
+      }
       const acceptanceJson =
         input.acceptanceJson ??
         (typeof input.acceptance === 'object' && input.acceptance !== null

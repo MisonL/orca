@@ -6,6 +6,7 @@ import {
 import { TERMINAL_HOST_CAP_HINT } from '../../../shared/terminal/pty/lifecycle/terminal-spawn-error-copy'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import { getLedger } from '../ledger/ledger-singleton'
+import { BudgetRefusedError } from '../ledger/store-router-dispatch'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
 import {
@@ -72,6 +73,12 @@ export type DispatchResult =
   | { ok: true; runId: string; ptyId: string; permission: DispatchPermissionFacts }
   | { deferred: DispatchDeferral; retryAt: number | null }
   | { refused: 'host_pressure' | 'unmapped_permission' }
+  /**
+   * The day's budget had no room. Nothing was written — the claim rolled back with the run — so this
+   * is an answer, not a failure: no card is owed and the run the attempt would have replaced keeps
+   * its own ending.
+   */
+  | { refused: 'budget'; budget: { scope: 'project' | 'global'; spentUsd: number; capUsd: number } }
   /**
    * Nothing this dispatch started is left claimed: the run is ended and already carries exactly one
    * escalation (its own `failed` card is `launch-failed` — or the card an earlier write made: a
@@ -141,20 +148,36 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
   }
   // Step 2, in one transaction and before anything can start: the task, the run in `launching`, the
   // attempt count and a `started` event naming the decision. The recipe that only exists once the run
-  // id does is left to the takeover — see `beginAttemptRun`'s sentinel.
-  const { runId } = store.beginAttemptRun({
-    decisionId: args.decisionId,
-    taskId: args.taskId,
-    projectId: args.projectId,
-    goal: args.goal,
-    acceptance: args.acceptance,
-    agent: args.agent,
-    cwd: args.cwd,
-    worktreeId: args.worktreeId,
-    attemptOf: args.attemptOf ?? null,
-    // Recorded before anything spawns, so the run's change set has a base even if HEAD moves later.
-    baseSha: args.baseSha ?? null
-  })
+  // id does is left to the takeover — see `beginAttemptRun`'s sentinel. The day's budget is claimed
+  // in the same transaction (M4 §9): a refused claim rolls the run back, so a dispatch that cannot
+  // afford itself leaves nothing in the ledger.
+  let runId: string
+  try {
+    ;({ runId } = store.beginAttemptRun({
+      decisionId: args.decisionId,
+      taskId: args.taskId,
+      projectId: args.projectId,
+      goal: args.goal,
+      acceptance: args.acceptance,
+      agent: args.agent,
+      cwd: args.cwd,
+      worktreeId: args.worktreeId,
+      attemptOf: args.attemptOf ?? null,
+      // Recorded before anything spawns, so the run's change set has a base even if HEAD moves later.
+      baseSha: args.baseSha ?? null,
+      ...(args.budget === undefined ? {} : { budget: args.budget })
+    }))
+  } catch (error) {
+    if (error instanceof BudgetRefusedError) {
+      // Not a failure: nothing ran, nothing was written, and the router records an answer that names
+      // the cap it met instead of an escalation.
+      return {
+        refused: 'budget',
+        budget: { scope: error.scope, spentUsd: error.spentUsd, capUsd: error.capUsd }
+      }
+    }
+    throw error
+  }
   emitStewardChanged('run')
   const options = buildStewardCreateOptions({
     ...args,

@@ -8,6 +8,7 @@ import { readGitText, readResultSha } from './git-evidence'
 import { planOf, queueRetryAt, vetoed, type DispatchIntent } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
 import { queueRetry } from './runner-actions'
+import { refusal } from './runner-refusals'
 import { fencedBlock } from './untrusted-fence'
 
 /**
@@ -147,7 +148,9 @@ function planDispatch(
       ...(intent.attemptOf === null ? {} : { attemptOf: intent.attemptOf }),
       // Read before anything spawns, so the run's change set has a base even if HEAD moves later.
       baseSha: baseShaOf(where.cwd),
-      decisionId: ctx.decisionId
+      decisionId: ctx.decisionId,
+      // Claimed inside the dispatch's own transaction (M4 §9); absent when no budget is configured.
+      ...(ctx.deps.budget === undefined ? {} : { budget: ctx.deps.budget(ctx.snapshot.now) })
     },
     taskId,
     goal,
@@ -298,7 +301,7 @@ function recordDispatch(
     return recordDeferral(ctx, planned, result, outcome)
   }
   if ('refused' in result) {
-    return refusal(ctx, planned, result.refused)
+    return refusal(ctx, planned.taskId, result)
   }
   const run = ctx.deps.store.findRunByDecisionId(ctx.decisionId)
   return ctx.fail(
@@ -372,20 +375,6 @@ function retryAtOf(
   } catch {
     return fallback
   }
-}
-
-/** A refusal is a person's question: the host is at its cap, or the build cannot map the permission. */
-function refusal(
-  ctx: ActionContext,
-  planned: PlannedDispatch,
-  refused: 'host_pressure' | 'unmapped_permission'
-): SubmitOutcome {
-  const run = ctx.deps.store.findRunByDecisionId(ctx.decisionId)
-  const detail =
-    refused === 'host_pressure'
-      ? 'the host refused the dispatch: it is at its live-terminal limit'
-      : 'the dispatch asked for a permission this build cannot map'
-  return ctx.fail(detail, run?.id ?? null, planned.taskId)
 }
 
 /**

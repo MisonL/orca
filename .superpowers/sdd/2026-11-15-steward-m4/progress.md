@@ -525,3 +525,30 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 2. **未接进 `startAttempt`**（本批仍未接）：设计稿要求「派发事务内两查 + 插入预占」。当前 `claimReservation` 已是单事务方法，但 `startAttempt` 里还没有调用它，也没有提供 caps 来源（`steward-settings` 里目前没有美元预算字段）。这是**第二批剩下的最后一步**，接线时要一并决定 caps 从哪读。
 
 **验证**：`src/main/steward` + 成果段 + `steward-verify` / `steward-outcomes` 共 78 文件 / 1115 例全绿；oxlint / oxfmt 干净；node tsc ✓ 19,747 文件、web tsc ✓ 16,008 文件。
+
+## Task 9 第三批：预算预占接进派发事务（2026-11-17）
+
+**交付**
+
+| 文件                                              | 内容                                                                                                                                                                                                                                           |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ledger/dispatch-budget-reservation.ts`（Create） | `reserveBudgetInTransaction(db, {runId, projectId, at, budget})`：**在 `beginAttemptRun` 的事务里**读全局、读项目、插预占；任一越限抛 `BudgetRefusedError`（带 scope/spent/cap）。抽成独立文件是因为 `store-router-dispatch.ts` 撞了 max-lines |
+| `ledger/store-router-dispatch.ts`（Modify）       | `BeginAttemptRunInput.budget?`；在 `checkRunAlignsWithDecision` 之后、写 run 之前调用预占——**抛错即事务回滚**，被拒的 attempt 不留 run、不留预占                                                                                               |
+| `dispatch/dispatch-task.ts`（Modify）             | 捕获 `BudgetRefusedError` → `{ refused: 'budget', budget: {scope, spentUsd, capUsd} }`；`DispatchTaskInput.budget?`                                                                                                                            |
+| `router/runner-refusals.ts`（Create）             | `refusal` 从 `runner-dispatch.ts` 移出（行数预算），新增 budget 分支：`ctx.fail(今日某级预算已用完 ($x of $y)；未启动任何 attempt, null, taskId)`——**不写 run**，所以 `runId` 是 null                                                          |
+| `router/runner-context.ts`                        | `RouterDeps.budget?: (now) => {dayKey, estimatedUsd, projectUsdCap, globalUsdCap}`。**未配置就完全不预占**，现有部署不受影响                                                                                                                   |
+
+**验收（全部实测）**
+
+- 够用时预留且 `launching`｜变异：不插预占 → 3 例红
+- 第 6 笔被拒，`launching` 的 run 仍只有 5 条、已用仍是 5｜变异：去掉 throw → 3 例红
+- 全局与项目都满时报 `global`｜变异：先查项目 → 1 例红（第一次跑该变异时没红，因为用例只有全局满；补了「两者都满」的用例才红）
+- 不传 budget 时不留预占、run 照常
+
+**Ruling（2026-11-17）**
+
+1. **被拒尝试不写 run**，所以结论卡里 `runId` 为 null；这与 `host_pressure` 不同（后者也拿不到 run）。代价：卡上看不到「本来要跑的那次」的 run id——本来就不存在。
+2. **caps 仍没有配置来源**：`RouterDeps.budget` 是可注入的，但生产接线（`orcad-steward.ts` / 桌面）还没传。**当前生产行为 = 不预占**，等于保持 M3 的 run 计数闸门。这是有意的：美元预算得有 UI 配置项才能启用，否则用默认值 $5 会让现有用户突然被拦。
+3. **变异脚本的坑（新记）**：`python3` 替换里缩进写错（6 空格 vs 4 空格）时静默不生效，用例照样全绿——这正等于「变异没落盘」。以后每个变异都要打印替换计数并断言，或 diff 一次。
+
+**验证**：82 文件 / 1182 例全绿；oxlint / oxfmt 干净；node tsc ✓ 19,750 文件、web tsc ✓ 16,008 文件。

@@ -8,6 +8,7 @@ import {
 import type { SleepingAgentLaunchConfig } from '../../../shared/agent-session/lifecycle/agent-session-resume'
 import type { SpawnIntent } from '../../../shared/host-spawn-admission'
 import type { RuntimeTerminalPresentation } from '../../../shared/runtime-terminal-contracts'
+import type { ReserveBudgetInput } from '../ledger/store-router-dispatch'
 import { STEWARD_RUN_ENV, STEWARD_TASK_ENV } from '../ledger/record-launch'
 
 /**
@@ -36,6 +37,11 @@ export type DispatchTaskInput = {
   /** `git rev-parse HEAD` in `cwd` at dispatch: the base the run's change set is judged against. */
   baseSha?: string | null
   decisionId: number
+  /**
+   * The day's budget this attempt is claimed against (M4 §9). Omitted means no budget is configured
+   * and nothing is reserved; present means the claim is decided in the same transaction as the run.
+   */
+  budget?: ReserveBudgetInput
 }
 
 /** What the argv actually asked for, read back from it rather than assumed (design §2.2 step 5). */
