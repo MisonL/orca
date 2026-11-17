@@ -2,6 +2,7 @@ import { notProgressing, recentCommands } from './progress-streak'
 import { runPlate, silentAtLeast } from './run-silence'
 import { PROGRESS_STOP_DELAY_MINUTES, act, judgeable } from './watchdog-scan'
 import type { WatchdogScanInput } from './watchdog-scan'
+import { watchdogOf } from './watchdog-facts'
 
 /**
  * The progress watchdog (design §8.1, C-M4-20): a run that keeps running commands and keeps failing
@@ -23,6 +24,10 @@ export async function startProgressScan(input: WatchdogScanInput): Promise<strin
   const killed: string[] = []
   for (const run of input.store.listRuns({ onlyOpen: true })) {
     if (!judgeable(input.store, run.id)) {
+      continue
+    }
+    if (watchdogOf(input.store, run.id) !== null) {
+      // An exit is already on its way for this run. Ask again only once it has actually gone.
       continue
     }
     if (!notProgressing(recentCommands(input.store.listEvents(run.id)))) {

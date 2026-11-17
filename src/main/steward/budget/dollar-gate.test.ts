@@ -70,11 +70,16 @@ describe('budgetAnswer', () => {
   })
 
   it('compares a dollar total that is a floor as a floor', () => {
-    // Two of five runs could not be priced: $4.9 is what is known, and it is already close enough
-    // to $5 that starting another run on "probably fine" is the overspend.
+    // Two of five runs could not be priced: $4.9 is what is known, and the gate answers on that
+    // number alone — an uncosted run is not a discount, so nothing pads the total down.
     const answer = budgetAnswer({ ...facts, projectUsd: 4.9, uncostedRuns: 2 }, caps, 'session')
     expect(answer.open).toBe(true)
     expect(answer.open && answer.remainingUsd).toBeCloseTo(0.1, 6)
+    // Mutation: subtract the uncosted runs (e.g. `projectUsd - uncostedRuns * something`) or require
+    // zero uncosted runs before opening → the answer stays open only by luck, or turns into a
+    // refusal nobody can act on.
+    const priced = budgetAnswer({ ...facts, projectUsd: 4.9 }, caps, 'session')
+    expect(answer).toEqual(priced)
   })
 })
 

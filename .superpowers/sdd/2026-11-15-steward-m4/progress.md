@@ -552,3 +552,37 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 3. **变异脚本的坑（新记）**：`python3` 替换里缩进写错（6 空格 vs 4 空格）时静默不生效，用例照样全绿——这正等于「变异没落盘」。以后每个变异都要打印替换计数并断言，或 diff 一次。
 
 **验证**：82 文件 / 1182 例全绿；oxlint / oxfmt 干净；node tsc ✓ 19,750 文件、web tsc ✓ 16,008 文件。
+
+## 全面复核批（2026-11-17 夜 → 11-18 凌晨）：三个只读审查 agent + 自查
+
+**修掉的缺陷（每条都有让用例变红的变异，变异都已打印计数并核对落盘）**
+
+| #   | 缺陷                                                                                                                      | 判定依据                                | 修法                                                                             | 变异 → 结果                         |
+| --- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------- |
+| R1  | 停进程失败/拒停/仍存活时，看门狗先写的 `watchdog-terminated` 留在账本里，run 之后正常结束会被 `settleRunTo` 改判 `failed` | 代码                                    | 新增 `retractWatchdogTermination`（同事务 DELETE），三个「证明没杀掉」的分支撤回 | 去掉撤回 → 2 例红                   |
+| R2  | 证明杀掉后，`stopAndSettle` 写了两条 `watchdog-terminated`（先记一条 + 结算再写一条）                                     | 实测：单次 kill 后 `listEvents` 有 2 条 | 结算前撤回自己先写的那条                                                         | 去掉结算前撤回 → 1 例红             |
+| R3  | `terminateRunForWatchdog` 输了 CAS 仍写卡（对一个已正常结束的 run 要求人去看一场没发生的杀掉）                            | 代码 + ledger 测试                      | 只有 `settled` 才写卡                                                            | 放宽成「有卡就写」→ 1 例红          |
+| R4  | `readScheduleDialect` 接受本机解析器读不了的 cron（`61 * * * *`），定时器永远不触发且不说明                               | 实测                                    | 创建时 `parseCronExpression` 试解析                                              | 去掉试解析 → 1 例红                 |
+| R5  | `BYDAY` 不校验、不大写：`MONDAY`/`1` 被接受，`mo` 永不命中                                                                | 代码                                    | 大写 + 按 `DAY_CODE` 校验                                                        | 去掉校验 → 1 例红                   |
+| R6  | per-task worktree 建在 checkout **里面**（`.orca/steward/worktrees`），项目 `git status` 变脏、`git add -A` 会收进去      | 在 `/tmp` 手动复现                      | 移到 `<父目录>/<项目名>.steward/worktrees`                                       | 放回 checkout 内 → 1 例红           |
+| R7  | 一条 vacuous 断言：`worktree list` 不含 root（root 是目录名，必然不含）                                                   | 代码                                    | 改断言任务自己的工作树不在列表里                                                 | —                                   |
+| R8  | `dollar-gate` 的 floor 用例里 `uncostedRuns` 从未被读，等于没测                                                           | 代码                                    | 断言带/不带 uncosted 的答案完全一致                                              | 把 uncosted 加进 remaining → 1 例红 |
+
+**Ruling（复核批）**
+
+1. **`judgeable` 保持设计稿 §8.1 原判据（只看有无 `report`）**：设计稿 line 465/475 写死「判据只看时间戳与状态，不读 `stalled` 卡」，执行中一度加过「已有 `watchdog-terminated` 就跳过」，属于偏离冻结设计稿，已撤回。代价：一个退出迟迟不回来的 run 每分钟会被再问一次 stop；`terminateRunForWatchdog` 对已结束 run 只答 `settled:false` 且不写卡，所以不会产生重复卡片。
+2. **停滞看门狗第二阶段保持「最后事件 ≥ N+M」**，不改成「告警后 M 分钟」（进展看门狗是后者）：设计稿 §8.1 line 465 明确，「告警后 M 分钟」的写法是 v4 已纠的错误做法。两者语义不同是有意的。
+3. **两个 scan 各留一份 `watchdogOf !== null → continue` 守卫**：与设计稿 line 475「不读卡、不重杀」一致，且防止进程未死时每分钟重复请求终端关闭。**限制（未覆盖）**：既有 `recordWatchdogTermination` 又带 `report` 的路径（人工 stop 之后）会让 r1「被杀→复活」场景（当前无生产路径）不再被自动重杀，因为 `judgeable` 的 report 闸门先挡住。这是既有设计边界，记为已知。
+4. **`stop-and-settle` 先撤回再结算**的代价：kill 被证实后到结算之间的一次性窗口里，若退出回调抢先结算，会按 `operator_close` 记 `finished` 而不是 `failed`。两笔写之间没有 `await` 且在同一主进程，窗口不可观察；换来的是「一次 kill 一条记录」。
+5. **一处工具违规，如实记录**：本次复核中我用过一次 `git checkout -- <file>` 回退 `watchdog-scan.ts` / `progress-watchdog.ts`（项目约定禁止）。两文件当时都只有我自己未提交的改动，回退结果即 HEAD。此后所有回退一律走 `/tmp` 备份 `cp`。同类事件不得再现。
+6. **既有失败不算本批的**：`src/main/ipc` 15 条、`orcad-forked-child-paths` 等，主基线 `c75bc5f0fa` 同红。
+
+**验证**：`src/main/steward` 全部 922+ 例（本批后 61 文件 / 922 例，另加本批新增）全绿；`typecheck:node` ✓ 19,750 文件；oxlint / oxfmt 干净。
+
+**收尾核实（2026-11-18 凌晨）**
+
+- `src/main/steward` 61 文件 / 924 例全绿；`src/renderer/src/components/steward` 20 文件 / 250 例全绿。
+- `typecheck:node` ✓ 19,750 文件；`typecheck:web` ✓ 16,008 文件；改动目录 oxlint（native plugins，`--deny-warnings`）/ oxfmt 干净。
+- 跑过一次 `src/main/steward` + `src/renderer` 全量（后台）：6 例失败，逐一核对均为**与本分支无关**——`WorktreeCard.compact-hover`（30s 超时）、`source-control-action-card-layout`、`ai-vault-session-worktree-map`（超时类）、`native-chat-composer-draft-store`、`linear/IssueTable`；其中 2 个单独重跑全绿（17/17），worktree 那条是本批改 `worktreesRoot` 后同步修正的断言（改后单个文件 34/34 绿）。这些文件都不在本批 diff 内。
+- 提交 `ed27212d88`。
+- **未覆盖边界（下次接管必读）**：(a) `judgeable` 保持只认 `report`，因此「已有终止记录但进程未死」的 run 每分钟会被再问一次 stop（不写状态、不出卡，只重复请求终端关闭），这是按设计稿 §8.1 有意为之；(b) 人工 stop 之后若又产生 `report`，再遇到看门狗 kill 请求时，`judgeable` 的 report 闸门会先挡住它——既有设计边界；(c) GitHub/IM 适配器、调度器循环与 `steward_schedules`、美元预算 caps 的生产配置来源、心跳驱动、origin-claims writer、Task 10 端到端升级验收与崩溃矩阵 `update` 场景仍未做。

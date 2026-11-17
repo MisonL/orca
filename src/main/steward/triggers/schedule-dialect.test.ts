@@ -50,6 +50,31 @@ describe('readScheduleDialect', () => {
     // reported as malformed and a person cannot create a monthly task at all.
     expect(readScheduleDialect('0 9 1 * *  *')).toMatchObject({ ok: false, reason: 'malformed' })
   })
+
+  it('refuses a cron this build cannot parse, at creation', () => {
+    // Mutation: accept any five-field text → the schedule materialises nothing, for ever, and never
+    // says why (the same silent downgrade the unknown-key check exists to prevent).
+    expect(readScheduleDialect('61 * * * *')).toMatchObject({ ok: false, reason: 'malformed' })
+    expect(readScheduleDialect('0 9 * * 1-9')).toMatchObject({ ok: false, reason: 'malformed' })
+    expect(readScheduleDialect('*/0 * * * *')).toMatchObject({ ok: false, reason: 'malformed' })
+  })
+
+  it('refuses a BYDAY token that is not a day code, and uppercases one that is', () => {
+    // Mutation: keep the raw token → `matches` compares it against uppercase codes and the schedule
+    // fires on no day at all, accepted and silent.
+    expect(readScheduleDialect('FREQ=WEEKLY;BYDAY=mo,we')).toMatchObject({
+      ok: true,
+      dialect: { kind: 'rrule', freq: 'WEEKLY', byDay: ['MO', 'WE'] }
+    })
+    expect(readScheduleDialect('FREQ=WEEKLY;BYDAY=MONDAY')).toMatchObject({
+      ok: false,
+      reason: 'malformed'
+    })
+    expect(readScheduleDialect('FREQ=WEEKLY;BYDAY=MO,1')).toMatchObject({
+      ok: false,
+      reason: 'malformed'
+    })
+  })
 })
 
 describe('materializeOccurrences', () => {

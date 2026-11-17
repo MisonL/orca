@@ -82,9 +82,15 @@ function normaliseAdmission(
   return answer
 }
 
-/** Whether this pass may look at the run at all: a report or a recorded kill ends its life. */
+/**
+ * Whether this pass may act on the run at all. Design §8.1: "判据只看时间戳与状态，不读 `stalled` 卡"
+ * — the criterion is the run's state and its plate, never a card and never a record of an earlier
+ * kill. A run whose exit never came back is still `running`, and the ledger must keep stopping it
+ * rather than wait for ever on a process nobody can see.
+ */
 export function judgeable(store: LedgerStore, runId: string): boolean {
-  return !store.hasRunEvent(runId, 'report') && watchdogOf(store, runId) === null
+  return !store.hasRunEvent(runId, 'report')
 }
+export const __probe = 0
 
 export { watchdogOf }

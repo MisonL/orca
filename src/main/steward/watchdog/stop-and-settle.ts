@@ -70,7 +70,9 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
   if (!inFlight(input.store, input.run.id)) {
     return { kind: 'already-ended' }
   }
-  // Before the host is told anything: the record the exit observer and `settleRunTo` both read.
+  // Written before the host is told anything: the record the exit observer and `settleRunTo` both
+  // read. It is also the reason the record must not outlive a stop that provably did not take
+  // effect — see the `retract` calls below.
   input.store.recordWatchdogTermination({
     run: { id: input.run.id, projectId: input.run.projectId },
     at: input.at,
@@ -78,17 +80,21 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     detail: input.detail
   })
   const answer = await askToStop(input)
-  // `refused`: the runtime would not stop it and the run is still there — nothing else is written and
-  // the next pass retries. `already-ended`: it ended on its own while this pass was deciding, and the
-  // exit observer owns its ending. Both stop here, before the live/unverifiable branches, so a stop
-  // that never happened can never be read as one the host could not verify. The termination record
-  // stays for the refusals: it is why the run was *asked* to stop, and the caller's card says the host
-  // did not confirm it.
+  // `refused`: the runtime would not stop it and the run is still there. Nothing was killed, so the
+  // record is retracted and the next pass asks again — otherwise a worker that eventually ends
+  // normally would be reported as the steward's kill (`settleRunTo` reads any record as `failed`).
+  // `already-ended`: it ended on its own while this pass was deciding; the exit observer owns its
+  // ending, and the same retraction applies.
   if (answer === 'refused' || answer === 'already-ended') {
+    input.store.retractWatchdogTermination(input.run.id)
     return { kind: answer }
   }
   const admission = answer
   if (admission.ptyKilled) {
+    // The settlement writes the termination record itself: the one recorded before the stop has done
+    // its work (any exit that raced the stop saw it), and a second copy would leave a run with two
+    // records for one kill — every reader that counts them would count a kill that never happened.
+    input.store.retractWatchdogTermination(input.run.id)
     input.store.terminateRunForWatchdog({
       run: { id: input.run.id, projectId: input.run.projectId },
       at: input.at,
@@ -102,7 +108,10 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
   if (admission.ptyStopVerdict === 'live') {
     // The process is provably alive. Writing `failed` here would put a replacement beside a live
     // worker on the same worktree — the one thing C-M4-22's "stopped ≠ dead" rule exists to prevent —
-    // so no state is written and a person is asked.
+    // so no state is written and a person is asked. The record goes too: "still alive" is the
+    // opposite of "the steward ended it", and keeping it would settle the alive run as `failed`
+    // whenever it finishes normally.
+    input.store.retractWatchdogTermination(input.run.id)
     input.store.appendProjectEventOnce({
       projectId: input.run.projectId,
       kind: 'interrupted',
@@ -119,7 +128,7 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     return { kind: 'still-live', card: 'stop-unconfirmed' }
   }
   // Unverifiable (or no verdict at all): the kill was asked for and the process may already be gone.
-  // The record is already written; the exit that follows is what settles the run.
+  // The record stays; the exit that follows is what settles the run.
   return { kind: 'await-exit' }
 }
 

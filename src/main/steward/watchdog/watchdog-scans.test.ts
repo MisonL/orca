@@ -70,6 +70,24 @@ describe('the stall watchdog', () => {
     expect(store.listProjectEvents('p1').at(-1)).toMatchObject({ kind: 'interrupted', runId: 'r1' })
   })
 
+  it('keeps the last minute of the window open, and drops the alert-relative grace', async () => {
+    const store = makeStore()
+    // The plate sits one minute short of N+M: the alert already exists (it was written a pass ago),
+    // and another M minutes since the alert have not passed. Neither stage may fire.
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 180 * 60_000 })
+    store.appendEvent({ runId: 'r1', kind: 'tool', payload: '{}', at: NOW - 3 * 60_000 })
+    const stopRun = vi.fn(killed)
+    // Mutation: alert and kill at one threshold → M is gone and the run dies at N.
+    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual([])
+    expect(stopRun).not.toHaveBeenCalled()
+    silentRun(store, SILENT_STOP_MINUTES, 'r2')
+    // r2's plate is past N+M and its last event was three minutes ago, so the alert-relative grace is
+    // still open. Design §8.1 (line 465) makes the plate the criterion — not the progress watchdog's
+    // alert age — so r2 is stopped now. Mutation: add that alert-age grace here → r2 survives another
+    // M minutes it was never promised, and this assertion sees [].
+    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual(['r2'])
+  })
+
   it('leaves a run inside the window, and one that already reported, alone', async () => {
     const store = makeStore()
     silentRun(store, SILENT_ALERT_MINUTES - 1)
@@ -135,6 +153,86 @@ describe('the stall watchdog', () => {
   })
 })
 
+describe('the report that is a gate, not a reset', () => {
+  it('is never stopped, however long it stays quiet', async () => {
+    const store = makeStore()
+    // The report is the run's last fact, and it is far past N+M: the report's own judging is the
+    // router's job.
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 7_200_000 })
+    store.appendEvent({ runId: 'r1', kind: 'report', payload: '{}', at: NOW - 7_200_000 })
+    const stopRun = vi.fn(killed)
+    // Mutation: treat `report` as an event like any other → a worker that said what it did and is
+    // winding down is killed while its report waits to be judged.
+    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual([])
+    expect(await startWatchdogScan({ store, now: NOW + 3_600_000, stopRun })).toEqual([])
+    expect(stopRun).not.toHaveBeenCalled()
+    expect(store.getRun('r1')?.state).toBe('running')
+  })
+
+  it('does not hide the next attempt of the same task', async () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'attempt-1', taskId: 't1', lastEventAt: NOW - 7_200_000 })
+    store.appendEvent({ runId: 'attempt-1', kind: 'report', payload: '{}', at: NOW - 7_000_000 })
+    silentRun(store, SILENT_STOP_MINUTES, 'attempt-2')
+    // Mutation: read the task's newest report instead of this run's → attempt-2 is never stopped
+    // because its predecessor reported.
+    expect(await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([
+      'attempt-2'
+    ])
+  })
+})
+
+describe('C-M4-22 against the rest of the scan', () => {
+  it("ask a run's stop once and record it once", async () => {
+    const store = makeStore()
+    silentRun(store, SILENT_STOP_MINUTES)
+    const terminations = () =>
+      store.listEvents('r1').filter((e) => e.kind === 'watchdog-terminated')
+    const stopRun = vi.fn(killed)
+    // A ledger that wrote a `prompt` row for every run once wrote two terminations for this one kill.
+    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual(['r1'])
+    expect(stopRun).toHaveBeenCalledTimes(1)
+    // Mutation: let the settlement write its record beside one already on file → two, for one kill.
+    expect(terminations(), 'one kill is one record').toHaveLength(1)
+    expect(store.getRun('r1')?.state).toBe('failed')
+  })
+
+  it('never ask a run that ended at the same instant its alarm came due', async () => {
+    const store = makeStore()
+    // This run answered its progress alert and then finished on its own — no watchdog ever asked for
+    // its stop, so the ledger holds no record and no report: only the state says it is over.
+    const plate = NOW - 10 * 60_000
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: plate })
+    for (const [index, code] of [1, 2, 127].entries()) {
+      commandEvent(store, 'r1', code, plate + index)
+    }
+    store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'progress-stalled',
+      dedupeKey: 'progress-stalled:r1',
+      payload: '{}',
+      runId: 'r1',
+      taskId: 't1',
+      at: NOW
+    })
+    store.finishRun('r1', 'finished', NOW + 60_000)
+    // `listRuns({ onlyOpen: true })` already narrows to in-flight runs, so a finished run never reaches
+    // the scans in the first place; this assertion pins that, because the scans must not lean on it.
+    expect(store.listRuns({ onlyOpen: true }).map((run) => run.id)).toEqual([])
+    const stopRun = vi.fn(killed)
+    // Mutation: `judgeable` drops its state check (any run that never reported is judged) → the ended
+    // run's stop is asked again, and `writeTerminal`'s `already-settled` branch records a termination
+    // for an ending that was not the steward's.
+    // The race a pass really meets: the alert's grace ran out while the exit was landing, so the run is
+    // due for a kill and is over at the same moment.
+    expect(await startProgressScan({ store, now: NOW + 30 * 60_000, stopRun })).toEqual([])
+    expect(await startWatchdogScan({ store, now: NOW + 3_600_000, stopRun })).toEqual([])
+    expect(stopRun).not.toHaveBeenCalled()
+    expect(store.getRun('r1')?.state).toBe('finished')
+    expect(store.listEvents('r1').filter((e) => e.kind === 'watchdog-terminated')).toEqual([])
+  })
+})
+
 describe('C-M4-22: what the host said decides what is written', () => {
   it('a proven kill settles the run failed', async () => {
     const store = makeStore()
@@ -150,8 +248,9 @@ describe('C-M4-22: what the host said decides what is written', () => {
     // Mutation: treat `'stopped'` as "dead" (v3's shape) → the run becomes `failed` beside a live
     // worker, and the router starts a replacement on the same worktree.
     expect(store.getRun('r1')?.state).toBe('running')
-    // The termination is on record (it is why the stop was *asked*), but no state is: a person is asked
-    // instead, and the card says the host did not confirm the kill.
+    // Nothing records "the steward tried to kill this": the process is alive, and a record left behind
+    // would settle the run `failed` whenever it finishes normally (mutation: keep the record).
+    expect(store.listEvents('r1').filter((e) => e.kind === 'watchdog-terminated')).toEqual([])
     expect(store.listProjectEvents('p1').map((e) => e.kind)).toContain('interrupted')
     expect(store.listProjectEvents('p1').at(-1)?.payload).toContain('still alive')
   })
@@ -186,8 +285,11 @@ describe('C-M4-22: what the host said decides what is written', () => {
     expect(store.getRun('r1')?.state).toBe('running')
     expect(store.getRun('r2')?.state).toBe('running')
     expect(stopRun).toHaveBeenCalledWith('r2')
-    // A stop that never happened is not a stop the host could not verify: no card, no state.
+    // A stop that never happened is not a stop the host could not verify: no card, no state, and no
+    // termination record that would misreport a later clean exit (mutation: keep the record).
     expect(store.listProjectEvents('p1')).toEqual([])
+    expect(store.listEvents('r1').filter((e) => e.kind === 'watchdog-terminated')).toEqual([])
+    expect(store.listEvents('r2').filter((e) => e.kind === 'watchdog-terminated')).toEqual([])
   })
 
   it('an old three-way "stopped" can never prove a kill', async () => {

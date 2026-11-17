@@ -860,9 +860,14 @@ describe('router runner', () => {
       expect(first.cwd).not.toBe(second.cwd)
       expect(first.cwd).not.toBe(project)
       expect(second.cwd).not.toBe(project)
-      expect(first.cwd).toContain('.orca/steward/worktrees')
+      // The worktrees live beside the checkout, never inside it: a tree inside the repository would
+      // show up in its own `git status`. Mutation: put them at `<project>/.orca/steward/worktrees` →
+      // the second half fails.
+      expect(first.cwd).toContain('.steward/worktrees')
+      expect(first.cwd.startsWith(`${project}/`)).toBe(false)
     } finally {
       rmSync(project, { recursive: true, force: true })
+      rmSync(`${project}.steward`, { recursive: true, force: true })
     }
   })
 })

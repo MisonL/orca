@@ -1,6 +1,7 @@
 import { runPlate, silentAtLeast } from './run-silence'
 import { SILENT_ALERT_MINUTES, STALL_STOP_DELAY_MINUTES, act, judgeable } from './watchdog-scan'
 import type { WatchdogScanInput } from './watchdog-scan'
+import { watchdogOf } from './watchdog-facts'
 
 /**
  * The stall watchdog (design §8.1, C-M4-22): a run with no event for N minutes gets an alert, and one
@@ -17,6 +18,11 @@ export async function startWatchdogScan(input: WatchdogScanInput): Promise<strin
   const killed: string[] = []
   for (const run of input.store.listRuns({ onlyOpen: true })) {
     if (!judgeable(input.store, run.id)) {
+      continue
+    }
+    if (watchdogOf(input.store, run.id) !== null) {
+      // An exit is already on its way for this run: asking again would close the terminal of a
+      // process that is leaving, every minute until it does (design §8.1: 不重杀).
       continue
     }
     const plate = runPlate(input.store, run)

@@ -19,8 +19,8 @@ export abstract class SerializedWatchdogWriter extends SerializedRunWriter {
    * `settle: 'failed'` is C-M4-22's proven-kill branch: state, event and the card that explains it, in
    * one transaction. `settle: 'needs-human'` is the same write for a person's own "stop" — their ending
    * is a question for them, not the steward's verdict, and the answer's own card records who asked.
-   * `settle: 'await-exit'` writes the event alone: the host could not prove the kill, so the exit that
-   * follows is what settles the run (through the same record).
+   * A host that could not prove the kill goes through `recordWatchdogTermination` instead: there is no
+   * state to write, and the exit that follows is what settles the run.
    */
   terminateRunForWatchdog(input: WatchdogSettleInput & { settle: 'failed' | 'needs-human' }): {
     result: FinishRunResult
@@ -32,28 +32,32 @@ export abstract class SerializedWatchdogWriter extends SerializedRunWriter {
         payload: JSON.stringify({ reason: input.reason, detail: input.detail }),
         at: input.at
       }
-      const cardId =
-        input.card === undefined
-          ? null
-          : insertProjectEventRow(this.db, {
-              ...input.card,
-              projectId: input.run.projectId,
-              runId: input.run.id,
-              at: input.at
-            }).id
       // The settlement belongs to whoever is writing it: `failed` when a watchdog proved the kill, and
       // `needs-human` when a person pressed Stop. The record corrects only a *later* settler — the exit
       // observer of a killed process, which would otherwise read `operator_close` as a clean finish — so
-      // it must never overrule the state this call was asked to write.
+      // it must never overrule the state this call was asked to write. A run that is already terminal
+      // keeps its state: the write below records the termination and returns `settled: false`.
       const result = this.settleRunWithoutRecord(input.run.id, input.settle, input.at, event)
+      // Only the settlement that ends the run gets a card. A refused stop and a retried pass both land
+      // here on a run whose ending already happened, and a card would ask a person to look at an
+      // ending that is not theirs.
+      if (!result.settled || input.card === undefined) {
+        return { result, cardId: null }
+      }
+      const cardId = insertProjectEventRow(this.db, {
+        ...input.card,
+        projectId: input.run.projectId,
+        runId: input.run.id,
+        at: input.at
+      }).id
       return { result, cardId }
     })
   }
 
   /**
-   * The termination alone, for the branch where the host could not prove the kill (`await-exit`) and where
-   * a person's stop wants the ledger to remember why. The state is left alone on purpose: the exit that
-   * follows settles the run, and `settleRunTo` reads this record when it does.
+   * The termination alone, for the branch where the host could not prove the kill (`await-exit`).
+   * The state is left alone on purpose: the exit that follows settles the run, and `settleRunTo`
+   * reads this record when it does.
    */
   recordWatchdogTermination(input: Omit<WatchdogSettleInput, 'card'>): void {
     this.runSerializedWrite(() => {
@@ -63,6 +67,24 @@ export abstract class SerializedWatchdogWriter extends SerializedRunWriter {
         payload: JSON.stringify({ reason: input.reason, detail: input.detail }),
         at: input.at
       })
+    })
+  }
+
+  /**
+   * Take a termination record back, for the branches where the stop provably did not end anything:
+   * the host refused it, the run had already ended, or the host says the process is still alive.
+   * `settleRunTo` reads **any** record as "the steward killed this run", so a record left behind by
+   * a stop that never took effect turns the worker's own later exit into `failed` — a clean finish
+   * reported as a kill. Removing it restores the truth: nothing was stopped.
+   *
+   * Only called before a terminal state exists for the run; a settled run keeps its record, which
+   * is the history of why it ended.
+   */
+  retractWatchdogTermination(runId: string): void {
+    this.runSerializedWrite(() => {
+      this.db
+        .prepare("DELETE FROM steward_events WHERE runId = ? AND kind = 'watchdog-terminated'")
+        .run(runId)
     })
   }
 }

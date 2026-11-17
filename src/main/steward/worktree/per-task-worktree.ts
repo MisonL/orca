@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, realpathSync, rmSync, statfsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 /**
  * One workspace per task (M4 §7): two attempts of the same task share one, and two tasks of one
@@ -42,9 +42,14 @@ export type GitRunner = (
   args: string[]
 ) => { ok: true; text: string } | { ok: false; text: string }
 
-/** The directory a git project's per-task worktrees live in, outside the checkout itself. */
+/**
+ * The directory a git project's per-task worktrees live in, **beside** the checkout, never inside it.
+ * A worktree inside the repository it branches from is visible to the worker as untracked files, gets
+ * caught by `git add -A`, and is copied by every build that walks the tree — none of which is what §7
+ * isolates. The project's own name keeps two checkouts of the same directory name apart.
+ */
 export function worktreesRoot(projectPath: string): string {
-  return join(projectPath, '.orca', 'steward', 'worktrees')
+  return join(dirname(projectPath), `${basename(projectPath)}.steward`, 'worktrees')
 }
 
 /** The directory a non-git project's per-task runs live in. */

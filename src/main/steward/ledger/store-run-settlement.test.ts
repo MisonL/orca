@@ -85,7 +85,7 @@ describe('terminateRunForWatchdog', () => {
     expect(store.getProjectEvent(cardId ?? 0)).toMatchObject({ kind: 'interrupted', runId: 'r1' })
   })
 
-  it('answers already-settled for a run the exit observer closed first, and still writes the card', () => {
+  it('answers already-settled for a run the exit observer closed first, and asks nobody', () => {
     const store = makeStore()
     seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
     store.finishRun('r1', 'finished', NOW)
@@ -97,10 +97,14 @@ describe('terminateRunForWatchdog', () => {
       settle: 'failed',
       card: { kind: 'interrupted', taskId: 't1', dedupeKey: 'watchdog:silent:r1', payload: '{}' }
     })
-    // Mutation: skip the card when the CAS loses → the person never learns the watchdog tried.
+    // Mutation: skip the CAS answer and believe the write landed (`settled: true`) → the caller treats
+    // a run that ended on its own as the steward's own kill and moves on to the failure path.
     expect(result).toEqual({ settled: false, reason: 'already-settled' })
     expect(store.getRun('r1')?.state).toBe('finished')
-    expect(store.getProjectEvent(cardId ?? 0)).toMatchObject({ kind: 'interrupted' })
+    // A card asks a person to look at a kill that never happened, on a run whose own ending is its
+    // story; the caller (a refused stop on an ended run) already says why nothing was written.
+    expect(cardId).toBeNull()
+    expect(store.listProjectEvents('p1')).toEqual([])
   })
 })
 

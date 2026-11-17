@@ -38,12 +38,11 @@ export type DialectResult =
  * - a key outside `SCHEDULE_RRULE_KEYS` (`COUNT`, `INTERVAL`, `UNTIL`, `BYSETPOS`, …); the detail
  *   names the key, because "your schedule was rejected" with no key is unactionable;
  * - a `FREQ` outside HOURLY/DAILY/WEEKLY;
- * - a cron expression that is not five fields.
+ * - a cron expression the base parser cannot read (`61 * * * *`, a bad step).
  *
- * Range checks (hours, minutes, valid day codes) are left to the base parser: this function only
- * decides *which dialect* the text is and *whether it uses keys we read*, and the caller passes the
- * rest to `parseSchedule`. Splitting it this way keeps the strictness that matters (silent keys)
- * independent of the shared parser's own rules.
+ * Range checks are the base parser's, but they are made **here, at creation**: accepting a cron
+ * this build later cannot parse produces a schedule that never fires and never says why, which is
+ * the same silent downgrade the key check exists to prevent.
  */
 export function readScheduleDialect(text: string): DialectResult {
   const trimmed = text.trim()
@@ -54,6 +53,13 @@ export function readScheduleDialect(text: string): DialectResult {
     const fields = trimmed.split(/\s+/u)
     if (fields.length !== 5) {
       return { ok: false, reason: 'malformed', detail: 'a cron schedule needs five fields' }
+    }
+    // Parsed once, here, so a cron this build cannot read is refused at creation rather than by a
+    // materialiser that answers "no occurrence" for ever.
+    try {
+      parseCronExpression(trimmed)
+    } catch (error) {
+      return { ok: false, reason: 'malformed', detail: String((error as Error).message) }
     }
     return { ok: true, dialect: { kind: 'cron', expression: trimmed } }
   }
@@ -90,9 +96,22 @@ export function readScheduleDialect(text: string): DialectResult {
   if (byHour === null || byMinute === null) {
     return { ok: false, reason: 'malformed', detail: 'BYHOUR/BYMINUTE are out of range' }
   }
-  const byDay = (keys.get('BYDAY') ?? '').split(',').filter(Boolean)
+  const byDay = (keys.get('BYDAY') ?? '')
+    .split(',')
+    .map((day) => day.trim().toUpperCase())
+    .filter(Boolean)
   if (freq === 'WEEKLY' && byDay.length === 0) {
     return { ok: false, reason: 'malformed', detail: 'WEEKLY needs BYDAY' }
+  }
+  // A day code `matches` cannot compare against would make the schedule fire on no day at all —
+  // accepted, silent, and never running. Refused here for the same reason as an unknown key.
+  const unknownDay = byDay.find((day) => !isDayCode(day))
+  if (unknownDay !== undefined) {
+    return {
+      ok: false,
+      reason: 'malformed',
+      detail: `BYDAY=${unknownDay} is not a day code (${DAY_CODE.join(', ')})`
+    }
   }
   return { ok: true, dialect: { kind: 'rrule', freq, byHour, byMinute, byDay } }
 }
@@ -157,6 +176,11 @@ function matches(dialect: ScheduleDialect, at: number): boolean {
 }
 
 const DAY_CODE = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const
+
+/** Whether a BYDAY token names a weekday this dialect can match. */
+function isDayCode(day: string): boolean {
+  return (DAY_CODE as readonly string[]).includes(day)
+}
 
 /**
  * The parsed cron behind one expression. `readScheduleDialect` already refused anything the base

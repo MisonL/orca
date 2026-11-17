@@ -82,6 +82,10 @@ describe('a git project’s per-task workspace', () => {
     expect(existsSync(join(one.workspace.cwd, 'README.md'))).toBe(true)
     const branch = realGit(one.workspace.cwd, ['symbolic-ref', '--short', 'HEAD']).text.trim()
     expect(branch).toBe('steward/aaaa1111')
+    // Mutation: put the worktrees inside the checkout (`.orca/steward/worktrees`) → the worker's own
+    // tree shows up as an untracked directory of the project it is supposed to be isolated from.
+    expect(one.workspace.cwd.startsWith(`${project}/`)).toBe(false)
+    expect(realGit(project, ['status', '--porcelain']).text.trim()).toBe('')
   })
 
   it('answers the same workspace twice, and keeps the previous attempt’s work', () => {
@@ -133,8 +137,11 @@ describe('a git project’s per-task workspace', () => {
     // entry, and this listing names it after the removal.
     expect(existsSync(made.workspace.cwd)).toBe(false)
     expect(realGit(project, ['worktree', 'list', '--porcelain']).text).not.toContain(
-      worktreesRoot(project)
+      made.workspace.cwd
     )
+    // The root itself stays: it is outside the checkout, and a later task fills it again. What must
+    // not stay is this task's own entry.
+    expect(existsSync(worktreesRoot(project))).toBe(true)
     // The branch stays: a person who abandons a task may still want the code.
     expect(realGit(project, ['rev-parse', '--verify', stewardBranch('eeee5555-0000')]).ok).toBe(
       true

@@ -169,6 +169,11 @@ export type LedgerStore = StewardTriggerStore &
     }
     /** Record a watchdog kill without settling the run: the exit that follows settles it `failed`. */
     recordWatchdogTermination(input: Omit<WatchdogSettleInput, 'card'>): void
+    /**
+     * Take a termination record back when the stop provably did not end anything (refused, already
+     * ended, or still alive): the run's own later exit must not be read as the steward's kill.
+     */
+    retractWatchdogTermination(runId: string): void
     appendEvent(input: Omit<StewardEvent, 'id'>): void
     /**
      * Record that a person answered a blocked run, or took that answer back. Idempotent, and the run's
