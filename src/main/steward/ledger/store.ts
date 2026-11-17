@@ -3,7 +3,7 @@ import { getAppEnvironment } from '../../../shared/app-environment'
 import type SyncDatabase from '../../sqlite/sync-database'
 import { openLedgerDatabase } from './open-ledger'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
-import { SerializedBudgetWriter } from './store-budget'
+import { SerializedRunCostWriter } from './store-run-costs'
 import type { TaskCreateInput } from './store-inputs'
 import type { LedgerStore, ListRunsOptions } from './store-api'
 import {
@@ -75,7 +75,7 @@ export function ledgerStoreOn(db: SyncDatabase): LedgerStore {
   return new SqliteLedgerStore(db)
 }
 
-class SqliteLedgerStore extends SerializedBudgetWriter implements LedgerStore {
+class SqliteLedgerStore extends SerializedRunCostWriter implements LedgerStore {
   getSchemaVersion(): number {
     this.assertOpen()
     const row = this.db.prepare('PRAGMA user_version').get()

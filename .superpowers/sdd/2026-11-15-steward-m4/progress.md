@@ -474,3 +474,54 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 2. **并发 5 个 task 的验收用顺序调用模拟**：`runSerializedWrite` 的 `BEGIN IMMEDIATE` 保证读-判-写不可分割，顺序调用与并发调用对预算的判断等价；真正多进程的并发由 Task 3 的租约 fencing 挡在门外。若要更强的证据，第二批可用两个 `SyncDatabase` 连接做真实交错——本批未做，登记为未覆盖。
 
 **未覆盖（如实登记）**：`steward_run_costs` 的写入（三口径：provider 用量 / 估算 / 人工）未接；预占与派发事务的合并（目前是两个方法，由调用方顺序调用）未接进 `startAttempt`；心跳驱动（20s router 心跳同时刷新预占）未接——这三项都属「接进派发循环」，与第二批一起做。
+
+## Task 10（核查）与 M4 整体收尾（2026-11-17）
+
+**Task 10 现状**：`steward/updater/update-interrupt.ts` + `update-interrupt-hook.ts` 及其测试已在更早的提交落地（6 例全绿）。核查结论：
+
+- 窗口形态：`markInterruptedForUpgrade(mode:'window')` 对每个在飞 run 写一张 `interrupted` 卡（`dedupeKey = upgrade-interrupted:<runId>:<version>`，payload 含 `runId/version/resume`），只由持有 router 的进程写，daemon 形态**不写**（PTY 跨升级存活，标了反而是谎）。
+- 变异：让窗口形态不写卡 → 2 例红。
+- **偏差（记 Ruling）**：计划写「写一条 `update-interrupt` 事件，记录 runId/attemptId/providerSessionId/cwd」，实现用的是 `interrupted` 卡 + `detail:'interrupted-by-upgrade'`，payload 里没有 `attemptId`/`cwd`。理由：`cwd` 已在 run 行上、`attemptId` 该 run 自身就有，重复写没有信息量；新增事件 kind 要三处同步，收益为零。**未写进卡**，如后续 M1 恢复需要按 attemptId 精确定位，再从 run 行读。
+- **未覆盖**：计划验收 ①②（守护形态两个版本连续升级 worker 不掉、窗口形态 `killAllPty` + 重启 `--resume` 续上并标注）是端到端集成，需要真实升级与 orcad 重启，**本会话未执行**；崩溃矩阵 `update` 场景亦未扩。这两条属于发布前必须在真机跑的项。
+
+**M4 整体状态**
+
+| 段                                   | 状态                                                                             |
+| ------------------------------------ | -------------------------------------------------------------------------------- |
+| Task 1 成果段                        | 已完成（更早提交）                                                               |
+| Task 2 账本 v9 + 过渡态 + 版本化复算 | 已完成（更早提交）                                                               |
+| Task 3 守护外壳 / 租约 / RPC         | 已完成（更早提交）                                                               |
+| Task 4 看门狗                        | 完成，三轮复审返工后收口（`173941d49e`）                                         |
+| Task 5 verify 写入契约               | 完成（`0f2b1ce38e`）                                                             |
+| Task 6 per-task worktree             | 完成（`e874c1e114`）                                                             |
+| Task 7 Trigger 引擎                  | **第一批**完成（`6540e34fe5`）；GitHub/IM 适配器未做，须先完成平台身份绑定 spike |
+| Task 8 定时器与 occurrence           | **第一批**完成（`262905636a`）；调度器循环与 `steward_schedules` 表未做          |
+| Task 9 计费与预算预占                | **存储层**完成（`55d49b11af`）；接进派发事务、run costs 三口径、心跳驱动未做     |
+| Task 10 升级续跑                     | 机制已在分支上；端到端验收未执行                                                 |
+
+**收尾校验**（2026-11-17）
+
+- `src/main/steward` + `src/renderer/src/components/steward` + `steward-verify` / `steward-decision-format` / `steward-outcomes` 五个测试文件：**80 文件 / 1181 例全绿**。
+- 更宽一档（+ `src/cli` 全目录 + `src/main/ipc`）：3 条失败，均为 CLI/runtime 身份与时序类；`src/main/ipc` 单独跑有 15 条失败，其中 `pty-launch-race-parity` 在 **main 基线 worktree（c75bc5f0fa）上同样 4 条红**——既有失败，与分支无关。
+- tsc：node ✓（19,743 文件）、web ✓（16,008 文件）、CLI **9 条既有错误**（与 Task 2 时记录的基线一致，未新增）。
+- oxlint / oxfmt：干净。
+
+**没有合并、没有推送、没有提 PR** —— 等用户单独拍板。
+
+## Task 9 第二批：run costs 与美元闸门（2026-11-17）
+
+**事实核实（决定落到哪一层）**：设计稿 §9 默认口径是 session 成本，依赖 `claude-usage` 的 by-session 归属（`resolveAutomationRunUsage`，`src/main/claude-usage/claude-usage-automation-attribution.ts:22`）。该 store 由桌面进程加载；**orcad 形态下未核实可用**——设计稿对此的原话是「若不可用，orcad 形态自动退到 run 计数并如实标注」。因此本批**不写 session 扫描器接线**，改成让口径成为显式入参。
+
+**已交付**
+
+| 文件                                  | 内容                                                                                                                                                                          | 变异 → 结果                                                             |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `ledger/store-run-costs.ts`（Create） | `recordRunCost`（`runId` 主键，`ON CONFLICT DO NOTHING`）、`getRunCost`、`daySpend(runIds)` → `{runs, usd, uncosted}`；`run-count` 口径的 `estimatedUsd` 存 **null 而不是 0** | 去掉 ON CONFLICT → 1 例红；null 存成 0 → 2 例红                         |
+| `budget/dollar-gate.ts`（Create）     | `budgetAnswer(facts, caps, basis)`：run 计数在**任何口径下都是硬闸门**；`run-count` 口径忽略美元；全局先于项目；`budgetBasisFor(hasSessionScanner)` 显式命名口径              | 只查美元 → 1 例红；口径恒 session → 1 例红；run-count 也查美元 → 1 例红 |
+
+**Ruling（2026-11-17）**
+
+1. **`budgetAnswer` 与 `rules.ts` 的 `budgetReached` 并存，不替换**：`budgetReached` 在 v1 冻结副本里有一份 `ruleset-v1-rules.ts` 的同名实现并参与 hash 钉死，改它会连带动 `--verify` 的复算口径。美元闸门因此做成派发前可独立调用的纯函数，等派发循环接线时再决定是否升级为新规则版本。
+2. **未接进 `startAttempt`**（本批仍未接）：设计稿要求「派发事务内两查 + 插入预占」。当前 `claimReservation` 已是单事务方法，但 `startAttempt` 里还没有调用它，也没有提供 caps 来源（`steward-settings` 里目前没有美元预算字段）。这是**第二批剩下的最后一步**，接线时要一并决定 caps 从哪读。
+
+**验证**：`src/main/steward` + 成果段 + `steward-verify` / `steward-outcomes` 共 78 文件 / 1115 例全绿；oxlint / oxfmt 干净；node tsc ✓ 19,747 文件、web tsc ✓ 16,008 文件。
