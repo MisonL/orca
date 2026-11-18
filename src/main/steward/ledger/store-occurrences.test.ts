@@ -52,6 +52,19 @@ describe('dueOccurrence', () => {
   })
 })
 
+describe('takeDueOccurrence', () => {
+  it('hands one due instant to exactly one caller', () => {
+    const s = makeStore()
+    s.rollOccurrences('p1', window('s1', [1000, 2000]))
+    expect(s.takeDueOccurrence('s1', 1500)?.at).toBe(1000)
+    // The first instant is consumed. Mutation: read without marking (`dueOccurrence` only) → the
+    // second call answers 1000 again, and the scheduler fires the same minute twice.
+    expect(s.takeDueOccurrence('s1', 1500)).toBeNull()
+    expect(s.takeDueOccurrence('s1', 2500)?.at).toBe(2000)
+    expect(s.takeDueOccurrence('s1', 2500)).toBeNull()
+  })
+})
+
 describe('a person’s answer about changed semantics', () => {
   it('marking current settles every pending occurrence and is idempotent', () => {
     const s = makeStore()

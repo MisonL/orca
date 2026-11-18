@@ -35,6 +35,8 @@ export type StewardOccurrenceStore = {
   dueOccurrence(scheduleId: string, now: number): StewardOccurrence | null
   markOccurrencesCurrent(scheduleId: string): number
   markOccurrencesPinned(scheduleId: string): number
+  /** The one write that consumes a due instant: one scheduler tick's `dueOccurrence` + mark, atomically. */
+  takeDueOccurrence(scheduleId: string, now: number): StewardOccurrence | null
 }
 
 const OCCURRENCE_COLUMNS = 'id, scheduleId, projectId, at, state'
@@ -118,6 +120,28 @@ export abstract class SerializedOccurrenceWriter extends SerializedTriggerWriter
         )
         .run(scheduleId)
       return Number(changes)
+    })
+  }
+
+  /**
+   * Consume one due occurrence: the oldest still-`pending` instant at or before `now`, marked
+   * `current` in the same transaction as the read. `dueOccurrence` alone answers the same instant on
+   * every call until something marks it, so a scheduler that read then marked would fire a minute
+   * twice across a restart — and two schedulers would both fire it. The read and the mark share one
+   * write, so whoever takes it first (this table's row lock) is the only one who gets it.
+   */
+  takeDueOccurrence(scheduleId: string, now: number): StewardOccurrence | null {
+    return this.runSerializedWrite(() => {
+      const due = this.dueOccurrence(scheduleId, now)
+      if (due === null) {
+        return null
+      }
+      this.db
+        .prepare(
+          "UPDATE steward_schedule_occurrences SET state = 'current' WHERE id = ? AND state = 'pending'"
+        )
+        .run(due.id)
+      return due
     })
   }
 
