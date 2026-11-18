@@ -14,7 +14,7 @@
  * The result never throws and never mutates: the caller records it and acts on it.
  */
 import { missingPrerequisites } from './trigger-model'
-import type { AdmissionPrerequisite, ExternalEventState } from './trigger-model'
+import type { AvailablePrerequisites, ExternalEventState } from './trigger-model'
 
 /** What the gate is told about the world at the moment the event arrives. */
 export type AdmissionFacts = {
@@ -24,8 +24,8 @@ export type AdmissionFacts = {
   senderAllowed: boolean
   /** How many events this chat already delivered in the current minute, before this one. */
   chatEventsThisMinute: number
-  /** The capabilities this build has in place right now. */
-  available: ReadonlySet<AdmissionPrerequisite>
+  /** The capabilities this build has in place right now — or no record of it. */
+  available: AvailablePrerequisites
   /** For a `merged` answer: the task already working on this object. */
   inFlightTaskId: string | null
 }
@@ -51,8 +51,12 @@ export function admitEvent(facts: AdmissionFacts): AdmissionDecision {
   if (facts.chatEventsThisMinute >= IM_CHAT_EVENTS_PER_MINUTE) {
     return { state: { kind: 'skipped', reason: 'rate-limited' } }
   }
-  const missing = missingPrerequisites(facts.available)
-  if (missing.length > 0) {
+  // "Not recorded" fails closed. An empty set would let an event dispatch behind nothing at all,
+  // and the person who sees it would never learn which guarantee was absent (C-M4-21).
+  if (!facts.available.known) {
+    return { state: { kind: 'skipped', reason: 'prerequisite-missing' } }
+  }
+  if (missingPrerequisites(facts.available.available).length > 0) {
     return { state: { kind: 'skipped', reason: 'prerequisite-missing' } }
   }
   if (facts.inFlightTaskId !== null) {

@@ -41,6 +41,15 @@ export type ExternalEventState =
   | { kind: 'merged'; into: string }
   | { kind: 'skipped'; reason: SkipReason }
 
+/**
+ * The prerequisites this build has in place, as one value the caller records and the gate consults
+ * (C-M4-21). `known: false` is "nobody recorded them", and the gate refuses on it: an absence of
+ * evidence is not evidence that every guarantee is behind the event.
+ */
+export type AvailablePrerequisites =
+  | { known: true; available: ReadonlySet<AdmissionPrerequisite> }
+  | { known: false }
+
 export type SkipReason =
   /** The event names a project the ledger does not hold, or one never opened for this source. */
   | 'project-unknown'

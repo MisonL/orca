@@ -10,7 +10,7 @@ const all: AdmissionFacts = {
   projectKnown: true,
   senderAllowed: true,
   chatEventsThisMinute: 0,
-  available: new Set(ADMISSION_PREREQUISITES),
+  available: { known: true, available: new Set(ADMISSION_PREREQUISITES) },
   inFlightTaskId: null
 }
 
@@ -59,15 +59,28 @@ describe('admitEvent', () => {
   it('skips on a missing prerequisite even for an authorized, in-share event (C-M4-21)', () => {
     // Mutation: drop the gate → an event dispatches with no watchdog/worktree/upgrade guarantee,
     // the exact case C-M4-21 exists to stop.
-    const available = new Set(ADMISSION_PREREQUISITES.filter((p) => p !== 'watchdog'))
+    const available = {
+      known: true as const,
+      available: new Set(ADMISSION_PREREQUISITES.filter((p) => p !== 'watchdog'))
+    }
     expect(state({ available })).toEqual({ kind: 'skipped', reason: 'prerequisite-missing' })
   })
 
   it('reports a missing prerequisite rather than a merge when both are true', () => {
     // Mutation: check the object first → a person sees "merged" and never learns the build cannot
     // dispatch external work at all.
-    const available = new Set<never>()
+    const available = { known: true as const, available: new Set<never>() }
     expect(state({ available, inFlightTaskId: 'task-7' })).toEqual({
+      kind: 'skipped',
+      reason: 'prerequisite-missing'
+    })
+  })
+
+  it('skips an event when the prerequisites in place are not recorded at all', () => {
+    // The caller that forgets to record the prerequisites must fail closed: an absence of evidence
+    // is not evidence that every guarantee is in place. Mutation: treat `known: false` as a full set
+    // → the event dispatches behind capabilities nobody checked (C-M4-21).
+    expect(state({ available: { known: false } })).toEqual({
       kind: 'skipped',
       reason: 'prerequisite-missing'
     })
