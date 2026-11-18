@@ -248,17 +248,26 @@ export abstract class SerializedRunWriter extends SerializedTaskWriter {
     endedAt?: number,
     event?: Omit<StewardEvent, 'id' | 'runId'>
   ): FinishRunResult {
-    // A person's own stop is a question, not a verdict (§8.1: it writes no failure conclusion), so
-    // it keeps its own state even when a watchdog recorded a kill. Every other settler here — the
-    // exit observer above all, which sees a killed PTY as `operator_close` — settles `failed`.
+    // C-M4-22: a run a watchdog recorded ending it settles `failed` whatever this caller observed.
+    // The distinction is who is settling, not which state was asked for — so a person's own stop
+    // arrives through `settleRunForHuman` instead of relying on the value it happens to pass.
     return this.runSerializedWrite(() =>
-      this.settleRunTo(
-        id,
-        state,
-        endedAt ?? Date.now(),
-        event,
-        state === 'needs-human' ? 'needs-human' : 'failed'
-      )
+      this.settleRunTo(id, state, endedAt ?? Date.now(), event, 'failed')
+    )
+  }
+
+  /**
+   * Close a run because a person — not an observation of the process — decides it ends here
+   * (§8.1: 人工 stop 不写失败结论). The watchdog record does not overrule it: the person's stop is
+   * a question for them, and it is the only settler that keeps its own state.
+   */
+  settleRunForHuman(
+    id: string,
+    at?: number,
+    event?: Omit<StewardEvent, 'id' | 'runId'>
+  ): FinishRunResult {
+    return this.runSerializedWrite(() =>
+      this.settleRunTo(id, 'needs-human', at ?? Date.now(), event, 'needs-human')
     )
   }
 

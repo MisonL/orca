@@ -132,22 +132,37 @@ describe('a person’s stop while a watchdog record exists', () => {
     expect(store.getRun('r1')?.state).toBe('needs-human')
   })
 
-  it('the person’s own finishRun keeps needs-human, the path the stop action takes', () => {
+  it('the person’s own stop keeps needs-human, the path the stop action takes', () => {
     const store = makeStore()
     seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
     // The watchdog asked for a stop the host could not confirm; while the record is still on, the
-    // person's Stop action (`runner-human.ts` stopRun) calls `finishRun(run.id, 'needs-human')`.
+    // person's Stop action (`runner-human.ts` stopRun) calls `settleRunForHuman`.
     store.recordWatchdogTermination({
       run: { id: 'r1', projectId: 'p1' },
       at: NOW,
       reason: 'silent',
       detail: 'asked, never confirmed'
     })
-    const result = store.finishRun('r1', 'needs-human', NOW + 2)
-    // Mutation: let every `finishRun` with a record on file take `failed` → a person's own stop reads
-    // as the steward's verdict, and the card says the steward killed a run the person stopped.
-    expect(result).toEqual({ settled: true })
+    expect(store.settleRunForHuman('r1', NOW + 2)).toEqual({ settled: true })
+    // Mutation: route the person's stop through `finishRun` (or let any needs-human request skip the
+    // correction) → a person's own stop reads as the steward's verdict.
     expect(store.getRun('r1')?.state).toBe('needs-human')
+  })
+
+  it('an automatic path asking for needs-human still settles failed over a watchdog record', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    store.recordWatchdogTermination({
+      run: { id: 'r1', projectId: 'p1' },
+      at: NOW,
+      reason: 'silent',
+      detail: 'asked, never confirmed'
+    })
+    // Boot's "liveness unknown" and the recovery's "spawn failed" both come through `finishRun`.
+    // Mutation: exempt every needs-human request → the run the steward killed is reported as a
+    // question rather than a failure, and `retry-run` never retries it.
+    expect(store.finishRun('r1', 'needs-human', NOW + 2)).toEqual({ settled: true })
+    expect(store.getRun('r1')?.state).toBe('failed')
   })
 
   it('an exit that follows an unconfirmed kill settles failed, not finished', () => {

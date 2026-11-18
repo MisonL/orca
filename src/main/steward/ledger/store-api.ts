@@ -162,6 +162,12 @@ export type LedgerStore = StewardTriggerStore &
       endedAt?: number,
       event?: Omit<StewardEvent, 'id' | 'runId'>
     ): FinishRunResult
+    /** Close a run on a person's own decision: needs-human, even over a watchdog record (§8.1). */
+    settleRunForHuman(
+      id: string,
+      at?: number,
+      event?: Omit<StewardEvent, 'id' | 'runId'>
+    ): FinishRunResult
     /** Settle a run the watchdog stopped (C-M4-22): state, its event and its card, in one transaction. */
     terminateRunForWatchdog(input: WatchdogSettleInput & { settle: 'failed' | 'needs-human' }): {
       result: FinishRunResult

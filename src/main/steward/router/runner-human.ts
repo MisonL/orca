@@ -225,7 +225,7 @@ async function stopRun(input: HumanActionCall): Promise<void> {
       )
     }
     if (stopped === 'stopped') {
-      input.deps.store.finishRun(run.id, 'needs-human', Date.now())
+      input.deps.store.settleRunForHuman(run.id, Date.now())
     }
   }
   input.deps.store.answerPending({
