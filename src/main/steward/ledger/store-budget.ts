@@ -194,29 +194,32 @@ export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter 
    * simultaneous claims all pass at once.
    */
   private spentOn(dayKey: string, scope: ReservationScope, projectId?: string): number {
-    // A project total without a project id is not zero spent — it is a caller that lost the id. Zero
-    // would pass every cap and be quoted to a person as "of $x used"; refusing keeps that silent
-    // bypass out of the budget's only arithmetic.
-    if (scope === 'project' && projectId === undefined) {
-      throw new Error(
-        'a project budget total needs the projectId; without one it cannot be counted'
+    if (scope === 'project') {
+      // A project total without a project id is not zero spent — it is a caller that lost the id.
+      // Zero would pass every cap and be quoted to a person as "of $x used"; refusing keeps that
+      // silent bypass out of the budget's only arithmetic.
+      if (projectId === undefined) {
+        throw new Error(
+          'a project budget total needs the projectId; without one it cannot be counted'
+        )
+      }
+      return this.totalSql(
+        `SELECT COALESCE(SUM(estimatedUsd), 0) AS total FROM steward_budget_reservations
+          WHERE dayKey = ? AND projectId = ?`,
+        dayKey,
+        projectId
       )
     }
-    const row =
-      scope === 'global'
-        ? this.db
-            .prepare(
-              `SELECT COALESCE(SUM(estimatedUsd), 0) AS total FROM steward_budget_reservations
-                WHERE dayKey = ?`
-            )
-            .get(dayKey)
-        : this.db
-            .prepare(
-              `SELECT COALESCE(SUM(estimatedUsd), 0) AS total FROM steward_budget_reservations
-                WHERE dayKey = ? AND projectId = ?`
-            )
-            .get(dayKey, projectId)
-    return Number(row?.total ?? 0)
+    return this.totalSql(
+      `SELECT COALESCE(SUM(estimatedUsd), 0) AS total FROM steward_budget_reservations
+        WHERE dayKey = ?`,
+      dayKey
+    )
+  }
+
+  /** One `SUM` of one `WHERE`, as a number. */
+  private totalSql(sql: string, ...params: string[]): number {
+    return Number(this.db.prepare(sql).get(...params)?.total ?? 0)
   }
 }
 
