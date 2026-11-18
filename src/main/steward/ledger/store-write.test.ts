@@ -279,11 +279,34 @@ describe('ledger writes', () => {
       ptyId: 'pty-dead'
     })
 
+    // Recovery always claims the run first; the reattach is the claim's own continuation.
+    expect(store.claimRun(run.id, 'attempt-1')).toBe(true)
     store.reattachRun(run.id, '')
 
     // Keeping `pty-dead` would make the next boot read it as a live session and skip the run's
     // real state; empty means "no evidence", which the next boot turns into a visible needs-human.
     expect(requireRun(store.listOpenRuns(), run.id).ptyId).toBe('')
+  })
+
+  it('reattachRun refuses a run something else already settled', () => {
+    const { store } = freshLedger()
+    const taskId = seedTask(store)
+    const { run } = store.startRun({
+      taskId,
+      agent: 'claude',
+      providerSessionId: 'sess-1',
+      launchCommand: 'claude --resume sess-1',
+      cwd: '/tmp/a',
+      environmentId: '/tmp/a'
+    })
+    store.claimRun(run.id, 'attempt-1')
+    // The watchdog (or a person) settles the run while the recovery's spawn is still in flight.
+    store.finishRun(run.id, 'failed', Date.now())
+    // Mutation: reattach without the `state = 'recovering'` predicate → the terminal run is revived
+    // to `running` with its `endedAt` cleared, and a second settlement can write it again.
+    expect(() => store.reattachRun(run.id, 'pty-new')).toThrow(/no longer recovering/)
+    expect(store.getRun(run.id)?.state).toBe('failed')
+    expect(store.getRun(run.id)?.ptyId).toBe('')
   })
 
   it('reattachRun refuses a run the ledger does not have', () => {

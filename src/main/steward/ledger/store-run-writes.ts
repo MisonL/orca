@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { IN_FLIGHT_RUN_STATES, IN_FLIGHT_RUN_STATES_SQL, TERMINAL_RUN_STATES } from './run-states'
 import { RUN_COLUMNS, RUN_SELECT_COLUMNS, requireRow, toStewardRun, toRunState } from './rows'
 import { nextUpdatedAt } from './ledger-cursor'
-import { SerializedControlStateWriter } from './store-control-state'
+import { SerializedTaskWriter } from './store-task-writes'
 import type { StartRunInput } from './store'
-import type { ProjectEventInsert, TaskCreateInput } from './store-inputs'
-import type { RunState, StewardEvent, StewardRun, StewardTask } from './types'
+import type { ProjectEventInsert } from './store-inputs'
+import type { RunState, StewardEvent, StewardRun } from './types'
 
 /** What `terminateRunForWatchdog` is told: the run, when, why, and the card explaining the kill. */
 export type WatchdogSettleInput = {
@@ -24,7 +24,7 @@ export type FinishRunResult = { settled: true } | { settled: false; reason: 'alr
  * what lives here is how a run moves through its states, never how the ledger is opened or what a
  * project and task are. The API class inherits these and exposes them through `LedgerStore`.
  */
-export abstract class SerializedRunWriter extends SerializedControlStateWriter {
+export abstract class SerializedRunWriter extends SerializedTaskWriter {
   startRun(input: StartRunInput): { run: StewardRun; created: boolean } {
     return this.runSerializedWrite(() => {
       // Only a run with a provider session has an identity to dedupe on. A fresh launch does not
@@ -207,11 +207,21 @@ export abstract class SerializedRunWriter extends SerializedControlStateWriter {
       // An unnamed session is written as empty, not carried over from the previous one: the old id
       // names a process that is gone, and keeping it would make the next boot believe it is alive.
       // Empty reads as "no evidence", which is exactly what this recovery produced.
-      this.db
+      // Only a run the recovery still owns may be reattached: `claimRun` put it in `recovering`, and
+      // anything that settled it since (a watchdog kill, a person's stop) is a terminal state a
+      // spawn result must not overwrite. `updateRunState` refuses the same transition for the same
+      // reason; without this predicate the recovery's own late write would silently revive a run the
+      // ledger already closed — and the next tick could settle it a second time.
+      const { changes } = this.db
         .prepare(
-          "UPDATE steward_runs SET state = 'running', pty_id = ?, endedAt = NULL WHERE id = ?"
+          "UPDATE steward_runs SET state = 'running', pty_id = ?, endedAt = NULL WHERE id = ? AND state = 'recovering'"
         )
         .run(ptyId, id)
+      if (Number(changes) === 0) {
+        throw new Error(
+          `steward ledger run ${id} is no longer recovering; the recovered process is not recorded for it`
+        )
+      }
       this.insertEvent({
         runId: id,
         kind: 'recovery',
@@ -330,46 +340,5 @@ export abstract class SerializedRunWriter extends SerializedControlStateWriter {
     this.db
       .prepare('INSERT INTO steward_events (runId, kind, payload, at) VALUES (?, ?, ?, ?)')
       .run(input.runId, input.kind, input.payload, input.at)
-  }
-
-  /**
-   * The one task INSERT. `createTask` and `beginAttemptRun` both come through here, so the two
-   * cannot drift on which v8 fields a new task gets.
-   */
-  protected insertTask(input: TaskCreateInput): StewardTask {
-    const task: StewardTask = {
-      id: input.id,
-      projectId: input.projectId,
-      goal: input.goal,
-      acceptance: input.acceptance,
-      // v1 task state only records "active". Terminal state is derived by aggregating the
-      // task's runs, so a freshly created task starts as running and never stores finished.
-      state: 'running',
-      createdAt: Date.now(),
-      attemptCount: input.attemptCount ?? 0,
-      acceptanceJson: input.acceptanceJson ?? null,
-      parentTaskId: input.parentTaskId ?? null,
-      handledAt: input.handledAt ?? null
-    }
-    this.db
-      .prepare(
-        `INSERT INTO steward_tasks
-           (id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
-            parentTaskId, handledAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        task.id,
-        task.projectId,
-        task.goal,
-        task.acceptance,
-        task.state,
-        task.createdAt,
-        task.attemptCount,
-        task.acceptanceJson,
-        task.parentTaskId,
-        task.handledAt
-      )
-    return task
   }
 }
