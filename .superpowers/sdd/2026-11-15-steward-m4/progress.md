@@ -662,3 +662,15 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 - `main-process-quit-pending-writer`（7 例中 4 例超时）、`orcad-push-startup`、`orcad-runtime-entry-artifacts`、`orcad-help.integration`、`main-process-*` 其余：并行负载下的 30s/60s/145s 超时。**单独跑 `main-process-quit-pending-writer`（7/7，18.9s）与 `orcad-push-startup`（11/11，20.6s）均通过**。
 
 **提交卫生事故（自记，供后续追溯）**：本轮早些时候曾误用 `git commit --amend --no-verify` 把 occurrence 提交折进预算提交；已用 `git reset --soft HEAD~1` 拆回并分开提交。此后所有提交均不带 `--no-verify`。
+
+### 第三批补记（2026-11-18 深夜，续）
+
+| 提交         | 内容                                                                                                                                                                                                                                                                             | 变异                                                                                                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `32dec2c016` | **§6.1-4 pid 二次确认**：`acquireStewardLease` 首次 CAS 失败后读行，持有者 pid 已不存在（ESRCH；EPERM 视为存活）就带该 token 再 CAS、`staleBefore=now` 绕过 TTL。修的是刚接上桌面租约后新暴露的洞：崩溃后 60s 内重启会看到自己前任的新鲜心跳，判为观察者且不重试 —— 管家直接不在 | 去掉死 pid 重试 → 「takes over … without waiting out the TTL」红；不看存活直接接管 → 「leaves a fresh lease with a live holder alone」红（均实测，还原后 md5 一致） |
+
+连带：`orcad-steward.test.ts` 的「第二台 host 是观察者」原给第一台塞假 pid 201，新逻辑会判它已崩溃，改为 `process.pid`。
+
+**第三批总校验**：`src/main/steward` 全域 + `steward-verify` + `steward-boot-ordering` + `orcad-steward` = **65 文件 / 978 例全绿**（17.3s）；node tsc ✓ 19,752 文件；web tsc ✓ 16,008 文件；oxlint / oxfmt 干净。工作区干净，未 merge、未 push、未提 PR。
+
+**仍未做，留作下一步**：桌面作为观察者不重试接管（Ruling 2）；boot 的恢复步骤未加租约门（Ruling 3）；`RouterDeps.budget` / `admitEvent` / 调度器循环 / `remote-projection` 仍无生产调用方。
