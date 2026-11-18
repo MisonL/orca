@@ -11,7 +11,12 @@ import { SerializedTriggerWriter } from './store-triggers'
  * already-written occurrences still fire, and rolling stops).
  */
 
-export type OccurrenceState = 'pending' | 'current' | 'pinned'
+/**
+ * `pending`/`current`/`pinned` are the person's answer to a semantics change; `fired` is the one
+ * state that is not an answer at all — the instant happened. A person's answer must never stop a
+ * schedule from firing (§5.4: "已物化的照常触发"), so the due check looks at `fired` alone.
+ */
+export type OccurrenceState = 'pending' | 'current' | 'pinned' | 'fired'
 
 export type StewardOccurrence = {
   id: string
@@ -89,17 +94,18 @@ export abstract class SerializedOccurrenceWriter extends SerializedTriggerWriter
   }
 
   /**
-   * The occurrence that is due at or before `now` and still `pending` for this schedule, if the
-   * schedule's semantics are settled for it. A `current` schedule fires its pending occurrences; a
-   * `pinned` one does too (the instants are already fixed); a window with no pending occurrence due
-   * answers null, and the caller decides whether to roll again.
+   * The oldest occurrence of this schedule that is due at or before `now` and has not fired.
+   *
+   * "Not fired" is the only filter: a person's answer (`current`, `pinned`) says which reading
+   * produced an instant, never whether it happens. §5.4: 已物化的照常触发 — an answered schedule
+   * keeps firing, and 选「按旧时点」 must not silently stop the timer.
    */
   dueOccurrence(scheduleId: string, now: number): StewardOccurrence | null {
     this.assertOpen()
     const row = this.db
       .prepare(
         `SELECT ${OCCURRENCE_COLUMNS} FROM steward_schedule_occurrences
-          WHERE scheduleId = ? AND state = 'pending' AND at <= ?
+          WHERE scheduleId = ? AND state <> 'fired' AND at <= ?
           ORDER BY at ASC LIMIT 1`
       )
       .get(scheduleId, now)
@@ -124,8 +130,8 @@ export abstract class SerializedOccurrenceWriter extends SerializedTriggerWriter
   }
 
   /**
-   * Consume one due occurrence: the oldest still-`pending` instant at or before `now`, marked
-   * `current` in the same transaction as the read. `dueOccurrence` alone answers the same instant on
+   * Consume one due occurrence: the oldest instant at or before `now` that has not fired, marked
+   * `fired` in the same transaction as the read. `dueOccurrence` alone answers the same instant on
    * every call until something marks it, so a scheduler that read then marked would fire a minute
    * twice across a restart — and two schedulers would both fire it. The read and the mark share one
    * write, so whoever takes it first (this table's row lock) is the only one who gets it.
@@ -138,7 +144,7 @@ export abstract class SerializedOccurrenceWriter extends SerializedTriggerWriter
       }
       this.db
         .prepare(
-          "UPDATE steward_schedule_occurrences SET state = 'current' WHERE id = ? AND state = 'pending'"
+          "UPDATE steward_schedule_occurrences SET state = 'fired' WHERE id = ? AND state <> 'fired'"
         )
         .run(due.id)
       return due

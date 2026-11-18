@@ -42,12 +42,21 @@ describe('dueOccurrence', () => {
     expect(s.dueOccurrence('s1', 999)).toBeNull()
   })
 
-  it('answers null once every occurrence in the window is in the past', () => {
+  it('still fires an occurrence a person has answered about', () => {
     const s = makeStore()
     s.rollOccurrences('p1', window('s1', [1000]))
-    s.markOccurrencesCurrent('s1')
-    // Mutation: read `current` rows as "still pending" → an answered schedule fires the same instant
-    // every tick.
+    s.markOccurrencesPinned('s1')
+    // §5.4: 已物化的照常触发 — answering "keep old times" (or "use new") is a statement about which
+    // reading produced the instant, never about whether the timer runs. Mutation: filter the due
+    // check on `pending` → both answers silently stop the schedule forever.
+    expect(s.dueOccurrence('s1', 5000)?.at).toBe(1000)
+  })
+
+  it('answers null for an occurrence that has already fired', () => {
+    const s = makeStore()
+    s.rollOccurrences('p1', window('s1', [1000]))
+    s.takeDueOccurrence('s1', 1500)
+    // Mutation: read `fired` rows as due again → the scheduler fires the same minute every tick.
     expect(s.dueOccurrence('s1', 5000)).toBeNull()
   })
 })
