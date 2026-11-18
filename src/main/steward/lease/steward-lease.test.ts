@@ -6,7 +6,7 @@
  * plus the `fencing` predicate can let two holders in. An in-process test would pass even if the
  * UPDATE forgot `WHERE fencing = ?`, since one connection's writes are serialized anyway.
  */
-import { execFile } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -189,6 +189,51 @@ describe('the lease owner', () => {
     expect(heartbeatLease(other, 'orcad', 1, 2_000)).toBe('busy')
     db.exec('ROLLBACK')
     expect(holdsLease(other, 1)).toBe(true)
+  })
+
+  it('takes over a lease whose holder process is gone, without waiting out the TTL', () => {
+    const path = ledgerPath()
+    migratedLedger(path)
+    const db = open(path)
+    // A real exited process's pid: a host that crashed or quit without stopping its heartbeat.
+    const gone = spawnSync(process.execPath, ['-e', ''])
+    if (gone.pid === undefined) {
+      throw new Error('the probe process never started')
+    }
+    const now = 10_000
+    acquireLease(db, 'desktop-crashed', gone.pid, now - 1, 0, 0)
+    const acquired = acquireStewardLease({
+      db,
+      holder: 'desktop',
+      pid: process.pid,
+      now: () => now,
+      schedule: () => NEVER_FIRES
+    })
+    // Mutation: drop the dead-pid retry → this host waits out the TTL (60s) as a viewer even though
+    // nobody holds the lease, and a crash-restart leaves the steward not running at all.
+    if (acquired.kind !== 'acquired') {
+      throw new Error('a lease whose holder is gone must be acquirable now')
+    }
+    owners.push(acquired.owner)
+    expect(acquired.owner.fencing).toBe(2)
+    expect(acquired.owner.quarantined).toMatchObject({ holder: 'desktop-crashed' })
+  })
+
+  it('leaves a fresh lease with a live holder alone', () => {
+    const path = ledgerPath()
+    migratedLedger(path)
+    const db = open(path)
+    // A live process that is not this one: the test runner that spawned it.
+    acquireLease(db, 'orcad', process.ppid, 9_999, 0, 0)
+    const acquired = acquireStewardLease({
+      db,
+      holder: 'desktop',
+      pid: process.pid,
+      now: () => 10_000,
+      schedule: () => NEVER_FIRES
+    })
+    // Mutation: retry regardless of liveness → two live routers on one ledger.
+    expect(acquired).toMatchObject({ kind: 'held', holder: 'orcad' })
   })
 })
 

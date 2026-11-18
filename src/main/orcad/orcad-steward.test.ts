@@ -93,7 +93,9 @@ describe('startStewardInOrcad', () => {
       providerReady: Promise.resolve(),
       ledgerPath: path,
       holder: 'orcad-a',
-      pid: 201,
+      // A live pid, not a made-up one: the second host's `held` answer now depends on the holder
+      // still existing (§6.1 item 4), and a fake pid would make this first host look crashed.
+      pid: process.pid,
       boot,
       now: () => 1_000
     })

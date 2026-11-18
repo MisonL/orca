@@ -64,16 +64,20 @@ function defaultSchedule(tick: () => void, everyMs: number): { stop(): void } {
 export function acquireStewardLease(host: StewardLeaseHost): AcquireResult {
   const { db, holder, pid } = host
   const now = host.now ?? Date.now
-  const current = readLease(db)
-  const acquired = acquireLease(
-    db,
-    holder,
-    pid,
-    now(),
-    now() - LEASE_TTL_MS,
-    // A missing row acquires unconditionally; the token is then whatever the insert chose.
-    current?.fencing ?? 0
-  )
+  let current = readLease(db)
+  let acquired = acquireLease(db, holder, pid, now(), now() - LEASE_TTL_MS, current?.fencing ?? 0)
+  if (!acquired.acquired) {
+    // §6.1 item 4: a fresh heartbeat from a process that no longer exists is a crash, not a live
+    // holder — without this, a host that restarts inside the TTL finds its own predecessor's lease
+    // and has to stay a viewer until the heartbeat ages out (or forever, if it does not retry).
+    // The pid is only a hint: a reused pid makes this wait out the TTL, which is the safe side, and
+    // the takeover still carries the token it read, so a third process racing in between is refused.
+    const held = readLease(db)
+    if (held !== null && held.pid !== pid && !processIsAlive(held.pid)) {
+      current = held
+      acquired = acquireLease(db, holder, pid, now(), now(), held.fencing)
+    }
+  }
   if (!acquired.acquired) {
     return {
       kind: 'held',
@@ -87,6 +91,23 @@ export function acquireStewardLease(host: StewardLeaseHost): AcquireResult {
       ? { holder: current.holder, pid: current.pid, fencing: current.fencing }
       : null
   return { kind: 'acquired', owner: startOwner(host, acquired.fencing, quarantined) }
+}
+
+/**
+ * Whether the pid names a process that exists. `EPERM` means it exists and belongs to someone else;
+ * anything but `ESRCH` answers "alive", because a wrong "dead" answer takes a lease from a host that
+ * is still working.
+ */
+function processIsAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false
+  }
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as { code?: unknown }).code !== 'ESRCH'
+  }
 }
 
 function startOwner(
