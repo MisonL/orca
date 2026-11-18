@@ -238,8 +238,17 @@ export abstract class SerializedRunWriter extends SerializedControlStateWriter {
     endedAt?: number,
     event?: Omit<StewardEvent, 'id' | 'runId'>
   ): FinishRunResult {
+    // A person's own stop is a question, not a verdict (§8.1: it writes no failure conclusion), so
+    // it keeps its own state even when a watchdog recorded a kill. Every other settler here — the
+    // exit observer above all, which sees a killed PTY as `operator_close` — settles `failed`.
     return this.runSerializedWrite(() =>
-      this.settleRunTo(id, state, endedAt ?? Date.now(), event, 'failed')
+      this.settleRunTo(
+        id,
+        state,
+        endedAt ?? Date.now(),
+        event,
+        state === 'needs-human' ? 'needs-human' : 'failed'
+      )
     )
   }
 

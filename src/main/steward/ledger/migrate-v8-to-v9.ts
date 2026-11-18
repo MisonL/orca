@@ -36,14 +36,34 @@ export const MIGRATE_V8_TO_V9_COLUMNS = [
 const V9_TABLES_SQL = V9_TABLE_DDL
 
 /**
- * Step 3: stamp every existing row with a cursor value. Ordering by `id` (and, for runs, by
- * `startedAt`) makes the result deterministic across openers racing the same migration; the rows
- * predate the cursor, so any monotone assignment is correct as long as it is stable.
+ * Step 3: stamp every existing row with a cursor value. The cursor is one number shared by three
+ * tables whose `id`s are independent — a run has a text id, its `startedAt` is a wall clock, and
+ * neither is comparable with a decision's integer id or with the counter the writer stamps. A
+ * remote reader asks `updatedAt > sinceAt`, so the backfill assigns **one ordinal sequence across
+ * all three tables**, each table ordered by its own id and offset past the tables before it.
+ *
+ * Two shapes do not work in SQLite, both measured. A window function repeats the last ordinal for
+ * every row, because the UPDATE's row loop runs before the subquery the window needs. And inside
+ * the SET's subquery, a target-table name the planner resolves itself (a derived `SELECT id` list,
+ * or `FROM … AS run`) hands back the UPDATE's own row, so every run would be compared with itself.
+ * The `earlier` / `candidates` scans are the shape the planner leaves to the correlation.
  */
 const V9_BACKFILL_SQL = `
 UPDATE steward_decisions SET updatedAt = id WHERE updatedAt IS NULL;
-UPDATE steward_project_events SET updatedAt = id WHERE updatedAt IS NULL;
-UPDATE steward_runs SET updatedAt = startedAt WHERE updatedAt IS NULL;
+UPDATE steward_project_events SET updatedAt = id + (
+  SELECT COALESCE(COUNT(*), 0) FROM steward_decisions
+) WHERE updatedAt IS NULL;
+UPDATE steward_runs
+   SET updatedAt = (SELECT COALESCE(COUNT(*), 0) FROM steward_project_events)
+                 + (SELECT MAX(earlier.ordinal) FROM (
+                      SELECT candidates.id,
+                             candidates.id + (SELECT COALESCE(COUNT(*), 0) FROM steward_decisions)
+                             + (SELECT COUNT(*) FROM steward_runs AS preceding
+                                 WHERE preceding.id <= candidates.id) AS ordinal
+                        FROM steward_runs AS candidates
+                    ) AS earlier
+                     WHERE earlier.id <= steward_runs.id)
+ WHERE updatedAt IS NULL;
 UPDATE steward_cursor SET value = MAX(
   value,
   COALESCE((SELECT MAX(updatedAt) FROM steward_decisions), 0),

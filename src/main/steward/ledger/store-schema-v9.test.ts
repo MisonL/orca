@@ -101,21 +101,53 @@ describe('schema v9', () => {
   it('backfills the cursor on every row it inherited', () => {
     const path = temporaryLedgerPath()
     createV8Ledger(path)
+    // A second run whose id sorts *after* `run1`, so a backfill that ordered runs wrongly (or reused
+    // `startedAt`, which is a wall clock in the hundreds) would show up as a collision.
+    raw(path, (db) =>
+      db
+        .prepare(
+          `INSERT INTO steward_runs (id, taskId, agent, launchCommand, cwd, environmentId, state, startedAt, pty_id, worktree_id, baseSha)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          'run2',
+          't1',
+          'claude',
+          'claude',
+          '/tmp/a',
+          'env1',
+          'running',
+          500,
+          'pty2',
+          'r::/tmp/a',
+          'sha1'
+        )
+    )
     openAt(path)
-    const { decisionAt, eventAt, runAt, cursor } = raw(path, (db) => ({
-      decisionAt: db.prepare('SELECT updatedAt FROM steward_decisions').get()?.updatedAt as number,
-      eventAt: db.prepare('SELECT updatedAt FROM steward_project_events').get()
-        ?.updatedAt as number,
-      runAt: db.prepare('SELECT updatedAt FROM steward_runs').get()?.updatedAt as number,
-      cursor: db.prepare("SELECT value FROM steward_cursor WHERE name = 'updatedAt'").get()
-        ?.value as number
-    }))
-    for (const value of [decisionAt, eventAt, runAt]) {
-      expect(typeof value).toBe('number')
-      expect(value).toBeGreaterThan(0)
+    const { stamps, cursor } = raw(path, (db) => {
+      const rows = [
+        ...db.prepare('SELECT id, updatedAt FROM steward_decisions').all(),
+        ...db.prepare('SELECT id, updatedAt FROM steward_project_events').all(),
+        ...db.prepare('SELECT id, updatedAt FROM steward_runs').all()
+      ]
+      return {
+        stamps: rows.map((row) => Number(row.updatedAt)),
+        cursor: db.prepare("SELECT value FROM steward_cursor WHERE name = 'updatedAt'").get()
+          ?.value as number
+      }
+    })
+    // One row per v8 table, plus the second run: three tables, four rows.
+    expect(stamps.length).toBe(4)
+    for (const stamp of stamps) {
+      expect(Number.isInteger(stamp)).toBe(true)
+      expect(stamp).toBeGreaterThan(0)
     }
+    // Mutation: backfill each table from its own id, or stamp runs with `startedAt` → a row's stamp
+    // collides with another table's (or sits at 500), and `updatedAt > sinceAt` hides or re-delivers
+    // rows for every remote reader.
+    expect(new Set(stamps).size).toBe(stamps.length)
     // The cursor can never trail a stamped row, or a delta read would re-deliver it forever.
-    expect(cursor).toBeGreaterThanOrEqual(Math.max(decisionAt, eventAt, runAt))
+    expect(cursor).toBe(Math.max(...stamps))
   })
 
   /**
