@@ -98,6 +98,20 @@ describe('beginAttemptRun with a budget', () => {
     expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(0)
   })
 
+  it('keeps a settled reservation when an unstarted attempt is rolled back', () => {
+    const s = makeStore()
+    const { runId } = begin(s, 'a')
+    // The orphan sweep settled this row already (its heartbeat stopped): the money counts as spent
+    // by design, and a rollback must not un-spend it. The dispatch's `at` is wall-clock, so the
+    // sweep's "now" has to be past that plus three periods.
+    expect(s.reclaimOrphanReservations(Date.now() + 20_000 * 3 + 1, 20_000)).toHaveLength(1)
+    expect(s.rollbackUnstartedAttempt(runId)).toBe(true)
+    // Mutation: drop the `settledAt IS NULL` guard → the settled row is deleted and the day's spend
+    // silently drops back to $0 behind the budget's back.
+    expect(s.reservationOf(runId)).toMatchObject({ settledAt: expect.any(Number) })
+    expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(1)
+  })
+
   it('leaves everything as it was when no budget is configured', () => {
     const s = makeStore()
     const { runId } = s.beginAttemptRun({
