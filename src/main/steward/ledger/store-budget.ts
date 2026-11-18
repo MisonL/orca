@@ -61,7 +61,11 @@ export type StewardBudgetStore = {
     heartbeatPeriodMs: number,
     periods?: number
   ): BudgetReservation[]
-  spentUsd(dayKey: string, scope: ReservationScope, projectId?: string): number
+  /** A project total cannot be answered without its project, so the type refuses to ask. */
+  spentUsd: {
+    (dayKey: string, scope: 'global'): number
+    (dayKey: string, scope: 'project', projectId: string): number
+  }
   reservationOf(runId: string): BudgetReservation | null
 }
 
@@ -170,7 +174,7 @@ export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter 
   }
 
   /** What a day and scope already hold — settled rows at what they cost, open ones at what they reserved. */
-  spentUsd(dayKey: string, scope: ReservationScope, projectId?: string): number {
+  spentUsd(dayKey: string, scope: 'global' | 'project', projectId?: string): number {
     this.assertOpen()
     return this.spentOn(dayKey, scope, projectId)
   }
@@ -190,6 +194,14 @@ export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter 
    * simultaneous claims all pass at once.
    */
   private spentOn(dayKey: string, scope: ReservationScope, projectId?: string): number {
+    // A project total without a project id is not zero spent — it is a caller that lost the id. Zero
+    // would pass every cap and be quoted to a person as "of $x used"; refusing keeps that silent
+    // bypass out of the budget's only arithmetic.
+    if (scope === 'project' && projectId === undefined) {
+      throw new Error(
+        'a project budget total needs the projectId; without one it cannot be counted'
+      )
+    }
     const row =
       scope === 'global'
         ? this.db
@@ -203,7 +215,7 @@ export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter 
               `SELECT COALESCE(SUM(estimatedUsd), 0) AS total FROM steward_budget_reservations
                 WHERE dayKey = ? AND projectId = ?`
             )
-            .get(dayKey, projectId ?? '')
+            .get(dayKey, projectId)
     return Number(row?.total ?? 0)
   }
 }

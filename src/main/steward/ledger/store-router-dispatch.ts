@@ -351,6 +351,11 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterRun
       this.db
         .prepare('UPDATE steward_tasks SET attemptCount = MAX(attemptCount - 1, 0) WHERE id = ?')
         .run(String(run.taskId))
+      // The attempt never spawned, so whatever it reserved is money never promised to a process.
+      // Leaving it behind would count a deferred tick against the day's budget until the orphan
+      // sweep — and the orphan sweep deliberately counts a reclaimed row as spent (a reservation
+      // whose run may have worked must stay charged), so nothing downstream would ever release it.
+      this.db.prepare('DELETE FROM steward_budget_reservations WHERE runId = ?').run(runId)
       return true
     })
   }

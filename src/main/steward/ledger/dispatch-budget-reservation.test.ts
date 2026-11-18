@@ -84,6 +84,20 @@ describe('beginAttemptRun with a budget', () => {
     }
   })
 
+  it('gives the day’s money back when an unstarted attempt is rolled back', () => {
+    const s = makeStore()
+    const { runId } = begin(s, 'a')
+    expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(1)
+
+    expect(s.rollbackUnstartedAttempt(runId)).toBe(true)
+
+    // The attempt never spawned. Mutation: leave the reservation → the deferred tick stays charged
+    // for the rest of the day (the orphan sweep counts reclaimed rows as spent by design), and four
+    // more deferrals close a $5 day with nothing ever having run.
+    expect(s.reservationOf(runId)).toBeNull()
+    expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(0)
+  })
+
   it('leaves everything as it was when no budget is configured', () => {
     const s = makeStore()
     const { runId } = s.beginAttemptRun({

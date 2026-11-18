@@ -73,6 +73,16 @@ describe('claimReservation', () => {
     expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(1)
   })
 
+  it('refuses a project total without a project id instead of saying zero', () => {
+    const s = makeStore()
+    claim(s, { runId: 'r1', estimatedUsd: 3 })
+    // Mutation: answer 0 for a missing projectId → a caller that lost the id reads "nothing spent"
+    // and every cap passes; the type refuses this at compile time, and this pins the runtime too.
+    expect(() => (s.spentUsd as (...args: unknown[]) => number)('2026-11-17', 'project')).toThrow(
+      'needs the projectId'
+    )
+  })
+
   it('counts today’s reservations only', () => {
     const s = makeStore()
     claim(s, { runId: 'r1', dayKey: '2026-11-16' })
