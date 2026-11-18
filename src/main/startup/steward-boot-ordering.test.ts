@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The lifecycle observer owns its own suite and pulls the daemon provider graph in; here it only has
@@ -10,8 +13,11 @@ vi.mock('../steward/boot', () => ({ bootStewardLedger: vi.fn(async () => {}) }))
 
 import type { LedgerStore } from '../steward/ledger/store'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
+import SyncDatabase from '../sqlite/sync-database'
 import { bootStewardLedger } from '../steward/boot'
 import { getLedger } from '../steward/ledger/ledger-singleton'
+import { openLedger } from '../steward/ledger/store'
+import { acquireLease, LEASE_HEARTBEAT_MS, LEASE_TTL_MS } from '../steward/lease/steward-lease'
 import { startRouterRuntime } from '../steward/router/router-runtime'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 import {
@@ -235,5 +241,111 @@ describe('bootStewardLedgerAndRouter', () => {
     stopStewardRouter()
     stopStewardRouter()
     expect(dispose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('bootStewardLedgerAndRouter under the ledger lease', () => {
+  const directories: string[] = []
+  const connections: SyncDatabase[] = []
+
+  /** A store whose only real part is the file it was opened on: the lease needs that, nothing else. */
+  function fileStore(): { store: LedgerStore; path: string; fence: ReturnType<typeof vi.fn> } {
+    const directory = mkdtempSync(join(tmpdir(), 'steward-boot-lease-'))
+    directories.push(directory)
+    const path = join(directory, 'ledger.db')
+    openLedger(path).close()
+    const db = new SyncDatabase(path)
+    connections.push(db)
+    const fence = vi.fn()
+    return { store: { db, holdLeaseFence: fence } as unknown as LedgerStore, path, fence }
+  }
+
+  function otherProcess(path: string): SyncDatabase {
+    const db = new SyncDatabase(path)
+    connections.push(db)
+    return db
+  }
+
+  beforeEach(() => {
+    stopStewardRouter()
+    dispose.mockClear()
+    vi.mocked(bootStewardLedger).mockReset()
+    vi.mocked(bootStewardLedger).mockResolvedValue(undefined)
+    vi.mocked(startRunLifecycleObserver).mockReset()
+    vi.mocked(startRunLifecycleObserver).mockResolvedValue(undefined)
+    vi.mocked(startRouterRuntime).mockReset()
+    vi.mocked(startRouterRuntime).mockImplementation(() => ({ dispose }))
+  })
+
+  afterEach(() => {
+    stopStewardRouter()
+    vi.useRealTimers()
+    for (const db of connections.splice(0)) {
+      db.close()
+    }
+    for (const directory of directories.splice(0)) {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('takes the lease before starting the router, and fences the store with its token', async () => {
+    const { store: leased, fence } = fileStore()
+    vi.mocked(getLedger).mockReturnValue(leased)
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+
+    // Mutation: start the router without the lease → two hosts judge one ledger, which is what §6.1's
+    // 互斥 is about, and `fence` is never called.
+    expect(fence).toHaveBeenCalledWith(1)
+    expect(startRouterRuntime).toHaveBeenCalledWith({ store: leased, runtime })
+  })
+
+  it('leaves the router to the host that holds the lease', async () => {
+    const { store: leased, path, fence } = fileStore()
+    const now = Date.now()
+    expect(
+      acquireLease(otherProcess(path), 'orcad-1', 111, now, now - LEASE_TTL_MS, 0)
+    ).toMatchObject({ acquired: true })
+    vi.mocked(getLedger).mockReturnValue(leased)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+
+    // Mutation: treat `held` as an error and start anyway → two routers over one ledger, which is
+    // exactly the state a `serve --supervise` plus an open window used to produce.
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+    expect(fence).not.toHaveBeenCalled()
+    expect(warn.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
+      'desktop is a viewer: orcad-1 holds the router lease'
+    )
+    warn.mockRestore()
+  })
+
+  it('stops judging when another host takes the lease away', async () => {
+    // Only the interval is faked: the takeover below is written with the real clock.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path, fence } = fileStore()
+    vi.mocked(getLedger).mockReturnValue(leased)
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    expect(startRouterRuntime).toHaveBeenCalled()
+
+    // A takeover needs the current holder's heartbeat to be stale, so it happens "a minute later".
+    const later = Date.now() + LEASE_TTL_MS + 1
+    expect(
+      acquireLease(otherProcess(path), 'orcad-2', 222, later, later - LEASE_TTL_MS, 1)
+    ).toMatchObject({ acquired: true, fencing: 2 })
+    vi.advanceTimersByTime(LEASE_HEARTBEAT_MS)
+
+    // Mutation: swallow `false` from the heartbeat → the router keeps ticking with a dead token and
+    // every write it makes rolls back on the fence, one console line per tick.
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(fence).toHaveBeenLastCalledWith(null)
+  })
+
+  it('runs the router unfenced on a ledger no other process can open', async () => {
+    // An in-memory ledger is private to this process: there is no second host for a lease to keep out.
+    vi.mocked(getLedger).mockReturnValue(store)
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    expect(startRouterRuntime).toHaveBeenCalledWith({ store, runtime })
   })
 })

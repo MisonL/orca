@@ -1,6 +1,10 @@
+import SyncDatabase from '../sqlite/sync-database'
 import { bootStewardLedger } from '../steward/boot'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import { getLedger } from '../steward/ledger/ledger-singleton'
+import { ledgerDatabasePathOf } from '../steward/ledger/serialized-writer'
+import type { LedgerStore } from '../steward/ledger/store'
+import { acquireStewardLease, type StewardLeaseOwner } from '../steward/lease/lease-owner'
 import { startRouterRuntime } from '../steward/router/router-runtime'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 
@@ -47,7 +51,23 @@ export async function bootStewardLedgerAfterProviderReady(
 let stopRouter: (() => void) | null = null
 
 /**
- * Boot the ledger and then start the router on top of it.
+ * The lease this process holds while it runs the router (§6.1): the token, the beat that renews it,
+ * and the connection both live on. Kept beside the router because they have one lifetime — the
+ * router may judge only for as long as the token is this process's.
+ */
+type RouterLease = { store: LedgerStore; owner: StewardLeaseOwner; connection: SyncDatabase }
+
+let routerLease: RouterLease | null = null
+
+/**
+ * Boot the ledger and then start the router on top of it — under the ledger's own lease, because a
+ * ledger may have only one router (§6.1). The daemon (`orca-steward.ts`) does the same; this is the
+ * window-mode half, and without it an `orca serve --supervise` and an open window would both tick.
+ *
+ * A lease this process cannot take means another host owns the ledger: the desktop stays a viewer and
+ * no router is wired, which is the mode §6.1 gives a second instance. The token is installed on the
+ * store as a fence, so a write attempted after a takeover rolls back instead of landing beside the
+ * new owner's.
  *
  * The boot failure is the caller's, exactly as before: a ledger that could not open is a startup
  * problem, and the caller already has its try/catch for it. The router is not: it is a consumer of
@@ -55,7 +75,8 @@ let stopRouter: (() => void) | null = null
  * running without it rather than fail startup for a judgement engine.
  *
  * There is no quit path: the process exiting releases the timers and the subscriptions, and the
- * ledger holds every claim, so the next launch re-wires the same sources.
+ * ledger holds every claim, so the next launch re-wires the same sources. A lease left behind by a
+ * process that exited is taken over once its heartbeat goes stale (§6.1's TTL).
  */
 export async function bootStewardLedgerAndRouter(
   providerReady: Promise<unknown>,
@@ -69,9 +90,57 @@ export async function bootStewardLedgerAndRouter(
       return
     }
     stopStewardRouter()
+    const lease = takeRouterLease(store)
+    if (lease === 'held') {
+      return
+    }
+    if (lease !== null) {
+      routerLease = lease
+      store.holdLeaseFence(lease.owner.fencing)
+    }
     stopRouter = startRouterRuntime({ store, runtime: dispatchRuntime }).dispose
   } catch (error) {
     console.error('[steward] router not started; startup continues without it:', error)
+  }
+}
+
+/**
+ * Take the router lease, or learn that another host has it.
+ *
+ * `'held'` is a mode, not a failure: the desktop keeps whatever it was already doing and simply does
+ * not judge. `null` is "there is nothing to take" — an in-memory ledger is private to this process,
+ * so there is no second host for a lease to exclude.
+ */
+function takeRouterLease(store: LedgerStore): RouterLease | 'held' | null {
+  const path = ledgerDatabasePathOf(store)
+  if (path === undefined) {
+    return null
+  }
+  // Its own connection: the store's write funnel refuses a write issued while another is running,
+  // and the heartbeat firing mid-decision on the store's connection would be exactly that.
+  const connection = new SyncDatabase(path)
+  connection.pragma('busy_timeout = 2000')
+  try {
+    const acquired = acquireStewardLease({
+      db: connection,
+      holder: `desktop-${String(process.pid)}`,
+      pid: process.pid,
+      onLost: (reason) => {
+        console.warn(`[steward] desktop lost the router lease (${reason}); it will not judge again`)
+        stopStewardRouter()
+      }
+    })
+    if (acquired.kind === 'held') {
+      console.warn(
+        `[steward] desktop is a viewer: ${acquired.holder} holds the router lease (fencing ${String(acquired.fencing)})`
+      )
+      connection.close()
+      return 'held'
+    }
+    return { store, owner: acquired.owner, connection }
+  } catch (error) {
+    connection.close()
+    throw error
   }
 }
 
@@ -80,4 +149,13 @@ export function stopStewardRouter(): void {
   const stop = stopRouter
   stopRouter = null
   stop?.()
+  const lease = routerLease
+  routerLease = null
+  if (lease !== null) {
+    // The fence comes off with the token: what this process writes after it stops judging (an exit
+    // observation, a viewer's recovery claim) is not a decision beside the new owner's.
+    lease.store.holdLeaseFence(null)
+    lease.owner.stop()
+    lease.connection.close()
+  }
 }

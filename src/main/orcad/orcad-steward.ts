@@ -93,6 +93,7 @@ export async function startStewardInOrcad(input: StewardOrcadHostInput): Promise
   const holder = input.holder ?? `orcad-${String(input.pid ?? process.pid)}`
   const now = input.now ?? Date.now
   const leaseConnection = openLeaseConnection(store)
+  let router: { dispose(): void } | null = null
   const acquired = acquireStewardLease({
     db: leaseConnection,
     holder,
@@ -102,6 +103,11 @@ export async function startStewardInOrcad(input: StewardOrcadHostInput): Promise
       console.warn(
         `[steward] orcad lost the router lease (${reason}); it will not write decisions again`
       )
+      // The lease is what let the router judge; the beat has stopped and the token is stale, so every
+      // later write would roll back on the fence anyway. Stop the loop rather than let it retry into
+      // refusals.
+      router?.dispose()
+      router = null
       input.onLeaseLost?.(reason)
     }
   })
@@ -117,6 +123,9 @@ export async function startStewardInOrcad(input: StewardOrcadHostInput): Promise
   }
 
   const lease: StewardLeaseOwner = acquired.owner
+  // Every write this host makes now has to prove it still holds the token (§6.1 item 3): a takeover
+  // that lands while a decision is being written turns that write into a rollback.
+  store.holdLeaseFence(lease.fencing)
   const runtime = input.runtime()
   if (runtime === null) {
     console.warn('[steward] orcad owns the lease but has no terminal runtime; answers will refuse')
@@ -126,13 +135,13 @@ export async function startStewardInOrcad(input: StewardOrcadHostInput): Promise
       fencing: lease.fencing,
       stop: () => {
         installStewardRemoteGateway(null)
+        store.holdLeaseFence(null)
         lease.stop()
         leaseConnection.close()
       }
     }
   }
 
-  let router: { dispose(): void } | null = null
   try {
     router = startRouterRuntime({ store, runtime })
   } catch (error) {
@@ -156,7 +165,9 @@ export async function startStewardInOrcad(input: StewardOrcadHostInput): Promise
         console.error('[steward] orcad: router teardown failed:', error)
       }
       clearRouterActions(getRouterActions() ?? undefined)
-      // The lease is released last: the router is stopped before the heartbeat that proved ownership.
+      // The lease is released last: the router is stopped before the heartbeat that proved ownership,
+      // and the fence goes before the beat so no write is refused after this host stops judging.
+      store.holdLeaseFence(null)
       lease.stop()
       leaseConnection.close()
     }

@@ -67,6 +67,12 @@ export type LedgerStore = StewardTriggerStore &
   StewardBudgetStore &
   StewardRunCostStore & {
     close(): void
+    /**
+     * Require every later write to hold this lease token, or stop requiring one with `null` (§6.1
+     * item 3). Set by whichever host acquired the router lease; a process that never acquired one
+     * leaves it unset.
+     */
+    holdLeaseFence(fencing: number | null): void
     getSchemaVersion(): number
     listOpenRuns(): StewardRun[]
     /**
