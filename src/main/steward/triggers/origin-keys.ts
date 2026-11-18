@@ -81,8 +81,9 @@ export function scheduleExternalId(scheduleId: string, occurrence: number | stri
 function segmentOf(value: string): string {
   const trimmed = value.trim()
   if (trimmed === '') {
-    // An empty segment would make `gh:h::issue:1` — two different objects share one key.
-    return '~'
+    // An empty segment would make `gh:h::issue:1` — two different objects share one key. The
+    // placeholder is itself escaped, so a field that really is `~` cannot land on it.
+    return '%7E'
   }
   return trimmed.replaceAll('%', '%25').replaceAll(':', '%3A')
 }

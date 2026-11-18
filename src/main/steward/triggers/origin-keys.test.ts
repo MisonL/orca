@@ -50,6 +50,14 @@ describe('github keys', () => {
 })
 
 describe('im keys', () => {
+  it('a field that is literally `~` cannot land on an empty field’s key', () => {
+    // The empty segment's placeholder must be a value no field can spell. Mutation: return the bare
+    // `~` → an empty host and a host named `~` produce the same key, and two objects merge.
+    const emptyHost = githubOriginKey({ ...gh, host: '' })
+    const tildeHost = githubOriginKey({ ...gh, host: '~' })
+    expect(emptyHost).not.toBe(tildeHost)
+  })
+
   it('names the object and the message', () => {
     expect(imOriginKey(im)).toBe('im:tenant-a:app-1:feishu:general:thread-1')
     expect(imExternalId(im, 'om-123')).toBe('im:tenant-a:app-1:feishu:general:thread-1:om-123')
