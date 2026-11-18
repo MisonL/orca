@@ -68,7 +68,10 @@ describe('appendCommandEvidence', () => {
     createV8Ledger(path)
     const before = tables(path)
     const result = appendCommandEvidence(path, 'run1', '{"command":"npm test","exitCode":0}', 99)
-    expect(result).toEqual({ written: true })
+    // A v8 file has no cost table: the evidence is legal and lands, and the result says the cost
+    // cannot be read from it. Mutation: report `counted` unconditionally → a worker believes a
+    // command on a mid-upgrade file was counted.
+    expect(result).toEqual({ written: true, runCost: 'not-counted' })
     expect(commandEvents(path)).toEqual([{ command: 'npm test', exitCode: 0 }])
     expect(tables(path)).toEqual(before)
     const db = new SyncDatabase(path)
@@ -95,8 +98,10 @@ describe('appendCommandEvidence', () => {
     } finally {
       seed.close()
     }
+    // On v9 the same write is countable. Mutation: answer `not-counted` for every file → this fails.
     expect(appendCommandEvidence(path, 'run9', '{"command":"ls","exitCode":0}', 1)).toEqual({
-      written: true
+      written: true,
+      runCost: 'counted'
     })
     expect(commandEvents(path)).toEqual([{ command: 'ls', exitCode: 0 }])
   })
@@ -107,6 +112,18 @@ describe('appendCommandEvidence', () => {
     const path = temporaryLedgerPath()
     createV8Ledger(path)
     raiseTransitionMarker(path, 1)
+    const result = appendCommandEvidence(path, 'run1', '{"command":"npm test","exitCode":0}')
+    expect(result).toEqual({ written: false, reason: 'migration-in-progress' })
+    expect(commandEvents(path)).toEqual([])
+  })
+
+  it('refuses a marker beside the ledger, the spelling a newer owner may use', () => {
+    // C-M4-19.5: the upgrade that strands this verify may be a build that raises its marker outside
+    // the file (the design says "beside the ledger"). That spelling must stop the write too.
+    // Mutation: consult only `transitionMarkerPath` → this write lands in the half-migrated file.
+    const path = temporaryLedgerPath()
+    createV8Ledger(path)
+    writeFileSync(`${path}.migration-in-progress`, String(process.pid))
     const result = appendCommandEvidence(path, 'run1', '{"command":"npm test","exitCode":0}')
     expect(result).toEqual({ written: false, reason: 'migration-in-progress' })
     expect(commandEvents(path)).toEqual([])
@@ -167,7 +184,7 @@ describe('appendCommandEvidence', () => {
     // exactly the payload shape the verifier has always written, so old readers keep working.
     expect(
       appendCommandEvidence(path, 'run1', { command: "npm test -- 'a b'", exitCode: 3 }, 7)
-    ).toEqual({ written: true })
+    ).toEqual({ written: true, runCost: 'not-counted' })
     expect(commandEvents(path)).toEqual([{ command: "npm test -- 'a b'", exitCode: 3 }])
   })
 

@@ -93,14 +93,21 @@ function recordCommand(
   runId: string,
   args: string[],
   exitCode: number
-): { written: boolean; detail?: string } {
+): EvidenceReport {
   const result = appendCommandEvidence(
     ledgerPath,
     runId,
     JSON.stringify({ command: commandLine(args), exitCode })
   )
-  return result.written ? { written: true } : { written: false, detail: result.reason }
+  return result.written
+    ? { written: true, runCost: result.runCost }
+    : { written: false, detail: result.reason }
 }
+
+/** What the worker is told about its evidence, and whether its run's cost can count from it. */
+type EvidenceReport =
+  | { written: true; runCost: 'counted' | 'not-counted' }
+  | { written: false; detail?: string }
 
 /**
  * Run `argv` as a real child with the caller's standard streams, so output and exit code are the
@@ -203,9 +210,16 @@ export async function runVerifyCommand(ctx: HandlerContext): Promise<void> {
  * returned. The machine-readable line is therefore the only channel a worker may read, and it is
  * emitted on every path so its absence — not its value — is what would signal a broken verify.
  */
-function reportEvidence(result: { written: boolean; detail?: string }): void {
+function reportEvidence(result: EvidenceReport): void {
   if (result.written) {
     process.stdout.write('evidence: written\n')
+    // A v8 file takes the evidence but has no cost table to count it through (Task 5 / Task 9).
+    // Said on stderr, not as a second stdout line: the worker's cost check reads this channel only.
+    if (result.runCost === 'not-counted') {
+      process.stderr.write(
+        'steward verify: the ledger predates run costs; this command cannot be counted against the run\n'
+      )
+    }
     return
   }
   process.stderr.write(`steward verify: evidence not recorded (${result.detail ?? 'unknown'})\n`)
