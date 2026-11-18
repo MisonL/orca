@@ -5,16 +5,23 @@ import { SerializedTriggerWriter } from './store-triggers'
  * instants, so an upgrade that changes how a dialect is read cannot silently move times that were
  * already promised. `(scheduleId, at)` is UNIQUE: rolling the window again after a restart writes
  * nothing for minutes already in the table.
- *
- * Occurrence state (design §5.4 三态): `pinned` (a person chose the old times, keep rolling with the
- * frozen parser), `current` (a person chose the new times), `pending` (nobody has answered — the
- * already-written occurrences still fire, and rolling stops).
  */
 
 /**
- * `pending`/`current`/`pinned` are the person's answer to a semantics change; `fired` is the one
- * state that is not an answer at all — the instant happened. A person's answer must never stop a
- * schedule from firing (§5.4: "已物化的照常触发"), so the due check looks at `fired` alone.
+ * One `state` column carries two different things, because the plan fixes this table at
+ * `(id, scheduleId, projectId, at, state)` — there is no second column to hold "which reading
+ * produced this instant" beside "it has happened".
+ *
+ * The person's answer to a semantics change is `pinned` (keep the old times), `current` (use the new
+ * ones) or `pending` (nobody has answered). The instant happening is `fired`. A fourth value here is
+ * not a fourth answer: `fired` **replaces** whichever answer the row had, so a fired row no longer
+ * says which parser produced it. That is a deliberate, documented loss, not an oversight: the only
+ * reader of that provenance is a recompute of *unfired* occurrences, and `fired` already excludes the
+ * row from it. Keeping it for history would need a `firedAt` column (or a separate fired table),
+ * which is a schema change the plan does not make.
+ *
+ * The one rule both meanings share: an answer must never stop a schedule from firing (§5.4「已物化的
+ * 照常触发」), which is why the due check looks at `fired` alone.
  */
 export type OccurrenceState = 'pending' | 'current' | 'pinned' | 'fired'
 
