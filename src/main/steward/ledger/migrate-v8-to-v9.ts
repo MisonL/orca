@@ -37,32 +37,29 @@ const V9_TABLES_SQL = V9_TABLE_DDL
 
 /**
  * Step 3: stamp every existing row with a cursor value. The cursor is one number shared by three
- * tables whose `id`s are independent — a run has a text id, its `startedAt` is a wall clock, and
- * neither is comparable with a decision's integer id or with the counter the writer stamps. A
- * remote reader asks `updatedAt > sinceAt`, so the backfill assigns **one ordinal sequence across
- * all three tables**, each table ordered by its own id and offset past the tables before it.
+ * tables whose `id`s are independent, so the backfill assigns **one ordinal sequence across all
+ * three**, each table ordered by its own id and offset past the maximum already written.
  *
- * Two shapes do not work in SQLite, both measured. A window function repeats the last ordinal for
- * every row, because the UPDATE's row loop runs before the subquery the window needs. And inside
- * the SET's subquery, a target-table name the planner resolves itself (a derived `SELECT id` list,
- * or `FROM … AS run`) hands back the UPDATE's own row, so every run would be compared with itself.
- * The `earlier` / `candidates` scans are the shape the planner leaves to the correlation.
+ * Two rules the SQL obeys, both learned the hard way here. Offsets come from `MAX(updatedAt)`, never
+ * `COUNT(*)`: `steward_decisions` reuses nothing but its sequence has holes (`releaseClaim` deletes
+ * pending rows), and a count would stamp two tables onto the same numbers. And a run's ordinal is a
+ * **rank**, never the id: run ids are UUIDs, and SQLite turns `'8e30c227-…' + 1` into the REAL
+ * `8e+30` — the cursor would be frozen there for ever because `value + 1` is that same float.
+ *
+ * A window function cannot do it either: the UPDATE's row loop runs before the subquery a window
+ * needs, so `ROW_NUMBER() OVER (ORDER BY id)` repeats the last ordinal for every row. The rank is a
+ * correlated count instead; measured at 1 000 runs it costs well under a second, which the migration
+ * lock can afford.
  */
 const V9_BACKFILL_SQL = `
 UPDATE steward_decisions SET updatedAt = id WHERE updatedAt IS NULL;
-UPDATE steward_project_events SET updatedAt = id + (
-  SELECT COALESCE(COUNT(*), 0) FROM steward_decisions
-) WHERE updatedAt IS NULL;
+UPDATE steward_project_events
+   SET updatedAt = id + (SELECT COALESCE(MAX(updatedAt), 0) FROM steward_decisions)
+ WHERE updatedAt IS NULL;
 UPDATE steward_runs
-   SET updatedAt = (SELECT COALESCE(COUNT(*), 0) FROM steward_project_events)
-                 + (SELECT MAX(earlier.ordinal) FROM (
-                      SELECT candidates.id,
-                             candidates.id + (SELECT COALESCE(COUNT(*), 0) FROM steward_decisions)
-                             + (SELECT COUNT(*) FROM steward_runs AS preceding
-                                 WHERE preceding.id <= candidates.id) AS ordinal
-                        FROM steward_runs AS candidates
-                    ) AS earlier
-                     WHERE earlier.id <= steward_runs.id)
+   SET updatedAt = (SELECT COALESCE(MAX(updatedAt), 0) FROM steward_project_events)
+                 + (SELECT COUNT(*) FROM steward_runs AS preceding
+                     WHERE preceding.id <= steward_runs.id)
  WHERE updatedAt IS NULL;
 UPDATE steward_cursor SET value = MAX(
   value,

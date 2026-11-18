@@ -101,34 +101,39 @@ describe('schema v9', () => {
   it('backfills the cursor on every row it inherited', () => {
     const path = temporaryLedgerPath()
     createV8Ledger(path)
-    // A second run whose id sorts *after* `run1`, so a backfill that ordered runs wrongly (or reused
-    // `startedAt`, which is a wall clock in the hundreds) would show up as a collision.
-    raw(path, (db) =>
-      db
-        .prepare(
+    // The shapes a real ledger has and the fixture does not: run ids are UUIDs, and the decision
+    // sequence has holes (a released claim deletes its row; AUTOINCREMENT never reuses the id).
+    raw(path, (db) => {
+      for (const id of [
+        '8e30c227-6c1e-4f2a-9c2b-1a2b3c4d5e6f',
+        '0f00aaaa-1111-4222-8333-444455556666'
+      ]) {
+        db.prepare(
           `INSERT INTO steward_runs (id, taskId, agent, launchCommand, cwd, environmentId, state, startedAt, pty_id, worktree_id, baseSha)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          'run2',
-          't1',
-          'claude',
-          'claude',
-          '/tmp/a',
-          'env1',
-          'running',
-          500,
-          'pty2',
-          'r::/tmp/a',
-          'sha1'
-        )
-    )
+           VALUES (?, 't1', 'claude', 'claude', '/tmp/a', 'env1', 'running', 500, '', 'r::/tmp/a', 'sha1')`
+        ).run(id)
+      }
+      db.exec('DELETE FROM steward_decisions')
+      db.exec(
+        "INSERT INTO steward_decisions (id, projectId, taskId, runId, triggerId, stage, ruleVersion, snapshotJson, snapshotDigest, at, rule, verdictKind, reason, inputJson) VALUES (1, 'p1', 't1', 'run1', 'trig1', 'applied', 1, '{}', 'd', 6, 'dispatch-task', 'dispatch', 'r', '{}')"
+      )
+      db.exec(
+        "INSERT INTO steward_decisions (id, projectId, taskId, runId, triggerId, stage, ruleVersion, snapshotJson, snapshotDigest, at, rule, verdictKind, reason, inputJson) VALUES (7, 'p1', 't1', 'run1', 'trig7', 'applied', 1, '{}', 'd', 6, 'dispatch-task', 'dispatch', 'r', '{}')"
+      )
+      // Enough events that a count-based offset (decisions has 2 rows but ids up to 7) would push
+      // one of them onto the decision id 7.
+      for (const id of [2, 3, 4, 5]) {
+        db.prepare(
+          "INSERT INTO steward_project_events (id, projectId, kind, payload, at) VALUES (?, 'p1', 'note', '{}', 5)"
+        ).run(id)
+      }
+    })
     openAt(path)
     const { stamps, cursor } = raw(path, (db) => {
       const rows = [
-        ...db.prepare('SELECT id, updatedAt FROM steward_decisions').all(),
-        ...db.prepare('SELECT id, updatedAt FROM steward_project_events').all(),
-        ...db.prepare('SELECT id, updatedAt FROM steward_runs').all()
+        ...db.prepare('SELECT updatedAt FROM steward_decisions').all(),
+        ...db.prepare('SELECT updatedAt FROM steward_project_events').all(),
+        ...db.prepare('SELECT updatedAt FROM steward_runs').all()
       ]
       return {
         stamps: rows.map((row) => Number(row.updatedAt)),
@@ -136,17 +141,18 @@ describe('schema v9', () => {
           ?.value as number
       }
     })
-    // One row per v8 table, plus the second run: three tables, four rows.
-    expect(stamps.length).toBe(4)
+    expect(stamps).toHaveLength(10)
     for (const stamp of stamps) {
-      expect(Number.isInteger(stamp)).toBe(true)
+      // A UUID added to a number becomes a float like 8e+30, and `value + 1` stays that float for
+      // ever — every row would share one frozen stamp.
+      // Mutation: stamp runs with `id + …` (the first version) → 8e+30 appears here and the integer
+      // check fails.
+      expect(Number.isSafeInteger(stamp)).toBe(true)
       expect(stamp).toBeGreaterThan(0)
     }
-    // Mutation: backfill each table from its own id, or stamp runs with `startedAt` → a row's stamp
-    // collides with another table's (or sits at 500), and `updatedAt > sinceAt` hides or re-delivers
-    // rows for every remote reader.
+    // Mutation: offset by `COUNT(*)` of the previous table → the decision at id 7 collides with an
+    // event stamped 8, and a delta read past one of them never returns the other.
     expect(new Set(stamps).size).toBe(stamps.length)
-    // The cursor can never trail a stamped row, or a delta read would re-deliver it forever.
     expect(cursor).toBe(Math.max(...stamps))
   })
 
