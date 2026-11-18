@@ -7,11 +7,15 @@
  * statement below names only columns that have existed since v1 — it can never touch a v9 table or
  * column, and it does not depend on this build's `LEDGER_SCHEMA_VERSION` matching the file's.
  *
- * Why it checks both marker spellings: an old verifier opens the ledger *after* its command finishes,
+ * Why it checks the marker at all: an old verifier opens the ledger *after* its command finishes,
  * which may be long after the upgrade landed, and the owner that raised the marker may be a newer
  * build than this one. If the migration is in progress, the honest report is "evidence
  * not recorded" — the caller then tells the worker `evidence: missing` instead of writing into a
  * half-migrated file. That failure is visible without patching the old process.
+ *
+ * There is exactly one marker spelling: the one `ledger-transition.ts` raises and removes. A second
+ * spelling here would pin a contract no owner produces, so a newer build that needs to block this
+ * write must keep raising the marker this module already reads.
  */
 import { existsSync } from 'node:fs'
 import SyncDatabase from '../../sqlite/sync-database'
@@ -19,13 +23,13 @@ import { isMigrationInFlight } from './ledger-transition'
 import { LEDGER_SCHEMA_VERSION } from './schema'
 
 /**
- * Whether this write leaves the run's cost accountable. A `command` event is what the run's cost is
- * read from (Task 9), and that read joins `steward_run_costs` — a table only a v9 file has. A v8
- * file accepts the evidence (it is legal v1 SQL) but cannot count it, and the caller has to say so
- * rather than let a worker believe it counts.
+ * What `appendCommandEvidence` did. The success case carries nothing else: this write records the
+ * command, and says nothing about the run's cost. Cost is written at run end by the owner (§9:
+ * session / tokens / run-count, `steward_run_costs`), never derived from command events, so a flag
+ * here would promise an accounting step no reader performs.
  */
 export type AppendCommandEvidenceResult =
-  | { written: true; runCost: 'counted' | 'not-counted' }
+  | { written: true }
   | {
       written: false
       reason: 'migration-in-progress' | 'schema-too-new' | 'no-such-run' | 'unreadable'
@@ -56,11 +60,8 @@ export function appendCommandEvidence(
   if (!existsSync(ledgerPath)) {
     return { written: false, reason: 'no-such-run', detail: 'ledger does not exist' }
   }
-  // The marker where an owner raises it — beside the ledger, not inside it (§6.3). This build keeps
-  // the marker in the ledger's own directory (`ledger-transition.ts`); an owner upgrading toward a
-  // newer schema may keep it beside the file (`<ledger>.migration-in-progress`), and ignoring that
-  // spelling would write into the half-migrated file this check exists to keep out.
-  if (isMigrationInFlight(ledgerPath) || existsSync(`${ledgerPath}.migration-in-progress`)) {
+  // The marker where an owner raises it — in the ledger's own directory, not inside it (§6.3).
+  if (isMigrationInFlight(ledgerPath)) {
     return { written: false, reason: 'migration-in-progress' }
   }
   const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload)
@@ -99,21 +100,11 @@ export function appendCommandEvidence(
       }
       throw error
     }
-    return { written: true, runCost: costTableExists(db) ? 'counted' : 'not-counted' }
+    return { written: true }
   } catch (error) {
     return { written: false, reason: 'unreadable', detail: describe(error) }
   } finally {
     db.close()
-  }
-}
-
-/** Whether this file has the v9 cost table the run's cost is read through. */
-function costTableExists(db: SyncDatabase): boolean {
-  try {
-    db.prepare('SELECT runId FROM steward_run_costs LIMIT 0')
-    return true
-  } catch {
-    return false
   }
 }
 

@@ -17,7 +17,6 @@ vi.mock('../runtime-client', async () => {
 })
 
 import type { HandlerContext } from '../dispatch'
-import SyncDatabase from '../../main/sqlite/sync-database'
 import { LEDGER_FILE_NAME, openLedger, type LedgerStore } from '../../main/steward/ledger/store'
 import { raiseTransitionMarker } from '../../main/steward/ledger/ledger-transition'
 import { STEWARD_HANDLERS } from './steward'
@@ -118,17 +117,6 @@ async function runVerifyWithFlag(runId: string, command: string[]): Promise<numb
 }
 
 /** The directory the handler sees is `process.cwd()`; the runner restores it afterwards. */
-/** Turn the test ledger into the v8 shape a stranded verify sees: no v9 cost table, stamp 8. */
-function downgradeLedgerToV8(): void {
-  const db = new SyncDatabase(ledgerPath())
-  try {
-    db.exec('DROP TABLE IF EXISTS steward_run_costs')
-    db.exec('PRAGMA user_version = 8')
-  } finally {
-    db.close()
-  }
-}
-
 async function inDirectory(cwd: string, run: () => Promise<number | undefined>) {
   const previous = process.cwd()
   process.chdir(cwd)
@@ -347,23 +335,6 @@ describe('orca steward verify', () => {
     expect(await runVerify(['node', '-e', 'process.exit(0)'])).toBe(0)
     expect(write.mock.calls.map((call) => String(call[0]))).toContain('evidence: missing\n')
     expect(commandEvents(currentRun)).toHaveLength(0)
-  })
-
-  it('says when the evidence landed but this file cannot count the run cost', async () => {
-    currentRun = beginRun(repo)
-    startRun(currentRun)
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-    const writeError = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
-    // A v8 file (the plan's upgrade-stranding case): the evidence is legal and lands, but there is
-    // no cost table to read it through. Mutation: report only `evidence: written` → a worker reads
-    // a recorded command as a counted one.
-    downgradeLedgerToV8()
-
-    expect(await runVerify(['node', '-e', 'process.exit(0)'])).toBe(0)
-    expect(write.mock.calls.map((call) => String(call[0]))).toContain('evidence: written\n')
-    expect(writeError.mock.calls.map((call) => String(call[0]))).toContain(
-      'steward verify: the ledger predates run costs; this command cannot be counted against the run\n'
-    )
   })
 
   it('records a child that cannot be started as exit code 1, whichever event comes first', async () => {

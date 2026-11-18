@@ -99,15 +99,11 @@ function recordCommand(
     runId,
     JSON.stringify({ command: commandLine(args), exitCode })
   )
-  return result.written
-    ? { written: true, runCost: result.runCost }
-    : { written: false, detail: result.reason }
+  return result.written ? { written: true } : { written: false, detail: result.reason }
 }
 
-/** What the worker is told about its evidence, and whether its run's cost can count from it. */
-type EvidenceReport =
-  | { written: true; runCost: 'counted' | 'not-counted' }
-  | { written: false; detail?: string }
+/** What the worker is told about its evidence. */
+type EvidenceReport = { written: true } | { written: false; detail?: string }
 
 /**
  * Run `argv` as a real child with the caller's standard streams, so output and exit code are the
@@ -213,13 +209,6 @@ export async function runVerifyCommand(ctx: HandlerContext): Promise<void> {
 function reportEvidence(result: EvidenceReport): void {
   if (result.written) {
     process.stdout.write('evidence: written\n')
-    // A v8 file takes the evidence but has no cost table to count it through (Task 5 / Task 9).
-    // Said on stderr, not as a second stdout line: the worker's cost check reads this channel only.
-    if (result.runCost === 'not-counted') {
-      process.stderr.write(
-        'steward verify: the ledger predates run costs; this command cannot be counted against the run\n'
-      )
-    }
     return
   }
   process.stderr.write(`steward verify: evidence not recorded (${result.detail ?? 'unknown'})\n`)
