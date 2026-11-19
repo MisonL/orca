@@ -286,9 +286,10 @@ export function createRouterSession(input: RouterSessionInput): RouterSession {
 
   return {
     async draftPlan(trigger: RouterTrigger): Promise<DraftPlan | null> {
-      if (trigger.kind !== 'message') {
-        // Only a message states what to do. A tick or an exit says when to look, not what to plan, so
-        // asking the model about one would be a prompt with no request in it.
+      // A message states what to do; an external event states it too (C-M4-10: one drafter for both).
+      // A tick or an exit says when to look, not what to plan, so asking the model about one would be
+      // a prompt with no request in it.
+      if (trigger.kind !== 'message' && trigger.kind !== 'external') {
         return null
       }
       const cwd = input.cwdForProject(trigger.projectId)
@@ -297,7 +298,10 @@ export function createRouterSession(input: RouterSessionInput): RouterSession {
         // wrong checkout, so the judgement is left without a draft.
         return null
       }
-      const parsed = parsePlan(await ask(cwd, draftPlanPrompt({ text: trigger.text })))
+      // The external event's one sentence, never its raw payload: the drafter reads the summary the
+      // adapter wrote, and asks the adapter for more only when it needs it (§5.5, C-M4-10).
+      const text = trigger.kind === 'message' ? trigger.text : trigger.summary
+      const parsed = parsePlan(await ask(cwd, draftPlanPrompt({ text })))
       return parsed
     },
 

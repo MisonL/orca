@@ -158,7 +158,9 @@ function decisionInputOf(
  * change what they approved.
  */
 async function draftOf(deps: RouterDeps, trigger: RouterTrigger): Promise<DraftPlan | null> {
-  if (trigger.kind === 'message') {
+  // A message and an external event both say what to do; C-M4-10 gives them the same drafter so a
+  // GitHub failure and a typed request cannot produce two different kinds of plan.
+  if (trigger.kind === 'message' || trigger.kind === 'external') {
     return await deps.draftPlan(trigger)
   }
   if (trigger.kind === 'human-action' && trigger.action === 'approve-dispatch-once') {

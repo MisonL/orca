@@ -15,6 +15,8 @@ import type { StopAdmission } from '../watchdog/stop-and-settle'
 import { startProgressScan } from '../watchdog/progress-watchdog'
 import { startWatchdogScan } from '../watchdog/stall-watchdog'
 import { startTick } from './tick'
+import { startScheduleScan } from '../triggers/schedule-adapter'
+import { thisBuildPrerequisites } from '../triggers/build-capabilities'
 
 /**
  * The router in production (design §2.1): one place that turns the four facts the ledger produces —
@@ -231,6 +233,24 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
       startTick({
         projects: () => store.listProjects(),
         submit: runner.submit,
+        now: Date.now
+      })
+    )
+    // The timer adapter (M4 §5.4) on the same minute: it rolls each schedule's 30-day window forward
+    // and turns due instants into external triggers, through the same runner so a schedule and a
+    // message cannot be judged at once. Its gate is this build's capability set (C-M4-21) — a due
+    // instant is recorded and refused with a card while any guarantee is missing, never dispatched.
+    undo.push(
+      startScheduleScan({
+        store,
+        capabilities: thisBuildPrerequisites,
+        // A rejected judgement must not escape into the interval; the runner already serializes, and
+        // the next minute is the retry.
+        submit: (trigger) => {
+          void runner.submit(trigger).catch((error: unknown) => {
+            console.error('[steward] schedule trigger submission failed:', error)
+          })
+        },
         now: Date.now
       })
     )
