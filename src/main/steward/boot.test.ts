@@ -561,7 +561,7 @@ describe('boot during an upgrade', () => {
     })
     const check = new SyncDatabase(path)
     try {
-      expect(Number(check.prepare('PRAGMA user_version').get()?.user_version)).toBe(9)
+      expect(Number(check.prepare('PRAGMA user_version').get()?.user_version)).toBe(10)
     } finally {
       check.close()
     }

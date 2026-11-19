@@ -231,6 +231,18 @@ const V9_TABLE_COLUMN_LISTS: Record<string, readonly string[]> = {
     'at'
   ],
   steward_schedule_occurrences: ['id', 'scheduleId', 'projectId', 'at', 'state'],
+  steward_schedules: [
+    'id',
+    'projectId',
+    'rrule',
+    'text',
+    'parserVersion',
+    'enabled',
+    'nextAt',
+    'materializedUntil',
+    'semanticsPinned',
+    'createdAt'
+  ],
   steward_lease: ['id', 'holder', 'pid', 'fencing', 'heartbeatAt'],
   steward_run_costs: [
     'runId',

@@ -1,8 +1,9 @@
+import { V10_TABLES_ADDED_IN, V10_TABLE_DDL } from './schema-v10-tables'
 import { V9_TABLES_ADDED_IN, V9_TABLE_DDL } from './schema-v9-tables'
 
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 9
+export const LEDGER_SCHEMA_VERSION = 10
 
 /** One column a migration adds: enough to rebuild `ADD COLUMN x TYPE [NOT NULL] [DEFAULT v]` exactly. */
 export type LedgerColumn = {
@@ -29,7 +30,8 @@ export const LEDGER_TABLES_ADDED_IN = {
   steward_decisions: 8,
   steward_router_overrides: 8,
   steward_run_outcomes: 8,
-  ...V9_TABLES_ADDED_IN
+  ...V9_TABLES_ADDED_IN,
+  ...V10_TABLES_ADDED_IN
 } as const satisfies Record<string, number>
 
 type VersionedLedgerTable = keyof typeof LEDGER_TABLES_ADDED_IN
@@ -175,6 +177,7 @@ CREATE TABLE IF NOT EXISTS steward_run_outcomes (
   at INTEGER NOT NULL
 );
 ${V9_TABLE_DDL}
+${V10_TABLE_DDL}
 `
 
 /** v1 -> v2. In-place ALTERs only: an existing ledger is never rebuilt, dropped or truncated. */

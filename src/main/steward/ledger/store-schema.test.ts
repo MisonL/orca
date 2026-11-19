@@ -28,6 +28,7 @@ const LEDGER_TABLE_NAMES = [
   'steward_run_outcomes',
   'steward_runs',
   'steward_schedule_occurrences',
+  'steward_schedules',
   'steward_tasks',
   'steward_triggers'
 ]

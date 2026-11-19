@@ -89,7 +89,8 @@ describe('runLedgerMigration', () => {
     const path = temporaryLedgerPath()
     createV8Ledger(path)
     drainFixture(path)
-    raw(path, (db) => db.exec('PRAGMA user_version = 9'))
+    // The file is stamped at this build's own version — whatever that is — with no table missing.
+    raw(path, (db) => db.exec(`PRAGMA user_version = ${String(LEDGER_SCHEMA_VERSION)}`))
     raiseTransitionMarker(path, 1)
     // Mutation: return `steady` without clearing the marker.
     expect(runLedgerMigration(path, 2)).toEqual({ kind: 'steady', version: LEDGER_SCHEMA_VERSION })
@@ -125,7 +126,10 @@ describe('runLedgerMigration', () => {
         )
         .get()
     )
-    expect(JSON.parse(String(done?.payload))).toMatchObject({ fromVersion: 8, toVersion: 9 })
+    expect(JSON.parse(String(done?.payload))).toMatchObject({
+      fromVersion: 8,
+      toVersion: LEDGER_SCHEMA_VERSION
+    })
   })
 
   it('refuses a newer file without touching it, marker and all', () => {

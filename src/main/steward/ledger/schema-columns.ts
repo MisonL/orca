@@ -101,6 +101,18 @@ export const LEDGER_TABLE_COLUMNS: Readonly<
     'at'
   ],
   steward_schedule_occurrences: ['id', 'scheduleId', 'projectId', 'at', 'state'],
+  steward_schedules: [
+    'id',
+    'projectId',
+    'rrule',
+    'text',
+    'parserVersion',
+    'enabled',
+    'nextAt',
+    'materializedUntil',
+    'semanticsPinned',
+    'createdAt'
+  ],
   steward_lease: ['id', 'holder', 'pid', 'fencing', 'heartbeatAt'],
   steward_run_costs: [
     'runId',

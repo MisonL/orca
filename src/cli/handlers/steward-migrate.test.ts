@@ -77,7 +77,10 @@ describe('migrateLedgerNow', () => {
         )
         .get()
     )
-    expect(JSON.parse(String(done?.payload))).toMatchObject({ fromVersion: 8, toVersion: 9 })
+    expect(JSON.parse(String(done?.payload))).toMatchObject({
+      fromVersion: 8,
+      toVersion: LEDGER_SCHEMA_VERSION
+    })
   })
 
   it('a second run is a no-op reporting the current version', () => {
