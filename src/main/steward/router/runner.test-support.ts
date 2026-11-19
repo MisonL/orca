@@ -6,6 +6,7 @@ import { afterEach, vi } from 'vitest'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import type { DispatchTaskInput } from '../dispatch/dispatch-plan'
 import { BudgetRefusedError } from '../ledger/dispatch-budget-reservation'
+import { OriginClaimTakenError } from '../ledger/dispatch-origin-claims'
 import { openLedger, type LedgerStore } from '../ledger/store'
 import { createRouterRunner, type RouterDeps } from './runner'
 import type { DraftPlan } from './rules'
@@ -192,47 +193,38 @@ export const makeRunner = (over: Partial<RouterDeps> = {}) => {
     }),
     dispatch: async (input) => {
       state.dispatched.push(input)
-      if (input.budget !== undefined) {
-        // The real dispatch claims the day's budget inside `beginAttemptRun`'s transaction; the
-        // double must refuse the same way, or a case about the gate would pass here and fail live.
-        try {
-          state.store.beginAttemptRun({
-            decisionId: input.decisionId,
-            taskId: input.taskId,
-            projectId: 'p1',
-            goal: input.goal,
-            acceptanceJson: JSON.stringify(input.acceptance),
-            attemptOf: input.attemptOf ?? null,
-            worktreeId: input.worktreeId,
-            cwd: input.cwd,
-            agentArgs: '',
-            agentEnv: '{}',
-            launchCommand: 'claude',
-            budget: input.budget
-          })
-        } catch (error) {
-          if (error instanceof BudgetRefusedError) {
-            return {
-              refused: 'budget' as const,
-              budget: { scope: error.scope, spentUsd: error.spentUsd, capUsd: error.capUsd }
-            }
+      // The real dispatch claims the day's budget and the external object inside `beginAttemptRun`'s
+      // transaction; the double must refuse the same ways, or a case about either gate would pass
+      // here and fail live.
+      let runId: string
+      try {
+        ;({ runId } = state.store.beginAttemptRun({
+          decisionId: input.decisionId,
+          taskId: input.taskId,
+          projectId: 'p1',
+          goal: input.goal,
+          acceptanceJson: JSON.stringify(input.acceptance),
+          attemptOf: input.attemptOf ?? null,
+          worktreeId: input.worktreeId,
+          cwd: input.cwd,
+          agentArgs: '',
+          agentEnv: '{}',
+          launchCommand: 'claude',
+          ...(input.budget === undefined ? {} : { budget: input.budget }),
+          ...(input.originKey === undefined ? {} : { originKey: input.originKey })
+        }))
+      } catch (error) {
+        if (error instanceof BudgetRefusedError) {
+          return {
+            refused: 'budget' as const,
+            budget: { scope: error.scope, spentUsd: error.spentUsd, capUsd: error.capUsd }
           }
-          throw error
         }
+        if (error instanceof OriginClaimTakenError) {
+          return { merged: true as const, originKey: error.originKey }
+        }
+        throw error
       }
-      const { runId } = state.store.beginAttemptRun({
-        decisionId: input.decisionId,
-        taskId: input.taskId,
-        projectId: 'p1',
-        goal: input.goal,
-        acceptanceJson: JSON.stringify(input.acceptance),
-        attemptOf: input.attemptOf ?? null,
-        worktreeId: input.worktreeId,
-        cwd: input.cwd,
-        agentArgs: '',
-        agentEnv: '{}',
-        launchCommand: 'claude'
-      })
       state.store.attachLaunchPty(runId, 'pty-9')
       return {
         ok: true,

@@ -1,31 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import type { RouterRule, RouterTrigger, StewardRunOutcome } from '../../../shared/steward-m3-types'
-import type { DispatchAcceptance, DispatchTaskInput } from '../dispatch/dispatch-plan'
-import type { DispatchDeferral, DispatchResult } from '../dispatch/dispatch-task'
 import type { LedgerStore } from '../ledger/store'
 import { ensureTaskWorkspace } from '../worktree/per-task-worktree'
 import { readGitText, readResultSha } from './git-evidence'
-import { planOf, queueRetryAt, vetoed, type DispatchIntent } from './rules'
+import { planOf, type DispatchIntent } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
 import { queueRetry } from './runner-actions'
-import { refusal } from './runner-refusals'
+import { recordDispatch, type PlannedDispatch } from './runner-dispatch-records'
 import { fencedBlock } from './untrusted-fence'
 
 /**
  * Starting one attempt (design §2.2): turn a verdict's dispatch intent into the one input the dispatch
- * takes, then record what the host answered. Nothing here judges; the intent already carries the
- * permission and the plan, and the runner only fills what the ledger knows (the task id it allocates,
- * the workspace, the base commit).
+ * takes, and hand the host's answer to the recording half (`runner-dispatch-records.ts`). Nothing
+ * here judges; the intent already carries the permission and the plan, and the runner only fills what
+ * the ledger knows (the task id it allocates, the workspace, the base commit).
  */
-
-/** One dispatch, resolved against the ledger: what the record will quote and what the host is told. */
-type PlannedDispatch = {
-  input: DispatchTaskInput
-  taskId: string
-  goal: string
-  acceptance: DispatchAcceptance
-  worktreeId: string
-}
 
 /**
  * Start one attempt and record the outcome of asking. A plan this loop cannot complete (no task row
@@ -36,7 +25,8 @@ export async function startAttempt(
   intent: DispatchIntent,
   rule: RouterRule,
   reason: string,
-  outcome?: StewardRunOutcome
+  outcome?: StewardRunOutcome,
+  origin?: { source: string; externalId: string }
 ): Promise<SubmitOutcome> {
   // The pause gate, before anything is planned: whichever rule asked (a message, a tick, a retry a
   // person answered), no new attempt starts while the switch is on. It lives here, and not in a
@@ -55,7 +45,7 @@ export async function startAttempt(
     )
   }
   const result = await ctx.deps.dispatch(planned.input)
-  return recordDispatch(ctx, rule, reason, planned, result, outcome)
+  return recordDispatch(ctx, rule, reason, planned, result, outcome, origin)
 }
 
 /** Why a new attempt may not start now: a pause, or a transition mode that holds work back. */
@@ -135,6 +125,15 @@ function planDispatch(
   if (where === null) {
     return null
   }
+  // Which external object this attempt claims (§5.1). A retry of an external task re-claims the
+  // object its task was created for, even after the ending released the previous claim (NSF-4).
+  // The claim is the transaction's, not a read: two dispatches that both see "free" cannot both win.
+  const originKey =
+    ctx.trigger.kind === 'external'
+      ? ctx.trigger.originKey
+      : rule === 'retry-run'
+        ? ctx.deps.store.originKeyOfTask(taskId)
+        : null
   return {
     input: {
       projectId: ctx.trigger.projectId,
@@ -150,12 +149,14 @@ function planDispatch(
       baseSha: baseShaOf(where.cwd),
       decisionId: ctx.decisionId,
       // Claimed inside the dispatch's own transaction (M4 §9); absent when no budget is configured.
-      ...(ctx.deps.budget === undefined ? {} : { budget: ctx.deps.budget(ctx.snapshot.now) })
+      ...(ctx.deps.budget === undefined ? {} : { budget: ctx.deps.budget(ctx.snapshot.now) }),
+      ...(originKey === null ? {} : { originKey })
     },
     taskId,
     goal,
     acceptance,
-    worktreeId: where.worktreeId
+    worktreeId: where.worktreeId,
+    originKey
   }
 }
 
@@ -257,133 +258,4 @@ const pathOf = (worktreeId: string): string =>
 function baseShaOf(cwd: string): string | null {
   const read = readResultSha(cwd)
   return read.ok && read.text !== '' ? read.text : null
-}
-
-/**
- * What the host answered, recorded so the decision says what actually happened rather than what was
- * judged: a started attempt, a queue position, a refusal, or a launch that left nothing to run.
- */
-function recordDispatch(
-  ctx: ActionContext,
-  rule: RouterRule,
-  reason: string,
-  planned: PlannedDispatch,
-  result: DispatchResult,
-  outcome?: StewardRunOutcome
-): SubmitOutcome {
-  if ('ok' in result) {
-    ctx.conclude({
-      rule,
-      verdictKind: rule === 'retry-run' ? 'retry' : 'dispatch',
-      reason,
-      produced: {
-        dispatch: {
-          runId: result.runId,
-          taskId: planned.taskId,
-          goal: planned.goal,
-          readonly: planned.acceptance.readonly,
-          agent: 'claude',
-          worktreeId: planned.worktreeId,
-          permission: result.permission,
-          acceptance: planned.acceptance,
-          // The chain the attempt belongs to (design §2.2), recorded with the dispatch it describes.
-          attemptOf: planned.input.attemptOf ?? null
-        },
-        // A dispatch a person approved over a veto is a fact the replay must keep: it is the one
-        // place a vetoed rule ran, and only because someone said "just this once" (design §2.4).
-        ...(bypassedVeto(ctx, rule, planned.taskId) ? { overrideBypassed: true } : {})
-      },
-      ...(outcome === undefined ? {} : { outcome })
-    })
-    return { handled: true, decisionId: ctx.decisionId, rule, stage: 'applied' }
-  }
-  if ('deferred' in result) {
-    return recordDeferral(ctx, planned, result, outcome)
-  }
-  if ('refused' in result) {
-    return refusal(ctx, planned.taskId, result)
-  }
-  const run = ctx.deps.store.findRunByDecisionId(ctx.decisionId)
-  return ctx.fail(
-    'the dispatch could not start the run: the launch is recorded as failed',
-    run?.id ?? null,
-    planned.taskId
-  )
-}
-
-/**
- * The queue position a refused-by-admission dispatch earns (design §2.2 step 1): the decision says
- * `admission-deferred` and carries the retry time, which is the only place the next tick can read it
- * from — the silent project event is deduplicated per task and would freeze on a stale value.
- */
-function recordDeferral(
-  ctx: ActionContext,
-  planned: PlannedDispatch,
-  result: Extract<DispatchResult, { deferred: DispatchDeferral }>,
-  outcome?: StewardRunOutcome
-): SubmitOutcome {
-  const run = ctx.deps.store.findRunByDecisionId(ctx.decisionId)
-  const retryAt = queueRetryAt(
-    ctx.snapshot,
-    retryAtOf(ctx.deps.store, ctx.trigger.projectId, run?.id ?? null, result.retryAt)
-  )
-  ctx.silentDeferral({ taskId: planned.taskId, retryAt, runId: run?.id ?? null })
-  ctx.conclude({
-    rule: 'admission-deferred',
-    verdictKind: 'defer',
-    reason: 'the host deferred the dispatch; it is queued until its retry time',
-    // `attemptOf` keeps the queued attempt the successor of the run it was started for: the tick
-    // that finally dispatches it reads the chain from here, not from the run's `attemptOf` chain.
-    produced: {
-      taskId: planned.taskId,
-      retryAt,
-      attemptOf: planned.input.attemptOf ?? null
-    },
-    ...(outcome === undefined ? {} : { outcome })
-  })
-  return {
-    handled: true,
-    decisionId: ctx.decisionId,
-    rule: 'admission-deferred',
-    stage: 'applied'
-  }
-}
-
-/**
- * The retry time the dispatch recorded for this run, preferring the run's own `admission-deferred`
- * event (the dispatch writes it there) and falling back to what the host answered with.
- */
-function retryAtOf(
-  store: LedgerStore,
-  projectId: string,
-  runId: string | null,
-  fallback: number | null
-): number | null {
-  if (runId === null) {
-    return fallback
-  }
-  const event = store
-    .listProjectEvents(projectId)
-    .toReversed()
-    .find((candidate) => candidate.kind === 'admission-deferred' && candidate.runId === runId)
-  if (event === undefined) {
-    return fallback
-  }
-  try {
-    const retryAt = (JSON.parse(event.payload) as { retryAt?: unknown }).retryAt
-    return retryAt === null || typeof retryAt === 'number' ? retryAt : fallback
-  } catch {
-    return fallback
-  }
-}
-
-/**
- * Whether this dispatch ran a vetoed rule because a person said "approve this once". `evaluate` lets
- * that answer through (design §2.4); recording it is what keeps the exception visible in the replay
- * instead of looking like the rule simply ran.
- */
-function bypassedVeto(ctx: ActionContext, rule: RouterRule, taskId: string): boolean {
-  const approving =
-    ctx.trigger.kind === 'human-action' && ctx.trigger.action === 'approve-dispatch-once'
-  return approving && vetoed(ctx.snapshot, rule, taskId)
 }

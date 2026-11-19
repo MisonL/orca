@@ -22,6 +22,7 @@ import { canonicalJson } from '../../main/steward/router/rules'
 import {
   draftPlan,
   endedRun,
+  externalTrigger,
   passingEvidence,
   messageTrigger,
   routedSnapshot,
@@ -179,6 +180,69 @@ describe('verifyRules', () => {
       verdict: { kind: 'defer', reason: 'relabelled' },
       produced: { actionRewrite: { rule: 'dispatch-task', kind: 'dispatch' } }
     })
+    expect(verifyRules(forged)).toMatchObject({ matched: false, reason: 'rewrite-invalid' })
+  })
+
+  it('verifies a merge against the external-task judgement that produced it', () => {
+    const trigger = externalTrigger()
+    if (trigger.kind !== 'external') {
+      throw new Error('the fixture is an external trigger')
+    }
+    const snapshot = routedSnapshot({ originInFlight: false })
+    const snapshotJson = canonicalJson(snapshot)
+    const merge: StewardDecision = {
+      ...decision(),
+      triggerId: trigger.id,
+      rule: 'external-task',
+      verdict: { kind: 'wait', reason: 'the object is already being worked on' },
+      produced: {
+        merged: { originKey: trigger.originKey, taskId: 't1' },
+        origin: { source: 'github', externalId: trigger.rawRef.externalId },
+        actionRewrite: { rule: 'external-task', kind: 'dispatch' }
+      },
+      snapshotJson,
+      snapshotDigest: snapshotDigestOf(snapshotJson),
+      ...serializeDecisionInputs({ trigger, draft: draftPlan() })
+    }
+    // Mutation: drop the `external-task/dispatch → external-task/wait` pair from `LEGAL_REWRITES` (or
+    // the `merged` evidence check) — a real merge then reads as `rewrite-invalid`.
+    expect({ matched: verifyRules(merge).matched, reason: verifyRules(merge).reason }).toEqual({
+      matched: true,
+      reason: null
+    })
+    const noEvidence = { ...merge, produced: { actionRewrite: merge.produced?.actionRewrite } }
+    expect(verifyRules(noEvidence as StewardDecision)).toMatchObject({
+      matched: false,
+      reason: 'rewrite-invalid'
+    })
+  })
+
+  it('verifies a refused retry against the retry-run judgement that reached it', () => {
+    const trigger = runEndedTrigger()
+    const snapshot = routedSnapshot({ targetRun: endedRun() })
+    const snapshotJson = canonicalJson(snapshot)
+    const refused: StewardDecision = {
+      ...decision(),
+      triggerId: trigger.id,
+      rule: 'retry-run',
+      verdict: { kind: 'escalate', reason: 'the object now has another task working on it' },
+      produced: {
+        escalation: { projectEventId: 3, kind: 'router-error' },
+        actionRewrite: { rule: 'retry-run', kind: 'retry' }
+      },
+      snapshotJson,
+      snapshotDigest: snapshotDigestOf(snapshotJson),
+      ...serializeDecisionInputs({ trigger, draft: null })
+    }
+    // Mutation: drop the `retry-run/retry → retry-run/escalate` pair — NSF-4's refusal reads invalid.
+    expect(verifyRules(refused).matched).toBe(true)
+    // ... and the card it wrote is what proves the refusal happened: a row claiming the rewrite with
+    // no escalation behind it is a relabelling. Mutation: stop requiring `escalation` on an escalate
+    // rewrite → this forged row verifies.
+    const forged = {
+      ...refused,
+      produced: { actionRewrite: refused.produced?.actionRewrite }
+    } as StewardDecision
     expect(verifyRules(forged)).toMatchObject({ matched: false, reason: 'rewrite-invalid' })
   })
 

@@ -4,6 +4,7 @@ import { budgetReached, hasEnded, planOf, queueRetryAt, reportOf } from './rules
 import type { ActionContext, SubmitOutcome } from './runner-context'
 import { outcomeOf } from './runner-context'
 import { startAttempt } from './runner-dispatch'
+import { concludeMerged } from './runner-dispatch-records'
 import { escalationOutcome, settleRun } from './runner-settlement'
 
 /**
@@ -17,7 +18,17 @@ export async function performVerdict(
 ): Promise<SubmitOutcome> {
   switch (verdict.kind) {
     case 'dispatch':
-      return await startAttempt(ctx, verdict.dispatch, 'dispatch-task', verdict.reason)
+      // The verdict's own rule, never a literal: an event from an external object is recorded under
+      // `external-task`, and writing it as `dispatch-task` would make the replay claim a rule that
+      // never judged it (§5.1, C-M4-15).
+      return await startAttempt(
+        ctx,
+        verdict.dispatch,
+        verdict.rule,
+        verdict.reason,
+        undefined,
+        originOf(verdict)
+      )
     case 'retry': {
       // A spent budget stops the start, not the conclusion: the ended run still gets its rejection
       // recorded, and its replacement keeps a queue position for when the budget allows it (design
@@ -39,6 +50,14 @@ export async function performVerdict(
     case 'wait':
       return recordWait(ctx)
   }
+}
+
+/**
+ * Where the work came from, when the verdict names an external object (§5.1): recorded in the
+ * dispatch's `produced`, so the task card and its PR link back to the event (C-M4-15).
+ */
+function originOf(verdict: RouterVerdict): { source: string; externalId: string } | undefined {
+  return verdict.kind === 'dispatch' && 'origin' in verdict ? verdict.origin : undefined
 }
 
 /**
@@ -189,6 +208,17 @@ function recordWaitingDeferral(ctx: ActionContext, reason: string): SubmitOutcom
  * the claim table — the same trigger redelivered is claimed and judged again.
  */
 function recordWait(ctx: ActionContext): SubmitOutcome {
+  // An external event whose object already has a task in flight is not "nothing to do": it merged
+  // (§5.1). The rule table cannot conclude it — `external-task` applies only when the object is
+  // free, which is what makes the merge a fact of this branch rather than of the judgement.
+  if (ctx.trigger.kind === 'external' && ctx.snapshot.originInFlight === true) {
+    return concludeMerged(
+      ctx,
+      'external-task',
+      'the object already has a task in flight, so this event merged into it',
+      ctx.trigger.originKey
+    )
+  }
   ctx.deps.store.releaseClaim(ctx.decisionId)
   return { handled: false, decisionId: ctx.decisionId, reason: 'nothing-to-do' }
 }

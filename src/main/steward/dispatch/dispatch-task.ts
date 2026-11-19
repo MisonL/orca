@@ -6,7 +6,7 @@ import {
 import { TERMINAL_HOST_CAP_HINT } from '../../../shared/terminal/pty/lifecycle/terminal-spawn-error-copy'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import { getLedger } from '../ledger/ledger-singleton'
-import { BudgetRefusedError } from '../ledger/store-router-dispatch'
+import { BudgetRefusedError, OriginClaimTakenError } from '../ledger/store-router-dispatch'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
 import {
@@ -79,6 +79,12 @@ export type DispatchResult =
    * its own ending.
    */
   | { refused: 'budget'; budget: { scope: 'project' | 'global'; spentUsd: number; capUsd: number } }
+  /**
+   * Another task claimed the external object this dispatch was for (M4 §5.1). Nothing was written —
+   * the claim and the run rolled back together — so this is an answer, not a failure: the event
+   * merged into the task that holds the object, and no card is owed.
+   */
+  | { merged: true; originKey: string }
   /**
    * Nothing this dispatch started is left claimed: the run is ended and already carries exactly one
    * escalation (its own `failed` card is `launch-failed` — or the card an earlier write made: a
@@ -165,7 +171,8 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
       attemptOf: args.attemptOf ?? null,
       // Recorded before anything spawns, so the run's change set has a base even if HEAD moves later.
       baseSha: args.baseSha ?? null,
-      ...(args.budget === undefined ? {} : { budget: args.budget })
+      ...(args.budget === undefined ? {} : { budget: args.budget }),
+      ...(args.originKey === undefined ? {} : { originKey: args.originKey })
     }))
   } catch (error) {
     if (error instanceof BudgetRefusedError) {
@@ -175,6 +182,11 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
         refused: 'budget',
         budget: { scope: error.scope, spentUsd: error.spentUsd, capUsd: error.capUsd }
       }
+    }
+    if (error instanceof OriginClaimTakenError) {
+      // Same shape as the budget refusal: nothing was written, so the router records the merge
+      // instead of an escalation. The event joined the task that holds the object (§5.1).
+      return { merged: true, originKey: error.originKey }
     }
     throw error
   }

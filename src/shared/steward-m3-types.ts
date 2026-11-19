@@ -251,6 +251,16 @@ export type ProducedJson = {
   /** The person's "approve this once" overrode a veto for this one judgement (design §2.4). */
   overrideBypassed?: boolean
   /**
+   * The external object a dispatch came from (M4 §5.1, C-M4-15): the task card and its PR link back
+   * to the event, and the dispatch records which object it took a claim on.
+   */
+  origin?: { source: string; externalId: string }
+  /**
+   * The event merged into a task that already works its object (§5.1): no dispatch happened, and the
+   * decision names the object it joined so `--verify` and the replay can see why nothing ran.
+   */
+  merged?: { originKey: string; taskId: string | null }
+  /**
    * What the rule table concluded **before** an action replaced it (M4 design C-M4-24). A deferred
    * dispatch is recorded as `admission-deferred`, a report nobody could judge as `escalate-ambiguous`;
    * `--verify` rejudges the rule and compares against this, not against the rewritten conclusion.

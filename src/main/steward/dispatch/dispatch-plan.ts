@@ -42,6 +42,12 @@ export type DispatchTaskInput = {
    * and nothing is reserved; present means the claim is decided in the same transaction as the run.
    */
   budget?: ReserveBudgetInput
+  /**
+   * The external object this attempt works on (M4 §5.1). Omitted for a message or a tick; present,
+   * the origin claim is taken in the same transaction as the run, and losing it means another task
+   * already owns the object.
+   */
+  originKey?: string
 }
 
 /** What the argv actually asked for, read back from it rather than assumed (design §2.2 step 5). */

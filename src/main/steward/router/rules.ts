@@ -349,9 +349,15 @@ export function vetoed(snapshot: RouterSnapshot, rule: RouterRule, taskId: strin
   )
 }
 
-/** The trigger is one where the router would normally start work, so the budget gate applies. */
+/**
+ * The trigger is one where the router would normally start work, so the budget gate applies.
+ *
+ * `external` is here because §5.1 puts `external-task` **after** `budget-stop`: an event that arrives
+ * on a spent day must reach the budget rule and be told so, not fall through to `wait` and leave no
+ * trace at all.
+ */
 export function startsWork(trigger: RouterTrigger): boolean {
-  if (trigger.kind === 'message' || trigger.kind === 'tick') {
+  if (trigger.kind === 'message' || trigger.kind === 'tick' || trigger.kind === 'external') {
     return true
   }
   return (

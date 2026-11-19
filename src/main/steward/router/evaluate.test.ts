@@ -100,6 +100,17 @@ const draft = (): DraftPlan => ({
   agent: 'claude'
 })
 const endedRun = () => run({ id: 'r1', state: 'finished' })
+/** An external event's trigger, as the eighth rule's fixture builds it (`evaluate.test-support`). */
+const external = () => ({
+  kind: 'external' as const,
+  id: 'external:gh:1',
+  projectId: 'p1',
+  source: 'github' as const,
+  summary: 'issue 1 asks for a fix',
+  rawRef: { source: 'github', externalId: 'gh:github.com:acme/app:issue:1:1' },
+  plannedAt: null,
+  originKey: 'gh:github.com:acme/app:issue:1'
+})
 const ALL_TRIGGER_FIXTURES = [
   msg('m1'),
   runEnded(),
@@ -149,6 +160,33 @@ describe('evaluate', () => {
   it('stops dispatching when the project run budget is spent', () => {
     expect(
       evaluate(snap({ budget: { projectRunsToday: 20, globalRunsToday: 0 } }), msg('m1'), draft())
+        .rule
+    ).toBe('budget-stop')
+  })
+
+  it('dispatches an external event whose object nobody works on, under its own rule', () => {
+    const verdict = evaluate(snap({ originInFlight: false }), external(), draft())
+    // Mutation: lower `external-task` below `dispatch-task` (or drop it) → the event's dispatch is
+    // judged by the message rule, and the replay records a rule that never saw its identity.
+    expect(verdict.rule).toBe('external-task')
+    expect(verdict.kind === 'dispatch' && 'origin' in verdict ? verdict.origin : null).toEqual({
+      source: 'github',
+      externalId: 'gh:github.com:acme/app:issue:1:1'
+    })
+  })
+
+  it('leaves an external event whose object is in flight to the merge branch', () => {
+    // `external-task` must not apply: the object already has a task, so the event merges (§5.1).
+    // Mutation: judge it anyway → a second task starts on an object another one is editing.
+    const verdict = evaluate(snap({ originInFlight: true }), external(), draft())
+    expect(verdict.rule).toBe('wait')
+  })
+
+  it('reports a spent budget to an external event instead of silently waiting', () => {
+    // Mutation: drop `external` from `startsWork` → the event falls through to `wait` and the ledger
+    // never records that the day's budget stopped it.
+    expect(
+      evaluate(snap({ budget: { projectRunsToday: 20, globalRunsToday: 0 } }), external(), draft())
         .rule
     ).toBe('budget-stop')
   })

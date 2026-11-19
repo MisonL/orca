@@ -1,4 +1,5 @@
 import { SerializedRouterDecisionWriter } from './store-router-decisions'
+import { reclaimOrphanOriginClaims } from './dispatch-origin-claims'
 import type { ExternalEventState, SkipReason } from '../triggers/trigger-model'
 
 /**
@@ -31,11 +32,27 @@ export type RecordTriggerResult =
 /** The trigger surface the ledger API exposes (v9, §5.1): every event recorded, one row per object. */
 export type StewardTriggerStore = {
   hasOriginClaim(projectId: string, originKey: string): boolean
+  /** The task holding the object's claim: the task an event merged into (§5.1). */
+  originClaimHolder(projectId: string, originKey: string): string | null
   /** Record one external event; a repeat `externalId` answers the row already there. */
   recordTrigger(input: RecordTriggerInput): RecordTriggerResult
   /** The triggers of one origin, oldest first; and one event by its external id, or null. */
   listTriggersByOrigin(projectId: string, originKey: string): StewardTriggerRow[]
   getTrigger(externalId: string): StewardTriggerRow | null
+  /**
+   * Mark an admitted event as merged into an in-flight task (M4 §5.1): the event's own fate, kept
+   * where the ledger answers "what arrived last night and why did nothing run" (C-M4-1). Only an
+   * `accepted` row moves — a skipped event keeps the reason it was skipped for.
+   */
+  markTriggerMerged(externalId: string): boolean
+  /** Reclaim claims whose work died with the process (§5.1), older than `cutoff`. */
+  reclaimOriginClaims(cutoff: number): number
+  /**
+   * The external object a task works on, or null when it has none: read from the decision that first
+   * dispatched it, whose trigger row names the event's origin. This is how a retry re-claims its
+   * object even after the ending released the previous claim (§5.1, NSF-4).
+   */
+  originKeyOfTask(taskId: string): string | null
   setGlobalPauseUntil(until: number | null, now: number): void
   setProjectAutoPauseUntil(projectId: string, until: number | null, reason: string | null): void
 }
@@ -115,6 +132,58 @@ export abstract class SerializedTriggerWriter extends SerializedRouterDecisionWr
       .prepare(`SELECT ${TRIGGER_COLUMNS} FROM steward_triggers WHERE externalId = ?`)
       .get(externalId)
     return row === undefined ? null : toTriggerRow(row)
+  }
+
+  /**
+   * The event's fate changed from `accepted` to `merged` (§5.1): the router found the object already
+   * worked on, and the event joined that task instead of starting one. `false` means there was no
+   * admitted row to move — a skipped event, or a delivery this ledger never recorded.
+   */
+  markTriggerMerged(externalId: string): boolean {
+    return this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare(
+          "UPDATE steward_triggers SET state = 'merged' WHERE externalId = ? AND state = 'accepted'"
+        )
+        .run(externalId)
+      return Number(changes) === 1
+    })
+  }
+
+  /** Reclaim the claims a dead process left behind (§5.1「崩溃后孤儿占位」). */
+  reclaimOriginClaims(cutoff: number): number {
+    return this.runSerializedWrite(() => reclaimOrphanOriginClaims(this.db, cutoff))
+  }
+
+  /**
+   * The object a task works on, read from the decision that dispatched it: an `external-task`
+   * decision's produced dispatch names the task, and its trigger is the event, which names the
+   * object. Null for a task a message or a tick created.
+   */
+  originKeyOfTask(taskId: string): string | null {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        `SELECT triggerJson FROM steward_decisions
+          WHERE rule = 'external-task' AND triggerJson IS NOT NULL
+            -- Lazy on purpose: producedJson is free-form, and a row that does not parse must be
+            -- skipped rather than turn this lookup into a malformed-JSON error.
+            AND CASE
+                  WHEN json_valid(producedJson)
+                  THEN json_extract(producedJson, '$.dispatch.taskId')
+                END = ?
+          ORDER BY id ASC LIMIT 1`
+      )
+      .get(taskId)
+    if (row === undefined) {
+      return null
+    }
+    try {
+      const originKey = (JSON.parse(String(row.triggerJson)) as { originKey?: unknown }).originKey
+      return typeof originKey === 'string' && originKey !== '' ? originKey : null
+    } catch {
+      return null
+    }
   }
 }
 

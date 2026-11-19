@@ -47,6 +47,29 @@ export abstract class SerializedControlStateReader extends SerializedLedgerWrite
         .get(projectId, originKey) !== undefined
     )
   }
+
+  /**
+   * The task that holds the object's claim, read through the claim's decision — the task an event
+   * merged into (§5.1). Null when nobody holds it (or the holder produced no run).
+   */
+  originClaimHolder(projectId: string, originKey: string): string | null {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        `SELECT r.taskId
+           FROM steward_origin_claims c
+           JOIN steward_events e
+             ON e.kind = 'started'
+            AND CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.decisionId') END
+                = c.decisionId
+           JOIN steward_runs r ON r.id = e.runId
+          WHERE c.projectId = ? AND c.originKey = ?
+          ORDER BY r.startedAt DESC, r.id DESC
+          LIMIT 1`
+      )
+      .get(projectId, originKey)
+    return row === undefined ? null : String(row.taskId)
+  }
 }
 
 /**

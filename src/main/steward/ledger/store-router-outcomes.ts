@@ -6,8 +6,18 @@ import {
   isRunOutcome,
   toStewardRunOutcome
 } from './router-rows'
+import { releaseOriginClaimsOfRun } from './dispatch-origin-claims'
 import { SerializedDecisionWriter } from './store-decision'
 import type { RunState } from './types'
+
+/**
+ * The outcomes that end an external object's work, so the claim it held is released in the same
+ * commit (M4 §5.1). `evidence-passed` waits for a person and `rejected` names a replacement attempt
+ * that owns the object next; neither releases, and `needs-human` is a run state, not an outcome.
+ */
+const RELEASING_OUTCOMES: ReadonlySet<StewardRunOutcome['outcome']> = new Set<
+  StewardRunOutcome['outcome']
+>([ACCEPTED_OUTCOME, 'failed', 'not-verified'])
 
 /**
  * The business conclusion about a run, kept apart from the process fact `steward_runs.state`
@@ -89,6 +99,7 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
           outcome.decidedBy,
           outcome.at ?? at
         )
+      this.releaseClaimOfEnding(outcome)
       return
     }
     this.db
@@ -96,6 +107,18 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
         'UPDATE steward_run_outcomes SET outcome = ?, evidenceJson = ?, decidedBy = ?, at = ? WHERE runId = ?'
       )
       .run(outcome.outcome, evidence, outcome.decidedBy, outcome.at ?? at, outcome.runId)
+    this.releaseClaimOfEnding(outcome)
+  }
+
+  /**
+   * The origin claim an ending releases (M4 §5.1): deleted in this same transaction, so "the work is
+   * over" and "the object is free again" cannot be read apart — a crash in between would leave the
+   * object blocked by a task that no longer exists.
+   */
+  private releaseClaimOfEnding(outcome: StewardRunOutcome): void {
+    if (RELEASING_OUTCOMES.has(outcome.outcome)) {
+      releaseOriginClaimsOfRun(this.db, outcome.runId)
+    }
   }
 
   /** Refuse an outcome this build cannot read back, and one whose task a row cannot hold. */

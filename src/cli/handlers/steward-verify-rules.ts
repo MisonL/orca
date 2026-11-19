@@ -63,14 +63,22 @@ const LEGAL_REWRITES: readonly (readonly [rewrite: string, conclusion: string])[
   ['accept-report/accept', 'accept-report/accept'],
   ['dispatch-task/dispatch', 'escalate-ambiguous/escalate'],
   ['retry-run/retry', 'escalate-ambiguous/escalate'],
-  ['escalate-ambiguous/escalate', 'escalate-ambiguous/escalate']
+  ['escalate-ambiguous/escalate', 'escalate-ambiguous/escalate'],
+  // M4 §5.1: an event whose object turned out to be claimed when its dispatch ran is recorded as a
+  // merge, not as the dispatch the rule named.
+  ['external-task/dispatch', 'external-task/wait'],
+  ['wait/wait', 'external-task/wait'],
+  // A retry that lost the claim is refused with a card: the rule still judged a retry, and what was
+  // recorded is that refusal (NSF-4).
+  ['retry-run/retry', 'retry-run/escalate']
 ]
 
 /**
  * Whether the conclusion's `produced` carries the evidence that this rewrite really happened, not
  * just the markers that say so. A deferred dispatch leaves a queue position (its task and retry
- * time); an escalation leaves the card it wrote. A row with the markers and none of that is a
- * rewrite nobody could have recorded, and `--verify` says so.
+ * time); an escalation leaves the card it wrote; a merge leaves the object identity and the task it
+ * joined (§5.1). A row with the markers and none of that is a rewrite nobody could have recorded,
+ * and `--verify` says so.
  */
 function rewriteHasEvidence(decision: StewardDecision): boolean {
   const produced = decision.produced
@@ -81,6 +89,14 @@ function rewriteHasEvidence(decision: StewardDecision): boolean {
     return typeof produced.taskId === 'string' && 'retryAt' in produced
   }
   if (decision.rule === 'escalate-ambiguous') {
+    return 'escalation' in produced
+  }
+  if (decision.rule === 'external-task') {
+    return typeof produced.merged?.originKey === 'string'
+  }
+  // Every other rewrite into an escalation (a refused retry over its own judgement, most of all) left
+  // the card it wrote; one without it is a relabelling nobody could have recorded.
+  if (decision.verdict.kind === 'escalate') {
     return 'escalation' in produced
   }
   return true

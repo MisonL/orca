@@ -19,6 +19,13 @@ import { startScheduleScan } from '../triggers/schedule-adapter'
 import { thisBuildPrerequisites } from '../triggers/build-capabilities'
 
 /**
+ * How old a claim must be before boot treats it as a dead process's leftover (§5.1「崩溃后孤儿占位」).
+ * The reclaim itself only deletes claims whose run is no longer in flight and is not waiting for a
+ * person or a judgement, so the age is a margin against a clock that stepped, not the safety check.
+ */
+const ORPHAN_CLAIM_AGE_MS = 60 * 60 * 1000
+
+/**
  * The router in production (design §2.1): one place that turns the four facts the ledger produces —
  * an exit, a minute passing, a run falling silent, a tool call — into judgements, and the judgements'
  * three outside effects into the ledger and the host.
@@ -313,6 +320,20 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     reportStalledClaims({ store, now: Date.now() })
   } catch (error) {
     console.error('[steward] could not report claims that never settled:', error)
+  }
+
+  // Claims a dead process left behind are freed before the sweep re-judges anything: a leftover claim
+  // on an object whose task is gone would merge every future event into nothing (§5.1). Never fatal —
+  // the next boot retries, and the reclaim only touches claims no live run owns.
+  try {
+    const reclaimed = store.reclaimOriginClaims(Date.now() - ORPHAN_CLAIM_AGE_MS)
+    if (reclaimed > 0) {
+      console.info(
+        `[steward] reclaimed ${String(reclaimed)} origin claim(s) left by a dead process`
+      )
+    }
+  } catch (error) {
+    console.error('[steward] could not reclaim orphaned origin claims:', error)
   }
 
   void reconcileUnjudgedRuns({ store, router: runner }).then(
