@@ -155,7 +155,9 @@ function readerFor(
     store.adoptScheduleParserVersion(schedule.id, SCHEDULE_PARSER_VERSION)
     return mine
   }
-
+  if (stored.every((occurrence) => occurrence.state === 'fired')) {
+    return null
+  }
   const dialect = mine(schedule.rrule)
   if (dialect !== null && agreesWithStored(schedule.id, stored, dialect)) {
     store.adoptScheduleParserVersion(schedule.id, SCHEDULE_PARSER_VERSION)
