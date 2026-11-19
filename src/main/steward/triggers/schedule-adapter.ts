@@ -178,6 +178,8 @@ function agreesWithStored(
   stored: ReturnType<LedgerStore['listOccurrences']>,
   dialect: ScheduleDialect
 ): boolean {
+  // Every caller has already ruled out a window with nothing unfired in it (empty → adopt;
+  // all-fired → stay stopped), so `unfired` is non-empty here and `Math.min()` has something to read.
   const unfired = stored.filter((occurrence) => occurrence.state !== 'fired')
   const from = Math.min(...unfired.map((occurrence) => occurrence.at)) - 60_000
   const computed = new Set(
