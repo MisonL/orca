@@ -16,6 +16,7 @@ import type {
 import type { StewardOccurrenceStore } from './store-occurrences'
 import type { StewardBudgetStore } from './store-budget'
 import type { StewardRunCostStore } from './store-run-costs'
+import type { StewardScheduleStore } from './store-schedules'
 import type { StewardTriggerStore } from './store-triggers'
 import type { FinishRunResult, WatchdogSettleInput } from './store-run-writes'
 import type { BeginAttemptRunInput, TakeoverLaunchFacts } from './store-router-dispatch'
@@ -64,6 +65,7 @@ export type ListRunsOptions = {
 
 export type LedgerStore = StewardTriggerStore &
   StewardOccurrenceStore &
+  StewardScheduleStore &
   StewardBudgetStore &
   StewardRunCostStore & {
     close(): void
