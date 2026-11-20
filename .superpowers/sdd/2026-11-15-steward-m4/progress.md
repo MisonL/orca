@@ -812,3 +812,7 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 - `npx tsc --noEmit -p config/tsconfig.node.json` exit 0；oxlint 三套配置与 oxfmt 对本批 9 个文件干净。
 - 变异 M1–M5 全部实测变红、还原 md5 一致：桌面「恢复挪到租约前」「删恢复」、orcad「恢复挪到 held 判定前」「删恢复」、boot「恢复每进程一次守卫去掉」→ 各自的目标用例 1 例红。
 - 本批外发现（未修，非本批引入）：`src/main/startup` 串行全跑时 `main-process-quit-pending-writer`（3 例）与 `main-process-quit-update-veto`（1 例）报 30s 超时；`main-process-quit-pending-writer` **单跑仍超时**，且该文件不引用本批任何模块——判为环境/负载（同机多个会话并行），未修。
+
+**codex 独立评审（2026-11-21，评审对象 `7cf65e5c9b`，codex-cli 0.170.0 只读沙箱）**
+
+结论：**可以合并**。无阻断、无重要问题；逐条确认了所有权门（两处生产恢复调用都在 fence 之后、viewer 在恢复前返回）、每进程一次语义、桌面 fence→recover→router 顺序与 open 异常穿透、orcad 三个分支的位置、`input.boot` 不串味（open 只读 `ledgerPath`）、桌面 runtime 为 null 的保守性（旧路径 `canRecover` 同样返回 false 且不进 `probeInventory`），以及四个 mock 的补齐。仅一条**次要**：组合版 `bootStewardLedger` 若在同一进程先被调用，全局 `recoveryPromise` 会让后来的 owner 不再恢复新 run；它核实当前无生产/CLI 调用者，列为边界。裁定：不加 host/ledger generation 机制（没有调用链可依），在 Ruling 1 的「限定用途」里已写明；若将来出现同进程 host 重启，再按 generation 管理。评审自身未能跑 Vitest（沙箱 `EPERM` 建 `ssr` 目录），行为结论均为读代码所得，已如实标注。
