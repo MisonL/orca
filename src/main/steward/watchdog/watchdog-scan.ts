@@ -25,11 +25,13 @@ export type WatchdogScanInput = {
   store: LedgerStore
   now: number
   /**
-   * The instant silence is measured against (M4 §8.1 ruling): awake time, so the machine's sleep is
-   * not the run's silence. Events are still written with the wall `now`; this is only the yardstick
-   * a plate is compared to. Absent means wall time — a host with no power clock judges as before.
+   * Awake milliseconds between a wall timestamp and now (M4 §8.1 ruling): the machine's sleep is
+   * subtracted, so a laptop that slept the evening is not the run's silence. Substituting an awake
+   * *instant* for `now` would not do — a plate is a wall timestamp, and after the first sleep every
+   * new plate sits ahead of any awake-instant reading (codex review, 2026-11-20). Events are still
+   * written with the wall `now`. Absent means wall time, exactly what this build did before.
    */
-  silenceNow?: number
+  awakeSince?: (wall: number) => number
   /**
    * The runtime's stop, answering whether the host proved the process died (C-M4-22). The three-way
    * `stopRun` is accepted too, for callers written against the older shape; it can never prove a kill,
@@ -44,9 +46,12 @@ export type WatchdogScanInput = {
   progressMinutes?: number
 }
 
-/** The instant the two watchdogs measure a plate against: awake time when the host wired it. */
-export function silenceNowOf(input: WatchdogScanInput): number {
-  return input.silenceNow ?? input.now
+/**
+ * How long the run at `plate` has been silent, in awake milliseconds: the host's subtraction of the
+ * machine's sleep when it wired one, wall time otherwise.
+ */
+export function silenceOf(input: WatchdogScanInput, plate: number): number {
+  return input.awakeSince === undefined ? Math.max(0, input.now - plate) : input.awakeSince(plate)
 }
 
 /**

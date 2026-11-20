@@ -731,10 +731,10 @@ describe('startRouterRuntime and a machine that slept (M4 §8.1 ruling)', () => 
 
   /**
    * Wire the router with an awake clock the case controls, and a runtime that can prove a kill —
-   * without that proof a stop writes nothing, and a scan reading the wrong instant would change the
+   * without that proof a stop writes nothing, and a scan reading the wrong silence would change the
    * ledger in no observable way.
    */
-  function wireWithAwakeNow(store: LedgerStore, awakeNow: () => number): void {
+  function wireWithAwakeSince(store: LedgerStore, awakeSince: (plate: number) => number): void {
     ptyPaneKey.set('pty-1', PANE_KEY)
     wires.push(
       startRouterRuntime({
@@ -743,7 +743,7 @@ describe('startRouterRuntime and a machine that slept (M4 §8.1 ruling)', () => 
           getTerminalHandleForPaneKey: (key: string) => (key === PANE_KEY ? 'term-1' : null),
           closeTerminal: async () => ({ closed: true, ptyKilled: true })
         }),
-        awakeClock: { now: awakeNow, settled: () => true }
+        awakeClock: { awakeSince, settled: () => true }
       })
     )
   }
@@ -751,19 +751,19 @@ describe('startRouterRuntime and a machine that slept (M4 §8.1 ruling)', () => 
   it('does not kill a run the wall clock says was silent all night', async () => {
     const { store, runId } = bootLedger()
     // The plate is the seeded run's last event; the machine slept through nearly all the wall gap
-    // between it and now, so the awake clock reads five minutes past it.
-    wireWithAwakeNow(store, () => s.NOW + 5 * MINUTE)
+    // between it and now, so the clock says five awake minutes have passed since it.
+    wireWithAwakeSince(store, () => 5 * MINUTE)
     await vi.advanceTimersByTimeAsync(MINUTE)
     await settle()
-    // Mutation: hand the scans the wall `now` as the silence instant → the first pass after the wake
-    // stops the run and writes `interrupted`, billing the attempt for the machine's sleep.
+    // Mutation: hand the scans the wall `now` as the silence → the first pass after the wake stops
+    // the run and writes `interrupted`, billing the attempt for the machine's sleep.
     expect(store.getRun(runId)?.state).toBe('running')
     expect(store.listProjectEvents('p1').filter((event) => event.kind === 'stalled')).toEqual([])
   })
 
   it('still alerts when the awake silence passes the threshold', async () => {
     const { store, runId } = bootLedger()
-    wireWithAwakeNow(store, () => s.NOW + (SILENT_ALERT_MINUTES + 5) * MINUTE)
+    wireWithAwakeSince(store, () => (SILENT_ALERT_MINUTES + 5) * MINUTE)
     await vi.advanceTimersByTimeAsync(MINUTE)
     await settle()
     // Mutation: skip the watchdog pass entirely after a wake → a run that really went quiet before
@@ -796,7 +796,7 @@ describe('startRouterRuntime and a dark wake (M4 §8.1 ruling)', () => {
       startRouterRuntime({
         store,
         runtime: makeRuntime(),
-        awakeClock: { now: () => s.NOW, settled }
+        awakeClock: { awakeSince: () => 0, settled }
       })
     )
     return store
@@ -820,5 +820,26 @@ describe('startRouterRuntime and a dark wake (M4 §8.1 ruling)', () => {
     // Mutation: skip the schedule pass whenever a clock exists → a machine that never slept again
     // fires nothing at all.
     expect(store.listTriggersByOrigin('p1', 'sched:s1').length).toBeGreaterThan(0)
+  })
+})
+
+describe('startRouterRuntime hands the clock-driven half its awake gate (M4 §8.1 ruling)', () => {
+  it('gives the tick a gate that follows the clock', () => {
+    const { store } = bootLedger()
+    const tick = vi.spyOn(tickModule, 'startTick')
+    let settled = false
+    wires.push(
+      startRouterRuntime({
+        store,
+        runtime: makeRuntime(),
+        awakeClock: { awakeSince: () => 0, settled: () => settled }
+      })
+    )
+    const gate = tick.mock.calls.at(-1)?.[0].settled
+    // Mutation: drop the `settled` wiring → a due retry in a dark wake starts a run the schedule
+    // pass would have refused, and the gate reads undefined.
+    expect(gate?.()).toBe(false)
+    settled = true
+    expect(gate?.()).toBe(true)
   })
 })

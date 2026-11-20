@@ -17,6 +17,13 @@ export type TickInput = {
   submit: (trigger: RouterTrigger) => Promise<SubmitOutcome>
   now: () => number
   intervalMs?: number
+  /**
+   * Whether the machine is fully awake (M4 §8.1 ruling): a tick judged inside a dark wake can carry
+   * a due retry that starts a run, and a run started in a dark wake is frozen seconds later. False
+   * skips the pass — the trigger id names the minute, so the next settled minute is a new wake-up
+   * and nothing is judged twice. Absent means "assume settled".
+   */
+  settled?: () => boolean
 }
 
 /** Start the tick; the returned function stops it. */
@@ -27,6 +34,12 @@ export function startTick(input: TickInput): () => void {
     try {
       now = input.now()
       projects = input.projects()
+      if (input.settled?.() === false) {
+        // Inside a dark wake nothing is submitted at all: the minute's id is not consumed, and the
+        // next settled minute owns its own id. The check is inside the guard so a throwing clock
+        // lands in the same log-and-retry as a closed ledger.
+        return
+      }
     } catch (error) {
       // Reading the projects touches the ledger, which throws once it is closed. An exception
       // escaping an interval callback reaches the main-process guard, which turns it into an app

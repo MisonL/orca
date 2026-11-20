@@ -162,3 +162,52 @@ describe('tick', () => {
     expect(error).toHaveBeenCalled()
   })
 })
+
+describe('a dark wake (M4 §8.1 ruling)', () => {
+  it('submits nothing until the machine has settled, then the next minute wakes the projects', async () => {
+    const submitted: RouterTrigger[] = []
+    vi.useFakeTimers()
+    let settled = false
+    let wall = NOW
+    const stop = startTick({
+      projects: () => [{ id: 'p1' }] as never,
+      submit: async (t) => {
+        submitted.push(t)
+        return applied
+      },
+      now: () => wall,
+      settled: () => settled
+    })
+    vi.advanceTimersByTime(60_000)
+    await vi.advanceTimersByTimeAsync(0)
+    // Mutation: drop the settled check → a due retry starts a run inside a dark wake that ends
+    // seconds later, freezing the CLI before it reaches its first token.
+    expect(submitted).toEqual([])
+    settled = true
+    wall += 60_000
+    vi.advanceTimersByTime(60_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted.map((t) => t.id)).toEqual([`tick:p1:${Math.floor((NOW + 60_000) / 60_000)}`])
+    stop()
+  })
+
+  it('treats a throwing clock as a failed pass, not as an app exit', () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const stop = startTick({
+      projects: () => [{ id: 'p1' }] as never,
+      submit: async () => applied,
+      now: () => NOW,
+      settled: () => {
+        throw new Error('the clock is gone')
+      }
+    })
+    // An exception escaping the interval would reach the main-process guard.
+    expect(() => vi.advanceTimersByTime(60_000)).not.toThrow()
+    expect(error).toHaveBeenCalledWith(
+      '[steward] a tick pass could not start; the next one still runs:',
+      expect.any(Error)
+    )
+    stop()
+  })
+})

@@ -50,11 +50,11 @@ export type RouterRuntimeInput = {
    */
   budgetSettings?: () => StewardBudgetSettings | null | undefined
   /**
-   * The machine's awake clock (M4 §8.1 ruling): the watchdogs measure silence in awake time, and the
-   * schedule pass starts nothing inside a dark wake. Defaults to the process-wide clock; a test
-   * injects its own.
+   * The machine's awake clock (M4 §8.1 ruling): the watchdogs and the clock-driven work measure in
+   * awake time — sleeps are subtracted from silence, and a dark wake starts nothing. Defaults to the
+   * process-wide clock; a test injects its own.
    */
-  awakeClock?: Pick<AwakeClock, 'now' | 'settled'>
+  awakeClock?: Pick<AwakeClock, 'awakeSince' | 'settled'>
 }
 
 /** What a stop asks of the runtime: the pane's handle, and the close that takes it back. */
@@ -263,7 +263,11 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
       startTick({
         projects: () => store.listProjects(),
         submit: runner.submit,
-        now: Date.now
+        now: Date.now,
+        // The clock-driven half starts nothing inside a dark wake either (M4 §8.1 ruling, codex
+        // review): a deferred dispatch whose retry time arrived is a new run, and a run started in a
+        // dark wake is frozen seconds later. The minute's bookkeeping waits for the next settled tick.
+        settled: () => awakeClock.settled(WAKE_SETTLE_MS)
       })
     )
     // The timer adapter (M4 §5.4) on the same minute: it rolls each schedule's 30-day window forward
@@ -296,10 +300,6 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         // then leave the process running, which reads to every reader as "the watchdog did nothing".
         // The two scans answer that by having no stop to call.
         const now = Date.now()
-        // Awake time for the silence yardstick (M4 §8.1 ruling): the two scans compare plates to this
-        // and still write every event at the wall `now`, so a laptop's overnight sleep neither
-        // alerts nor kills a run that was simply in flight through it.
-        const silenceNow = awakeClock.now()
         // §9's router heartbeat: the reservations of runs still in flight are renewed, so a live run
         // is never mistaken for an orphan, and then the ones whose beat stopped are closed at what
         // they reserved. The order is the point — a blanket beat before the sweep would renew the
@@ -316,11 +316,16 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
           return answer.stopped ? admissionOf(answer.close) : { stopped: false, kind: answer.kind }
         }
         for (const scan of [startWatchdogScan, startProgressScan]) {
-          scan({ store, now, silenceNow, stopRun }).catch((error: unknown) => {
-            // A rejected scan would otherwise surface as an unhandled rejection in the main process;
-            // the next minute re-reads the same ledger, so nothing is lost by dropping this pass.
-            console.error('[steward] a watchdog pass failed:', error)
-          })
+          // The silence each scan judges is awake milliseconds between a plate and now (M4 §8.1
+          // ruling): a laptop's overnight sleep neither alerts nor kills a run that was in flight
+          // through it, while events keep their wall timestamps.
+          scan({ store, now, awakeSince: (wall) => awakeClock.awakeSince(wall), stopRun }).catch(
+            (error: unknown) => {
+              // A rejected scan would otherwise surface as an unhandled rejection in the main process;
+              // the next minute re-reads the same ledger, so nothing is lost by dropping this pass.
+              console.error('[steward] a watchdog pass failed:', error)
+            }
+          )
         }
       } catch (error) {
         // A closed ledger throws here; letting it escape the interval would reach the main-process

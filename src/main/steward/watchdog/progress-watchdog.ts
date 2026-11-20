@@ -1,6 +1,6 @@
 import { notProgressing, recentCommands } from './progress-streak'
-import { runPlate, silentAtLeast } from './run-silence'
-import { PROGRESS_STOP_DELAY_MINUTES, act, judgeable, silenceNowOf } from './watchdog-scan'
+import { runPlate } from './run-silence'
+import { PROGRESS_STOP_DELAY_MINUTES, act, judgeable, silenceOf } from './watchdog-scan'
 import type { WatchdogScanInput } from './watchdog-scan'
 import { watchdogOf } from './watchdog-facts'
 
@@ -21,9 +21,6 @@ export function progressCardKey(runId: string): string {
 /** The runs a pass stopped (only the ones whose kill the host proved). */
 export async function startProgressScan(input: WatchdogScanInput): Promise<string[]> {
   const delay = input.progressMinutes ?? PROGRESS_STOP_DELAY_MINUTES
-  // The grace after the alert is awake time too (M4 §8.1 ruling): a machine asleep for the whole
-  // grace has not given the worker any of it.
-  const silenceNow = silenceNowOf(input)
   const killed: string[] = []
   for (const run of input.store.listRuns({ onlyOpen: true })) {
     if (!judgeable(input.store, run.id)) {
@@ -59,7 +56,9 @@ export async function startProgressScan(input: WatchdogScanInput): Promise<strin
     // Stage two: the alert has stood for L minutes with no new event since. A worker that kept working
     // after the alert (any event moves the plate) has answered the question by acting on it.
     const since = Math.max(alert, runPlate(input.store, run))
-    if (!silentAtLeast(since, silenceNow, delay)) {
+    // The grace after the alert is awake time too (M4 §8.1 ruling): a machine asleep for the whole
+    // grace has not given the worker any of it.
+    if (silenceOf(input, since) < delay * 60_000) {
       continue
     }
     const outcome = await act(input, run, 'no-progress', noProgressDetail())

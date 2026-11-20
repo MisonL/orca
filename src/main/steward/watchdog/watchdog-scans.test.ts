@@ -425,17 +425,16 @@ describe('a stop that fails', () => {
 })
 
 describe('a machine that slept (M4 §8.1 ruling)', () => {
-  const EIGHT_HOURS = 8 * 60 * 60_000
-
   it('does not turn the machine’s sleep into the run’s silence', async () => {
     const store = makeStore()
-    // Eight hours of wall silence, five minutes of it awake: the laptop slept, the run did not.
+    // Eight hours on the wall, five minutes of it awake: the laptop slept, the run did not.
     silentRun(store, 8 * 60)
     const stopRun = vi.fn(killed)
-    // Mutation: compare plates to the wall `now` → the first scan after the wake kills a run that was
-    // in flight the whole time, settles it `failed`, and bills the day for it.
-    const silenceNow = NOW - EIGHT_HOURS + 5 * 60_000
-    expect(await startWatchdogScan({ store, now: NOW, silenceNow, stopRun })).toEqual([])
+    // Mutation: judge with the wall clock → the first scan after the wake kills a run that was in
+    // flight the whole time, settles it `failed`, and bills the day for it.
+    expect(
+      await startWatchdogScan({ store, now: NOW, awakeSince: () => 5 * 60_000, stopRun })
+    ).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
     expect(store.getRun('r1')?.state).toBe('running')
     expect(store.listProjectEvents('p1')).toEqual([])
@@ -446,9 +445,9 @@ describe('a machine that slept (M4 §8.1 ruling)', () => {
     silentRun(store, 8 * 60)
     // Mutation: skip the scan entirely after a wake → a run that really did go quiet before the
     // sleep (130 awake minutes here) never gets its alert.
-    const silenceNow = NOW - EIGHT_HOURS + (SILENT_ALERT_MINUTES + 10) * 60_000
+    const awakeSince = (): number => (SILENT_ALERT_MINUTES + 10) * 60_000
     expect(
-      await startWatchdogScan({ store, now: NOW, silenceNow, stopRun: vi.fn(killed) })
+      await startWatchdogScan({ store, now: NOW, awakeSince, stopRun: vi.fn(killed) })
     ).toEqual([])
     expect(store.listProjectEvents('p1')).toMatchObject([{ kind: 'stalled', runId: 'r1' }])
   })
@@ -460,14 +459,22 @@ describe('a machine that slept (M4 §8.1 ruling)', () => {
     for (const [index, code] of [1, 2, 127].entries()) {
       commandEvent(store, 'r1', code, plate + index * 1000)
     }
-    expect(await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([])
+    expect(
+      await startProgressScan({ store, now: NOW, awakeSince: () => 10 * 60_000, stopRun: vi.fn() })
+    ).toEqual([])
     // Seven hours later on the wall, but the machine only stayed awake half of L after the alert.
     const stopRun = vi.fn(killed)
     // Mutation: measure the grace with the wall `now` → a sleep eats the worker's whole grace and the
     // first pass after the wake kills it with nothing ever having been answered.
     const sleptNow = NOW + PROGRESS_STOP_DELAY_MINUTES * 60_000 + 7 * 60 * 60_000
-    const silenceNow = NOW + (PROGRESS_STOP_DELAY_MINUTES / 2) * 60_000
-    expect(await startProgressScan({ store, now: sleptNow, silenceNow, stopRun })).toEqual([])
+    expect(
+      await startProgressScan({
+        store,
+        now: sleptNow,
+        awakeSince: () => (PROGRESS_STOP_DELAY_MINUTES / 2) * 60_000,
+        stopRun
+      })
+    ).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
     expect(store.getRun('r1')?.state).toBe('running')
     // ... and once the awake grace really has passed, the stop is the answer.
@@ -475,7 +482,7 @@ describe('a machine that slept (M4 §8.1 ruling)', () => {
       await startProgressScan({
         store,
         now: sleptNow,
-        silenceNow: NOW + PROGRESS_STOP_DELAY_MINUTES * 60_000,
+        awakeSince: () => PROGRESS_STOP_DELAY_MINUTES * 60_000,
         stopRun
       })
     ).toEqual(['r1'])
