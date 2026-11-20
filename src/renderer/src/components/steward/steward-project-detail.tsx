@@ -9,12 +9,14 @@ import type {
   StewardProjectView,
   StewardRunOutcomeView,
   StewardRunView,
+  StewardScheduleView,
   StewardTaskView
 } from '../../../../shared/steward-view-types'
 import { timelineEntryDetail, timelineEntryLabel } from './steward-history-copy'
 import { buildProjectTimeline, formatLedgerTime } from './steward-ledger-model'
 import { StewardPermissionSelect } from './steward-permission-select'
 import { StewardProjectNote } from './steward-project-note'
+import { StewardSchedules } from './steward-schedules'
 import { StewardTaskSessions } from './steward-task-sessions'
 
 const EMPTY_SENSITIVE_RUNS: ReadonlyMap<string, StewardRunView> = new Map()
@@ -34,6 +36,8 @@ export function StewardProjectDetail({
   tasks,
   outcomes,
   decisions,
+  schedules,
+  schedulesFailed,
   tasksFailed,
   outcomesFailed,
   onChanged
@@ -48,6 +52,9 @@ export function StewardProjectDetail({
   outcomes: ReadonlyMap<string, StewardRunOutcomeView>
   /** R11B-5: the recent judgements, the only source of a run's real permission. */
   decisions: readonly StewardDecisionView[]
+  /** M4 §5.4: this project's timers, from the page's one read. */
+  schedules: readonly StewardScheduleView[]
+  schedulesFailed: boolean
   /** The task read failed; the sessions are still listed. */
   tasksFailed: boolean
   /** The outcome read failed; no run is called done from an unreadable conclusion. */
@@ -87,6 +94,14 @@ export function StewardProjectDetail({
 
       {/* §7.5: the note is a project-level action, so it sits with the project, not with a card. */}
       <StewardProjectNote projectId={project.id} onChanged={onChanged} />
+
+      {/* §5.4: a timer belongs to the project it was created in, created from the same pane. */}
+      <StewardSchedules
+        projectId={project.id}
+        schedules={schedules}
+        failed={schedulesFailed}
+        onChanged={onChanged}
+      />
 
       <section aria-labelledby={sessionsLabelId} className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

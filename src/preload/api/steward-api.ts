@@ -21,7 +21,11 @@ import type {
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardSubmitMessageArgs,
-  StewardWriteResult
+  StewardWriteResult,
+  StewardCreateScheduleArgs,
+  StewardCreateScheduleResult,
+  StewardListSchedulesArgs,
+  StewardListSchedulesResult
 } from '../../shared/steward-view-types'
 
 // The renderer's steward surface. The view shapes live in `shared/steward-view-types` so main,
@@ -68,6 +72,16 @@ export type StewardApi = {
    * conclusion is absent from the answer; `evidenceJson` never crosses IPC.
    */
   listOutcomes: (args: StewardListOutcomesArgs) => Promise<StewardListOutcomesResult>
+  /**
+   * M4 §5.4: the project's timers, oldest first; `projectId` omitted lists every project's.
+   */
+  listSchedules: (args?: StewardListSchedulesArgs) => Promise<StewardListSchedulesResult>
+  /**
+   * M4 §5.4 / C-M4-3: create one timer. This is a desktop-local write — §6.2 keeps the remote write
+   * surface at two methods — and the refusals are `steward_schedule_unreadable` (a key this build's
+   * dialect does not read) and `steward_schedule_no_acceptance` (no task or no stated bar).
+   */
+  createSchedule: (args: StewardCreateScheduleArgs) => Promise<StewardCreateScheduleResult>
   /**
    * Daemon shape (§6.2/§6.4): read orcad's ledger through the paired connection. Only the four
    * `steward.read.*` methods are accepted; anything else answers `reachable: false`.

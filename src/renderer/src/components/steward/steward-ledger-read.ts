@@ -22,6 +22,7 @@ import type {
   StewardProjectView,
   StewardRunOutcomeView,
   StewardRunView,
+  StewardScheduleView,
   StewardTaskView
 } from '../../../../shared/steward-view-types'
 import type { StewardViewErrorCode } from './steward-view-types'
@@ -62,6 +63,12 @@ export type StewardLedgerData = {
    */
   outcomes: Record<string, StewardRunOutcomeView>
   outcomesFailed: boolean
+  /**
+   * M4 §5.4: every timer the ledger holds, oldest first. A failed read is an empty list plus
+   * `schedulesFailed`, so the pane says it could not be read rather than “no timers”.
+   */
+  schedules: StewardScheduleView[]
+  schedulesFailed: boolean
 }
 
 export type StewardLedgerRead =
@@ -109,18 +116,20 @@ export async function readStewardLedger(): Promise<StewardLedgerRead> {
     const projects = projectsResult.projects
     // R11B-9: the tasks ride the same refresh cycle as the projects and sessions. A task read that
     // refuses is a value here, not a reason to blank the ledger.
-    const [runsResult, pendingRunsResult, tasksResult, ...eventResults] = await Promise.all([
-      window.api.steward.listRuns({ limit: RUNS_LIMIT }),
-      window.api.steward.listRuns({ onlyPending: true }),
-      window.api.steward.listTasks().catch(() => null),
-      ...projects.flatMap((project) => [
-        window.api.steward.listProjectEvents({
-          projectId: project.id,
-          limit: PROJECT_EVENTS_LIMIT
-        }),
-        window.api.steward.listProjectEvents({ projectId: project.id, onlyPending: true })
+    const [runsResult, pendingRunsResult, tasksResult, schedulesResult, ...eventResults] =
+      await Promise.all([
+        window.api.steward.listRuns({ limit: RUNS_LIMIT }),
+        window.api.steward.listRuns({ onlyPending: true }),
+        window.api.steward.listTasks().catch(() => null),
+        window.api.steward.listSchedules().catch(() => null),
+        ...projects.flatMap((project) => [
+          window.api.steward.listProjectEvents({
+            projectId: project.id,
+            limit: PROJECT_EVENTS_LIMIT
+          }),
+          window.api.steward.listProjectEvents({ projectId: project.id, onlyPending: true })
+        ])
       ])
-    ])
     if ('error' in runsResult) {
       return { ok: false, code: runsResult.error.code }
     }
@@ -157,7 +166,12 @@ export async function readStewardLedger(): Promise<StewardLedgerRead> {
         tasks: tasksResult !== null && !('error' in tasksResult) ? tasksResult.tasks : [],
         tasksFailed: tasksResult === null || 'error' in tasksResult,
         outcomes: outcomeRead.outcomes,
-        outcomesFailed: outcomeRead.failed
+        outcomesFailed: outcomeRead.failed,
+        schedules:
+          schedulesResult !== null && !('error' in schedulesResult)
+            ? schedulesResult.schedules
+            : [],
+        schedulesFailed: schedulesResult === null || 'error' in schedulesResult
       }
     }
   } catch {

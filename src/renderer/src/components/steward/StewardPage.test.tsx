@@ -88,6 +88,7 @@ function createHarness() {
       listRuns: vi.fn().mockResolvedValue({ runs: [] }),
       listTasks: vi.fn(async () => ({ tasks: [] })),
       listOutcomes: vi.fn(async () => ({ outcomes: [] })),
+      listSchedules: vi.fn(async () => ({ schedules: [] })),
       // M4 §10: the outcomes section's projection; empty unless a test says otherwise.
       listOutcomeRows: vi.fn(async () => ({ rows: [] })),
       getRun: vi.fn(),

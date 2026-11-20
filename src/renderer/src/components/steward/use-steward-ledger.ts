@@ -41,6 +41,9 @@ const INITIAL_SNAPSHOT: LedgerSnapshot = {
   tasksFailed: false,
   outcomes: {},
   outcomesFailed: false,
+  // §5.4: the timers ride the same cycle; "empty and not failed" until the first read answers.
+  schedules: [],
+  schedulesFailed: false,
   loading: true,
   error: null
 }

@@ -9,6 +9,7 @@ import type {
   StewardProjectView,
   StewardRunOutcomeView,
   StewardRunView,
+  StewardScheduleView,
   StewardTaskView
 } from '../../../../shared/steward-view-types'
 import {
@@ -48,6 +49,8 @@ export default function StewardPage(): React.JSX.Element {
     tasksFailed,
     outcomes,
     outcomesFailed,
+    schedules,
+    schedulesFailed,
     loading,
     refreshing,
     error,
@@ -256,6 +259,8 @@ export default function StewardPage(): React.JSX.Element {
               tasksFailed={tasksFailed}
               outcomes={outcomes}
               outcomesFailed={outcomesFailed}
+              schedules={schedules}
+              schedulesFailed={schedulesFailed}
               lastSeenAt={lastSeenAt}
               lastSeenReadFailed={lastSeenReadFailed}
               decisions={decisions}
@@ -283,6 +288,8 @@ function StewardBody({
   tasksFailed,
   outcomes,
   outcomesFailed,
+  schedules,
+  schedulesFailed,
   lastSeenAt,
   lastSeenReadFailed,
   decisions,
@@ -303,6 +310,9 @@ function StewardBody({
   tasksFailed: boolean
   outcomes: Readonly<Record<string, StewardRunOutcomeView>>
   outcomesFailed: boolean
+  /** §5.4: the timers, read once with everything else; a failed read is its own flag. */
+  schedules: readonly StewardScheduleView[]
+  schedulesFailed: boolean
   lastSeenAt: number | null
   lastSeenReadFailed: boolean
   decisions: readonly StewardDecisionView[]
@@ -323,6 +333,8 @@ function StewardBody({
         outcomes={outcomes}
         outcomesFailed={outcomesFailed}
         decisions={decisions}
+        schedules={schedules}
+        schedulesFailed={schedulesFailed}
         // The pane lists "the most recent sessions", so it must say when that is not the whole
         // ledger: the window is a display limit, and honesty about it is §5's recomputability.
         runsTruncated={runs.length >= RUNS_LIMIT}

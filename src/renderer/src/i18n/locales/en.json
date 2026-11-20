@@ -19495,6 +19495,27 @@
             "send": "Hand it over",
             "sent": "Handed over; the steward will judge it, and its answer appears as a card.",
             "chooseProject": "Choose a project first."
+          },
+          "schedules": {
+            "title": "Timers",
+            "readFailed": "The timers could not be read.",
+            "empty": "No timers for this project yet.",
+            "noFuture": "no upcoming instant",
+            "nextAt": "next {{value0}}",
+            "pinned": "keeps its original times",
+            "current": "uses the current reading",
+            "rruleLabel": "When",
+            "rrulePlaceholder": "FREQ=DAILY;BYHOUR=9 or 0 9 * * *",
+            "textLabel": "What it produces",
+            "textPlaceholder": "One sentence the steward can turn into a task",
+            "acceptanceLabel": "How to check it",
+            "acceptancePlaceholder": "What result means this run is done",
+            "create": "Create timer",
+            "unreadable": "This timer text cannot be read by this build. An RRULE may only use FREQ, BYHOUR, BYMINUTE and BYDAY — COUNT, INTERVAL and UNTIL are refused rather than silently ignored.",
+            "noAcceptance": "A timer needs both what it produces and how “done” will be checked.",
+            "projectMissing": "The ledger no longer knows this project, so the timer was not created.",
+            "unavailable": "The ledger is not open on this machine, so the timer was not created.",
+            "failed": "The timer could not be created."
           }
         },
         "StewardPermissionSelect": {

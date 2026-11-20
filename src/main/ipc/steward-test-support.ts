@@ -53,7 +53,10 @@ export const CHANNELS = [
   'steward:humanAction',
   'steward:listTasks',
   'steward:listOutcomes',
-  'steward:listOutcomeRows'
+  'steward:listOutcomeRows',
+  // §5.4: the timers read and the desktop-local create.
+  'steward:listSchedules',
+  'steward:createSchedule'
 ]
 
 export function runSummary(overrides: Partial<StewardRunSummary> = {}): StewardRunSummary {

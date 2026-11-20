@@ -11,7 +11,8 @@ import {
   OUTCOMES_READ_LIMIT,
   type StewardProjectEventView,
   type StewardProjectView,
-  type StewardRunView
+  type StewardRunView,
+  type StewardScheduleView
 } from '../../../../shared/steward-view-types'
 import {
   mergePendingProjectEvents,
@@ -64,6 +65,22 @@ function makeProject(overrides: Partial<StewardProjectView> = {}): StewardProjec
   }
 }
 
+function makeSchedule(overrides: Partial<StewardScheduleView> = {}): StewardScheduleView {
+  return {
+    id: 'schedule-1',
+    projectId: 'project-1',
+    rrule: 'FREQ=DAILY;BYHOUR=9',
+    text: '把昨天的 CI 失败整理成一份清单',
+    parserVersion: 1,
+    enabled: true,
+    nextAt: 1_000,
+    materializedUntil: 2_000,
+    semanticsPinned: null,
+    createdAt: 1,
+    ...overrides
+  }
+}
+
 function stubApi(overrides: {
   projects?: StewardProjectView[]
   runs?: unknown
@@ -72,11 +89,13 @@ function stubApi(overrides: {
   pendingEvents?: unknown
   tasks?: unknown
   outcomes?: unknown
+  schedules?: unknown
 }): {
   listRuns: ReturnType<typeof vi.fn>
   listProjectEvents: ReturnType<typeof vi.fn>
   listTasks: ReturnType<typeof vi.fn>
   listOutcomes: ReturnType<typeof vi.fn>
+  listSchedules: ReturnType<typeof vi.fn>
 } {
   const listRuns = vi.fn(async (args: { onlyPending?: boolean } = {}) =>
     args.onlyPending === true
@@ -91,17 +110,19 @@ function stubApi(overrides: {
   )
   const listTasks = vi.fn(async () => overrides.tasks ?? { tasks: [] })
   const listOutcomes = vi.fn(async () => overrides.outcomes ?? { outcomes: [] })
+  const listSchedules = vi.fn(async () => overrides.schedules ?? { schedules: [] })
   const api = {
     steward: {
       listProjects: vi.fn(async () => ({ projects: overrides.projects ?? [] })),
       listProjectEvents,
       listRuns,
       listTasks,
-      listOutcomes
+      listOutcomes,
+      listSchedules
     }
   }
   vi.stubGlobal('window', { api })
-  return { listRuns, listProjectEvents, listTasks, listOutcomes }
+  return { listRuns, listProjectEvents, listTasks, listOutcomes, listSchedules }
 }
 
 afterEach(() => {
@@ -132,6 +153,29 @@ describe('readStewardLedger', () => {
     expect(listRuns).toHaveBeenCalledWith({ onlyPending: true })
     expect(listProjectEvents).toHaveBeenCalledWith({ projectId: 'project-1', limit: 20 })
     expect(listProjectEvents).toHaveBeenCalledWith({ projectId: 'project-1', onlyPending: true })
+  })
+
+  it('carries the timers in the same pass, and a failed read never blanks the ledger', async () => {
+    // §5.4: the timers ride the one refresh. Mutation: drop the schedules read from the batch → the
+    // pane renders “no timers” for a project that has one, which is a claim about the ledger.
+    const first = stubApi({ schedules: { schedules: [makeSchedule()] } })
+    const result = await readStewardLedger()
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.data.schedules.map((schedule) => schedule.id)).toEqual(['schedule-1'])
+      expect(result.data.schedulesFailed).toBe(false)
+    }
+    expect(first.listSchedules).toHaveBeenCalledTimes(1)
+
+    // Mutation: make a refused timer read fail the whole ledger → one unreadable projection hides
+    // every session and project the person could still act on.
+    stubApi({ schedules: { error: { code: 'steward_ledger_unreadable' } } })
+    const second = await readStewardLedger()
+    expect(second.ok).toBe(true)
+    if (second.ok) {
+      expect(second.data.schedules).toEqual([])
+      expect(second.data.schedulesFailed).toBe(true)
+    }
   })
 
   it('names a failed pending read instead of quietly counting a shorter queue', async () => {

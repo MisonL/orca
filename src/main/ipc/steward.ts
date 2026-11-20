@@ -32,6 +32,7 @@ import {
 import { registerStewardOutcomeHandlers } from './steward-outcomes'
 import { registerStewardObserverHandlers } from './steward-remote-observer'
 import { registerStewardM3Handlers } from './steward-m3'
+import { registerStewardScheduleHandlers } from './steward-schedules'
 import {
   INVALID_INPUT,
   isEventId,
@@ -260,6 +261,7 @@ export function registerStewardHandlers(): void {
   )
 
   registerStewardM3Handlers()
+  registerStewardScheduleHandlers()
 }
 
 function isPermissionLevel(value: unknown): value is StewardPermissionLevel {

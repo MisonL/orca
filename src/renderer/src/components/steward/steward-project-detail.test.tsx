@@ -128,9 +128,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** The attempt rows of the Sessions section: the first section carrying an `aria-labelledby`. */
+/** The attempt rows of the Sessions section, found by its heading, not by being the first section. */
 function attemptRows(container: HTMLElement): string[] {
-  const sessions = container.querySelector('section[aria-labelledby]')
+  const sessions = [...container.querySelectorAll('section[aria-labelledby]')].find(
+    (section) =>
+      document.getElementById(section.getAttribute('aria-labelledby') ?? '')?.textContent ===
+      'Sessions'
+  )
   return [...(sessions?.querySelectorAll('ol[class] > li') ?? [])].map(
     (row) => row.textContent ?? ''
   )
@@ -156,6 +160,8 @@ function renderDetail({
       tasks={tasks}
       outcomes={outcomes}
       decisions={decisions}
+      schedules={[]}
+      schedulesFailed={false}
       tasksFailed={false}
       outcomesFailed={false}
       onChanged={onChanged}
@@ -347,6 +353,8 @@ describe('StewardProjectDetail by task', () => {
         tasks={[]}
         outcomes={new Map()}
         decisions={[]}
+        schedules={[]}
+        schedulesFailed={false}
         tasksFailed={true}
         outcomesFailed={false}
         onChanged={onChanged}

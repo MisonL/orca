@@ -180,6 +180,13 @@ export type StewardErrorCode =
   | 'steward_router_unavailable'
   /** M3: the router refused the answer (wrong card, already answered, a stop the host rejected). */
   | 'steward_action_refused'
+  /**
+   * M4 §5.4: the timer text is outside this build's dialect (a `COUNT`/`INTERVAL` key, an
+   * unparseable cron). Refused at creation rather than read as something more frequent than written.
+   */
+  | 'steward_schedule_unreadable'
+  /** M4 §5.4 / C-M4-3: no task text or no acceptance — a timer that would ask what "done" means. */
+  | 'steward_schedule_no_acceptance'
 
 export type StewardError = {
   error: { code: StewardErrorCode }
@@ -264,6 +271,13 @@ export type StewardListRunsResult = { runs: StewardRunView[] } | StewardError
 export type StewardGetRunResult = { run: StewardRunView; events: StewardEventView[] } | StewardError
 export type StewardListProjectEventsResult = { events: StewardProjectEventView[] } | StewardError
 export type StewardWriteResult = { ok: true } | StewardError
+export type {
+  StewardCreateScheduleArgs,
+  StewardCreateScheduleResult,
+  StewardListSchedulesArgs,
+  StewardListSchedulesResult,
+  StewardScheduleView
+} from './steward-schedule-view-types'
 
 /**
  * 成果段 (M4 §10): what the steward produced, as the ledger recorded it. Its shape comes from the

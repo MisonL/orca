@@ -6,6 +6,7 @@ import type {
   StewardProjectView,
   StewardRunOutcomeView,
   StewardRunView,
+  StewardScheduleView,
   StewardTaskView
 } from '../../../../shared/steward-view-types'
 import { translate } from '@/i18n/i18n'
@@ -38,6 +39,8 @@ export function StewardLedgerPane({
   outcomes,
   outcomesFailed,
   decisions,
+  schedules,
+  schedulesFailed,
   runsTruncated,
   onChanged
 }: {
@@ -52,6 +55,9 @@ export function StewardLedgerPane({
   outcomesFailed: boolean
   /** R11B-5: the recent judgements; the detail reads a run's real permission from these. */
   decisions: readonly StewardDecisionView[]
+  /** M4 §5.4: every timer, from the same read; the detail shows its own project's. */
+  schedules: readonly StewardScheduleView[]
+  schedulesFailed: boolean
   /** True when the session window is full, so the pane must not present it as the whole ledger. */
   runsTruncated: boolean
   /** Re-read the ledger after a write (permission level) so the pane shows what was recorded. */
@@ -197,6 +203,8 @@ export function StewardLedgerPane({
           tasks={tasks.filter((task) => task.projectId === selected.project.id)}
           outcomes={outcomesById}
           decisions={decisions}
+          schedules={schedules.filter((schedule) => schedule.projectId === selected.project.id)}
+          schedulesFailed={schedulesFailed}
           tasksFailed={tasksFailed}
           outcomesFailed={outcomesFailed}
           onChanged={onChanged}

@@ -87,6 +87,7 @@ function createHarness(initial: Partial<LedgerState> = {}) {
       listRuns: vi.fn(async () => ({ runs: state.runs })),
       listTasks: vi.fn(async () => ({ tasks: [] })),
       listOutcomes: vi.fn(async () => ({ outcomes: [] })),
+      listSchedules: vi.fn(async () => ({ schedules: [] })),
       listOutcomeRows: vi.fn(async () => ({ rows: [] })),
       getRun: vi.fn(async (): Promise<StewardGetRunResult> => ({
         run: state.runs[0],

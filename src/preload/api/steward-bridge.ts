@@ -23,7 +23,11 @@ import type {
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardSubmitMessageArgs,
-  StewardWriteResult
+  StewardWriteResult,
+  StewardCreateScheduleArgs,
+  StewardCreateScheduleResult,
+  StewardListSchedulesArgs,
+  StewardListSchedulesResult
 } from '../../shared/steward-view-types'
 
 export const stewardApi = {
@@ -61,6 +65,12 @@ export const stewardApi = {
   /** M3 (R11B-2): the conclusions of the given runs; a run without one is absent. */
   listOutcomes: (args: StewardListOutcomesArgs): Promise<StewardListOutcomesResult> =>
     ipcRenderer.invoke('steward:listOutcomes', args),
+  /** M4 §5.4: the project's timers (or every project's, with no `projectId`), oldest first. */
+  listSchedules: (args?: StewardListSchedulesArgs): Promise<StewardListSchedulesResult> =>
+    ipcRenderer.invoke('steward:listSchedules', args),
+  /** M4 §5.4: create one timer. Desktop-local, per §6.2's two-remote-writes rule. */
+  createSchedule: (args: StewardCreateScheduleArgs): Promise<StewardCreateScheduleResult> =>
+    ipcRenderer.invoke('steward:createSchedule', args),
   remoteRead: (args): Promise<StewardRemoteReadResult> =>
     ipcRenderer.invoke('steward:remote:read', args),
   remoteAnswer: (args: StewardHumanActionArgs): Promise<StewardRemoteAnswerResult> =>
