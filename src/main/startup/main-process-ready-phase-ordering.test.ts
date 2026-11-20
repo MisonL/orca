@@ -34,9 +34,11 @@ vi.mock('./main-process-runtime-launch', () => ({
 }))
 // The ledger has its own suite; here it only has to happen at the right point of the sequence.
 vi.mock('../steward/boot', () => ({
-  bootStewardLedger: vi.fn(async () => {
+  openStewardLedger: vi.fn(async () => {
     phaseEvents.push('steward-boot')
-  })
+    return null
+  }),
+  recoverStewardRuns: vi.fn(async () => {})
 }))
 
 const { initializeMainProcessReady } = await import('./main-process-ready')

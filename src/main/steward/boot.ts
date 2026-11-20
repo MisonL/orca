@@ -75,50 +75,76 @@ function openLedgerForBoot(ledgerPath: string): LedgerStore | null {
 }
 
 /** Set once per process; a second call must not re-run recovery over the same ledger. */
-let bootPromise: Promise<void> | null = null
+let openPromise: Promise<LedgerStore | null> | null = null
+let recoveryPromise: Promise<void> | null = null
 
 /**
- * Open the steward ledger and recover the runs it still holds open. Runs once per process: the
- * ledger is a process-wide singleton and recovering twice would race the first attempt.
+ * Open the steward ledger and install it as the process singleton. Runs once per process.
  *
- * Never throws: the ledger is an addition to startup, so an unusable ledger or a failed recovery
- * must leave the app launching normally, without one.
+ * Recovery is deliberately **not** here (M4 §6.1 item 5, the third round's Ruling 3): only the host
+ * that holds the router lease may recover runs — recovery spawns terminals and decides liveness, and
+ * a viewer running it beside the owner would judge the same runs twice at every simultaneous boot.
+ * A host takes its lease first and then calls `recoverStewardRuns`.
+ *
+ * Never throws: the ledger is an addition to startup, so an unusable ledger must leave the app
+ * launching normally, without one. `null` is "no ledger this run" (transitioning, not drained, or
+ * unreadable).
  */
-export function bootStewardLedger(options: StewardBootOptions = {}): Promise<void> {
-  if (bootPromise === null) {
-    bootPromise = runBoot(options).catch((error) => {
-      report('ledger boot failed; startup continues without it', error)
+export function openStewardLedger(options: StewardBootOptions = {}): Promise<LedgerStore | null> {
+  if (openPromise === null) {
+    openPromise = runOpen(options).catch((error) => {
+      report('ledger unavailable; no launch will be recorded and nothing is recovered', error)
+      return null
     })
   }
-  return bootPromise
+  return openPromise
 }
 
-/** Test-only: forget that boot ran, so the next call runs it again. */
+/**
+ * Recover the runs the ledger still holds open. Runs once per process: recovering twice would race
+ * the first attempt. The caller must be the ledger's router owner (or its only host).
+ *
+ * Never throws: a failed recovery leaves the app (and launch recording) running without it.
+ */
+export function recoverStewardRuns(
+  store: LedgerStore,
+  options: StewardBootOptions = {}
+): Promise<void> {
+  if (recoveryPromise === null) {
+    recoveryPromise = recoverOpenRuns(store, options).catch((error) => {
+      report('recovery failed; launches keep recording', error)
+    })
+  }
+  return recoveryPromise
+}
+
+/**
+ * Open and recover in one step, for a host that is the ledger's only possible owner by construction
+ * (an in-process test ledger, a one-shot tool). A host that competes for the lease must not use
+ * this — it would recover before it knows whether it may (Ruling 3's gate).
+ */
+export async function bootStewardLedger(options: StewardBootOptions = {}): Promise<void> {
+  const store = await openStewardLedger(options)
+  if (store !== null) {
+    await recoverStewardRuns(store, options)
+  }
+}
+
+/** Test-only: forget that boot ran, so the next calls run it again. */
 export function resetStewardBootForTests(): void {
-  bootPromise = null
+  openPromise = null
+  recoveryPromise = null
 }
 
-async function runBoot(options: StewardBootOptions): Promise<void> {
+async function runOpen(options: StewardBootOptions): Promise<LedgerStore | null> {
   const ledgerPath = options.ledgerPath ?? defaultLedgerPath()
-  let store: LedgerStore
-  try {
-    const opened = openLedgerForBoot(ledgerPath)
-    if (opened === null) {
-      return
-    }
-    store = opened
-  } catch (error) {
-    // No ledger this run: launches record nothing (getLedger warns once) and nothing is recovered.
-    report('ledger unavailable; no launch will be recorded and nothing is recovered', error)
-    return
+  const opened = openLedgerForBoot(ledgerPath)
+  if (opened === null) {
+    return null
   }
   // Installed before any recovery work, so a recovery failure does not also stop launch recording.
-  setLedger(store)
-  try {
-    await recoverOpenRuns(store, options)
-  } catch (error) {
-    report('recovery failed; launches keep recording', error)
-  }
+  setLedger(opened)
+  return opened
 }
 
 /**

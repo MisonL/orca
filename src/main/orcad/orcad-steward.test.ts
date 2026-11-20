@@ -50,18 +50,27 @@ function noRuntime(): null {
 describe('startStewardInOrcad', () => {
   it('becomes the owner on a fresh ledger and publishes the six answers', async () => {
     const path = ledgerPath()
+    const recovered: string[] = []
     const host = await startStewardInOrcad({
       runtime: noRuntime,
       providerReady: Promise.resolve(),
       ledgerPath: path,
       holder: 'orcad-1',
       pid: 101,
-      boot: { recover: async () => [], probeLive: async () => ({ ids: new Set(), complete: true }) }
+      boot: {
+        recover: async () => {
+          recovered.push('recover')
+          return []
+        },
+        probeLive: async () => ({ ids: new Set(), complete: true })
+      }
     })
     stops.push(() => host.stop())
     // Mutation: skip the lease acquire → the mode is `viewer` and the lease row is absent.
     expect(host.mode).toBe('viewer') // no runtime to wire: a lease holder without a router
     expect(host.fencing).not.toBeNull()
+    // The lease holder recovers (Ruling 3): mutation: recover behind the viewer return → 0.
+    expect(recovered).toHaveLength(1)
     const db = new SyncDatabase(path)
     try {
       expect(readLease(db)).toMatchObject({ holder: 'orcad-1', pid: 101, fencing: 1 })
@@ -84,8 +93,12 @@ describe('startStewardInOrcad', () => {
 
   it('a second host on the same ledger is a viewer and cannot answer', async () => {
     const path = ledgerPath()
+    const recovered: string[] = []
     const boot = {
-      recover: async () => [],
+      recover: async () => {
+        recovered.push('recover')
+        return []
+      },
       probeLive: async () => ({ ids: new Set<string>(), complete: true })
     }
     const first = await startStewardInOrcad({
@@ -115,6 +128,9 @@ describe('startStewardInOrcad', () => {
     // Mutation: acquire without the TTL predicate → the second host takes over and mode is owner.
     expect(second.mode).toBe('viewer')
     expect(second.fencing).toBeNull()
+    // ... and a viewer recovers nothing (Ruling 3): only the first host ran recovery.
+    // Mutation: recover before the lease → this is 2 and the second host spawns beside the owner.
+    expect(recovered).toHaveLength(1)
     const db = new SyncDatabase(path)
     try {
       expect(readLease(db)?.holder).toBe('orcad-a')

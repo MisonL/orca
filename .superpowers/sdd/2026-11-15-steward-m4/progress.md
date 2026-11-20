@@ -787,3 +787,28 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 - `npx tsc --noEmit -p config/tsconfig.node.json` exit 0；oxlint 三套配置与 oxfmt 对本批 12 个文件干净；pre-commit（lint-staged）通过。
 - 变异矩阵 15 条（修复后设计）：M1 计数钟 gap 忽略、M2 墙钟 gap 忽略、M3 阈值降 1ms、M4 suspend 重戳、M5 检测到睡眠不记窗、M6 扣减忽略区间、M7 去掉回拨钳位、M8 settled 不看唤醒点、M9 删 LOST_RESUME 自愈、M10 idle 后仍计 gap、M11 stall 用墙钟、M12 progress 宽限用墙钟、M13 扫描拿不到时钟、M14 tick 闸门丢失、M15 adapter 闸门丢失——每条 1 例红、还原后 md5 一致。
 - 本批脚本/评审材料放在私有临时目录（`mktemp -d`）：首轮给 codex 的 spec 放在固定 `/tmp/codex-review-spec.md`，被同机并发会话同名覆盖，codex 静默跑成了别的任务（exit 0、输出无关）——已记入长期记忆，重跑改用私有目录并核对日志首行 prompt。
+
+### 第八批（2026-11-20/21，boot 恢复加租约门：Ruling 3 收口）
+
+第三批 Ruling 3 把「恢复仍在取租约之前」登记为已知边界：桌面在守护形态下只是观察者，却会在判定租约之前跑恢复——可能在错误的进程里拉起终端、与主实例重复判定同一批 run，`claimRun` 的 CAS 只挡住了「两个进程同时 boot」那一瞬间。本批收口。
+
+| 提交 | 内容                                                                                                                                                                                                                                                                                                                                                            | 变异（均实测变红，还原后 md5 一致）                                                                                                                      |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 见下 | **`boot.ts` 拆开**：`openStewardLedger(options)`（只开账本、装单例，每进程一次，永不抛、`null` = 本进程没有账本）＋ `recoverStewardRuns(store, options)`（每进程一次，调用者必须是租约持有者或其唯一宿主）；`bootStewardLedger` 保留为「开 + 恢复」的组合，只为「构造上不可能有第二个宿主」的调用方（测试、一次性工具）。注释写明组合版本不得用于竞争租约的宿主 | M5（去掉恢复每进程一次的守卫）→「runs recovery once and is idempotent」红                                                                                |
+| 同上 | **桌面（`steward-boot-ordering.ts`）**：`bootStewardLedgerAfterProviderReady` 只负责 等 provider → 订阅退出观察者 → 开账本，返回 store；`bootStewardLedgerAndRouter` 在取租约之后、起 router 之前才 `recoverStewardRuns`；`held` 分支在恢复之前返回                                                                                                             | M1（把恢复挪到取租约之前）/ M2（删掉恢复调用）→「recovers only after the lease, and before the router」红；`held` 分支的「recovers nothing」断言随 M1 红 |
+| 同上 | **orcad（`orcad-steward.ts`）**：`openStewardLedger` 替代 `bootStewardLedger`；取租约、上 fence 之后才 `recoverStewardRuns(store, input.boot)`；viewer 分支在其之前返回；`bootLedger` 测试缝的语义改为「打开步骤」                                                                                                                                              | M3（恢复挪到 held 判定之前）→「第二台是观察者」的 `recovered` 计数变 2 而红；M4（删恢复调用）→ owner 用例红                                              |
+
+**连带修正**：`src/main/startup/main-process-ready-*.test.ts` 四处 `../steward/boot` 的 mock 只提供了 `bootStewardLedger`；拆开之后 `openStewardLedger` 不存在导出，`main-process-ready-phase-ordering` 的 phase 序列直接红（`No "openStewardLedger" export…`）。属于本批引入的真实破坏，四个 mock 已补齐；其余 `src/main/startup` 的失败（quit-pending-writer 等）与本批无关，见下。
+
+**本轮新增 Ruling**
+
+1. **组合版 `bootStewardLedger` 保留但限定用途**：测试与「唯一宿主」工具仍需要一步到底的形态；删掉会让 boot.test 的 26 例和 CLI 工具路径重写。注释写死「竞争租约的宿主必须用 open + 租约 + recoverStewardRuns」。代价：有人拿错 API 时只能靠注释拦住，没有类型拦。
+2. **恢复位置在 fence 之后、router 之前**：fence 先上，恢复期间的写入就受 token 保护；router 在恢复之后起，boot 的 `reconcileUnjudgedRuns` 才会看到恢复已结算的状态。代价：恢复慢（拉起终端）会推迟 router 上线一个 boot 的时长。
+3. **桌面在 runtime 为 null 时于取租约前返回，这次 boot 不恢复**（与旧行为的一处差别：旧版先恢复再返回）：一个没有终端运行时的桌面不该占着租约让 orcad 做不了主；而没有运行时的 boot 本来也读不到完整的会话清单（`probeInventory` 会判 incomplete 并原样留下所有 run），所以跳过恢复与它自己的保守语义一致。代价：暂态缺运行时的 boot 把恢复推迟到下一次。
+
+**验证（2026-11-21 凌晨）**
+
+- 目标全段：`src/main/steward` + `src/main/power` + `startup/steward-boot-ordering` + `startup/main-process-ready-*`（四个） + `orcad-steward*` + `cli/handlers/steward` + `cli/index-ports` = **91 文件 / 1225 例全绿**。
+- `npx tsc --noEmit -p config/tsconfig.node.json` exit 0；oxlint 三套配置与 oxfmt 对本批 9 个文件干净。
+- 变异 M1–M5 全部实测变红、还原 md5 一致：桌面「恢复挪到租约前」「删恢复」、orcad「恢复挪到 held 判定前」「删恢复」、boot「恢复每进程一次守卫去掉」→ 各自的目标用例 1 例红。
+- 本批外发现（未修，非本批引入）：`src/main/startup` 串行全跑时 `main-process-quit-pending-writer`（3 例）与 `main-process-quit-update-veto`（1 例）报 30s 超时；`main-process-quit-pending-writer` **单跑仍超时**，且该文件不引用本批任何模块——判为环境/负载（同机多个会话并行），未修。

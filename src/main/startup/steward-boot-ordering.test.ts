@@ -4,18 +4,20 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The lifecycle observer owns its own suite and pulls the daemon provider graph in; here it only has
-// to run before the boot, so it is a recording stub.
+// to run before the open, so it is a recording stub.
 vi.mock('../steward/run-lifecycle', () => ({ startRunLifecycleObserver: vi.fn(async () => {}) }))
 // The router owns its wiring and reaches the ledger, the runtime and the tool hooks; here only the
-// order of "boot, then start" is under test.
+// order of "open, lease, recover, start" is under test.
 vi.mock('../steward/router/router-runtime', () => ({ startRouterRuntime: vi.fn() }))
-vi.mock('../steward/boot', () => ({ bootStewardLedger: vi.fn(async () => {}) }))
+vi.mock('../steward/boot', () => ({
+  openStewardLedger: vi.fn(async () => null),
+  recoverStewardRuns: vi.fn(async () => {})
+}))
 
 import type { LedgerStore } from '../steward/ledger/store'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import SyncDatabase from '../sqlite/sync-database'
-import { bootStewardLedger } from '../steward/boot'
-import { getLedger } from '../steward/ledger/ledger-singleton'
+import { openStewardLedger, recoverStewardRuns } from '../steward/boot'
 import { openLedger } from '../steward/ledger/store'
 import { acquireLease, LEASE_HEARTBEAT_MS, LEASE_TTL_MS } from '../steward/lease/steward-lease'
 import { startRouterRuntime } from '../steward/router/router-runtime'
@@ -25,8 +27,6 @@ import {
   bootStewardLedgerAndRouter,
   stopStewardRouter
 } from './steward-boot-ordering'
-
-vi.mock('../steward/ledger/ledger-singleton', () => ({ getLedger: vi.fn() }))
 
 const dispose = vi.fn()
 const store = { listProjects: () => [] } as unknown as LedgerStore
@@ -57,28 +57,29 @@ describe('bootStewardLedgerAfterProviderReady', () => {
     vi.mocked(startRunLifecycleObserver).mockClear()
   })
 
-  it('subscribes to exits before booting, so an exit during boot is still observed', async () => {
+  it('subscribes to exits before opening, so an exit during recovery is still observed', async () => {
     const order: string[] = []
     vi.mocked(startRunLifecycleObserver).mockImplementationOnce(async () => {
       order.push('observe-exits')
     })
-    const boot = vi.fn(async () => {
-      order.push('boot')
+    const open = vi.fn(async () => {
+      order.push('open')
+      return store
     })
 
-    await bootStewardLedgerAfterProviderReady(Promise.resolve(), boot)
-    // Recovery spawns agents; one of them can exit before boot returns. Subscribed after boot, that
-    // exit lands in the gap and its run stays open for ever.
-    expect(order).toEqual(['observe-exits', 'boot'])
+    await bootStewardLedgerAfterProviderReady(Promise.resolve(), open)
+    // Recovery spawns agents; one of them can exit before the open returns. Subscribed after the
+    // open, that exit lands in the gap and its run stays open for ever.
+    expect(order).toEqual(['observe-exits', 'open'])
     expect(startRunLifecycleObserver).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the observer subscribed when boot failed', async () => {
-    const boot = vi.fn(async () => {
+  it('keeps the observer subscribed when the open failed', async () => {
+    const open = vi.fn(async (): Promise<LedgerStore | null> => {
       throw new Error('ledger unavailable')
     })
 
-    await expect(bootStewardLedgerAfterProviderReady(Promise.resolve(), boot)).rejects.toThrow(
+    await expect(bootStewardLedgerAfterProviderReady(Promise.resolve(), open)).rejects.toThrow(
       'ledger unavailable'
     )
     // The failure is the caller's to handle; the observer is already attached and costs nothing.
@@ -90,36 +91,37 @@ describe('bootStewardLedgerAfterProviderReady', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     await expect(
-      bootStewardLedgerAfterProviderReady(Promise.resolve(), async () => {})
-    ).resolves.toBeUndefined()
+      bootStewardLedgerAfterProviderReady(Promise.resolve(), async () => store)
+    ).resolves.toBe(store)
     expect(error).toHaveBeenCalled()
     error.mockRestore()
   })
 
-  it('does not boot the ledger while the daemon provider is still starting', async () => {
+  it('does not open the ledger while the daemon provider is still starting', async () => {
     const provider = deferred()
-    const boot = vi.fn(async () => {})
-    const pending = bootStewardLedgerAfterProviderReady(provider.promise, boot)
+    const open = vi.fn(async () => store as LedgerStore | null)
+    const pending = bootStewardLedgerAfterProviderReady(provider.promise, open)
 
     await flushMicrotasks()
-    expect(boot).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
 
     provider.resolve()
     await pending
-    expect(boot).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
-  it('boots after the provider is ready, never before it', async () => {
+  it('opens after the provider is ready, never before it', async () => {
     const order: string[] = []
     const provider = deferred()
-    const boot = vi.fn(async () => {
-      order.push('boot')
+    const open = vi.fn(async () => {
+      order.push('open')
+      return store as LedgerStore | null
     })
     const pending = bootStewardLedgerAfterProviderReady(
       provider.promise.then(() => {
         order.push('provider-ready')
       }),
-      boot
+      open
     )
 
     await flushMicrotasks()
@@ -127,36 +129,43 @@ describe('bootStewardLedgerAfterProviderReady', () => {
 
     provider.resolve()
     await pending
-    expect(order).toEqual(['provider-ready', 'boot'])
+    expect(order).toEqual(['provider-ready', 'open'])
   })
 
-  it('still boots when the provider never becomes ready within the caller file, once it rejects', async () => {
+  it('still opens when the provider never becomes ready within the caller file, once it rejects', async () => {
     const provider = deferred()
-    const boot = vi.fn(async () => {})
+    const open = vi.fn(async () => store as LedgerStore | null)
 
-    const pending = bootStewardLedgerAfterProviderReady(provider.promise, boot)
+    const pending = bootStewardLedgerAfterProviderReady(provider.promise, open)
     await flushMicrotasks()
-    expect(boot).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
 
     // `localPtyProviderReady` races the daemon against a fail-open timeout, so a rejection is the
     // "we could not say, get on with startup" case rather than a reason to skip the ledger.
     provider.reject(new Error('daemon never became ready'))
 
-    await expect(pending).resolves.toBeUndefined()
-    expect(boot).toHaveBeenCalledTimes(1)
+    await expect(pending).resolves.toBe(store)
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
-  it('propagates a boot failure so the caller can keep its own try/catch', async () => {
+  it('propagates an open failure so the caller can keep its own try/catch', async () => {
     const provider = deferred()
     const failure = new Error('ledger unavailable')
-    const boot = vi.fn(async () => {
+    const open = vi.fn(async (): Promise<LedgerStore | null> => {
       throw failure
     })
 
-    const pending = bootStewardLedgerAfterProviderReady(provider.promise, boot)
+    const pending = bootStewardLedgerAfterProviderReady(provider.promise, open)
     provider.resolve()
 
     await expect(pending).rejects.toBe(failure)
+  })
+
+  it('recovers nothing itself: recovery is the owner’s step, after the lease', async () => {
+    await bootStewardLedgerAfterProviderReady(Promise.resolve(), async () => store)
+    // Mutation: recover inside the open step → a viewer recovers runs beside its owner, which is
+    // exactly the second-host spawn Ruling 3 gates.
+    expect(recoverStewardRuns).not.toHaveBeenCalled()
   })
 })
 
@@ -164,31 +173,35 @@ describe('bootStewardLedgerAndRouter', () => {
   beforeEach(() => {
     stopStewardRouter()
     dispose.mockClear()
-    vi.mocked(bootStewardLedger).mockClear()
+    vi.mocked(openStewardLedger).mockReset()
+    vi.mocked(openStewardLedger).mockResolvedValue(store)
+    vi.mocked(recoverStewardRuns).mockReset()
+    vi.mocked(recoverStewardRuns).mockResolvedValue(undefined)
     vi.mocked(startRunLifecycleObserver).mockReset()
     vi.mocked(startRunLifecycleObserver).mockResolvedValue(undefined)
     vi.mocked(startRouterRuntime).mockReset()
     vi.mocked(startRouterRuntime).mockImplementation(() => ({ dispose }))
-    vi.mocked(getLedger).mockReturnValue(store)
   })
 
   afterEach(() => {
     stopStewardRouter()
   })
 
-  it('still propagates a boot failure, as the ledger did before the router existed', async () => {
-    vi.mocked(bootStewardLedger).mockRejectedValueOnce(new Error('ledger unavailable'))
+  it('still propagates an open failure, as the ledger did before the router existed', async () => {
+    vi.mocked(openStewardLedger).mockRejectedValueOnce(new Error('ledger unavailable'))
 
     await expect(bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)).rejects.toThrow(
       'ledger unavailable'
     )
     expect(startRouterRuntime).not.toHaveBeenCalled()
+    expect(recoverStewardRuns).not.toHaveBeenCalled()
   })
 
-  it('starts the router only after the ledger has booted, on that ledger and that runtime', async () => {
+  it('starts the router only after the ledger opened, on that ledger and that runtime', async () => {
     const order: string[] = []
-    vi.mocked(bootStewardLedger).mockImplementationOnce(async () => {
-      order.push('boot')
+    vi.mocked(openStewardLedger).mockImplementationOnce(async () => {
+      order.push('open')
+      return store
     })
     vi.mocked(startRouterRuntime).mockImplementation(() => {
       order.push('router')
@@ -197,7 +210,7 @@ describe('bootStewardLedgerAndRouter', () => {
 
     await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
 
-    expect(order).toEqual(['boot', 'router'])
+    expect(order).toEqual(['open', 'router'])
     expect(startRouterRuntime).toHaveBeenCalledWith({ store, runtime })
   })
 
@@ -212,14 +225,16 @@ describe('bootStewardLedgerAndRouter', () => {
   it('starts no router without a runtime, and does not throw for it', async () => {
     await expect(bootStewardLedgerAndRouter(Promise.resolve(), () => null)).resolves.toBeUndefined()
     expect(startRouterRuntime).not.toHaveBeenCalled()
+    expect(recoverStewardRuns).not.toHaveBeenCalled()
   })
 
   it('starts no router without a booted ledger, and does not throw for it', async () => {
-    vi.mocked(getLedger).mockReturnValue(null)
+    vi.mocked(openStewardLedger).mockResolvedValue(null)
     await expect(
       bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
     ).resolves.toBeUndefined()
     expect(startRouterRuntime).not.toHaveBeenCalled()
+    expect(recoverStewardRuns).not.toHaveBeenCalled()
   })
 
   it('swallows a router that cannot start, so startup carries on without it', async () => {
@@ -277,8 +292,9 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
   beforeEach(() => {
     stopStewardRouter()
     dispose.mockClear()
-    vi.mocked(bootStewardLedger).mockReset()
-    vi.mocked(bootStewardLedger).mockResolvedValue(undefined)
+    vi.mocked(openStewardLedger).mockReset()
+    vi.mocked(recoverStewardRuns).mockReset()
+    vi.mocked(recoverStewardRuns).mockResolvedValue(undefined)
     vi.mocked(startRunLifecycleObserver).mockReset()
     vi.mocked(startRunLifecycleObserver).mockResolvedValue(undefined)
     vi.mocked(startRouterRuntime).mockReset()
@@ -298,7 +314,7 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
 
   it('takes the lease before starting the router, and fences the store with its token', async () => {
     const { store: leased, fence } = fileStore()
-    vi.mocked(getLedger).mockReturnValue(leased)
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
 
     await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
 
@@ -308,13 +324,34 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     expect(startRouterRuntime).toHaveBeenCalledWith({ store: leased, runtime })
   })
 
-  it('leaves the router to the host that holds the lease', async () => {
+  it('recovers only after the lease, and before the router', async () => {
+    const { store: leased, fence } = fileStore()
+    const order: string[] = []
+    fence.mockImplementation(() => order.push('fence'))
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    vi.mocked(recoverStewardRuns).mockImplementation(async () => {
+      order.push('recover')
+    })
+    vi.mocked(startRouterRuntime).mockImplementation(() => {
+      order.push('router')
+      return { dispose }
+    })
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+
+    // Mutation: recover before taking the lease (the boot step's old shape) → a second host recovers
+    // the owner's runs, and this order starts with `recover`.
+    expect(order).toEqual(['fence', 'recover', 'router'])
+    expect(recoverStewardRuns).toHaveBeenCalledWith(leased)
+  })
+
+  it('leaves the router to the host that holds the lease, and recovers nothing', async () => {
     const { store: leased, path, fence } = fileStore()
     const now = Date.now()
     expect(
       acquireLease(otherProcess(path), 'orcad-1', 111, now, now - LEASE_TTL_MS, 0)
     ).toMatchObject({ acquired: true })
-    vi.mocked(getLedger).mockReturnValue(leased)
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
@@ -323,6 +360,8 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     // exactly the state a `serve --supervise` plus an open window used to produce.
     expect(startRouterRuntime).not.toHaveBeenCalled()
     expect(fence).not.toHaveBeenCalled()
+    // Ruling 3: a viewer recovers nothing. Mutation: recover before the lease → this is called.
+    expect(recoverStewardRuns).not.toHaveBeenCalled()
     expect(warn.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
       'desktop is a viewer: orcad-1 holds the router lease'
     )
@@ -333,7 +372,7 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     // Only the interval is faked: the takeover below is written with the real clock.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const { store: leased, path, fence } = fileStore()
-    vi.mocked(getLedger).mockReturnValue(leased)
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
     await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
     expect(startRouterRuntime).toHaveBeenCalled()
 
@@ -350,10 +389,12 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     expect(fence).toHaveBeenLastCalledWith(null)
   })
 
-  it('runs the router unfenced on a ledger no other process can open', async () => {
+  it('runs the router unfenced on a ledger no other process can open, and recovers it', async () => {
     // An in-memory ledger is private to this process: there is no second host for a lease to keep out.
-    vi.mocked(getLedger).mockReturnValue(store)
+    vi.mocked(openStewardLedger).mockResolvedValue(store)
     await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
     expect(startRouterRuntime).toHaveBeenCalledWith({ store, runtime })
+    // The private ledger's host is its owner by construction, so it recovers like any owner.
+    expect(recoverStewardRuns).toHaveBeenCalledWith(store)
   })
 })

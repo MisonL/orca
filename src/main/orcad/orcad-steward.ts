@@ -1,6 +1,6 @@
 /**
- * The steward inside orcad (M4 design §6.2): boot the ledger, take the router lease, wire the
- * router, and publish the six RPC answers.
+ * The steward inside orcad (M4 design §6.2): open the ledger, take the router lease, recover the
+ * runs only if this host owns it (Ruling 3), wire the router, and publish the six RPC answers.
  *
  * This is a function of the facts it is handed, not of `main-process-state`, so it can be driven by
  * orcad startup and by a test with a temporary ledger and a fake runtime. Every step degrades the
@@ -17,7 +17,7 @@
  */
 import SyncDatabase from '../sqlite/sync-database'
 import { installStewardRemoteGateway } from '../runtime/rpc/steward-read-rpc'
-import { bootStewardLedger, type StewardBootOptions } from '../steward/boot'
+import { openStewardLedger, recoverStewardRuns, type StewardBootOptions } from '../steward/boot'
 import { getLedger } from '../steward/ledger/ledger-singleton'
 import { ledgerDatabasePathOf } from '../steward/ledger/serialized-writer'
 import type { LedgerStore } from '../steward/ledger/store'
@@ -60,9 +60,9 @@ export type StewardOrcadHostInput = {
   /** Called after the lease is lost, so the host can log or schedule a restart. */
   onLeaseLost?: (reason: string) => void
   /**
-   * Test seam: the boot step. Throwing here is how a test simulates "the ledger could not be opened",
-   * because boot swallows its own failures by design and a real unreadable file needs a real crash
-   * to produce.
+   * Test seam: the open step. Throwing here is how a test simulates "the ledger could not be opened",
+   * because open swallows its own failures by design and a real unreadable file needs a real crash
+   * to produce. Recovery is no longer part of this step — it waits for the lease (Ruling 3).
    */
   bootLedger?: (ledgerPath: string) => Promise<void>
 }
@@ -80,7 +80,7 @@ export async function startStewardInOrcad(input: StewardOrcadHostInput): Promise
       }
       await input.bootLedger(input.ledgerPath)
     } else {
-      await bootStewardLedger({
+      await openStewardLedger({
         ...input.boot,
         ...(input.ledgerPath === undefined ? {} : { ledgerPath: input.ledgerPath })
       })
@@ -133,6 +133,9 @@ export async function startStewardInOrcad(input: StewardOrcadHostInput): Promise
   // Every write this host makes now has to prove it still holds the token (§6.1 item 3): a takeover
   // that lands while a decision is being written turns that write into a rollback.
   store.holdLeaseFence(lease.fencing)
+  // Only the owner recovers (M4 §6.1 item 5, Ruling 3): a viewer returned above and never spawns.
+  // Recovery runs before the router so boot reconciliation sees what recovery already settled.
+  await recoverStewardRuns(store, input.boot)
   const runtime = input.runtime()
   if (runtime === null) {
     console.warn('[steward] orcad owns the lease but has no terminal runtime; answers will refuse')

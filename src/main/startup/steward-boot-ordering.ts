@@ -1,8 +1,7 @@
 import SyncDatabase from '../sqlite/sync-database'
 import type { StewardBudgetSettings } from '../../shared/steward-settings-types'
-import { bootStewardLedger } from '../steward/boot'
+import { openStewardLedger, recoverStewardRuns, type StewardBootOptions } from '../steward/boot'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
-import { getLedger } from '../steward/ledger/ledger-singleton'
 import { ledgerDatabasePathOf } from '../steward/ledger/serialized-writer'
 import type { LedgerStore } from '../steward/ledger/store'
 import { acquireStewardLease, type StewardLeaseOwner } from '../steward/lease/lease-owner'
@@ -31,9 +30,9 @@ import { startRunLifecycleObserver } from '../steward/run-lifecycle'
  */
 export async function bootStewardLedgerAfterProviderReady(
   providerReady: Promise<unknown>,
-  boot: () => Promise<void> = bootStewardLedger,
+  open: (options?: StewardBootOptions) => Promise<LedgerStore | null> = openStewardLedger,
   observe: () => Promise<void> = startRunLifecycleObserver
-): Promise<void> {
+): Promise<LedgerStore | null> {
   await providerReady.catch(() => {})
   // Never fatal: a ledger without an exit observer records launches but cannot close them, which is
   // exactly the behaviour before the observer existed, and no reason to fail startup.
@@ -42,7 +41,9 @@ export async function bootStewardLedgerAfterProviderReady(
   } catch (error) {
     console.error('[steward] terminal exit observer failed to start:', error)
   }
-  await boot()
+  // Open only. Recovery waits for the lease (M4 §6.1 item 5, Ruling 3): a viewer must not spawn, and
+  // only the owner may decide what liveness means.
+  return open()
 }
 
 /**
@@ -66,9 +67,10 @@ let routerLease: RouterLease | null = null
  * window-mode half, and without it an `orca serve --supervise` and an open window would both tick.
  *
  * A lease this process cannot take means another host owns the ledger: the desktop stays a viewer and
- * no router is wired, which is the mode §6.1 gives a second instance. The token is installed on the
- * store as a fence, so a write attempted after a takeover rolls back instead of landing beside the
- * new owner's.
+ * no router is wired, and — since the third round's Ruling 3 — **no recovery runs either**: the
+ * viewer returned before `recoverStewardRuns`, so it cannot spawn a terminal or hand a run to a
+ * person while the owner is judging the same run. The token is installed on the store as a fence, so
+ * a write attempted after a takeover rolls back instead of landing beside the new owner's.
  *
  * The boot failure is the caller's, exactly as before: a ledger that could not open is a startup
  * problem, and the caller already has its try/catch for it. The router is not: it is a consumer of
@@ -84,9 +86,8 @@ export async function bootStewardLedgerAndRouter(
   runtime: () => StewardDispatchRuntime | null,
   budgetSettings?: () => StewardBudgetSettings | null | undefined
 ): Promise<void> {
-  await bootStewardLedgerAfterProviderReady(providerReady)
+  const store = await bootStewardLedgerAfterProviderReady(providerReady)
   try {
-    const store = getLedger()
     const dispatchRuntime = runtime()
     if (store === null || dispatchRuntime === null) {
       return
@@ -100,6 +101,9 @@ export async function bootStewardLedgerAndRouter(
       routerLease = lease
       store.holdLeaseFence(lease.owner.fencing)
     }
+    // Only now may this process recover (M4 §6.1 item 5, Ruling 3): it holds the ledger's lease, or
+    // the ledger is private to it (in-memory). A viewer returned above and touches no run.
+    await recoverStewardRuns(store)
     stopRouter = startRouterRuntime({
       store,
       runtime: dispatchRuntime,

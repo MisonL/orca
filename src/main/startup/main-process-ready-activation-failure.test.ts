@@ -19,7 +19,10 @@ vi.mock('./main-process-runtime-launch', () => ({
   initializeMainProcessRuntimeLaunch: phases.launch
 }))
 // The ledger boot has its own suite; this one only exercises launch failures.
-vi.mock('../steward/boot', () => ({ bootStewardLedger: vi.fn(async () => {}) }))
+vi.mock('../steward/boot', () => ({
+  openStewardLedger: vi.fn(async () => null),
+  recoverStewardRuns: vi.fn(async () => {})
+}))
 
 const { initializeMainProcessReady } = await import('./main-process-ready')
 const { mainProcessState: state } = await import('./main-process-state')
