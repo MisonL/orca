@@ -25,6 +25,12 @@ export type WatchdogScanInput = {
   store: LedgerStore
   now: number
   /**
+   * The instant silence is measured against (M4 §8.1 ruling): awake time, so the machine's sleep is
+   * not the run's silence. Events are still written with the wall `now`; this is only the yardstick
+   * a plate is compared to. Absent means wall time — a host with no power clock judges as before.
+   */
+  silenceNow?: number
+  /**
    * The runtime's stop, answering whether the host proved the process died (C-M4-22). The three-way
    * `stopRun` is accepted too, for callers written against the older shape; it can never prove a kill,
    * so it is read as "unverifiable" and the exit callback settles the run.
@@ -36,6 +42,11 @@ export type WatchdogScanInput = {
   alertMinutes?: number
   /** The progress watchdog's L (minutes after its alert, if nothing new arrives). */
   progressMinutes?: number
+}
+
+/** The instant the two watchdogs measure a plate against: awake time when the host wired it. */
+export function silenceNowOf(input: WatchdogScanInput): number {
+  return input.silenceNow ?? input.now
 }
 
 /**

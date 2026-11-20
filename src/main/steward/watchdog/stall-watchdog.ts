@@ -1,5 +1,11 @@
 import { runPlate, silentAtLeast } from './run-silence'
-import { SILENT_ALERT_MINUTES, STALL_STOP_DELAY_MINUTES, act, judgeable } from './watchdog-scan'
+import {
+  SILENT_ALERT_MINUTES,
+  STALL_STOP_DELAY_MINUTES,
+  act,
+  judgeable,
+  silenceNowOf
+} from './watchdog-scan'
 import type { WatchdogScanInput } from './watchdog-scan'
 import { watchdogOf } from './watchdog-facts'
 
@@ -15,6 +21,9 @@ import { watchdogOf } from './watchdog-facts'
 export async function startWatchdogScan(input: WatchdogScanInput): Promise<string[]> {
   const alert = input.silentMinutes ?? SILENT_ALERT_MINUTES
   const kill = alert + (input.alertMinutes ?? STALL_STOP_DELAY_MINUTES)
+  // Awake time, not the wall (M4 §8.1 ruling): a laptop that slept through the evening must not turn
+  // its own sleep into the run's silence. The card's `at` below stays wall time — people read it.
+  const silenceNow = silenceNowOf(input)
   const killed: string[] = []
   for (const run of input.store.listRuns({ onlyOpen: true })) {
     if (!judgeable(input.store, run.id)) {
@@ -26,14 +35,14 @@ export async function startWatchdogScan(input: WatchdogScanInput): Promise<strin
       continue
     }
     const plate = runPlate(input.store, run)
-    if (silentAtLeast(plate, input.now, kill)) {
+    if (silentAtLeast(plate, silenceNow, kill)) {
       const outcome = await act(input, run, 'silent', silentDetail(kill))
       if (outcome.kind === 'settled-failed') {
         killed.push(run.id)
       }
       continue
     }
-    if (silentAtLeast(plate, input.now, alert)) {
+    if (silentAtLeast(plate, silenceNow, alert)) {
       // The alert is the same card M3's stall scan wrote, so the view and its "stop" action need no
       // change; what is new is that silence now has a deadline behind it.
       input.store.appendProjectEventOnce({

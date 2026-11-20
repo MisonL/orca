@@ -7,6 +7,8 @@ import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
 import { markDispatched } from './runner-runs.test-support'
 import * as stallWatchdog from '../watchdog/stall-watchdog'
+import { SILENT_ALERT_MINUTES } from '../watchdog/watchdog-scan'
+import { SCHEDULE_PARSER_VERSION } from '../triggers/schedule-dialect'
 import * as tickModule from './tick'
 import * as observerModule from '../../agent-hooks/agent-tool-call-observer'
 import * as reconcileModule from './reconcile-unjudged'
@@ -721,5 +723,102 @@ describe('startRouterRuntime when a subscription fails partway', () => {
       .find((event) => event.dedupeKey === `stalled-claim:${String(claim.id)}`)
     expect(card?.kind).toBe('router-error')
     expect(logged).toHaveBeenCalledWith(expect.stringContaining('never settled'))
+  })
+})
+
+describe('startRouterRuntime and a machine that slept (M4 §8.1 ruling)', () => {
+  const MINUTE = 60_000
+
+  /**
+   * Wire the router with an awake clock the case controls, and a runtime that can prove a kill —
+   * without that proof a stop writes nothing, and a scan reading the wrong instant would change the
+   * ledger in no observable way.
+   */
+  function wireWithAwakeNow(store: LedgerStore, awakeNow: () => number): void {
+    ptyPaneKey.set('pty-1', PANE_KEY)
+    wires.push(
+      startRouterRuntime({
+        store,
+        runtime: makeRuntime({
+          getTerminalHandleForPaneKey: (key: string) => (key === PANE_KEY ? 'term-1' : null),
+          closeTerminal: async () => ({ closed: true, ptyKilled: true })
+        }),
+        awakeClock: { now: awakeNow, settled: () => true }
+      })
+    )
+  }
+
+  it('does not kill a run the wall clock says was silent all night', async () => {
+    const { store, runId } = bootLedger()
+    // The plate is the seeded run's last event; the machine slept through nearly all the wall gap
+    // between it and now, so the awake clock reads five minutes past it.
+    wireWithAwakeNow(store, () => s.NOW + 5 * MINUTE)
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    await settle()
+    // Mutation: hand the scans the wall `now` as the silence instant → the first pass after the wake
+    // stops the run and writes `interrupted`, billing the attempt for the machine's sleep.
+    expect(store.getRun(runId)?.state).toBe('running')
+    expect(store.listProjectEvents('p1').filter((event) => event.kind === 'stalled')).toEqual([])
+  })
+
+  it('still alerts when the awake silence passes the threshold', async () => {
+    const { store, runId } = bootLedger()
+    wireWithAwakeNow(store, () => s.NOW + (SILENT_ALERT_MINUTES + 5) * MINUTE)
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    await settle()
+    // Mutation: skip the watchdog pass entirely after a wake → a run that really went quiet before
+    // the sleep never gets the alert a person needed to see.
+    expect(store.listProjectEvents('p1')).toMatchObject([{ kind: 'stalled', runId }])
+    expect(store.getRun(runId)?.state).toBe('running')
+  })
+})
+
+describe('startRouterRuntime and a dark wake (M4 §8.1 ruling)', () => {
+  const MINUTE = 60_000
+
+  /** A schedule with one due instant, and the router wired with a clock that answers `settled`. */
+  function bootSchedule(settled: () => boolean): LedgerStore {
+    const store = s.makeStore()
+    s.state.store = store
+    vi.spyOn(ledgerSingleton, 'getLedger').mockReturnValue(store)
+    store.insertSchedule({
+      id: 's1',
+      projectId: 'p1',
+      rrule: 'FREQ=DAILY;BYHOUR=9',
+      text: '早报',
+      parserVersion: SCHEDULE_PARSER_VERSION,
+      nextAt: null,
+      materializedUntil: null,
+      createdAt: 1
+    })
+    store.rollOccurrences('p1', [{ scheduleId: 's1', at: s.NOW - MINUTE }])
+    wires.push(
+      startRouterRuntime({
+        store,
+        runtime: makeRuntime(),
+        awakeClock: { now: () => s.NOW, settled }
+      })
+    )
+    return store
+  }
+
+  it('fires nothing while the machine is inside a dark wake', async () => {
+    const store = bootSchedule(() => false)
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    await settle()
+    // Mutation: drop the `settled` wiring → the due instant fires inside the dark wake, and a run
+    // starts only to be frozen when the machine sleeps again seconds later.
+    expect(store.listOccurrences('s1').map((occurrence) => occurrence.state)).not.toContain('fired')
+    expect(store.listTriggersByOrigin('p1', 'sched:s1')).toEqual([])
+    expect(store.listDecisions()).toEqual([])
+  })
+
+  it('fires the same instant once the machine has settled', async () => {
+    const store = bootSchedule(() => true)
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    await settle()
+    // Mutation: skip the schedule pass whenever a clock exists → a machine that never slept again
+    // fires nothing at all.
+    expect(store.listTriggersByOrigin('p1', 'sched:s1').length).toBeGreaterThan(0)
   })
 })

@@ -61,6 +61,13 @@ export type ScheduleScanInput = {
   now: () => number
   intervalMs?: number
   /**
+   * Whether the machine is fully awake (M4 §8.1 ruling, borrowed from the upstream bots' wake
+   * settle): a pass inside a dark wake starts nothing. A dark wake lasts seconds and ends by the
+   * machine sleeping again, so work started in one is frozen a moment later and its CLI can fail
+   * on a network that is not up yet. Absent means "assume settled" — a host with no power clock.
+   */
+  settled?: () => boolean
+  /**
    * The readers this pass carries, by version; defaults to the build's own. §5.4 keeps an old
    * parser as a code copy beside its `parserVersion`, so "按旧时点" can keep rolling with it — this
    * parameter is how a test can carry a second reader and drive that path.
@@ -90,6 +97,12 @@ export function runSchedulePass(input: ScheduleScanInput, now: number): Schedule
     asked: [],
     blocked: [],
     exhausted: []
+  }
+  // Nothing is read, rolled or consumed inside a dark wake: the pass simply does not happen, and the
+  // first pass after the machine has stayed awake fires the same due instant — no occurrence is lost,
+  // because consuming one is what `fireDue` below does and it is not reached.
+  if (input.settled?.() === false) {
+    return summary
   }
   const readers = input.readers ?? READERS
   for (const schedule of input.store.listSchedules()) {

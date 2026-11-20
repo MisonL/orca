@@ -20,6 +20,7 @@ import { startWatchdogScan } from '../watchdog/stall-watchdog'
 import { startTick } from './tick'
 import { startScheduleScan } from '../triggers/schedule-adapter'
 import { thisBuildPrerequisites } from '../triggers/build-capabilities'
+import { getSystemAwakeClock, WAKE_SETTLE_MS, type AwakeClock } from '../../power/awake-clock'
 
 /**
  * How old a claim must be before boot treats it as a dead process's leftover (§5.1「崩溃后孤儿占位」).
@@ -48,6 +49,12 @@ export type RouterRuntimeInput = {
    * gate off.
    */
   budgetSettings?: () => StewardBudgetSettings | null | undefined
+  /**
+   * The machine's awake clock (M4 §8.1 ruling): the watchdogs measure silence in awake time, and the
+   * schedule pass starts nothing inside a dark wake. Defaults to the process-wide clock; a test
+   * injects its own.
+   */
+  awakeClock?: Pick<AwakeClock, 'now' | 'settled'>
 }
 
 /** What a stop asks of the runtime: the pane's handle, and the close that takes it back. */
@@ -192,6 +199,7 @@ function inFlight(store: LedgerStore, runId: string): boolean {
 /** Wire the router to the ledger and the host; the returned handle stops every subscription. */
 export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void } {
   const { store, runtime } = input
+  const awakeClock = input.awakeClock ?? getSystemAwakeClock()
   // Before anything is wired: a runtime that cannot answer the lookup can never stop a run, and
   // discovering that on the person's first stop is worse than the boot logging it now.
   const handleLookup = handleLookupOf(runtime)
@@ -266,6 +274,10 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
       startScheduleScan({
         store,
         capabilities: thisBuildPrerequisites,
+        // A person's due time, fired only when the machine is really awake (M4 §8.1 ruling): a dark
+        // wake lasts seconds, and a run started inside one is frozen again before it reaches its
+        // first token. The due instant stays in the ledger and the first settled pass fires it.
+        settled: () => awakeClock.settled(WAKE_SETTLE_MS),
         // A rejected judgement must not escape into the interval; the runner already serializes, and
         // the next minute is the retry.
         submit: (trigger) => {
@@ -284,6 +296,10 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         // then leave the process running, which reads to every reader as "the watchdog did nothing".
         // The two scans answer that by having no stop to call.
         const now = Date.now()
+        // Awake time for the silence yardstick (M4 §8.1 ruling): the two scans compare plates to this
+        // and still write every event at the wall `now`, so a laptop's overnight sleep neither
+        // alerts nor kills a run that was simply in flight through it.
+        const silenceNow = awakeClock.now()
         // §9's router heartbeat: the reservations of runs still in flight are renewed, so a live run
         // is never mistaken for an orphan, and then the ones whose beat stopped are closed at what
         // they reserved. The order is the point — a blanket beat before the sweep would renew the
@@ -300,7 +316,7 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
           return answer.stopped ? admissionOf(answer.close) : { stopped: false, kind: answer.kind }
         }
         for (const scan of [startWatchdogScan, startProgressScan]) {
-          scan({ store, now, stopRun }).catch((error: unknown) => {
+          scan({ store, now, silenceNow, stopRun }).catch((error: unknown) => {
             // A rejected scan would otherwise surface as an unhandled rejection in the main process;
             // the next minute re-reads the same ledger, so nothing is lost by dropping this pass.
             console.error('[steward] a watchdog pass failed:', error)

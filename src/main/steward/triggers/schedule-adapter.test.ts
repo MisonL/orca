@@ -377,3 +377,37 @@ describe('a schedule a person turned off', () => {
     expect(submitted).toEqual([])
   })
 })
+
+describe('a dark wake (M4 §8.1 ruling)', () => {
+  it('starts nothing inside one, and the settled pass fires the same instant', () => {
+    const store = makeStore()
+    const schedule = seedSchedule(store)
+    const at = new Date(2026, 10, 19, 9, 0, 0).getTime()
+    store.rollOccurrences('p1', [{ scheduleId: schedule.id, at }])
+    const submitted: RouterTrigger[] = []
+    let settled = false
+    const pass = (now: number) =>
+      runSchedulePass(
+        {
+          store,
+          capabilities: () => ALL_CAPABILITIES,
+          submit: (trigger) => submitted.push(trigger),
+          now: () => now,
+          settled: () => settled
+        },
+        now
+      )
+
+    // Mutation: drop the settled gate → a run starts inside a dark wake that ends seconds later, its
+    // CLI frozen before the first token and failing on a network that is not up yet.
+    expect(pass(at + 60_000)).toMatchObject({ fired: [], rolled: [] })
+    expect(submitted).toEqual([])
+    // Nothing was consumed: the instant is still waiting when the machine really wakes.
+    expect(store.listOccurrences(schedule.id).map((occurrence) => occurrence.state)).not.toContain(
+      'fired'
+    )
+    settled = true
+    expect(pass(at + 60_000).fired).toEqual([`${schedule.id}:${String(at)}`])
+    expect(submitted).toHaveLength(1)
+  })
+})
