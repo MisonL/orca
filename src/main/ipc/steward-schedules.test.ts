@@ -81,9 +81,17 @@ describe('steward:listSchedules', () => {
   it('refuses a blank project scope and names an unopen ledger', async () => {
     const store = seededStore()
     await withLedger(store)
+    await handlerFor('steward:createSchedule')(null, CREATE)
     expect(await handlerFor('steward:listSchedules')(null, { projectId: '  ' })).toEqual({
       error: { code: 'steward_invalid_input' }
     })
+    // Mutation: read the scope with `args?.projectId` → null, an array and a primitive all collapse
+    // to “no scope” and a malformed request is answered with every project's timers.
+    for (const malformed of [null, [], 'project-1', 7]) {
+      expect(await handlerFor('steward:listSchedules')(null, malformed)).toEqual({
+        error: { code: 'steward_invalid_input' }
+      })
+    }
 
     getLedgerMock.mockReturnValue(null)
     expect(await handlerFor('steward:listSchedules')(null, {})).toEqual({

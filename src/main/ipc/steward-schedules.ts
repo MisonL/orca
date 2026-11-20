@@ -52,10 +52,10 @@ export function registerStewardScheduleHandlers(): void {
   ipcMain.handle(
     'steward:listSchedules',
     (_event, args?: StewardListSchedulesArgs): StewardListSchedulesResult => {
-      const projectId = args?.projectId
-      if (!isOptionalNonBlankString(projectId)) {
+      if (!isListSchedulesArgs(args)) {
         return INVALID_INPUT
       }
+      const projectId = args?.projectId
       // The store lists every timer; the project scope filters here, like `listRuns` and `listTasks`.
       return withLedger((ledger) => ({
         schedules: ledger.listSchedules(projectId).map(toScheduleView)
@@ -101,6 +101,21 @@ export function registerStewardScheduleHandlers(): void {
       return { ok: true, schedule: toScheduleView(created.schedule) }
     }
   )
+}
+
+/**
+ * `undefined` is the whole-ledger list; anything else must be an object whose only field, when
+ * present, is a non-blank project id. An optional chain would read `null`, an array or a primitive
+ * as `undefined` and answer *every project's* timers — a malformed request widening its own scope.
+ */
+function isListSchedulesArgs(value: unknown): value is StewardListSchedulesArgs | undefined {
+  if (value === undefined) {
+    return true
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  return isOptionalNonBlankString((value as StewardListSchedulesArgs).projectId)
 }
 
 /**

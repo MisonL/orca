@@ -51,9 +51,11 @@ const RUN_NOT_FOUND: StewardError = { error: { code: 'steward_run_not_found' } }
 const EVENT_NOT_FOUND: StewardError = { error: { code: 'steward_event_not_found' } }
 
 /**
- * The steward IPC's two halves. The M2/M3 channels read this process's ledger; the M4 observer
- * channels (§6.2/§6.4) read orcad's over the paired connection when the daemon owns it. Both are
- * registered here so a process that registers the steward registers all of it.
+ * The steward IPC's three groups. The M2/M3 channels read this process's ledger; the M4 observer
+ * channels (§6.2/§6.4) read orcad's over the paired connection when the daemon owns it; the M4
+ * schedule channels (§5.4) list timers and create one — a desktop-local write, since §6.2 fixes the
+ * remote write surface at two methods. All are registered here so a process that registers the
+ * steward registers all of it.
  */
 export function registerStewardHandlers(): void {
   registerStewardOutcomeHandlers()

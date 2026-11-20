@@ -148,8 +148,8 @@ describe('StewardSchedules create', () => {
       acceptance: '列清每个失败作业与原因'
     })
 
-    // Mutation: drop `acceptance` from the request → main refuses `no-acceptance` and the person
-    // cannot create any timer at all, while the form looks complete.
+    // Mutation: drop `acceptance` from the request → main answers `invalid_input` (the field must
+    // be a string) and the person cannot create any timer, while the form looks complete.
     expect(createSchedule).toHaveBeenCalledWith({
       projectId: 'project-1',
       rrule: '  FREQ=DAILY;BYHOUR=9 ',
@@ -164,7 +164,7 @@ describe('StewardSchedules create', () => {
 
   it('names an unreadable timer text and keeps the person’s words in the fields', async () => {
     createSchedule.mockResolvedValue({ error: { code: 'steward_schedule_unreadable' } })
-    const { container } = renderSection()
+    const { container, onChanged: refresh } = renderSection()
 
     await fillAndSubmit(container, {
       rrule: 'FREQ=DAILY;COUNT=1',
@@ -179,12 +179,13 @@ describe('StewardSchedules create', () => {
       '整理失败清单',
       '列清每个失败作业'
     ])
-    expect(onChanged).not.toHaveBeenCalled()
+    // Mutation: notify after a refusal → every pane re-reads for a timer that was never written.
+    expect(refresh).not.toHaveBeenCalled()
   })
 
   it('names a missing acceptance and a rejected call without inventing a success', async () => {
     createSchedule.mockResolvedValue({ error: { code: 'steward_schedule_no_acceptance' } })
-    const { container } = renderSection()
+    const { container, onChanged: refresh } = renderSection()
     await fillAndSubmit(container, { rrule: '0 9 * * *', text: '整理', acceptance: '' })
 
     expect(createSchedule).not.toHaveBeenCalled()
@@ -192,10 +193,38 @@ describe('StewardSchedules create', () => {
 
     await fillAndSubmit(container, { rrule: '0 9 * * *', text: '整理', acceptance: '看清单' })
     expect(container.textContent).toContain('both what it produces')
+    expect(fields(container).map((field) => field.value)).toEqual(['0 9 * * *', '整理', '看清单'])
 
     createSchedule.mockRejectedValue(new Error('ipc down'))
     await fillAndSubmit(container, { rrule: '0 9 * * *', text: '整理', acceptance: '看清单' })
     expect(container.textContent).toContain('could not be created')
-    expect(onChanged).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('disables every field and the button while the write is in flight', async () => {
+    let settle!: (value: StewardCreateScheduleResult) => void
+    createSchedule.mockImplementation(
+      () => new Promise<StewardCreateScheduleResult>((resolve) => (settle = resolve))
+    )
+    const { container } = renderSection()
+
+    const [rrule, text, acceptance] = fields(container)
+    fireEvent.change(rrule as HTMLInputElement, { target: { value: '0 9 * * *' } })
+    fireEvent.change(text as HTMLInputElement, { target: { value: '整理' } })
+    fireEvent.change(acceptance as HTMLInputElement, { target: { value: '看清单' } })
+    fireEvent.submit(submitButton(container).closest('form') as HTMLFormElement)
+    await act(async () => {})
+
+    // Mutation: keep the fields editable while waiting → a second submit is one more timer.
+    expect(submitButton(container).disabled).toBe(true)
+    expect(fields(container).every((field) => field.disabled)).toBe(true)
+
+    await act(async () => {
+      settle({ ok: true, schedule: makeSchedule() })
+    })
+    await waitFor(() => {
+      expect(submitButton(container).disabled).toBe(true)
+      expect(fields(container).every((field) => field.value === '')).toBe(true)
+    })
   })
 })
