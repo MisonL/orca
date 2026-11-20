@@ -2,6 +2,9 @@ import { addAgentToolCallObserver } from '../../agent-hooks/agent-tool-call-obse
 import { ptyPaneKey } from '../../ipc/pty/pane/key-state'
 import type { RuntimeTerminalClose } from '../../../shared/runtime-terminal-contracts'
 import { dispatchTask, type StewardDispatchRuntime } from '../dispatch/dispatch-task'
+import { budgetPlanOf } from '../budget/budget-plan'
+import { reclaimDeadReservations } from '../budget/reclaim-reservations'
+import type { StewardBudgetSettings } from '../../../shared/steward-settings-types'
 import type { LedgerStore } from '../ledger/store'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import { buildRunEndedTrigger, setRunExitNotifier } from '../run-lifecycle'
@@ -38,6 +41,13 @@ const ORPHAN_CLAIM_AGE_MS = 60 * 60 * 1000
 export type RouterRuntimeInput = {
   store: LedgerStore
   runtime: StewardDispatchRuntime
+  /**
+   * Where the dollar budget comes from (M4 §9): read afresh on every dispatch, so a settings change
+   * takes effect on the next judgement without restarting the router. Absent means no budget — the
+   * hosts always pass their reader, and a reader that answers "nothing configured" is what turns the
+   * gate off.
+   */
+  budgetSettings?: () => StewardBudgetSettings | null | undefined
 }
 
 /** What a stop asks of the runtime: the pane's handle, and the close that takes it back. */
@@ -209,7 +219,12 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     // The input already names the workspace and cwd: the runner read them off the project and run
     // rows, so all this adds is where to start the process.
     dispatch: (task) => dispatchTask({ ...task, runtime }),
-    stopRun: createStopRun(store, stopRuntime)
+    stopRun: createStopRun(store, stopRuntime),
+    // §9's $ caps, read per dispatch so a settings change lands on the next judgement. Absent
+    // (tests, a host with no settings) means no dollar gate: the run counts remain the only limit.
+    ...(input.budgetSettings === undefined
+      ? {}
+      : { budget: (now: number) => budgetPlanOf(input.budgetSettings?.(), now) })
   })
 
   // Every step below is a subscription, and each one is undone by `teardown`. A wiring that throws
@@ -269,6 +284,14 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         // then leave the process running, which reads to every reader as "the watchdog did nothing".
         // The two scans answer that by having no stop to call.
         const now = Date.now()
+        // §9's router heartbeat: the reservations of runs still in flight are renewed, so a live run
+        // is never mistaken for an orphan, and then the ones whose beat stopped are closed at what
+        // they reserved. The order is the point — a blanket beat before the sweep would renew the
+        // dead rows too and no orphan would ever be recognised. Both run before the scans: a run the
+        // watchdog is about to stop keeps its reservation until its own ending settles it, and a
+        // closed ledger throws into the catch below — the next minute is the retry.
+        store.heartbeatReservations(now)
+        reclaimDeadReservations(store, now)
         // The detailed stop is what the watchdogs need: "the close returned" is not "the process
         // died" (C-M4-22), so the host's own verdict is what decides whether anything is written.
         const detailed = createStopRunDetailed(store, stopRuntime)
@@ -334,6 +357,20 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     }
   } catch (error) {
     console.error('[steward] could not reclaim orphaned origin claims:', error)
+  }
+
+  // §9's dead reservations, closed **before the first heartbeat of this process**: a row left by a
+  // dead owner stops being refreshed the moment it dies, and this boot's minute timer would renew it
+  // forever if the sweep ran after that. Never fatal — the next boot retries.
+  try {
+    const reclaimedUsd = reclaimDeadReservations(store, Date.now())
+    if (reclaimedUsd > 0) {
+      console.info(
+        `[steward] reclaimed ${String(reclaimedUsd)} budget reservation(s) left by a dead process`
+      )
+    }
+  } catch (error) {
+    console.error('[steward] could not reclaim orphaned budget reservations:', error)
   }
 
   void reconcileUnjudgedRuns({ store, router: runner }).then(

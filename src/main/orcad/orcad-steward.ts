@@ -28,6 +28,7 @@ import { clearRouterActions, getRouterActions } from '../steward/router/router-a
 import type { RouterActions } from '../steward/router/router-actions'
 import { startRouterRuntime, type StopRuntime } from '../steward/router/router-runtime'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
+import type { StewardSettings } from '../../shared/steward-settings-types'
 
 export type StewardHostMode = 'owner' | 'viewer' | 'unavailable'
 
@@ -50,6 +51,12 @@ export type StewardOrcadHostInput = {
   now?: () => number
   /** Test seams: a caller that wants boot's recovery step or its own dispatch runtime. */
   boot?: Omit<StewardBootOptions, 'ledgerPath'>
+  /**
+   * The profile this host reads (M4 §9): the budget block is taken from it on every dispatch, so a
+   * cap set in the window is enforced by the daemon too. Absent means no settings source; the router
+   * then starts without the dollar gate.
+   */
+  settings?: { getSettings(): StewardSettings }
   /** Called after the lease is lost, so the host can log or schedule a restart. */
   onLeaseLost?: (reason: string) => void
   /**
@@ -143,7 +150,13 @@ export async function startStewardInOrcad(input: StewardOrcadHostInput): Promise
   }
 
   try {
-    router = startRouterRuntime({ store, runtime })
+    router = startRouterRuntime({
+      store,
+      runtime,
+      ...(input.settings === undefined
+        ? {}
+        : { budgetSettings: () => input.settings?.getSettings().stewardBudget })
+    })
   } catch (error) {
     console.error('[steward] orcad: router wiring failed; answers will refuse:', error)
   }
@@ -240,11 +253,13 @@ export function stopStewardHostForOrcad(): void {
 
 export function startStewardHostForOrcad(
   runtime: () => StewardDispatchRuntime & StopRuntime,
-  providerReady: Promise<unknown>
+  providerReady: Promise<unknown>,
+  settings?: { getSettings(): StewardSettings }
 ): void {
   void startStewardInOrcad({
     runtime,
     providerReady,
+    ...(settings === undefined ? {} : { settings }),
     onLeaseLost: (reason) => console.warn(`[steward] orcad router stopped judging: ${reason}`)
   }).then(
     (started) => {

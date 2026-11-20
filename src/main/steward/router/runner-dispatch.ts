@@ -134,6 +134,9 @@ function planDispatch(
       : rule === 'retry-run'
         ? ctx.deps.store.originKeyOfTask(taskId)
         : null
+  // Read once: the reader consults settings, and the ledger must not claim against a plan that
+  // changed between deciding there is one and handing it over.
+  const budget = ctx.deps.budget === undefined ? null : ctx.deps.budget(ctx.snapshot.now)
   return {
     input: {
       projectId: ctx.trigger.projectId,
@@ -149,7 +152,7 @@ function planDispatch(
       baseSha: baseShaOf(where.cwd),
       decisionId: ctx.decisionId,
       // Claimed inside the dispatch's own transaction (M4 §9); absent when no budget is configured.
-      ...(ctx.deps.budget === undefined ? {} : { budget: ctx.deps.budget(ctx.snapshot.now) }),
+      ...(budget === null ? {} : { budget }),
       ...(originKey === null ? {} : { originKey })
     },
     taskId,

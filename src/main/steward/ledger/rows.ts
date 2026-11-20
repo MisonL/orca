@@ -65,7 +65,8 @@ const PROJECT_EVENT_KINDS: ReadonlySet<string> = new Set<StewardProjectEvent['ki
   'progress-stalled',
   'router-error',
   'interrupted',
-  'admission-deferred'
+  'admission-deferred',
+  'budget-reservation-reclaimed'
 ])
 
 /**

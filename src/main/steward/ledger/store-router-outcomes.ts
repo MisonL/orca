@@ -7,6 +7,7 @@ import {
   toStewardRunOutcome
 } from './router-rows'
 import { releaseOriginClaimsOfRun } from './dispatch-origin-claims'
+import { settleReservationOfOutcome } from './settle-reservation'
 import { SerializedDecisionWriter } from './store-decision'
 import type { RunState } from './types'
 
@@ -100,6 +101,7 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
           outcome.at ?? at
         )
       this.releaseClaimOfEnding(outcome)
+      settleReservationOfOutcome(this.db, outcome.runId, outcome.outcome, at)
       return
     }
     this.db
@@ -108,6 +110,7 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
       )
       .run(outcome.outcome, evidence, outcome.decidedBy, outcome.at ?? at, outcome.runId)
     this.releaseClaimOfEnding(outcome)
+    settleReservationOfOutcome(this.db, outcome.runId, outcome.outcome, at)
   }
 
   /**

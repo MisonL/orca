@@ -12,6 +12,7 @@ import * as observerModule from '../../agent-hooks/agent-tool-call-observer'
 import * as reconcileModule from './reconcile-unjudged'
 import * as routerActions from './router-actions'
 import { getRouterActions } from './router-actions'
+import { localDayKey } from '../budget/budget-plan'
 import {
   createStopRun,
   projectWorkingDirectory,
@@ -423,6 +424,133 @@ describe('startRouterRuntime', () => {
       )
     )
     await expect(stopRun(runId)).resolves.toBe('already-ended')
+  })
+})
+
+describe('startRouterRuntime with a dollar budget (M4 §9)', () => {
+  /** Wire the router with a settings reader the case controls. */
+  function wireWithBudget(
+    store: LedgerStore,
+    settings: () => {
+      enabled?: boolean
+      estimatedUsdPerAttempt?: number
+      projectUsdCapPerDay?: number | null
+      globalUsdCapPerDay?: number | null
+    } | null
+  ): void {
+    wires.push(startRouterRuntime({ store, runtime: makeRuntime(), budgetSettings: settings }))
+  }
+
+  it('claims the day’s budget for an attempt it dispatches', async () => {
+    const { store, runId } = bootLedger()
+    // The replacement a rejected run earns is a real dispatch, and the settings say to claim $2 for it.
+    wireWithBudget(store, () => ({ enabled: true, estimatedUsdPerAttempt: 2 }))
+
+    lifecycle.observeRunExit(exited)
+    await settle()
+
+    const replacement = store.listRuns().find((run) => run.id !== runId)
+    expect(replacement).toBeDefined()
+    // Mutation: build the runner without the budget reader → the replacement exists with no
+    // reservation, and a project at its cap keeps starting work.
+    expect(replacement === undefined ? null : store.reservationOf(replacement.id)).toMatchObject({
+      estimatedUsd: 2,
+      settledAt: null
+    })
+  })
+
+  it('claims nothing when the settings block is not enabled', async () => {
+    const { store, runId } = bootLedger()
+    wireWithBudget(store, () => ({ enabled: false }))
+
+    lifecycle.observeRunExit(exited)
+    await settle()
+
+    const replacement = store.listRuns().find((run) => run.id !== runId)
+    // Mutation: treat an unenabled block as "use the defaults" → an existing profile starts refusing
+    // work at $5 a day, which is exactly what the ruling says must not happen.
+    expect(replacement === undefined ? null : store.reservationOf(replacement.id)).toBeNull()
+  })
+
+  it('refuses a start the day cannot afford, and records why', async () => {
+    const { store, runId } = bootLedger()
+    // Today already holds $5 of a $5 project cap: the replacement cannot be claimed.
+    store.claimReservation({
+      projectId: 'p1',
+      runId: 'spent-today',
+      dayKey: localDayKey(Date.now()),
+      estimatedUsd: 5,
+      caps: { projectUsd: null, globalUsd: null },
+      at: 1
+    })
+    wireWithBudget(store, () => ({
+      enabled: true,
+      estimatedUsdPerAttempt: 1,
+      projectUsdCapPerDay: 5
+    }))
+
+    lifecycle.observeRunExit(exited)
+    await settle()
+
+    // Nothing started: the run the retry would have replaced stays alone, and no reservation was
+    // written for an attempt that never existed.
+    expect(store.listRuns().filter((run) => run.id !== runId)).toEqual([])
+    // Mutation: swallow the refusal (or drop the budget from the dispatch) → a run appears and the
+    // day is silently overspent.
+    const decision = store
+      .listDecisions()
+      .find((candidate) => candidate.triggerId === 'run:run-1:pty-1:exit:0')
+    expect(decision?.verdict.reason).toContain('budget is spent')
+    expect(decision?.verdict.reason).toContain('$5.00')
+  })
+
+  it('beats the reservation of a run still in flight, once a minute', async () => {
+    const { store } = bootLedger()
+    const { runId } = store.beginAttemptRun({
+      decisionId: 0,
+      taskId: 't-budget',
+      projectId: 'p1',
+      goal: 'g',
+      acceptance: 'a',
+      cwd: '/w',
+      budget: {
+        dayKey: localDayKey(Date.now()),
+        estimatedUsd: 1,
+        projectUsdCap: 5,
+        globalUsdCap: 60
+      }
+    })
+    const claimedAt = store.reservationOf(runId)?.heartbeatAt ?? 0
+    wire(store)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    const beat = store.reservationOf(runId)
+    // Mutation: drop `store.heartbeatReservations(now)` from the minute pass → a long run's heartbeat
+    // freezes at its claim and the reclaim closes its reservation mid-flight.
+    expect(beat?.settledAt).toBeNull()
+    expect(beat?.heartbeatAt ?? 0).toBeGreaterThan(claimedAt)
+  })
+
+  it('closes a dead owner’s reservation at boot, before anything judges', () => {
+    const { store } = bootLedger()
+    // A reservation nobody will settle: its run does not exist (a process that died mid-dispatch).
+    store.claimReservation({
+      projectId: 'p1',
+      runId: 'dead-run',
+      dayKey: localDayKey(Date.now()),
+      estimatedUsd: 2,
+      caps: { projectUsd: null, globalUsd: null },
+      at: Date.now() - 4 * 60_000
+    })
+
+    wire(store)
+
+    // Mutation: drop the boot sweep → the row stays open for ever and the day keeps money no live run
+    // is holding; the audit line is what a person would look for.
+    expect(store.reservationOf('dead-run')?.settledAt).toEqual(expect.any(Number))
+    expect(
+      store.listProjectEvents('p1').filter((event) => event.kind === 'budget-reservation-reclaimed')
+    ).toHaveLength(1)
   })
 })
 

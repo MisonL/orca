@@ -106,15 +106,42 @@ describe('settleReservation', () => {
 describe('reclaimOrphanReservations', () => {
   const period = 20_000
 
+  /** A reservation whose run really exists and is in flight: the case the heartbeat is for. */
+  const beginLive = (s: ReturnType<typeof makeStore>, id: string) =>
+    s.beginAttemptRun({
+      decisionId: 0,
+      taskId: `t-${id}`,
+      projectId: 'p1',
+      goal: 'g',
+      acceptance: 'a',
+      cwd: '/w',
+      budget: { dayKey: '2026-11-17', estimatedUsd: 1, projectUsdCap: 5, globalUsdCap: 60 }
+    })
+
   it('does not reclaim a ten-hour run whose heartbeat is current', () => {
     const s = makeStore()
-    claim(s, { runId: 'long' })
-    const tenHoursLater = 1000 + 10 * 60 * 60 * 1000
+    const { runId } = beginLive(s, 'long')
+    const tenHoursLater = Date.now() + 10 * 60 * 60 * 1000
     s.heartbeatReservations(tenHoursLater)
     // Mutation: judge orphans by age (6 hours) → a live ten-hour run is reclaimed mid-flight and its
     // budget handed to someone else.
     expect(s.reclaimOrphanReservations(tenHoursLater, period)).toEqual([])
-    expect(s.reservationOf('long')?.settledAt).toBeNull()
+    expect(s.reservationOf(runId)?.settledAt).toBeNull()
+  })
+
+  it('stops renewing a reservation once its run is no longer in flight', () => {
+    const s = makeStore()
+    const { runId } = beginLive(s, 'ended')
+    const at = Date.now()
+    s.finishRun(runId, 'finished', at)
+    // Mutation: renew every unsettled row regardless of the run → this row is beat for ever and the
+    // sweep can never reach it, which is the leak the heartbeat rule exists to catch.
+    expect(s.heartbeatReservations(at + 1)).toBe(0)
+    expect(
+      s.reclaimOrphanReservations(at + period * 3 + 1, period).map((row) => row.runId)
+    ).toEqual([runId])
+    // ... and the money stays counted, at what it reserved.
+    expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(1)
   })
 
   it('reclaims an orphan whose heartbeat stopped, and keeps its money counted', () => {

@@ -145,6 +145,11 @@ export type StewardProjectEvent = {
     | 'interrupted'
     /** Schema v8: deferred at admission. Silent by design — it is not a pending decision. */
     | 'admission-deferred'
+    /**
+     * M4 §9: the boot sweep closed a reservation whose owner died without settling it. An audit
+     * line, not a question — the money stays counted as spent, so there is nothing to answer.
+     */
+    | 'budget-reservation-reclaimed'
   /** JSON string, the same convention `StewardEvent.payload` follows. */
   payload: string
   at: number

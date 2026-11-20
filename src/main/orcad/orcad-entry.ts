@@ -310,7 +310,8 @@ async function startOrcadRuntime(
   startOrcadAutomations(runtime, profileStore, registerCleanup)
   // Daemon shape (M4 §6.2): never fatal.
   const steward = await import('./orcad-steward')
-  steward.startStewardHostForOrcad(() => runtime, daemonStartup)
+  // §9: the profile block the desktop reads too, so neither host can outspend the other's cap.
+  steward.startStewardHostForOrcad(() => runtime, daemonStartup, profileStore)
   const gatewayUrl = resolvePushGatewayOrigin(process.env, getAppEnvironment().isPackaged())
   const pushService = DesktopPushService.create({ runtime, runtimeRpc: rpc, gatewayUrl })
   pushService?.start()

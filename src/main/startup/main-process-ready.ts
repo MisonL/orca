@@ -45,7 +45,13 @@ export async function initializeMainProcessReady(
     // makes recovery happen at all. The gate fails open: a provider that never arrives still boots
     // the ledger, which then keeps its conservative behaviour.
     try {
-      await bootStewardLedgerAndRouter(state.localPtyProviderStartupReady, () => state.runtime)
+      await bootStewardLedgerAndRouter(
+        state.localPtyProviderStartupReady,
+        () => state.runtime,
+        // §9's budget block, read from the profile on every dispatch the router makes. A profile that
+        // never mentions it answers undefined, and `budgetPlanOf` turns that into "no dollar gate".
+        () => state.store?.getSettings().stewardBudget
+      )
     } catch (error) {
       console.error('[steward] ledger boot failed; startup continues without it:', error)
     }

@@ -9,6 +9,7 @@ import type {
 } from '../../../shared/steward-m3-types'
 import type { DispatchTaskInput } from '../dispatch/dispatch-plan'
 import type { DispatchResult } from '../dispatch/dispatch-task'
+import type { BudgetPlan } from '../budget/budget-plan'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRun } from '../ledger/types'
 import type { RunEvidence } from './evidence'
@@ -63,17 +64,12 @@ export type RouterDeps = {
   ): Promise<AcceptanceConclusion | null>
   dispatch(input: DispatchTaskInput): Promise<DispatchResult>
   /**
-   * The day's dollar caps and what one attempt is assumed to cost (M4 §9). Omitted means no budget
-   * is configured, and no attempt is claimed against one — the M3 run counts remain the only gate.
-   * Present, the claim is made inside the dispatch's own transaction, so concurrent starts cannot
-   * all read the same leftover.
+   * The day's dollar caps and what one attempt is assumed to cost (M4 §9), or null when no budget is
+   * configured right now. Asked afresh on every dispatch: a person who turns the block off stops
+   * being claimed against it on the next judgement, not the next restart. Absent means this build
+   * has no settings source at all; null means the source answered "nothing to cap".
    */
-  budget?: (now: number) => {
-    dayKey: string
-    estimatedUsd: number
-    projectUsdCap: number | null
-    globalUsdCap: number | null
-  }
+  budget?: (now: number) => BudgetPlan | null
   /** The runtime's stop channel; only ever called for a run that is still in flight. */
   stopRun(runId: string): Promise<'stopped' | 'already-ended' | 'failed'>
 }

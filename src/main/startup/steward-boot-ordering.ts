@@ -1,4 +1,5 @@
 import SyncDatabase from '../sqlite/sync-database'
+import type { StewardBudgetSettings } from '../../shared/steward-settings-types'
 import { bootStewardLedger } from '../steward/boot'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import { getLedger } from '../steward/ledger/ledger-singleton'
@@ -80,7 +81,8 @@ let routerLease: RouterLease | null = null
  */
 export async function bootStewardLedgerAndRouter(
   providerReady: Promise<unknown>,
-  runtime: () => StewardDispatchRuntime | null
+  runtime: () => StewardDispatchRuntime | null,
+  budgetSettings?: () => StewardBudgetSettings | null | undefined
 ): Promise<void> {
   await bootStewardLedgerAfterProviderReady(providerReady)
   try {
@@ -98,7 +100,11 @@ export async function bootStewardLedgerAndRouter(
       routerLease = lease
       store.holdLeaseFence(lease.owner.fencing)
     }
-    stopRouter = startRouterRuntime({ store, runtime: dispatchRuntime }).dispose
+    stopRouter = startRouterRuntime({
+      store,
+      runtime: dispatchRuntime,
+      ...(budgetSettings === undefined ? {} : { budgetSettings })
+    }).dispose
   } catch (error) {
     console.error('[steward] router not started; startup continues without it:', error)
   }

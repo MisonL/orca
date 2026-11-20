@@ -201,6 +201,14 @@ describe('bootStewardLedgerAndRouter', () => {
     expect(startRouterRuntime).toHaveBeenCalledWith({ store, runtime })
   })
 
+  it('hands the router the budget reader, so §9 reads the same profile block', async () => {
+    // Mutation: drop the third argument → the router runs without the dollar gate however the
+    // profile is configured, which is exactly the gap this batch closes.
+    const budgetSettings = () => ({ enabled: true })
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime, budgetSettings)
+    expect(startRouterRuntime).toHaveBeenCalledWith({ store, runtime, budgetSettings })
+  })
+
   it('starts no router without a runtime, and does not throw for it', async () => {
     await expect(bootStewardLedgerAndRouter(Promise.resolve(), () => null)).resolves.toBeUndefined()
     expect(startRouterRuntime).not.toHaveBeenCalled()

@@ -36,6 +36,22 @@ function permissionLevelOf(value: unknown): StewardPermissionLevel | null {
   return value === 'restricted' || value === 'standard' || value === 'full' ? value : null
 }
 
+/**
+ * §9's reclaimed reservation in words: the money that stayed counted, and the day it belongs to.
+ * `null` for a payload this build cannot read, so the caller shows the raw column rather than a
+ * half-sentence.
+ */
+function reclaimedReservationDetail(payload: Record<string, unknown>): string | null {
+  const estimatedUsd = payload['estimatedUsd']
+  const dayKey = payload['dayKey']
+  const scope = payload['scope']
+  if (typeof estimatedUsd !== 'number' || typeof dayKey !== 'string') {
+    return null
+  }
+  const where = scope === 'project' ? 'project' : 'account'
+  return `$${estimatedUsd.toFixed(2)} · ${where} · ${dayKey}`
+}
+
 /** Narrow a payload's `cause` back to the projection shape; anything else is not evidence. */
 function parseExitCause(value: unknown): TerminalExitCause | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -146,6 +162,11 @@ function projectEventKindLabel(kind: StewardProjectEventKind): string {
         'auto.components.steward.steward.history.copy.eventAdmissionDeferred',
         'Queued'
       )
+    case 'budget-reservation-reclaimed':
+      return translate(
+        'auto.components.steward.steward.history.copy.eventBudgetReclaimed',
+        'Budget reservation reclaimed'
+      )
   }
 }
 
@@ -172,6 +193,9 @@ export function projectEventDetail(event: StewardProjectEventView): string {
   }
   if (event.kind === 'launch-failed') {
     return launchFailureLabel(event.payload)
+  }
+  if (event.kind === 'budget-reservation-reclaimed') {
+    return reclaimedReservationDetail(payload) ?? event.payload
   }
   // M3 cards cross IPC as `{detail}` only (the plan stays out), so the detail is the whole story.
   const detail = payload['detail']

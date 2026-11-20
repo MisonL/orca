@@ -67,6 +67,8 @@ export type StewardProjectEventKind =
   | 'router-error'
   | 'interrupted'
   | 'admission-deferred'
+  /** M4 §9's audit line: a dead process's reservation was closed by the boot sweep. Never a card. */
+  | 'budget-reservation-reclaimed'
 export type StewardProjectKind = 'git' | 'folder'
 export type StewardPermissionLevel = 'restricted' | 'standard' | 'full'
 

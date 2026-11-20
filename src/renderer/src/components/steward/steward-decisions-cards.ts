@@ -94,10 +94,11 @@ const CARD_SPECS: Readonly<Record<StewardProjectEventKind, CardSpecDefinition | 
     category: 'legacy',
     actions: ['mark-handled']
   },
-  // Not questions: a note, a permission change, and the silent queue position.
+  // Not questions: a note, a permission change, the silent queue position, and §9's reclaim audit.
   'permission-changed': null,
   note: null,
-  'admission-deferred': null
+  'admission-deferred': null,
+  'budget-reservation-reclaimed': null
 }
 
 /**
@@ -150,6 +151,7 @@ export function cardTitle(kind: StewardProjectEventKind): string | null {
     case 'permission-changed':
     case 'note':
     case 'admission-deferred':
+    case 'budget-reservation-reclaimed':
       return null
   }
 }

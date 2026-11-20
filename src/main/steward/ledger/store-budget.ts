@@ -1,4 +1,5 @@
 import { SerializedOccurrenceWriter } from './store-occurrences'
+import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
 
 /**
  * Budget reservations (M4 §9): money is claimed **before** a run starts, inside the same
@@ -130,13 +131,23 @@ export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter 
   }
 
   /**
-   * Refresh every unsettled reservation's heartbeat: the router's own heartbeat does this, so a
-   * live run's reservation is never mistaken for an orphan.
+   * Refresh the heartbeat of every unsettled reservation **whose run is still in flight**: the
+   * router's own beat does this, so a live run is never mistaken for an orphan.
+   *
+   * Scoped to in-flight runs on purpose. A blanket refresh would renew the rows a dead process left
+   * behind as well, making "the heartbeat stopped" unreachable while any router lives — and with it
+   * the reclaim this whole mechanism exists for. A run that ended without settling (or a run row
+   * that is gone) stops being refreshed and is swept after three periods, charged at what it
+   * reserved: the conservative half of §9's rule, since the money was already promised to a process.
    */
   heartbeatReservations(at: number): number {
     return this.runSerializedWrite(() => {
       const { changes } = this.db
-        .prepare('UPDATE steward_budget_reservations SET heartbeatAt = ? WHERE settledAt IS NULL')
+        .prepare(
+          `UPDATE steward_budget_reservations SET heartbeatAt = ?
+            WHERE settledAt IS NULL
+              AND runId IN (SELECT id FROM steward_runs WHERE state IN ${IN_FLIGHT_RUN_STATES_SQL})`
+        )
         .run(at)
       return Number(changes)
     })
