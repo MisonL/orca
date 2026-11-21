@@ -19257,7 +19257,8 @@
           "statusUnavailable": "Ledger unavailable",
           "statusRunning": "Orca is running · ledger open",
           "tabsLabel": "Steward sections",
-          "statusOpening": "Opening the ledger"
+          "statusOpening": "Opening the ledger",
+          "openSettings": "Steward settings"
         },
         "StewardPageSkeleton": {
           "loading": "Loading the steward ledger"
@@ -19516,6 +19517,21 @@
             "projectMissing": "The ledger no longer knows this project, so the timer was not created.",
             "unavailable": "The ledger is not open on this machine, so the timer was not created.",
             "failed": "The timer could not be created."
+          },
+          "settings": {
+            "title": "Steward settings",
+            "budget": {
+              "enable": "Enable dollar budget",
+              "enableHint": "Off by default: nothing is capped. When on, every dispatch is booked at its estimated cost, and a day that reaches a cap refuses to start.",
+              "estimate": "Estimated cost per attempt (USD)",
+              "estimateHint": "Booked when a dispatch starts. Default 1.",
+              "projectCap": "Per-project daily cap (USD)",
+              "projectCapHint": "Default 5.",
+              "projectNoCap": "No per-project cap",
+              "globalCap": "Daily cap in total (USD)",
+              "globalCapHint": "Default 60.",
+              "globalNoCap": "No daily cap in total"
+            }
           }
         },
         "StewardPermissionSelect": {

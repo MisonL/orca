@@ -21,9 +21,16 @@ import type {
 // the sidebar/bridge side can set it without knowing whether the page is mounted.
 const storeMock = vi.hoisted(() => {
   const clearPendingStewardDecisionFocus = vi.fn()
+  const updateSettings = vi.fn(async () => {})
   return {
-    state: { pendingStewardDecisionFocus: false, clearPendingStewardDecisionFocus },
-    clearPendingStewardDecisionFocus
+    state: {
+      pendingStewardDecisionFocus: false,
+      clearPendingStewardDecisionFocus,
+      settings: {} as { stewardBudget?: Record<string, unknown> },
+      updateSettings
+    },
+    clearPendingStewardDecisionFocus,
+    updateSettings
   }
 })
 
@@ -130,7 +137,9 @@ beforeEach(() => {
   harness = createHarness()
   window.api = harness.api as unknown as Window['api']
   storeMock.state.pendingStewardDecisionFocus = false
+  storeMock.state.settings = {}
   storeMock.clearPendingStewardDecisionFocus.mockClear()
+  storeMock.updateSettings.mockClear()
 })
 
 afterEach(() => {
@@ -665,5 +674,33 @@ describe('StewardPage decision focus', () => {
     })
     expect(container.querySelector('[data-steward-focus="true"]')).toBeNull()
     expect(storeMock.clearPendingStewardDecisionFocus).not.toHaveBeenCalled()
+  })
+})
+
+describe('StewardPage settings (§9)', () => {
+  it('opens the budget block from the gear and closes it on a tab click', async () => {
+    const { container, getByRole } = await renderPage()
+    const gear = getByRole('button', { name: 'Steward settings' })
+
+    fireEvent.click(gear)
+    expect(container.textContent).toContain('Steward settings')
+    expect(container.textContent).toContain('Enable dollar budget')
+    expect(gear.getAttribute('aria-pressed')).toBe('true')
+
+    // Mutation: keep the pane open over the chosen tab → the person cannot get back to the ledger.
+    fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
+    expect(container.textContent).not.toContain('Enable dollar budget')
+    expect(gear.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('writes the budget block through the store, not the ledger', async () => {
+    const { getByRole } = await renderPage()
+    fireEvent.click(getByRole('button', { name: 'Steward settings' }))
+
+    // The gear pane's only checkbox is the master switch on a profile with no block yet.
+    fireEvent.click(getByRole('checkbox'))
+    expect(storeMock.updateSettings).toHaveBeenCalledWith({
+      stewardBudget: { enabled: true }
+    })
   })
 })

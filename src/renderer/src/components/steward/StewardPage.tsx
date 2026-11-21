@@ -1,5 +1,6 @@
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Settings2 } from 'lucide-react'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import { useAppStore } from '@/store'
@@ -21,6 +22,7 @@ import { StewardBriefingPane } from './steward-briefing-pane'
 import { StewardDecisionsPane } from './steward-decisions-pane'
 import { StewardLedgerPane } from './steward-ledger-pane'
 import { StewardMessageComposer } from './steward-message-composer'
+import { StewardSettingsPane } from './steward-budget-setting'
 import { StewardOutcomesPane } from './StewardOutcomesPane'
 import { buildLedgerProjects } from './steward-ledger-model'
 import { mergePendingProjectEvents, mergePendingRuns, RUNS_LIMIT } from './steward-ledger-read'
@@ -58,6 +60,11 @@ export default function StewardPage(): React.JSX.Element {
     hasData
   } = ledger
   const [tab, setTab] = useState<StewardTab>('briefing')
+  // §9's budget lives in the profile; this view only reads and writes that block (no ledger write).
+  const budget = useAppStore((s) => s.settings?.stewardBudget)
+  const updateSettings = useAppStore((s) => s.updateSettings)
+  // Settings are global, so they are a pane over the view rather than a fourth persisted tab.
+  const [showSettings, setShowSettings] = useState(false)
   const [persistedTab, setPersistedTab] = useState<StewardTab | undefined>()
   const [persistedRead, setPersistedRead] = useState(false)
   const [firstReadSettled, setFirstReadSettled] = useState(false)
@@ -180,6 +187,7 @@ export default function StewardPage(): React.JSX.Element {
   const selectTab = useCallback((next: StewardTab) => {
     entryDecidedRef.current = true
     setHighlightFirstDecision(false)
+    setShowSettings(false)
     setTab(next)
     window.api.ui.set({ stewardActiveTab: next }).catch(() => undefined)
   }, [])
@@ -230,11 +238,31 @@ export default function StewardPage(): React.JSX.Element {
             {tabLabel(id)}
           </button>
         ))}
+        <button
+          type="button"
+          aria-label={translate(
+            'auto.components.steward.StewardPage.openSettings',
+            'Steward settings'
+          )}
+          aria-pressed={showSettings}
+          onClick={() => setShowSettings((open) => !open)}
+          className={cn(
+            'ml-auto -mb-px px-2 py-2 transition-colors',
+            showSettings ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <Settings2 className="size-4" aria-hidden />
+        </button>
       </div>
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col overflow-auto">
         {loading ? (
           <StewardPageSkeleton />
-        ) : error && !hasData ? null : (
+        ) : error && !hasData ? null : showSettings ? (
+          <StewardSettingsPane
+            budget={budget}
+            onBudgetChange={(next) => void updateSettings({ stewardBudget: next })}
+          />
+        ) : (
           <>
             {tab === 'briefing' || tab === 'decisions' ? (
               <div className="px-6 pt-4">
