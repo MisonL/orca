@@ -913,3 +913,32 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 3. **要真实成本来源**：`recordRunCost`仍无生产调用方（`src/main/steward/ledger/store-run-costs.ts:44,56`只有定义；生产结算走 `settleReservationOfOutcome`的预占额），所以设置界面标注「按预估预占」；接上要等转写/会话扫描的 token口径可用。
 4. **设计未要求、Ruling保留的边界**：观察者桌面不重试接管（第三批 Ruling2）——要开需把「再抢租约 →起 router →刷新 UI」做成一条路径。
 5. **需用户单独明确**：最终 `git merge --ff-only`到本地 `main`（本仓规则：不 push、不提 PR）。
+
+###第十一批（2026-11-21，真实成本写入：桌面按 session口径记 `steward_run_costs`，结算改用真实花费）
+
+起因：第七批「仍缺」的「`steward_run_costs`的生产写入（转写扫描器可用性仍未验证，故生产结算恒走预占额）」。设计 §9已点名来源（`claude-usage`/`codex-usage`的 by-session归属，`resolveAutomationRunUsage`同款路径）与形态前提（orcad若不可用自动退 run计数并在接班会标注）。
+
+| 提交         | 内容                                                                                                                                                                                                                                                                           | 变异                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `74b10e3ab4` | **映射**（`budget/run-cost-from-usage.ts`）：`known`且有 provider才出行（source `session`）；未定价保留 token、美元 null；`unavailable`/无 provider不出行——写0会让结算把当天记成0                                                                                              | M2（去掉 known守卫）→「unavailable不出行」红；M3（null价强转0）→「未定价保留 token」红 |
+| 同上         | **桌面归属**（`budget/run-usage-lookup.ts`）：只接 Claude store（`steward_runs.agent`类型固定 `'claude'`）；按 worktree +起止时间窗归属（`terminalSessionId`传 null，PTY id不是 provider session id）；worktree空或 store缺→null，不扫；store每次现读                          | M5（构造时固化 store）→「每次现读」红                                                  |
+| 同上         | **结束即记账**（`router/run-end-cost.ts`）：只有证明 attempt结束的退出（`exited`/`operator_close`）才记账；`signaled`/`unknown`留给恢复后的真正结束；失败只打日志                                                                                                              | M1（去掉退出守卫）→ signaled用例红                                                     |
+| 同上         | **接线**：`RouterRuntimeInput.runUsage`；退出通知里 `recordRunCostAtEnd(...).finally(submit)`——先记账后提交 judgement，因为结算在 outcome事务里读 `steward_run_costs`；`bootStewardLedgerAndRouter`第四参数；桌面用 `state.claudeUsage`的 thunk构造（启动时序无关）；orcad不传 | M4（跳过记账直接提交）→「priced before judgement」红                                   |
+
+**本轮新增 Ruling**
+
+1. **codex读数不接**：`steward_runs.agent`是字面量 `'claude'`（`ledger/types.ts:44`），codex的 usage没有可归属的 run；等 agent类型扩了再接，避免写一段永不可达的分支。
+2. **先记账、后 judgement，而不是同一事务**：usage扫描是异步的，塞不进同步事务；结算在自己事务里读成本行，所以行必须先行落库。代价：崩溃在「行已写、预占未结」之间时，行保留可读、预占按现状由 boot回收（计入已用），不会重复扣。
+3. **orcad接班会标注未做**：设计要求「不可用时在接班会里如实标注当前按 run计数估算」。当前降级表现为结算保持预占额（设置界面已写「按预估预占」），但接班会没有 host能力面可读，新增需要一条只读 IPC。登记为未覆盖边界。
+4. **没有 per-project口径开关**：设计写「预算闸门读口径按项目配置（默认 session）」，本版实际行为是「有归属就用 session、没有就用预占额」，没有配置项；run计数闸门（项目20 /全局200）仍是 M3的硬限制。
+
+**验证（2026-11-21晚）**
+
+-定向四文件 **48例全绿**（新增 mapping5、lookup4、run-end-cost4、runtime集成3）。
+-段回归：`src/main/steward`全域 + `startup/steward-boot-ordering` + `startup/main-process-ready*` + `orcad-steward` = **82文件 /1081例全绿**。
+-变异 M1–M5全部实测变红、失败用例名与变异点一一对应、还原后 md5与备份一致。
+
+- `tsc -p config/tsconfig.node.json` exit0；oxlint（budget/router/startup三目录）exit0；oxfmt干净；提交钩子（lint-staged：四套 oxlint + ast-grep + oxfmt）通过。
+  -环境：同机并发会话把 load推到471；回归在重试脚本下首轮收集即通过。
+
+> 前文「清单现状核对」第3条（`recordRunCost`无生产调用方）已由本批关闭；orcad接班会标注仍缺。
