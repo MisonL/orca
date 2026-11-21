@@ -28,10 +28,25 @@ export type SettledCost =
  * figure is the only accounting that lets the next claim see the day as it really is.
  */
 export function settledUsdOf(reservedUsd: number, reading: CostReading | null): SettledCost {
-  if (reading !== null && reading.source !== 'run-count' && isUsd(reading.estimatedUsd)) {
+  if (pricedReading(reading)) {
     return { spentUsd: reading.estimatedUsd, source: reading.source }
   }
   return { spentUsd: reservedUsd, source: 'reservation' }
+}
+
+/**
+ * Whether one reading settles a reservation at its own figure, i.e. whether settlement will use
+ * it. The briefing’s “unpriced” count asks the same question of the same row, so the two cannot
+ * drift: a `run-count` row or a null price is unpriced however it was attributed.
+ */
+export function isPricedReading(reading: CostReading | null): boolean {
+  return pricedReading(reading)
+}
+
+function pricedReading(
+  reading: CostReading | null
+): reading is CostReading & { estimatedUsd: number; source: 'session' | 'tokens' } {
+  return reading !== null && reading.source !== 'run-count' && isUsd(reading.estimatedUsd)
 }
 
 /** A finite, non-negative dollar figure: anything else is a reading this build cannot quote. */

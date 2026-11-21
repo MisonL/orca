@@ -11,6 +11,18 @@ export type AutomationUsageLookupInput = {
   terminalSessionId: string | null
   startedAt: number | null
   completedAt: number | null
+  /**
+   * Steward (§9): with a session id, only that session may answer. The worktree/time window is how
+   * automations attribute; for a steward run it would guess, because the task workspace is not the
+   * project worktree the run row names, and a sibling session in the window would be misattributed.
+   */
+  providerSessionOnly?: boolean
+  /**
+   * Steward (§9): start the scan after any scan already in flight, so a reading taken at exit
+   * includes the content written just before the process ended, instead of joining a scan that
+   * may have read the transcript before its final turns were flushed.
+   */
+  fresh?: boolean
 }
 
 type ClaudeUsageStateAccess = {
@@ -53,12 +65,16 @@ export async function resolveAutomationRunUsage(
     return unavailable('no_matching_session', 'Run session metadata is incomplete.')
   }
 
+  if (input.fresh === true && access.isScanning()) {
+    await access.refresh(false)
+  }
   const scanState = await access.refresh(
-    shouldForceAutomationUsageScan(
-      access.getState().scanState,
-      input.completedAt,
-      access.isScanning()
-    )
+    input.fresh === true ||
+      shouldForceAutomationUsageScan(
+        access.getState().scanState,
+        input.completedAt,
+        access.isScanning()
+      )
   )
   if (scanState.lastScanError) {
     return unavailable('scan_failed', scanState.lastScanError)
@@ -67,6 +83,9 @@ export async function resolveAutomationRunUsage(
   const windowStart = input.startedAt - AUTOMATION_ATTRIBUTION_WINDOW_MS
   const windowEnd = input.completedAt + AUTOMATION_ATTRIBUTION_WINDOW_MS
   const candidates = access.getState().sessions.filter((session) => {
+    if (input.providerSessionOnly === true && input.terminalSessionId !== null) {
+      return session.sessionId === input.terminalSessionId
+    }
     const first = new Date(session.firstTimestamp).getTime()
     const last = new Date(session.lastTimestamp).getTime()
     if (!Number.isFinite(first) || !Number.isFinite(last)) {

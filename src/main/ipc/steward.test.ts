@@ -136,10 +136,15 @@ describe('registerStewardHandlers', () => {
       listRuns: vi.fn(() => [
         runSummary({ id: 'priced', endedAt: 2000 }),
         runSummary({ id: 'unpriced', endedAt: 2000 }),
+        runSummary({ id: 'unpriced-null', endedAt: 2000 }),
         runSummary({ id: 'open', endedAt: null })
       ]),
       getRunCost: vi.fn((runId: string) =>
-        runId === 'priced' ? { runId, estimatedUsd: 1, source: 'session' } : null
+        runId === 'priced'
+          ? { runId, estimatedUsd: 1, source: 'session' }
+          : runId === 'unpriced-null'
+            ? { runId, estimatedUsd: null, source: 'session' }
+            : null
       )
     })
     getLedgerMock.mockReturnValue(ledger)
@@ -149,8 +154,9 @@ describe('registerStewardHandlers', () => {
       unpricedEndedRuns: number
     }
 
-    // Mutation: count every run, or trust endedAt alone → the note names runs that were priced.
-    expect(result.unpricedEndedRuns).toBe(1)
+    // Mutation: only test row absence → a session row with a null price settles at the estimate but is
+    // not named; counting every ended run instead names runs that were priced.
+    expect(result.unpricedEndedRuns).toBe(2)
   })
 
   it('includes the sensitive run fields when includeSensitive is true', async () => {

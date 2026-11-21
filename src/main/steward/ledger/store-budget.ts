@@ -174,11 +174,20 @@ export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter 
         .all(cutoff)
       const reclaimed = rows.map(toReservation)
       const settle = this.db.prepare(
-        `UPDATE steward_budget_reservations SET settledAt = ?
+        `UPDATE steward_budget_reservations SET settledAt = ?, estimatedUsd = ?
           WHERE id = ? AND settledAt IS NULL`
       )
+      // §9: a run priced before it died keeps that bill. Reclaiming at the reserved estimate would
+      // charge the day less than a cost row already says it spent.
+      const priced = this.db.prepare(
+        `SELECT estimatedUsd FROM steward_run_costs
+          WHERE runId = ? AND source <> 'run-count' AND estimatedUsd IS NOT NULL AND estimatedUsd >=0`
+      )
       for (const row of reclaimed) {
-        settle.run(now, row.id)
+        const cost = priced.get(row.runId)?.estimatedUsd
+        const usd = cost === undefined ? row.estimatedUsd : Number(cost)
+        settle.run(now, usd, row.id)
+        row.estimatedUsd = usd
       }
       return reclaimed
     })

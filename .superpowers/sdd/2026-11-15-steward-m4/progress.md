@@ -942,3 +942,50 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
   -环境：同机并发会话把 load推到471；回归在重试脚本下首轮收集即通过。
 
 > 前文「清单现状核对」第3条（`recordRunCost`无生产调用方）已由本批关闭；orcad接班会标注仍缺。
+
+###第十二批（2026-11-21，接班会诚实标注未定价的已结束 session）
+
+起因：第十一批接上了真实成本写入，但「结算按预估」的降级态在界面上不可见——设置界面只写「按预估预占」，已经结束、结算注定走预估的 run无人点名。设计 §9要求如实标注。
+
+| 提交         | 内容                                                                                                                                                                                                                                                              | 变异                                                                                                                                                                                                              |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `7798418c80` | **IPC增加计数**：`steward:listRuns`两个分支（项目窗口 /全局截断）都返回 `unpricedEndedRuns` =窗口内已结束、结算将走预估的 run条数；结果类型拆到 `shared/steward-run-list-view-types.ts`，守住 `steward-view-types.ts`的300行预算                                  | M12-2b（去掉 `endedAt`守卫）→「counts ended runs the ledger never priced」红                                                                                                                                      |
+| 同上         | **渲染接线**：`steward-ledger-read` → `use-steward-ledger` → `StewardPage` → `buildBriefing` subject → `StewardBriefingPane`一行；`en.json`两条（单/复数）。该字段**不进** briefing的「无话可说则沉默」判空规则：计数本身不制造叙事，只有在简报已经存在时附加一行 | M12-3（把字段并入判空）→「carries the unpriced count without letting it break silence」红；M12-4（阈值0→999）→ pane用例红；M12-5（读取缝丢掉字段）→「carries the ledgers unpriced-ended count with the window」红 |
+
+**验证（2026-11-22，复审后重跑；数字为当前工作树）**
+
+-本批五个定向文件（IPC +四个渲染件）**5文件 /101例全绿**。
+-渲染 steward整目录 **22文件 /273例全绿**。
+-变异 M12-2b、M12-3、M12-4、M12-5全部实测变红，失败用例名与变异点一一对应，还原后 md5与备份一致。
+
+###codex复审（第十一、十二批，2026-11-22凌晨）与修复
+
+结论「暂不可合并」：1项阻断、3项重要问题。四条全部成立，逐条修复（本条记录对应本次 `fix(steward)`提交）。
+
+1. **（阻断）worktree +时间窗归属对 task worktree是猜的**：steward任务跑在自己的 workspace，run行记录的却是项目 worktree；窗口匹配会漏掉任务会话，还可能把项目下同一窗口的兄弟会话记到本 run头上。修：`AutomationUsageLookupInput`增加 `providerSessionOnly`，有 `terminalSessionId`时只按 `session.sessionId`精确匹配（`steward_runs.providerSessionId`，设计 §9）；`run-usage-lookup`改传 `run.providerSessionId`，未绑定过会话的 run直接回 null（不扫描、不猜），结算保持预估额——宁可多算不可记账到别人头上。
+2. **（重要）退出时强制刷新可能 join已在飞行中的 scan**：进程退出前写入的尾部 transcript可能不在那次 scan的读数里，而这次读数会永久成为该 run的账单。修：`fresh`选项——先 `await refresh(false)`等在飞 scan结束，再 `refresh(true)`重扫；lookup恒开 `fresh: true`。
+3. **（重要）崩溃在「成本行已写、预占未结」之间**：boot回收只按预占额结算，会抹掉已有的真实账单。修：`reclaimOrphanReservations`读 `steward_run_costs`中 `source <> 'run-count'`且金额有限的已定价行，按该金额结算并回填 `estimatedUsd`，审计行同样记实际金额。
+4. **（重要）未定价计数与结算判据不一致**：原来的「无成本行」判定漏掉「有行但价格 null / source为 run-count」的 run——它们结算同样走预估。修：把结算自己的判据抽成 `isPricedReading`（`budget/settle-cost.ts`），计数移到 `budget/unpriced-ended.ts`同问同判；`steward.ts`只保留一次调用（同时解掉 max-lines310>300）。
+
+**新增 Ruling**
+
+1. `providerSessionOnly` / `fresh`是可选扩展：两旗标缺省时调用方行为与既有 automation归属完全一致，不动 automations路径。
+   2.未绑定 provider session的 run不按窗口退猜——按预估结算并在接班会点名（round towards refusing）。代价：绑定链路失效时会持续多计，但方向是保守的，且计数可见。
+   3.回收用成本行结算时，审计行写实际结算金额而非预占额，避免审计与账实不符。
+
+**变异（本次修复）**
+
+| 变异                                  | 目标                                     | 结果                                                                                                  |
+| ------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| M13去掉 `providerSessionOnly`精确过滤 | `claude-usage-automation-attribution.ts` | 「answers only for the run's own session…」与「answers nothing for a missing session…」双红，还原一致 |
+| M14删掉「等在飞再重扫」               | 同上                                     | 「waits out an in-flight scan…」红（收到 `[true]`，期望 `[false,true]`），还原一致                    |
+| M15回收退回预占额                     | `store-budget.ts`                        | 「settles a dead owner at the cost its run wrote before dying」红（2 ≠7.5），还原一致                 |
+| M16未定价只判行缺失                   | `ipc/steward.ts` / `unpriced-ended.ts`   | 「counts ended runs the ledger never priced」红（1 ≠2），还原一致                                     |
+
+**验证（2026-11-22凌晨）**
+
+-定向：attribution新增3例、reclaim新增1例、lookup改写5例、IPC扩展后33例——首轮12例 +33例全绿。
+-段回归：`src/main/steward`全域 + `src/main/claude-usage` + `src/main/ipc/steward.test.ts` + `startup/steward-boot-ordering.test.ts` = **98文件 /1327例全绿**；重构（`unpriced-ended.ts`抽出）后复跑28文件 /305例全绿。
+
+- `tsc -p config/tsconfig.node.json` exit0；仓库 web入口 `config/tsconfig.tc.web.json` exit0。注意：`-p config/tsconfig.web.json`报4条 `ORCA_BUILD_IDENTITY`/`ORCA_POSTHOG_WRITE_KEY`未定义，均在未改动的 `src/main/telemetry/client.ts`，属既有入口差异（早前已记录），与本轮无关。
+- oxlint默认配置与 js-plugins配置对 `claude-usage`/`steward`/`ipc`均 exit0；oxfmt --check对本轮10个文件干净。

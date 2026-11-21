@@ -67,4 +67,32 @@ describe('reclaimDeadReservations', () => {
     expect(reclaimDeadReservations(s, now + PERIOD * 6, PERIOD)).toBe(0)
     expect(s.spentUsd('2026-11-17', 'global')).toBe(4)
   })
+
+  it('settles a dead owner at the cost its run wrote before dying', () => {
+    const s = makeStore()
+    claimFor(s, 'dead')
+    // The run priced itself at exit; the crash landed between that row and the outcome write.
+    s.recordRunCost({
+      runId: 'dead',
+      provider: 'claude',
+      inputTokens: 10,
+      outputTokens: 20,
+      estimatedUsd: 7.5,
+      source: 'session',
+      at: 1
+    })
+    const now = 1_000 + PERIOD * 3 + 1
+    // Mutation: reclaim at the reserved estimate -> a run that already reported its bill is
+    // charged the guess instead, and the day's spend silently drops to money it did not cost.
+    expect(reclaimDeadReservations(s, now, PERIOD)).toBe(1)
+    expect(s.reservationOf('dead')).toMatchObject({ estimatedUsd: 7.5, settledAt: now })
+    expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(7.5)
+    const audit = s
+      .listProjectEvents('p1')
+      .find((event) => event.kind === 'budget-reservation-reclaimed')
+    expect(JSON.parse(audit?.payload ?? '{}')).toMatchObject({
+      runId: 'dead',
+      estimatedUsd: 7.5
+    })
+  })
 })

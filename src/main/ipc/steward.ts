@@ -33,6 +33,7 @@ import { registerStewardOutcomeHandlers } from './steward-outcomes'
 import { registerStewardObserverHandlers } from './steward-remote-observer'
 import { registerStewardM3Handlers } from './steward-m3'
 import { registerStewardScheduleHandlers } from './steward-schedules'
+import { unpricedEndedOf } from '../steward/budget/unpriced-ended'
 import {
   INVALID_INPUT,
   isEventId,
@@ -343,12 +344,4 @@ function toProjectEventView(event: StewardProjectEvent): StewardProjectEventView
     // (recorded prompt text, §5) and must not cross IPC on a display read.
     payload: projectEventPayloadForIpc(event.kind, event.payload)
   }
-}
-
-/** §9: ended runs the ledger never priced — their settlement keeps the reserved estimate. */
-function unpricedEndedOf(
-  ledger: { getRunCost(runId: string): unknown },
-  runs: readonly { id: string; endedAt: number | null }[]
-): number {
-  return runs.filter((run) => run.endedAt !== null && ledger.getRunCost(run.id) === null).length
 }

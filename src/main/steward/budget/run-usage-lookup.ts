@@ -14,22 +14,23 @@ export type UsageStore = {
 }
 
 /**
- * Build the lookup the router calls at run end. The store is read afresh on each call: the desktop
- * constructs it during startup, and a lookup built before it existed must not stay blind for the
- * life of the process.
+ * Build the lookup the router calls at run end. The attribution is the run's own provider session and
+ * nothing else (design §9: `steward_runs.providerSessionId`): the worktree/time window belongs to
+ * automations, where both ends of the match are known. A steward task runs in its own workspace while
+ * the run row names the project's worktree, so a window match would miss the task's session and could
+ * charge a sibling session under the project instead. A run whose session was never bound (no hook
+ * ever named it) is therefore "we cannot price this one" — the reservation settles at its estimate,
+ * which rounds the day towards refusing.
  *
- * A run with no worktree is "we cannot price this one" — answered before any scan, so an unpriced
- * run never waits on a transcript refresh.
- *
- * `terminalSessionId` is deliberately null: steward runs record a PTY id, not the provider's own
- * session id, and the automation attribution matches on the worktree and time window instead.
+ * The store is read afresh on each call: the desktop constructs it during startup, and a lookup built
+ * before it existed must not stay blind for the life of the process.
  */
 export function createRunUsageLookup(
   stores: () => { claude: UsageStore | null },
   now: () => number = Date.now
 ): RunUsageLookup {
   return async (run) => {
-    if (run.worktreeId === '') {
+    if (run.worktreeId === '' || run.providerSessionId === null) {
       return null
     }
     const store = stores().claude
@@ -38,9 +39,12 @@ export function createRunUsageLookup(
     }
     return await store.getAutomationRunUsage({
       worktreeId: run.worktreeId,
-      terminalSessionId: null,
+      terminalSessionId: run.providerSessionId,
       startedAt: run.startedAt,
-      completedAt: now()
+      completedAt: now(),
+      // §9: exact identity only, and a scan that starts after this call — see the input's doc.
+      providerSessionOnly: true,
+      fresh: true
     })
   }
 }

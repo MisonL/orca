@@ -1,6 +1,7 @@
 /**
- * The desktop's usage lookup (M4 §9): what is answered without any scan, and the store being read
- * on every call because startup constructs it.
+ * The desktop's usage lookup (M4 §9): the run's own provider session is the only identity that may
+ * answer, what is answered without any scan, and the store being read on every call because startup
+ * constructs it.
  */
 import { describe, expect, it, vi } from 'vitest'
 import type { StewardRunSummary } from '../ledger/types'
@@ -21,6 +22,7 @@ function run(over: Partial<StewardRunSummary> = {}): StewardRunSummary {
     id: 'run-1',
     agent: 'claude',
     worktreeId: 'wt-1',
+    providerSessionId: 'ps-1',
     startedAt: 1000,
     ...over
   } as StewardRunSummary
@@ -35,7 +37,7 @@ function usageStore(result: AgentRunUsage = answer): {
 }
 
 describe('createRunUsageLookup', () => {
-  it('asks the Claude store over the worktree and time window', async () => {
+  it('asks for the run’s own session and nothing wider', async () => {
     const claude = usageStore()
     const lookup = createRunUsageLookup(
       () => ({ claude: claude.store }),
@@ -45,11 +47,22 @@ describe('createRunUsageLookup', () => {
     await expect(lookup(run())).resolves.toEqual(answer)
     expect(claude.calls).toHaveBeenCalledWith({
       worktreeId: 'wt-1',
-      // A PTY id is not the provider's session id; the attribution matches worktree + window.
-      terminalSessionId: null,
+      terminalSessionId: 'ps-1',
       startedAt: 1000,
-      completedAt: 5000
+      completedAt: 5000,
+      // The task workspace is not the project worktree: a window match would guess.
+      providerSessionOnly: true,
+      // Read at exit: a scan joined from before the process ended may lack its final turns.
+      fresh: true
     })
+  })
+
+  it('answers null for a run whose provider session was never bound, without scanning', async () => {
+    const claude = usageStore()
+    const lookup = createRunUsageLookup(() => ({ claude: claude.store }))
+
+    await expect(lookup(run({ providerSessionId: null }))).resolves.toBeNull()
+    expect(claude.calls).not.toHaveBeenCalled()
   })
 
   it('answers null for a run with no worktree, which no session can be attributed to', async () => {
