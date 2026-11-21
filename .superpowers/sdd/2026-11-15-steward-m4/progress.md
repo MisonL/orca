@@ -893,3 +893,23 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 - 变异 M6–M8全部实测变红、失败用例名与变异点一一对应、还原后 md5与备份一致：M6（`current`用 props）→「builds the next edit…」；M7（不清 draft）→「does not resurrect a cap…」；M8（通知不关面板）→「closes the settings pane…」。
 - `npx tsc --noEmit -p config/tsconfig.tc.web.json`与 `-p config/tsconfig.node.json`均 exit0；oxlint（`.oxlintrc.json`，steward目录）exit0；oxfmt --check对本批四文件 clean；提交钩子（lint-staged：四套 oxlint + ast-grep + oxfmt）通过。
 - 环境：本轮 load从581回落到52，vitest首轮即收集；此前多轮 `no tests`均为 worker启动超时（5.0.5硬编码60s/90s，不可配置），不计为证据。
+
+###清单现状核对（2026-11-21，第十批修复提交后）
+
+起见：第七批起的「仍缺」清单在多批之后已经部分失效，逐条以当前 `feat/steward-m4`工作树取证：
+
+| 旧清单条目                      | 现状                                                                                                                                             | 出处                                                                                                                                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RouterDeps.budget`无配置来源   | **已接上**：`startRouterRuntime`收到 `budgetSettings`后按次派发现读 `budgetPlanOf`；生产两处传入（orcad的 settings、桌面 boot的 settings读取缝） | `src/main/steward/router/router-runtime.ts:233-236`、`src/main/orcad/orcad-steward.ts:161`、`src/main/startup/steward-boot-ordering.ts:87-110` |
+| 调度器循环未做                  | **已接上**：`startScheduleScan`（60s一轮）挂在 router runtime的订阅里，随 teardown停止                                                           | `src/main/steward/router/router-runtime.ts:278`、`src/main/steward/triggers/schedule-adapter.ts:377`                                           |
+| `admitEvent`无生产调用方        | **已有**：schedule的到点消费先过 `admitEvent`准入                                                                                                | `src/main/steward/triggers/schedule-adapter.ts:279`                                                                                            |
+| `remote-projection`无生产调用方 | **已有**：orcad安装远端网关时创建并使用投影                                                                                                      | `src/main/orcad/orcad-steward.ts:218`、`src/main/steward/remote/steward-remote-gateway.ts:54`                                                  |
+| 孤儿 origin-claim回收           | **已有**：router runtime启动前按 ORPHAN_CLAIM_AGE_MS清扫并打日志；store的清扫走单一写入口                                                        | `src/main/steward/router/router-runtime.ts:373-380`、`src/main/steward/ledger/store-triggers.ts:153-156`                                       |
+
+仍然为真的缺口（按性质分）：
+
+1. **要平台身份 spike /外部凭据**：GitHub/IM适配器——`src/main/steward/triggers`下只有到点、准入、创建、方言四个模块，无适配器文件；设计 Task7第二批本来就要求先做平台身份绑定 spike。
+2. **要靠真升级跑的验收**：§6.3的两条端到端升级验收从未真跑，因此 `update-continuity`被如实排除在准入前提外（`build-capabilities.ts:28`的 filter），到点的外部工作会出卡但不派发——这是设计预期的降级态，也是 trigger引擎的总闸。
+3. **要真实成本来源**：`recordRunCost`仍无生产调用方（`src/main/steward/ledger/store-run-costs.ts:44,56`只有定义；生产结算走 `settleReservationOfOutcome`的预占额），所以设置界面标注「按预估预占」；接上要等转写/会话扫描的 token口径可用。
+4. **设计未要求、Ruling保留的边界**：观察者桌面不重试接管（第三批 Ruling2）——要开需把「再抢租约 →起 router →刷新 UI」做成一条路径。
+5. **需用户单独明确**：最终 `git merge --ff-only`到本地 `main`（本仓规则：不 push、不提 PR）。
