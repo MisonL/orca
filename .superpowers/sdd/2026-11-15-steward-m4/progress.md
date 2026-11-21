@@ -876,3 +876,20 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
   -文案：新增11个键写入 `en.json`（`auto.components.steward.steward.settings.*`与 `StewardPage.openSettings`）。`verify:localization-catalog` exit1，缺的全部是既有键（`StewardOutcomes.tsx`的12个，第九批时在 HEAD上就已红），本批新增的11个键**不在**缺失清单里；`tsc -p config/tsconfig.tc.web.json` exit0。
 - oxlint（`.oxlintrc.json`，steward 目录）exit 0；oxfmt 对本批 5 个文件 clean。
 - 环境：本轮同机 46–52 个并发会话把 load 推到 38–306，`vitest` 5.0.5 的 fork worker 启动超时是**硬编码常量**（`START_TIMEOUT = 60_000`、`WORKER_START_TIMEOUT = 90_000`，不可配置），`--pool=threads` 同样超时；因此变异证据改用「重试到真正收集到用例为止，并核对失败用例名」的口径，未收集到用例的运行一律不计。
+
+**codex独立评审（2026-11-21，评审对象 `ede43c3aa9`，HEAD `2df7b0902d`，codex-cli0.170.0只读沙箱）**
+
+结论：**暂不可合并**，重要3项，三条都已修（`f2a6f4bea7`）：
+
+1. **重要（已修）——连续提交基于旧 props覆盖前一次修改**：`write`只比签名、不保存待确认的块，而页面以异步方式调 `updateSettings`；真实 store等 `settings.set`返回才发布新 props（`worktree-visibility-settings-write.ts:108`、`settings-update.ts:266`整块替换 `stewardBudget`）。窗口内第二次编辑从旧 props展开整个对象，第二次写入会撤销第一次。评审探针（预估1 /项目上限5 →连续提交2与8）得到两次写入 `{estimate:2,cap:5}`、`{estimate:1,cap:8}`，界面显示2/8、实际配置1/8。改为：`pending`待确认块（`current = pending ?? budget ?? {}`）+ `writeSeq`序号（旧写晚到不会清掉新块，终态由最后一次写入决定）；另加「与原值相同不写」防止重打同值/重复点选触发无谓的 profile重写。新用例「builds the next edit on the one still being written」（父级回灌挂起时先改预估、再点项目「不设上限」）；变异 M6（`current`退回 props）→该用例红。
+2. **重要（已修）——「不设上限」往返后旧草稿复活**：勾选/取消只改配置、不清 draft；取消后输入框仍显示旧上限（项目2 /总90），聚焦再离开会把旧上限写回。改为两个 no-cap handler一律先清对应 draft（清空字段 =删键 =取默认）。这条同时暴露了原用例的盲区：它从空字段开始、且用同步回灌的 Harness，「写到一半的窗口」根本不存在——第一次变异 M7实测 **GREEN(bad)**。据此把用例改成「父级回灌挂起 +原上限2」的直渲版本；变异 M7（去掉清 draft）→新用例红。
+3. **重要（已修）——通知跳转被已打开的设置面板吞掉**：通知 effect设了 tab、清了标记，却没有关 `showSettings`，渲染分支优先面板；评审隔离探针得到 `aria-selected=true`、面板仍在、决策 pane未挂载。effect里补 `setShowSettings(false)`；新用例「closes the settings pane when a notification asks for a card」；变异 M8（删该行）→红。
+
+评审未列为问题的观察（记录为边界）：(a)「写 store、不写 ledger」用例只证明调用了 store，没有断言禁止额外 ledger写入——组件只拿到 props回调，页面设置分支也不注册任何 `steward.*`写，preload的 `settings:set`是唯一写口；(b)它对旧版本做内存重放时，删除 Enter提交或 label关联的变异仍6/6——本批没有为 Enter键单独补用例（提交逻辑由 blur用例覆盖），属未覆盖边界。评审自身未启动 Vitest/Electron，行为结论来自 `ORCA_BACKGROUND_LAUNCH=1 node -e`内存转译 + happy-dom，已如实标注。
+
+**修复后复验（2026-11-21傍晚）**
+
+- 目标两文件基线2文件 /40例全绿；steward渲染整目录 **22文件 /269例全绿**（重试脚本在首轮收集到用例即通过）。
+- 变异 M6–M8全部实测变红、失败用例名与变异点一一对应、还原后 md5与备份一致：M6（`current`用 props）→「builds the next edit…」；M7（不清 draft）→「does not resurrect a cap…」；M8（通知不关面板）→「closes the settings pane…」。
+- `npx tsc --noEmit -p config/tsconfig.tc.web.json`与 `-p config/tsconfig.node.json`均 exit0；oxlint（`.oxlintrc.json`，steward目录）exit0；oxfmt --check对本批四文件 clean；提交钩子（lint-staged：四套 oxlint + ast-grep + oxfmt）通过。
+- 环境：本轮 load从581回落到52，vitest首轮即收集；此前多轮 `no tests`均为 worker启动超时（5.0.5硬编码60s/90s，不可配置），不计为证据。
