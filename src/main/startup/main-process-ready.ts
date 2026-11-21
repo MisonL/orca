@@ -1,4 +1,5 @@
 import { bootStewardLedgerAndRouter } from './steward-boot-ordering'
+import { createRunUsageLookup } from '../steward/budget/run-usage-lookup'
 import { initializeMainProcessI18nAndMenu } from './main-process-i18n-menu'
 import { mainProcessState as state } from './main-process-state'
 import { initializeReadyFoundation } from './main-process-ready-foundation'
@@ -50,7 +51,10 @@ export async function initializeMainProcessReady(
         () => state.runtime,
         // §9's budget block, read from the profile on every dispatch the router makes. A profile that
         // never mentions it answers undefined, and `budgetPlanOf` turns that into "no dollar gate".
-        () => state.store?.getSettings().stewardBudget
+        () => state.store?.getSettings().stewardBudget,
+        // §9: the desktop holds the transcript scanners, so an ended run is priced from its own
+        // session; a host without them records no cost row and settles at the reserved estimate.
+        createRunUsageLookup(() => ({ claude: state.claudeUsage }))
       )
     } catch (error) {
       console.error('[steward] ledger boot failed; startup continues without it:', error)

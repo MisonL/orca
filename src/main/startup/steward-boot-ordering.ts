@@ -2,6 +2,7 @@ import SyncDatabase from '../sqlite/sync-database'
 import type { StewardBudgetSettings } from '../../shared/steward-settings-types'
 import { openStewardLedger, recoverStewardRuns, type StewardBootOptions } from '../steward/boot'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
+import type { RunUsageLookup } from '../steward/budget/run-cost-from-usage'
 import { ledgerDatabasePathOf } from '../steward/ledger/serialized-writer'
 import type { LedgerStore } from '../steward/ledger/store'
 import { acquireStewardLease, type StewardLeaseOwner } from '../steward/lease/lease-owner'
@@ -84,7 +85,8 @@ let routerLease: RouterLease | null = null
 export async function bootStewardLedgerAndRouter(
   providerReady: Promise<unknown>,
   runtime: () => StewardDispatchRuntime | null,
-  budgetSettings?: () => StewardBudgetSettings | null | undefined
+  budgetSettings?: () => StewardBudgetSettings | null | undefined,
+  runUsage?: RunUsageLookup
 ): Promise<void> {
   const store = await bootStewardLedgerAfterProviderReady(providerReady)
   try {
@@ -107,7 +109,8 @@ export async function bootStewardLedgerAndRouter(
     stopRouter = startRouterRuntime({
       store,
       runtime: dispatchRuntime,
-      ...(budgetSettings === undefined ? {} : { budgetSettings })
+      ...(budgetSettings === undefined ? {} : { budgetSettings }),
+      ...(runUsage === undefined ? {} : { runUsage })
     }).dispose
   } catch (error) {
     console.error('[steward] router not started; startup continues without it:', error)

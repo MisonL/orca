@@ -15,6 +15,7 @@ import * as reconcileModule from './reconcile-unjudged'
 import * as routerActions from './router-actions'
 import { getRouterActions } from './router-actions'
 import { localDayKey } from '../budget/budget-plan'
+import type { RunUsageLookup } from '../budget/run-cost-from-usage'
 import {
   createStopRun,
   projectWorkingDirectory,
@@ -141,8 +142,18 @@ function stalledCard(store: LedgerStore, runId: string): number {
 }
 
 const wires: { dispose(): void }[] = []
-function wire(store: LedgerStore, runtime: StewardDispatchRuntime = makeRuntime()): void {
-  wires.push(startRouterRuntime({ store, runtime }))
+function wire(
+  store: LedgerStore,
+  runtime: StewardDispatchRuntime = makeRuntime(),
+  runUsage?: RunUsageLookup
+): void {
+  wires.push(
+    startRouterRuntime({
+      store,
+      runtime,
+      ...(runUsage === undefined ? {} : { runUsage })
+    })
+  )
 }
 
 beforeEach(() => {
@@ -841,5 +852,90 @@ describe('startRouterRuntime hands the clock-driven half its awake gate (M4 §8.
     expect(gate?.()).toBe(false)
     settled = true
     expect(gate?.()).toBe(true)
+  })
+})
+
+describe('run costs (M4 §9)', () => {
+  // The open reservation a dispatch would have made for this run.
+  function reserveRun(store: LedgerStore, runId: string): void {
+    store.claimReservation({
+      projectId: 'p1',
+      runId,
+      dayKey: localDayKey(Date.now()),
+      estimatedUsd: 2,
+      caps: { projectUsd: null, globalUsd: null },
+      at: Date.now()
+    })
+  }
+
+  it('prices a run from its attributed usage before the judgement settles it', async () => {
+    const { store, runId } = bootLedger()
+    reserveRun(store, runId)
+    wire(store, makeRuntime(), async () => ({
+      status: 'known',
+      provider: 'claude',
+      inputTokens: 900,
+      outputTokens: 100,
+      estimatedCostUsd: 3.5
+    }))
+
+    lifecycle.observeRunExit(exited)
+    await settle()
+
+    // Mutation: record after judging (or not at all) → settlement reads no row and keeps the $2.
+    expect(store.getRunCost(runId)).toMatchObject({
+      source: 'session',
+      estimatedUsd: 3.5,
+      inputTokens: 900,
+      outputTokens: 100
+    })
+    expect(store.reservationOf(runId)).toMatchObject({
+      estimatedUsd: 3.5,
+      settledAt: expect.any(Number)
+    })
+    // Cost collection is not a gate on judging: the run still got its decision.
+    expect(store.listDecisions().some((decision) => decision.runId === runId)).toBe(true)
+  })
+
+  it('leaves the reservation at its estimate when the usage is unavailable', async () => {
+    const { store, runId } = bootLedger()
+    reserveRun(store, runId)
+    wire(store, makeRuntime(), async () => ({
+      status: 'unavailable',
+      provider: 'claude',
+      inputTokens: null,
+      outputTokens: null,
+      estimatedCostUsd: null
+    }))
+
+    lifecycle.observeRunExit(exited)
+    await settle()
+
+    // Mutation: write an unavailable reading as a zero-dollar row → the day is charged nothing.
+    expect(store.getRunCost(runId)).toBeNull()
+    expect(store.reservationOf(runId)).toMatchObject({
+      estimatedUsd: 2,
+      settledAt: expect.any(Number)
+    })
+  })
+
+  it('does not price a signaled exit, whose run is still open and still spending', async () => {
+    const { store, runId } = bootLedger()
+    const lookup = vi.fn(async () => ({
+      status: 'known' as const,
+      provider: 'claude',
+      inputTokens: 1,
+      outputTokens: 1,
+      estimatedCostUsd: 1
+    }))
+    wire(store, makeRuntime(), lookup)
+
+    lifecycle.observeRunExit({ id: 'pty-1', code: 0, cause: { kind: 'signaled', signal: 15 } })
+    await settle()
+
+    // Mutation: price every exit → a resumed session's later ending keeps this partial bill.
+    expect(lookup).not.toHaveBeenCalled()
+    expect(store.getRunCost(runId)).toBeNull()
+    expect(store.getRun(runId)?.state).toBe('running')
   })
 })

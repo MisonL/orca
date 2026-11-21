@@ -3,6 +3,7 @@ import { ptyPaneKey } from '../../ipc/pty/pane/key-state'
 import type { RuntimeTerminalClose } from '../../../shared/runtime-terminal-contracts'
 import { dispatchTask, type StewardDispatchRuntime } from '../dispatch/dispatch-task'
 import { budgetPlanOf } from '../budget/budget-plan'
+import type { RunUsageLookup } from '../budget/run-cost-from-usage'
 import { reclaimDeadReservations } from '../budget/reclaim-reservations'
 import type { StewardBudgetSettings } from '../../../shared/steward-settings-types'
 import type { LedgerStore } from '../ledger/store'
@@ -12,6 +13,7 @@ import { notifyPreToolUse } from './pre-tool-use-wiring'
 import { reconcileUnjudgedRuns, reportStalledClaims } from './reconcile-unjudged'
 import { clearRouterActions, setRouterActions } from './router-actions'
 import { createRouterRunner, type RouterRunner } from './runner'
+import { recordRunCostAtEnd } from './run-end-cost'
 import { createRouterSession } from './router-session'
 import { buildSnapshot } from './snapshot'
 import type { StopAdmission } from '../watchdog/stop-and-settle'
@@ -49,6 +51,12 @@ export type RouterRuntimeInput = {
    * gate off.
    */
   budgetSettings?: () => StewardBudgetSettings | null | undefined
+  /**
+   * Where an ended run's attributed cost comes from (M4 §9). Only a host that holds transcript
+   * scanners passes one; a host without them records no cost row and the reservation settles at its
+   * estimate, which the design states as the daemon form's fallback.
+   */
+  runUsage?: RunUsageLookup
   /**
    * The machine's awake clock (M4 §8.1 ruling): the watchdogs and the clock-driven work measure in
    * awake time — sleeps are subtracted from silence, and a dark wake starts nothing. Defaults to the
@@ -255,9 +263,19 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     // never reach.
     undo.push(() => setRunExitNotifier(null))
     setRunExitNotifier((run, exit) => {
-      void runner.submit(buildRunEndedTrigger(run, exit)).catch((error: unknown) => {
-        console.error('[steward] run-ended trigger submission failed:', error)
-      })
+      const submit = (): void => {
+        void runner.submit(buildRunEndedTrigger(run, exit)).catch((error: unknown) => {
+          console.error('[steward] run-ended trigger submission failed:', error)
+        })
+      }
+      const runUsage = input.runUsage
+      if (runUsage === undefined) {
+        submit()
+        return
+      }
+      // §9: the bill is written before the judgement that settles it — settlement reads
+      // `steward_run_costs` in its own transaction, so a row arriving later would be missed.
+      void recordRunCostAtEnd(store, run, exit, runUsage).finally(submit)
     })
     undo.push(
       startTick({
