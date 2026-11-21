@@ -22,7 +22,8 @@ export function StewardBudgetSetting({
 }: {
   /** The profile's block, or `undefined` when nobody ever configured one (the gate is off). */
   budget: StewardBudgetSettings | undefined
-  onChange: (next: StewardBudgetSettings) => void
+  /** The page's write. A promise lets this block keep unsent edits across an in-flight write. */
+  onChange: (next: StewardBudgetSettings) => Promise<void> | void
 }): React.JSX.Element {
   const enabledId = useId()
   const estimateId = useId()
@@ -30,32 +31,57 @@ export function StewardBudgetSetting({
   const globalCapId = useId()
   const projectNoCapId = useId()
   const globalNoCapId = useId()
-  const enabled = budget?.enabled === true
-  const projectNoCap = budget?.projectUsdCapPerDay === null
-  const globalNoCap = budget?.globalUsdCapPerDay === null
-
-  const current = budget ?? {}
-  const signature = JSON.stringify(current)
+  // What this block has written but the props have not echoed yet. The store publishes a block only
+  // after `settings.set` resolves, so a second edit inside that window must build on this value —
+  // building on `budget` would drop the first edit once both writes land.
+  const [pending, setPending] = useState<StewardBudgetSettings | undefined>(undefined)
+  const writeSeq = useRef(0)
+  const current = pending ?? budget ?? {}
+  const enabled = current.enabled === true
+  const projectNoCap = current.projectUsdCapPerDay === null
+  const globalNoCap = current.globalUsdCapPerDay === null
+  const propsSignature = JSON.stringify(budget ?? {})
   const [estimateDraft, setEstimateDraft] = useState(draftOf(current.estimatedUsdPerAttempt))
   const [projectDraft, setProjectDraft] = useState(draftOf(current.projectUsdCapPerDay))
   const [globalDraft, setGlobalDraft] = useState(draftOf(current.globalUsdCapPerDay))
-  // The write this block just made comes back through props; resetting the drafts then would fight
-  // the person's typing, so a matching signature leaves them alone.
-  const lastWritten = useRef<string | null>(null)
 
   useEffect(() => {
-    if (signature === lastWritten.current) {
+    // Only the profile may reset the drafts while nothing of ours is in flight; otherwise this would
+    // fight the person's typing with a value they already replaced.
+    if (pending !== undefined) {
       return
     }
-    const next = JSON.parse(signature) as StewardBudgetSettings
+    const next = JSON.parse(propsSignature) as StewardBudgetSettings
     setEstimateDraft(draftOf(next.estimatedUsdPerAttempt))
     setProjectDraft(draftOf(next.projectUsdCapPerDay))
     setGlobalDraft(draftOf(next.globalUsdCapPerDay))
-  }, [signature])
+  }, [pending, propsSignature])
 
   const write = (next: StewardBudgetSettings): void => {
-    lastWritten.current = JSON.stringify(next)
-    onChange(next)
+    // Nothing changed (a re-typed value, a re-clicked box): a write would only rewrite
+    // the profile and re-render every settings reader for no reason.
+    if (JSON.stringify(next) === JSON.stringify(current)) {
+      return
+    }
+    const seq = writeSeq.current + 1
+    writeSeq.current = seq
+    setPending(next)
+    const settle = (): void => {
+      // An older write finishing after a newer one must not drop the newer pending block.
+      if (seq === writeSeq.current) {
+        setPending(undefined)
+      }
+    }
+    try {
+      const inFlight = onChange(next)
+      if (inFlight !== undefined && typeof inFlight.then === 'function') {
+        void inFlight.then(settle, settle)
+        return
+      }
+    } catch {
+      // A synchronous failure leaves the props as the truth; settle below restores them.
+    }
+    settle()
   }
 
   const toggleEnabled = (next: boolean): void => {
@@ -148,13 +174,16 @@ export function StewardBudgetSetting({
               'No per-project cap'
             )}
             checked={projectNoCap}
-            onCheckedChange={(checked) =>
+            onCheckedChange={(checked) => {
+              // The field is emptied either way: a remembered draft would be written back on
+              // the next blur, resurrecting a cap the person just removed.
+              setProjectDraft('')
               write(
                 checked
                   ? { ...current, projectUsdCapPerDay: null }
                   : omitCap(current, 'projectUsdCapPerDay')
               )
-            }
+            }}
           />
           <NumberRow
             id={globalCapId}
@@ -179,13 +208,16 @@ export function StewardBudgetSetting({
               'No daily cap in total'
             )}
             checked={globalNoCap}
-            onCheckedChange={(checked) =>
+            onCheckedChange={(checked) => {
+              // The field is emptied either way: a remembered draft would be written back on
+              // the next blur, resurrecting a cap the person just removed.
+              setGlobalDraft('')
               write(
                 checked
                   ? { ...current, globalUsdCapPerDay: null }
                   : omitCap(current, 'globalUsdCapPerDay')
               )
-            }
+            }}
           />
         </div>
       ) : null}
@@ -293,7 +325,7 @@ export function StewardSettingsPane({
   onBudgetChange
 }: {
   budget: StewardBudgetSettings | undefined
-  onBudgetChange: (next: StewardBudgetSettings) => void
+  onBudgetChange: (next: StewardBudgetSettings) => Promise<void> | void
 }): React.JSX.Element {
   const headingId = useId()
   return (

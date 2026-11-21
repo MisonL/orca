@@ -703,4 +703,19 @@ describe('StewardPage settings (§9)', () => {
       stewardBudget: { enabled: true }
     })
   })
+
+  it('closes the settings pane when a notification asks for a card', async () => {
+    const { container, getByRole, rerender } = await renderPage()
+    fireEvent.click(getByRole('button', { name: 'Steward settings' }))
+    expect(container.textContent).toContain('Enable dollar budget')
+
+    // Mutation: leave the pane open → the notification is consumed but the person still sees
+    // settings instead of the card they were sent to.
+    storeMock.state.pendingStewardDecisionFocus = true
+    rerender(<StewardPage />)
+    await act(async () => {})
+
+    expect(container.textContent).not.toContain('Enable dollar budget')
+    expect(selectedTabName(getByRole)).toBe('Needs your call')
+  })
 })

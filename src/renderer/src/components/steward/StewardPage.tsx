@@ -179,6 +179,8 @@ export default function StewardPage(): React.JSX.Element {
       return
     }
     entryDecidedRef.current = true
+    // A notification is "show me this card": a settings pane left open would swallow that jump.
+    setShowSettings(false)
     setTab('decisions')
     setHighlightFirstDecision(true)
     clearPendingStewardDecisionFocus()
@@ -260,7 +262,7 @@ export default function StewardPage(): React.JSX.Element {
         ) : error && !hasData ? null : showSettings ? (
           <StewardSettingsPane
             budget={budget}
-            onBudgetChange={(next) => void updateSettings({ stewardBudget: next })}
+            onBudgetChange={(next) => updateSettings({ stewardBudget: next })}
           />
         ) : (
           <>

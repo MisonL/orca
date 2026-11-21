@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import type { StewardBudgetSettings } from '../../../../shared/steward-settings-types'
 import { StewardBudgetSetting } from './steward-budget-setting'
 
-let onChange: Mock<(next: StewardBudgetSettings) => void>
+let onChange: Mock<(next: StewardBudgetSettings) => void | Promise<void>>
 
 /** A controlled host: every write flows back as the new props, like the page's settings store. */
 function Harness({ initial }: { initial: StewardBudgetSettings | undefined }): React.JSX.Element {
@@ -137,5 +137,53 @@ describe('StewardBudgetSetting numbers', () => {
     // Unticking removes the key: absent is "use the design's figure", not "keep no cap".
     expect(onChange).toHaveBeenCalledWith({ enabled: true })
     expect(numbers(container)[1]?.disabled).toBe(false)
+  })
+})
+
+describe('StewardBudgetSetting across an in-flight write', () => {
+  it('builds the next edit on the one still being written', () => {
+    // The store publishes a budget block only after `settings.set` resolves; the two edits below
+    // happen inside that window. Mutation: build from props → the later write drops the estimate.
+    let release!: () => void
+    const inFlight = new Promise<void>((resolve) => (release = resolve))
+    onChange.mockReturnValueOnce(inFlight)
+    const { container } = render(
+      <StewardBudgetSetting
+        budget={{ enabled: true, estimatedUsdPerAttempt: 1, projectUsdCapPerDay: 5 }}
+        onChange={onChange}
+      />
+    )
+
+    const [estimate] = numbers(container)
+    fireEvent.change(estimate as HTMLInputElement, { target: { value: '2' } })
+    fireEvent.blur(estimate as HTMLInputElement)
+    fireEvent.click(checkboxes(container)[1] as HTMLElement)
+
+    expect(onChange).toHaveBeenLastCalledWith({
+      enabled: true,
+      estimatedUsdPerAttempt: 2,
+      projectUsdCapPerDay: null
+    })
+    release()
+  })
+
+  it('does not resurrect a cap after “no cap” is ticked and unticked', () => {
+    // The store publishes a block only after `settings.set` resolves, so both clicks happen while
+    // the props still show the old cap. Mutation: keep the draft on the toggle → the field still
+    // displays the stored figure, and the next blur writes the cap back.
+    onChange.mockReturnValue(new Promise<void>(() => {}))
+    const { container } = render(
+      <StewardBudgetSetting
+        budget={{ enabled: true, projectUsdCapPerDay: 2 }}
+        onChange={onChange}
+      />
+    )
+    fireEvent.click(checkboxes(container)[1] as HTMLElement)
+    fireEvent.click(checkboxes(container)[1] as HTMLElement)
+
+    expect((numbers(container)[1] as HTMLInputElement).value).toBe('')
+    onChange.mockClear()
+    fireEvent.blur(numbers(container)[1] as HTMLInputElement)
+    expect(onChange).not.toHaveBeenCalled()
   })
 })
