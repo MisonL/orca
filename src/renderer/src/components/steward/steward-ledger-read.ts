@@ -69,6 +69,8 @@ export type StewardLedgerData = {
    */
   schedules: StewardScheduleView[]
   schedulesFailed: boolean
+  /** §9: ended runs in the window the ledger never priced; the briefing names the count. */
+  unpricedEndedRuns: number
 }
 
 export type StewardLedgerRead =
@@ -171,7 +173,8 @@ export async function readStewardLedger(): Promise<StewardLedgerRead> {
           schedulesResult !== null && !('error' in schedulesResult)
             ? schedulesResult.schedules
             : [],
-        schedulesFailed: schedulesResult === null || 'error' in schedulesResult
+        schedulesFailed: schedulesResult === null || 'error' in schedulesResult,
+        unpricedEndedRuns: runsResult.unpricedEndedRuns
       }
     }
   } catch {

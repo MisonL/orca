@@ -120,7 +120,8 @@ export function registerStewardHandlers(): void {
           const scoped =
             projectId === undefined ? pending : pending.filter((run) => run.projectId === projectId)
           return {
-            runs: scoped.map((run) => toRunView(run, includeSensitive, runExit(ledger, run.id)))
+            runs: scoped.map((run) => toRunView(run, includeSensitive, runExit(ledger, run.id))),
+            unpricedEndedRuns: unpricedEndedOf(ledger, scoped)
           }
         }
         // The store cannot filter by project, so a project-scoped list is filtered here and only
@@ -135,7 +136,8 @@ export function registerStewardHandlers(): void {
         // One small extra query per run buys the exit projection. M2 lists at most a few hundred
         // runs from a local SQLite file, so the cost is accepted rather than pre-joined in the store.
         return {
-          runs: capped.map((run) => toRunView(run, includeSensitive, runExit(ledger, run.id)))
+          runs: capped.map((run) => toRunView(run, includeSensitive, runExit(ledger, run.id))),
+          unpricedEndedRuns: unpricedEndedOf(ledger, capped)
         }
       })
     }
@@ -341,4 +343,12 @@ function toProjectEventView(event: StewardProjectEvent): StewardProjectEventView
     // (recorded prompt text, §5) and must not cross IPC on a display read.
     payload: projectEventPayloadForIpc(event.kind, event.payload)
   }
+}
+
+/** §9: ended runs the ledger never priced — their settlement keeps the reserved estimate. */
+function unpricedEndedOf(
+  ledger: { getRunCost(runId: string): unknown },
+  runs: readonly { id: string; endedAt: number | null }[]
+): number {
+  return runs.filter((run) => run.endedAt !== null && ledger.getRunCost(run.id) === null).length
 }

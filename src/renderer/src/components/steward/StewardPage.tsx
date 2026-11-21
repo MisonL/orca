@@ -53,6 +53,7 @@ export default function StewardPage(): React.JSX.Element {
     outcomesFailed,
     schedules,
     schedulesFailed,
+    unpricedEndedRuns,
     loading,
     refreshing,
     error,
@@ -291,6 +292,7 @@ export default function StewardPage(): React.JSX.Element {
               outcomesFailed={outcomesFailed}
               schedules={schedules}
               schedulesFailed={schedulesFailed}
+              unpricedEndedRuns={unpricedEndedRuns}
               lastSeenAt={lastSeenAt}
               lastSeenReadFailed={lastSeenReadFailed}
               decisions={decisions}
@@ -320,6 +322,7 @@ function StewardBody({
   outcomesFailed,
   schedules,
   schedulesFailed,
+  unpricedEndedRuns,
   lastSeenAt,
   lastSeenReadFailed,
   decisions,
@@ -343,6 +346,7 @@ function StewardBody({
   /** §5.4: the timers, read once with everything else; a failed read is its own flag. */
   schedules: readonly StewardScheduleView[]
   schedulesFailed: boolean
+  unpricedEndedRuns: number
   lastSeenAt: number | null
   lastSeenReadFailed: boolean
   decisions: readonly StewardDecisionView[]
@@ -409,6 +413,7 @@ function StewardBody({
         pendingProjectEvents={pendingProjectEvents}
         lastSeenAt={lastSeenAt}
         decisions={decisions}
+        unpricedEndedRuns={unpricedEndedRuns}
         // §7.4: a log that could not be read is named beside the briefing's own failure.
         anchorReadFailed={lastSeenReadFailed || decisionsReadFailed}
       />

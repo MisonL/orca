@@ -45,6 +45,7 @@ function subject(
   window: {
     runs: readonly StewardBriefingRun[]
     projectEvents: StewardBriefingSubject['projectEvents']
+    unpricedEndedRuns?: number
   },
   pending: {
     pendingRuns?: readonly StewardBriefingRun[]
@@ -55,7 +56,8 @@ function subject(
     runs: window.runs,
     projectEvents: window.projectEvents,
     pendingRuns: pending.pendingRuns ?? [],
-    pendingProjectEvents: pending.pendingProjectEvents ?? {}
+    pendingProjectEvents: pending.pendingProjectEvents ?? {},
+    unpricedEndedRuns: window.unpricedEndedRuns ?? 0
   }
 }
 
@@ -84,7 +86,8 @@ describe('buildBriefing', () => {
       sessionsEnded: 3,
       launchesFailed: 1,
       decisionsAppeared: 2,
-      waitingDecisions: 2
+      waitingDecisions: 2,
+      unpricedEndedRuns: 0
     })
   })
 
@@ -139,7 +142,8 @@ describe('buildBriefing', () => {
       launchesFailed: 1,
       decisionsAppeared: 2,
       // The failed launch recorded before the visit is still unanswered, so it still waits.
-      waitingDecisions: 3
+      waitingDecisions: 3,
+      unpricedEndedRuns: 0
     })
   })
 
@@ -168,7 +172,8 @@ describe('buildBriefing', () => {
       sessionsEnded: 0,
       launchesFailed: 0,
       decisionsAppeared: 0,
-      waitingDecisions: 1
+      waitingDecisions: 1,
+      unpricedEndedRuns: 0
     })
   })
 
@@ -200,7 +205,8 @@ describe('buildBriefing', () => {
       sessionsEnded: 0,
       launchesFailed: 1,
       decisionsAppeared: 0,
-      waitingDecisions: 0
+      waitingDecisions: 0,
+      unpricedEndedRuns: 0
     })
   })
 
@@ -219,7 +225,8 @@ describe('buildBriefing', () => {
       sessionsEnded: 0,
       launchesFailed: 0,
       decisionsAppeared: 0,
-      waitingDecisions: 0
+      waitingDecisions: 0,
+      unpricedEndedRuns: 0
     })
   })
 
@@ -243,7 +250,26 @@ describe('buildBriefing', () => {
       sessionsEnded: 0,
       launchesFailed: 0,
       decisionsAppeared: 0,
-      waitingDecisions: 2
+      waitingDecisions: 2,
+      unpricedEndedRuns: 0
     })
+  })
+
+  it('carries the unpriced count without letting it break silence (M4 §9)', () => {
+    // Mutation: count it as something to narrate → an unpriced ledger with nothing else would
+    // speak on every visit, which is the “all clear” card the silence rule forbids.
+    expect(
+      buildBriefing(subject({ runs: [], projectEvents: {}, unpricedEndedRuns: 2 }), LAST_SEEN)
+    ).toBeNull()
+
+    const shown = buildBriefing(
+      subject({
+        runs: [run({ startedAt: LAST_SEEN + 1, endedAt: LAST_SEEN + 2 })],
+        projectEvents: {},
+        unpricedEndedRuns: 2
+      }),
+      LAST_SEEN
+    )
+    expect(shown?.unpricedEndedRuns).toBe(2)
   })
 })

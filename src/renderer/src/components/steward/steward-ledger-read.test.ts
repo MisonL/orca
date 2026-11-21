@@ -99,8 +99,8 @@ function stubApi(overrides: {
 } {
   const listRuns = vi.fn(async (args: { onlyPending?: boolean } = {}) =>
     args.onlyPending === true
-      ? (overrides.pendingRuns ?? { runs: [] })
-      : (overrides.runs ?? { runs: [] })
+      ? (overrides.pendingRuns ?? { runs: [], unpricedEndedRuns: 0 })
+      : (overrides.runs ?? { runs: [], unpricedEndedRuns: 0 })
   )
   const listProjectEvents = vi.fn(
     async (args: { projectId: string; limit?: number; onlyPending?: boolean }) =>
@@ -370,5 +370,14 @@ describe('mergePendingProjectEvents', () => {
     const merged = mergePendingProjectEvents({ 'project-1': [makeEvent({ id: 1 })] }, {})
 
     expect(merged['project-1']?.map((event) => event.id)).toEqual([1])
+  })
+
+  it('carries the ledgers unpriced-ended count with the window (M4 §9)', async () => {
+    stubApi({ runs: { runs: [makeRun()], unpricedEndedRuns: 1 } })
+
+    const result = await readStewardLedger()
+
+    // Mutation: drop the field from the data → the briefing can never name an unpriced run.
+    expect(result.ok && result.data.unpricedEndedRuns).toBe(1)
   })
 })

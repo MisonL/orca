@@ -123,6 +123,23 @@ function lines(briefing: StewardBriefing): string[] {
           )
     )
   }
+  if (briefing.unpricedEndedRuns > 0) {
+    // §9: the design asks a host that cannot price runs to say so rather than quote a number.
+    copy.push(
+      countLine(
+        translate(
+          'auto.components.steward.steward.briefing.unpricedOne',
+          'One ended session has no attributed cost, so its budget settles at the estimate.'
+        ),
+        translate(
+          'auto.components.steward.steward.briefing.unpriced',
+          '{{value0}} ended sessions have no attributed cost, so their budgets settle at the estimate.',
+          { value0: countText(briefing.unpricedEndedRuns) }
+        ),
+        briefing.unpricedEndedRuns
+      )
+    )
+  }
   return copy
 }
 
@@ -198,7 +215,8 @@ export function StewardBriefingPane({
   lastSeenAt,
   decisions = NO_DECISIONS,
   now,
-  anchorReadFailed = false
+  anchorReadFailed = false,
+  unpricedEndedRuns = 0
 }: {
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
@@ -216,6 +234,8 @@ export function StewardBriefingPane({
    * happened", which is the one claim this pane must not make without evidence.
    */
   anchorReadFailed?: boolean
+  /** §9: ended runs the ledger never priced; named rather than quoted. */
+  unpricedEndedRuns?: number
 }): React.JSX.Element {
   // Reading the clock during render is impure; the first effect is enough for a "minutes ago" line.
   const [fallbackNow, setFallbackNow] = useState<number | null>(null)
@@ -247,7 +267,7 @@ export function StewardBriefingPane({
     return <div className="px-6 py-4">{positioning}</div>
   }
   const briefing = buildBriefing(
-    { runs, projectEvents, pendingRuns, pendingProjectEvents },
+    { runs, projectEvents, pendingRuns, pendingProjectEvents, unpricedEndedRuns },
     lastSeenAt
   )
   const log = summarizeDecisions(decisions, lastSeenAt)

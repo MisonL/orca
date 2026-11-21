@@ -319,4 +319,41 @@ describe('StewardBriefingPane M3 positioning and log', () => {
     expect(logRows[0]?.getAttribute('data-steward-log-row')).toBe('2')
     expect(container.querySelector('[data-steward-log-folded]')).toBeNull()
   })
+
+  it('names ended sessions with no attributed cost beside the narrative (M4 §9)', () => {
+    const { getByText } = render(
+      <StewardBriefingPane
+        runs={[makeRun({ startedAt: 1200, endedAt: 1300 })]}
+        projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
+        lastSeenAt={1000}
+        unpricedEndedRuns={2}
+      />
+    )
+
+    expect(
+      getByText(
+        '2 ended sessions have no attributed cost, so their budgets settle at the estimate.'
+      )
+    ).toBeTruthy()
+  })
+
+  it('does not let the unpriced count break the silence rule', () => {
+    const { container } = render(
+      <StewardBriefingPane
+        runs={[makeRun({ startedAt: 10, endedAt: 20 })]}
+        projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
+        lastSeenAt={1000}
+        unpricedEndedRuns={2}
+      />
+    )
+
+    // Mutation: count the caveat as a reason to narrate → every visit to a ledger with a
+    // session started before the anchor would speak only to say “no cost”.
+    expect(container.querySelector('h2')).toBeNull()
+    expect(container.textContent).not.toContain('no attributed cost')
+  })
 })

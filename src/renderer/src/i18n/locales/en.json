@@ -19477,7 +19477,9 @@
             "onlyWhileRunning": "The steward only moves while Orca runs; closing it stops it (M4).",
             "neverJudged": "The steward has not judged anything yet",
             "lastJudged": "Last judgement {{value0}} minutes ago",
-            "logHeading": "What the steward did"
+            "logHeading": "What the steward did",
+            "unpricedOne": "One ended session has no attributed cost, so its budget settles at the estimate.",
+            "unpriced": "{{value0}} ended sessions have no attributed cost, so their budgets settle at the estimate."
           },
           "notify": {
             "titleOne": "A decision needs you",

@@ -267,7 +267,7 @@ export type StewardHumanActionArgs = {
 }
 
 export type StewardListProjectsResult = { projects: StewardProjectView[] } | StewardError
-export type StewardListRunsResult = { runs: StewardRunView[] } | StewardError
+export type { StewardListRunsResult } from './steward-run-list-view-types'
 export type StewardGetRunResult = { run: StewardRunView; events: StewardEventView[] } | StewardError
 export type StewardListProjectEventsResult = { events: StewardProjectEventView[] } | StewardError
 export type StewardWriteResult = { ok: true } | StewardError

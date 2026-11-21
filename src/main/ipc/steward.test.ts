@@ -121,13 +121,36 @@ describe('registerStewardHandlers', () => {
           exit: null,
           attemptOf: null
         }
-      ]
+      ],
+      unpricedEndedRuns: 0
     })
     expect(result.runs[0]).not.toHaveProperty('agentCommand')
     expect(result.runs[0]).not.toHaveProperty('agentArgs')
     expect(result.runs[0]).not.toHaveProperty('agentEnv')
     expect(result.runs[0]).not.toHaveProperty('launchCommand')
     expect(ledger.listRuns).toHaveBeenCalledWith({ onlyOpen: false })
+  })
+
+  it('counts ended runs the ledger never priced (M4 §9)', async () => {
+    const ledger = makeLedger({
+      listRuns: vi.fn(() => [
+        runSummary({ id: 'priced', endedAt: 2000 }),
+        runSummary({ id: 'unpriced', endedAt: 2000 }),
+        runSummary({ id: 'open', endedAt: null })
+      ]),
+      getRunCost: vi.fn((runId: string) =>
+        runId === 'priced' ? { runId, estimatedUsd: 1, source: 'session' } : null
+      )
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listRuns')(null, {})) as {
+      unpricedEndedRuns: number
+    }
+
+    // Mutation: count every run, or trust endedAt alone → the note names runs that were priced.
+    expect(result.unpricedEndedRuns).toBe(1)
   })
 
   it('includes the sensitive run fields when includeSensitive is true', async () => {
