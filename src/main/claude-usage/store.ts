@@ -150,7 +150,21 @@ export class ClaudeUsageStore extends UsageProviderStoreLifecycle<
     return resolveAutomationRunUsage(input, {
       getState: () => this.state,
       refresh: (force) => this.refresh(force),
-      isScanning: () => this.getScanState().isScanning
+      isScanning: () => this.getScanState().isScanning,
+      joinScan: () => this.joinScan()
     })
+  }
+
+  /**
+   * Wait out the scan in flight, reading the handle the lifecycle keeps: `refresh(false)`
+   * would answer from a recently completed scan without waiting for a newer one, which is the
+   * join a reading taken after a process ended cannot afford (§9).
+   */
+  async joinScan(): Promise<void> {
+    await this.whenLoaded()
+    const inFlight = this.scanPromise
+    if (inFlight !== null) {
+      await inFlight
+    }
   }
 }

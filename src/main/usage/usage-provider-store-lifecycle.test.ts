@@ -147,6 +147,15 @@ class TestUsageStore extends UsageProviderStoreLifecycle<
   getState(): TestState {
     return this.state
   }
+
+  /** Mirrors ClaudeUsageStore: wait the in-flight handle — no freshness fast-path. */
+  async joinScan(): Promise<void> {
+    await this.whenLoaded()
+    const inFlight = this.scanPromise
+    if (inFlight !== null) {
+      await inFlight
+    }
+  }
 }
 
 describe('UsageProviderStoreLifecycle', () => {
@@ -460,6 +469,39 @@ describe('UsageProviderStoreLifecycle', () => {
     })
     expect(writeProbe.opens).toBe(1)
     expect(store.getState().sessions).toEqual([{ id: 'session' }])
+  })
+
+  it('joinScan waits out an in-flight scan that a fresh refresh(false) would skip past', async () => {
+    const pendingScan = createDeferred<TestScanResult>()
+    scan.mockReturnValueOnce(pendingScan.promise)
+    const store = createStore()
+    store.replaceState(
+      makeState({
+        worktreeFingerprint: EMPTY_WORKTREE_FINGERPRINT,
+        scanState: { enabled: true, lastScanCompletedAt: NOW - 1 }
+      })
+    )
+    // A scan completed a moment ago and a newer one is now in flight: refresh(false) answers from
+    // the fresh completion without waiting, the fast path a caller pricing a finished process must
+    // not mistake for "any scan that started before that end is now over".
+    const inFlight = store.refresh(true)
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1))
+    const joined = store.joinScan()
+    let finished = false
+    joined.then(() => {
+      finished = true
+    })
+    await Promise.resolve()
+    expect(store.getScanState()).toMatchObject({ isScanning: true })
+    await store.refresh(false)
+    expect(finished).toBe(false)
+    pendingScan.resolve(emptyScanResult())
+    await joined
+    await inFlight
+    // Once the join resolves, a forced refresh starts its own scan rather than joining a finished
+    // one, so a reading taken after a process ended sees what is on disk now.
+    await store.refresh(true)
+    expect(scan).toHaveBeenCalledTimes(2)
   })
 
   it('vetoes a superseded generation before rename', async () => {

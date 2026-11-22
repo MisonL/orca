@@ -989,3 +989,37 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 
 - `tsc -p config/tsconfig.node.json` exit0；仓库 web入口 `config/tsconfig.tc.web.json` exit0。注意：`-p config/tsconfig.web.json`报4条 `ORCA_BUILD_IDENTITY`/`ORCA_POSTHOG_WRITE_KEY`未定义，均在未改动的 `src/main/telemetry/client.ts`，属既有入口差异（早前已记录），与本轮无关。
 - oxlint默认配置与 js-plugins配置对 `claude-usage`/`steward`/`ipc`均 exit0；oxfmt --check对本轮10个文件干净。
+
+###第十一批·codex复审第二轮（复验 8b1e4939b4，2026-11-22上午）
+
+codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：旧阻断（worktree+时间窗误归属）**已关闭**，但修复自身留下4条重要、2条次要。逐条对源码核实（读 `usage-provider-store-lifecycle.ts:140-153/263-303` 的真实 refresh/runScan、`settle-reservation.ts:52-63` 的折叠、`router-runtime.ts:328` 运行期回收），四条重要全部成立，修复如下（本条对应本次提交）。
+
+1. **重要·fresh仍不保证第二次扫描真发生**：真实 `refresh(false)` 在「上次扫描5分钟内有完成（`lastScanCompletedAt`）且指纹未变」时于 `:146-150` **直接返回、不等在飞扫描**；我上一轮用它做「等在飞」是错的。随后 `refresh(true)` 进 `runScan` 又因 `scanPromise` 非空只 join 旧扫描（`:264-266`）——调用序列仍是 `[false,true]`，实际只扫一次，半截读数照样经 `ON CONFLICT DO NOTHING` 永久生效。**修**：把「等在飞扫描」做成不经 refresh 快速路径的原语——`ClaudeUsageStateAccess.joinScan()`（`claude-usage/store.ts:163`，直接 await `protected scanPromise`，不走 refresh 的 freshness 快速路径）；归属模块 `fresh` 分支改 `await access.joinScan()` 后再 `refresh(true)`。基类 `scanPromise` 由 private 改 protected（`usage-provider-store-lifecycle.ts`）。lifecycle 新增用例「joinScan waits out an in-flight scan that a fresh refresh(false) would skip past」用真实 store（非 fake）钉住：先 `refresh(true)` 起在飞扫描、盖一个新鲜完成时刻，断言 `refresh(false)` 不等（`finished=false`）、`joinScan()` 才等，等完后 `refresh(true)` 真起第二次（`scan` 调用2次）。
+
+2. **重要·回收SQL与结算判据漂移**：回收用 `source <> 'run-count'`，结算侧把未知 source（如 `'legacy'`）折成 run-count→按预估；同一行两处判据不一致，`source`列无 CHECK 约束可挡。**修**：SQL 改白名单 `source IN ('session','tokens')`（`store-budget.ts:186`），与折叠后 `isPricedReading` 真值表一致（session/tokens 且金额有限，写入路径不接受 NaN/Infinity）。reclaim 新增用例「reclaims at the estimate when the cost row names a source settlement would not price」：裸插 `source='legacy'` 金额9，断言按预估2结算、当天也2。
+
+3. **重要·未定价计数不读结算状态，迟到成本行使已按预估结算的run显示为已定价**：`router-runtime.ts:328` 运行期也回收，扫描慢过回收时，预占先按预估结算、成本行后落库，`unpricedEndedOf` 见到合法行就不再点名——钱已按预估走了却显示已定价。**修**：`unpriced-ended.ts` 判据补时序——行 `at` 晚于 `reservationOf(runId).settledAt` 的仍计未定价（该行已无法改动那笔钱）。IPC「counts ended runs」用例加 `late-row`（行 at 4000、结算 settledAt 3000）→计数 2→3。
+
+4. **重要·「round towards refusing」不成立（措辞，非代码）**：`estimatedUsdPerAttempt` 无上界约束（`budget-plan.ts:38`），预估1美元、真实8美元且绑定失败时账面少记而非多拒。**裁定**：代码保持回退预估（§9规定，无更好落点），把 `run-usage-lookup.ts` 那句「rounds the day towards refusing」改成诚实表述——「预估是预占不是上界；若花费更高则当天被低记，接班会点名该run使缺口可见而非静默」。
+
+5. **次要·严格旗标遇 null id 仍可达窗口匹配**：`providerSessionOnly===true && terminalSessionId!==null` 的守卫，id为null时落入窗口分支（当前steward调用方在resolver前已对null短路，无现行误记账，但契约不稳）。**修**：严格分支改「旗标为真则绝不落入窗口；无id即无匹配」——`if (providerSessionOnly===true) return terminalSessionId!==null && session.sessionId===terminalSessionId`。归属测试加「never falls through to the window under the strict flag without an id」。
+
+6. **次要·replay跳过绑定**（评审确认「不会重新引入 sibling 误归属」，走预估回退，已是设计边界）：不改，登记为未覆盖边界——非live hook（replay）下run不绑provider session，按预估结算并被接班会点名。
+
+**本轮变异（4条新，全部实测变红、失败用例名与变异点一一对应、还原后校验和一致）**
+
+| 变异                                    | 目标           | 结果                                                                       |
+| --------------------------------------- | -------------- | -------------------------------------------------------------------------- |
+| mA 删 `fresh` 的 `await joinScan()`     | attribution    | 「waits for the scan in flight…」红（首步变 `refresh:forced` 而非 `join`） |
+| mB 严格分支还原成「&& id!==null」旧守卫 | attribution    | 「never falls through to the window…」红（known≠unavailable）              |
+| mC 回收SQL白名单改回 `<> 'run-count'`   | store-budget   | 「a source settlement would not price」红（9≠2）                           |
+| mD 未定价丢掉 settledAt 时序判断        | unpriced-ended | 「counts ended runs…」红（2≠3）                                            |
+
+**验证（2026-11-22）**
+
+- 定向（claude-usage + usage + steward/budget + ipc/steward）：**46文件 /434例全绿**。
+- 段回归（usage + claude-usage + steward全域 + ipc/steward + boot-ordering）：**116文件 /1456例全绿**。
+- `tsc -p config/tsconfig.node.json`、`-p config/tsconfig.tc.web.json`均 exit0。
+- oxlint（`.oxlintrc.json` + `js-plugins`）对 usage/claude-usage/steward/ipc exit0；`max-lines` 下基类靠删注释行回到300内、未牺牲判据；oxfmt --check 对本轮11个文件干净。
+
+> 旧阻断确认关闭；四条重要本轮修毕。剩余可合并前提仍看下一条外部/用户项：§6.3两条真升级端到端验收（闸 `update-continuity`）、GitHub/IM适配器平台身份 spike、最终 `git merge --ff-only`（需用户明确）。

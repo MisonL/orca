@@ -95,4 +95,20 @@ describe('reclaimDeadReservations', () => {
       estimatedUsd: 7.5
     })
   })
+  it('reclaims at the estimate when the cost row names a source settlement would not price', () => {
+    const s = makeStore()
+    claimFor(s, 'dead')
+    // A row no writer of this build produces: settlement folds an unknown source to run-count and
+    // keeps the estimate, so reclaim must fold the same way instead of honouring the figure.
+    const db = (
+      s as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }
+    ).db
+    db.prepare(
+      "INSERT INTO steward_run_costs (runId, provider, inputTokens, outputTokens, estimatedUsd, source, at) VALUES ('dead', 'claude', 1, 1, 9, 'legacy', 1)"
+    ).run()
+    const now = 1_000 + PERIOD * 3 + 1
+    expect(reclaimDeadReservations(s, now, PERIOD)).toBe(1)
+    expect(s.reservationOf('dead')?.estimatedUsd).toBe(2)
+    expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(2)
+  })
 })

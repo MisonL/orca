@@ -178,10 +178,12 @@ export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter 
           WHERE id = ? AND settledAt IS NULL`
       )
       // §9: a run priced before it died keeps that bill. Reclaiming at the reserved estimate would
-      // charge the day less than a cost row already says it spent.
+      // charge the day less than a cost row already says it spent. The `IN` whitelist is the same
+      // predicate settlement applies (`isPricedReading`): any other source — a legacy or unknown one
+      // — settles at the estimate, and reclaim must not price what the outcome path would not.
       const priced = this.db.prepare(
         `SELECT estimatedUsd FROM steward_run_costs
-          WHERE runId = ? AND source <> 'run-count' AND estimatedUsd IS NOT NULL AND estimatedUsd >=0`
+          WHERE runId = ? AND source IN ('session', 'tokens') AND estimatedUsd IS NOT NULL AND estimatedUsd >=0`
       )
       for (const row of reclaimed) {
         const cost = priced.get(row.runId)?.estimatedUsd

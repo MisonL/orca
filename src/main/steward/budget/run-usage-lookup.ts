@@ -20,7 +20,8 @@ export type UsageStore = {
  * the run row names the project's worktree, so a window match would miss the task's session and could
  * charge a sibling session under the project instead. A run whose session was never bound (no hook
  * ever named it) is therefore "we cannot price this one" — the reservation settles at its estimate,
- * which rounds the day towards refusing.
+ * §9's stated fallback. The estimate is a claim, not a ceiling: if the run cost more, the day is
+ * under-recorded, and the briefing names the run so the gap is visible rather than silent.
  *
  * The store is read afresh on each call: the desktop constructs it during startup, and a lookup built
  * before it existed must not stay blind for the life of the process.

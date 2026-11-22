@@ -62,14 +62,20 @@ function state(sessions: ClaudeUsageSession[]): ClaudeUsagePersistedState {
   }
 }
 
-function access(sessions: ClaudeUsageSession[], isScanning: () => boolean = () => false) {
+function access(
+  sessions: ClaudeUsageSession[],
+  options: { isScanning?: () => boolean; joinScan?: () => Promise<void> } = {}
+) {
   const refresh = vi.fn(async (_force: boolean) => ({ lastScanError: null }))
+  const joinScan = vi.fn(options.joinScan ?? (async () => {}))
   return {
     refresh,
+    joinScan,
     access: {
       getState: () => state(sessions),
       refresh,
-      isScanning
+      isScanning: options.isScanning ?? (() => false),
+      joinScan
     }
   }
 }
@@ -94,6 +100,23 @@ describe('resolveAutomationRunUsage steward modes', () => {
     expect(result.providerSessionId).toBe('ps-1')
   })
 
+  it('never falls through to the window under the strict flag without an id', async () => {
+    // providerSessionOnly forbids guessing: with no id to be strict about, a sibling that matches
+    // the project window still must not answer.
+    const sibling = session({ sessionId: 'other', locationBreakdown: [location('wt-1')] })
+    const fake = access([sibling])
+    const result = await resolveAutomationRunUsage(
+      {
+        worktreeId: 'wt-1',
+        terminalSessionId: null,
+        ...window,
+        providerSessionOnly: true
+      },
+      fake.access
+    )
+    expect(result.status).toBe('unavailable')
+  })
+
   it('answers nothing for a missing session, even when a sibling matches the window', async () => {
     const sibling = session({ sessionId: 'other', locationBreakdown: [location('wt-1')] })
     const fake = access([sibling])
@@ -108,15 +131,25 @@ describe('resolveAutomationRunUsage steward modes', () => {
     expect(result.unavailableReason).toBe('no_matching_session')
   })
 
-  it('waits out an in-flight scan before forcing a fresh one when the reading is taken at exit', async () => {
-    let scanning = true
-    const fake = access([session({ sessionId: 'ps-1' })], () => scanning)
-    fake.refresh.mockImplementation(async () => {
-      scanning = false
+  it('waits for the scan in flight, then starts its own, when the reading is taken at exit', async () => {
+    const order: string[] = []
+    let releaseJoin: () => void = () => {}
+    const joining = new Promise<void>((resolve) => {
+      releaseJoin = resolve
+    })
+    const fake = access([session({ sessionId: 'ps-1' })], {
+      joinScan: async () => {
+        order.push('join')
+        await joining
+      },
+      isScanning: () => true
+    })
+    fake.refresh.mockImplementation(async (force: boolean) => {
+      order.push(`refresh:${force ? 'forced' : 'plain'}`)
       return { lastScanError: null }
     })
 
-    await resolveAutomationRunUsage(
+    const resolving = resolveAutomationRunUsage(
       {
         worktreeId: 'wt-1',
         terminalSessionId: 'ps-1',
@@ -127,8 +160,14 @@ describe('resolveAutomationRunUsage steward modes', () => {
       fake.access
     )
 
-    // Mutation: a single forced refresh joins the scan that started before the process ended, and its
-    // partial token count becomes the run’s permanent bill.
-    expect(fake.refresh.mock.calls.map(([force]) => force)).toEqual([false, true])
+    // The wait is still in progress: no refresh has been asked for yet, so the scan that started
+    // before the process ended has not been joined out of the way.
+    await vi.waitFor(() => expect(order).toEqual(['join']))
+    releaseJoin()
+    await resolving
+
+    // Mutation: drop the join (or refresh(false) instead of joinScan) -> the first entry is the
+    // refresh itself, and the forced scan joins the pre-exit one and its partial reading sticks.
+    expect(order).toEqual(['join', 'refresh:forced'])
   })
 })

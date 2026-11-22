@@ -139,6 +139,7 @@ export function makeLedger(overrides: Record<string, unknown> = {}): Record<stri
     listTasks: vi.fn(() => []),
     getOutcome: vi.fn(() => null),
     getRunCost: vi.fn(() => null),
+    reservationOf: vi.fn(() => null),
     ...overrides
   }
 }

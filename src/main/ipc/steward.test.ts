@@ -135,16 +135,22 @@ describe('registerStewardHandlers', () => {
     const ledger = makeLedger({
       listRuns: vi.fn(() => [
         runSummary({ id: 'priced', endedAt: 2000 }),
+        runSummary({ id: 'late-row', endedAt: 2000 }),
         runSummary({ id: 'unpriced', endedAt: 2000 }),
         runSummary({ id: 'unpriced-null', endedAt: 2000 }),
         runSummary({ id: 'open', endedAt: null })
       ]),
+      // A run priced only after its reservation had settled at the estimate is still unpriced:
+      // the row can no longer move that money. 'late-row' settled at 3000, its row landed at 4000.
+      reservationOf: vi.fn((runId: string) => (runId === 'late-row' ? { settledAt: 3000 } : null)),
       getRunCost: vi.fn((runId: string) =>
         runId === 'priced'
-          ? { runId, estimatedUsd: 1, source: 'session' }
-          : runId === 'unpriced-null'
-            ? { runId, estimatedUsd: null, source: 'session' }
-            : null
+          ? { runId, estimatedUsd: 1, source: 'session', at: 2500 }
+          : runId === 'late-row'
+            ? { runId, estimatedUsd: 1, source: 'session', at: 4000 }
+            : runId === 'unpriced-null'
+              ? { runId, estimatedUsd: null, source: 'session', at: 2500 }
+              : null
       )
     })
     getLedgerMock.mockReturnValue(ledger)
@@ -156,7 +162,7 @@ describe('registerStewardHandlers', () => {
 
     // Mutation: only test row absence → a session row with a null price settles at the estimate but is
     // not named; counting every ended run instead names runs that were priced.
-    expect(result.unpricedEndedRuns).toBe(2)
+    expect(result.unpricedEndedRuns).toBe(3)
   })
 
   it('includes the sensitive run fields when includeSensitive is true', async () => {

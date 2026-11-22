@@ -80,7 +80,9 @@ export abstract class UsageProviderStoreLifecycle<
   protected state: State
   private readonly loaded: Promise<void>
   private readonly schemaVersion: number
-  private scanPromise: Promise<void> | null = null
+  // Subclass stores wait this handle out directly (§9): refresh(false) has a fast path that
+  // answers from a recent completion without joining a newer scan already in flight.
+  protected scanPromise: Promise<void> | null = null
   private tokenReporter: AgentTokenUsageReporter | null = null
   private analyticsSessionIds: AnalyticsSessionIdStore | null = null
   private readonly writer: UsageCacheSnapshotWriter

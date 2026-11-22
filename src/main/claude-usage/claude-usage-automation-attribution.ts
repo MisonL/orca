@@ -29,6 +29,8 @@ type ClaudeUsageStateAccess = {
   getState: () => ClaudeUsagePersistedState
   refresh: (force: boolean) => Promise<{ lastScanError: string | null }>
   isScanning: () => boolean
+  /** Resolves once the scan in flight, if any, has finished — without starting one. */
+  joinScan: () => Promise<void>
 }
 
 export async function resolveAutomationRunUsage(
@@ -65,8 +67,10 @@ export async function resolveAutomationRunUsage(
     return unavailable('no_matching_session', 'Run session metadata is incomplete.')
   }
 
-  if (input.fresh === true && access.isScanning()) {
-    await access.refresh(false)
+  if (input.fresh === true) {
+    // The scan in flight may have read the transcript before the process we price wrote its last
+    // turns; wait it out, then force a scan that starts after this call.
+    await access.joinScan()
   }
   const scanState = await access.refresh(
     input.fresh === true ||
@@ -83,8 +87,10 @@ export async function resolveAutomationRunUsage(
   const windowStart = input.startedAt - AUTOMATION_ATTRIBUTION_WINDOW_MS
   const windowEnd = input.completedAt + AUTOMATION_ATTRIBUTION_WINDOW_MS
   const candidates = access.getState().sessions.filter((session) => {
-    if (input.providerSessionOnly === true && input.terminalSessionId !== null) {
-      return session.sessionId === input.terminalSessionId
+    if (input.providerSessionOnly === true) {
+      // Strict mode never falls through to the window: without an id there is nothing to be
+      // strict about, and a window match under this flag is exactly the misattribution it forbids.
+      return input.terminalSessionId !== null && session.sessionId === input.terminalSessionId
     }
     const first = new Date(session.firstTimestamp).getTime()
     const last = new Date(session.lastTimestamp).getTime()
