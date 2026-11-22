@@ -2,7 +2,16 @@
  * The figure a reservation settles at (M4 §9), and the endings that count as a spent attempt.
  */
 import { describe, expect, it } from 'vitest'
-import { SETTLING_OUTCOMES, settledUsdOf } from './settle-cost'
+import { costReadingOfRow, SETTLING_OUTCOMES, settledUsdOf } from './settle-cost'
+
+describe('costReadingOfRow', () => {
+  it('normalizes a numeric text cost to the number used for settlement', () => {
+    expect(costReadingOfRow({ estimatedUsd: '9', source: 'session' })).toEqual({
+      estimatedUsd: 9,
+      source: 'session'
+    })
+  })
+})
 
 describe('settledUsdOf', () => {
   it('settles at the priced reading, not at the reservation', () => {

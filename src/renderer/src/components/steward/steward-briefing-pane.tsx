@@ -124,16 +124,15 @@ function lines(briefing: StewardBriefing): string[] {
     )
   }
   if (briefing.unpricedEndedRuns > 0) {
-    // §9: the design asks a host that cannot price runs to say so rather than quote a number.
     copy.push(
       countLine(
         translate(
           'auto.components.steward.steward.briefing.unpricedOne',
-          'One ended session has no attributed cost, so its budget settles at the estimate.'
+          'One ended session has a budget that settled or will settle at the estimate.'
         ),
         translate(
           'auto.components.steward.steward.briefing.unpriced',
-          '{{value0}} ended sessions have no attributed cost, so their budgets settle at the estimate.',
+          '{{value0}} ended sessions have budgets that settled or will settle at the estimate.',
           { value0: countText(briefing.unpricedEndedRuns) }
         ),
         briefing.unpricedEndedRuns
@@ -234,7 +233,7 @@ export function StewardBriefingPane({
    * happened", which is the one claim this pane must not make without evidence.
    */
   anchorReadFailed?: boolean
-  /** §9: ended runs the ledger never priced; named rather than quoted. */
+  /** §9: ended runs whose budgets settled or will settle at the estimate. */
   unpricedEndedRuns?: number
 }): React.JSX.Element {
   // Reading the clock during render is impure; the first effect is enough for a "minutes ago" line.

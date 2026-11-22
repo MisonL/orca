@@ -69,7 +69,7 @@ export type StewardLedgerData = {
    */
   schedules: StewardScheduleView[]
   schedulesFailed: boolean
-  /** §9: ended runs in the window the ledger never priced; the briefing names the count. */
+  /** §9: ended runs whose budgets settled or will settle at the estimate. */
   unpricedEndedRuns: number
 }
 

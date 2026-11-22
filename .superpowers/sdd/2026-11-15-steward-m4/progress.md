@@ -1083,3 +1083,32 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 
 - 「行额恰等于预估额且行确实迟到」仍被放过——但那时结算走的数字与行额相同，账面不失真，仅少点一个名；这是金额判据的已知边界，非缺陷。
 - 评审席未运行测试/tsc（只读纪律），行为结论均来自源码推演；本轮我的实测已覆盖其点名处。
+
+###第十一批·codex复审第五轮（复验 3b81c42137，2026-11-22傍晚）与返工
+
+第五轮评审结论「暂不可合并」：阻断 0；判定 **1/2 已关闭、3 部分关闭、4 语义已关闭**；重要 1（接班会文案对「成本行迟到但预算已按预估结算」的 run 说谎，且 renderer 用例把这句话固定成通过）、次要 2（缺数值字符串 `'9'` 用例；「counts an open reservation without a priced row」对塌分支变异无区分力）。逐条核实（第六轮自查已用 mJ 实测：塌掉 open 分支时真正打红的是「treats a priced row behind an open reservation」一例——评审该条次要项成立且其建议的变异就是 mJ），本条记录对应本次返工。
+
+1. **重要·接班会文案说谎**：计数语义是「预算已按或将按预估结算」，而非「没有归因成本」——`late-same-ms` 类 run 明明有成本行，只是行到得太晚没影响已完成的结算。**修**：`en.json` 与 `steward-briefing-pane.tsx` 的两条文案改为「One ended session has a budget that settled or will settle at the estimate.」/「{{value0}} ended sessions have budgets that settled or will settle at the estimate.」；`steward-briefing.ts`、`steward-briefing-pane.tsx`、`steward-ledger-read.ts`、`steward-run-list-view-types.ts` 四处类型/字段注释同步改为同一判据。**按仓规删文案用例**：`steward-briefing-pane.test.tsx` 里逐字断言旧文案的用例整条删除（AGENTS.md 明令不测文案/翻译），保留同文件「计数不打破静默规则」的行为用例（删去其中对旧文案串的 `not.toContain` 断言）。
+2. **次要·缺数值字符串用例**：`costReadingOfRow` 只有 `'abc'`→NaN 的用例，没有 `'9'`→9 的用例。**修**：`settle-cost.test.ts` 新增 `describe('costReadingOfRow')` 一例：`{estimatedUsd:'9',source:'session'}` 折叠为 `{estimatedUsd:9,source:'session'}`。**变异 mK**（`Number(row.estimatedUsd)` → `row.estimatedUsd as number`）实测打红该例，还原校验和一致。
+3. **次要·open 用例无区分力**：评审正确——删掉开放预占分支时「counts an open reservation without a priced row」仍得 1，真正钉住该分支的是「treats a priced row behind an open reservation as on its way」（0→1）。**处置**：不改（该用例作为「无行→点名」的正例仍有价值），mJ 已实测证明分支被钉住。
+
+**自查额外发现并修正（评审未点名）**：mH（把共享折叠的 source 白名单塌成 session/tokens 全通过）在本轮复跑中只打红回收用例，计数用例「folds an unknown source exactly like settlement」没红——夹具里行额 9 ≠ 结算额 2，**金额判据**先一步把 run 点名，折叠维度被另一判据掩盖。**修夹具**：该用例结算额改为 9（等于行额），只有折叠判据能把计数留在 1；重跑 mH 现同时打红计数与回收两例。
+
+**本轮变异（4 条，全部 RED(expected)、失败用例名逐条核对、还原后 sha256 与变异前一致）**
+
+| 变异                                            | 目标           | 结果                                                            |
+| ----------------------------------------------- | -------------- | --------------------------------------------------------------- |
+| mK `Number(row.estimatedUsd)` → 直接断言        | settle-cost    | 「normalizes a numeric text cost…」红                           |
+| mJ 塌掉 open 分支                               | unpriced-ended | 「treats a priced row behind an open reservation…」红           |
+| mG 计数丢金额比对                               | unpriced-ended | 「names a settled run whose money moved at the estimate…」红    |
+| mH 共享折叠的 source 塌成 session/tokens 全通过 | settle-cost    | **计数 + 回收两例同时红**（修夹具后；修前计数例被金额判据掩盖） |
+
+**SQLite 往返探针（评审 A 项「金额是否逐位一致」的实测）**：`node:sqlite` 双连接、REAL 列，写入 `'9'` / `'0.1'` / `'0.30000000000000004'`（WAL），读回 `typeof=real`、`Number()` 折叠后作为结算额回写预占行，JS 严格相等与行额逐一相等（9/0.1/0.30000000000000004；探针脚本与输出在 `/tmp/steward-r5fix-kQM8OT/`）。即「已结算额=行额→不点名」所依赖的逐位一致成立。
+
+**验证（2026-11-22傍晚）**
+
+- 定向回归（settle-cost / unpriced-ended / reclaim-reservations / steward-briefing-pane / steward-briefing）：5 文件 / 42 例全绿。
+- 段回归口径扩大后（usage + claude-usage + steward + ipc 全目录 + boot-ordering + renderer/steward + shared 全目录）：**1852 文件 / 18136 例，12 例失败**——失败全部集中在 `src/main/ipc/pty*`（11 例）与 `src/shared/.../wsl-host-deployment-store`（1 例）。判定为既有环境性失败，依据：① 7 个失败文件在 `git status` 中均为未修改（本轮 8 个改动文件不含它们）；② `rg` 对这 7 个文件检索 steward/settle-cost/unpriced-ended/steward-briefing/steward-ledger-read/steward-run-list-view-types 全部 0 命中；③ 失败伴生错误为本地构建产物损坏（`out/mobile-web/manifest.json` 解析失败）与本地路径数据库打不开（`unable to open database file`），与本轮改动无交集。单独复跑这 7 个文件仍 13 例失败（含 pty-launch-race-parity 一条额外失败），说明是环境状态而非测试隔离噪声。**未做 HEAD 基线对照**（本仓禁用 stash/checkout，且这些失败与工作树 diff 无交集，基线对照无法提供更多信息）。
+- 标准段（118 文件口径）包含在上述扩大回归内且全绿。
+- `tsc -p config/tsconfig.node.json` exit 0；`tsc -p config/tsconfig.tc.web.json` exit 0（0 条 error TS）。
+- oxlint 默认 + js-plugins 对本轮 7 个文件 exit 0；oxfmt --check 干净；`git diff --check` 干净。

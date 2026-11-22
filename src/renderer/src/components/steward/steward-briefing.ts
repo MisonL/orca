@@ -35,9 +35,8 @@ export type StewardBriefingSubject = {
   pendingRuns: readonly StewardBriefingRun[]
   pendingProjectEvents: Readonly<Record<string, readonly StewardBriefingProjectEvent[]>>
   /**
-   * §9: ended runs in the window the ledger never priced. A standing fact about accounting,
-   * not news — it is reported beside whatever the briefing already says, and never makes a
-   * silent briefing speak.
+   * §9: ended runs in the window whose budgets settled or will settle at the estimate. A standing
+   * fact about accounting, not news — reported beside the briefing, never making silence speak.
    */
   unpricedEndedRuns: number
 }
@@ -52,7 +51,7 @@ export type StewardBriefing = {
   decisionsAppeared: number
   /** Everything still unanswered, however old — the count the badge shows, from the pending read. */
   waitingDecisions: number
-  /** §9: ended runs with no attributed cost; their settlement keeps the reserved estimate. */
+  /** §9: ended runs whose budgets settled or will settle at the estimate. */
   unpricedEndedRuns: number
 }
 

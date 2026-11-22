@@ -49,9 +49,13 @@ describe('unpricedEndedOf', () => {
 
   it('folds an unknown source exactly like settlement: unpriced', () => {
     // Mutation: skip costReadingOfRow and read the columns raw — 'legacy' is not 'run-count' and
-    // 9 is a finite figure, so the briefing would hide a run that settled at its estimate.
+    // 9 is a finite figure, so the briefing would hide a run that settled at its estimate. The row
+    // figure must equal the settled money, or the amount check names the run for the wrong reason.
     const count = unpricedEndedOf(
-      ledger({ odd: { estimatedUsd: 9, source: 'legacy' } }, { odd: claimed }),
+      ledger(
+        { odd: { estimatedUsd: 9, source: 'legacy' } },
+        { odd: { estimatedUsd: 9, settledAt: 3000 } }
+      ),
       [run('odd')]
     )
     expect(count).toBe(1)
