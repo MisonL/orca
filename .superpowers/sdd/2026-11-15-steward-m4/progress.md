@@ -1112,3 +1112,5 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - 标准段（118 文件口径）包含在上述扩大回归内且全绿。
 - `tsc -p config/tsconfig.node.json` exit 0；`tsc -p config/tsconfig.tc.web.json` exit 0（0 条 error TS）。
 - oxlint 默认 + js-plugins 对本轮 7 个文件 exit 0；oxfmt --check 干净；`git diff --check` 干净。
+
+**收口（2026-11-22）**：第五轮复验返工后，用户明确授权将 `feat/steward-m4` 快进合并到本地 `main`。以 `git branch -f main feat/steward-m4` 完成快进（ref 更新等价于 `merge --ff-only`；不切换工作树，避免扰动本机生产 Orca 的运行目录）。合并后 `main` 与该分支同指 `e033f2f4c8`。**未 push、未提 PR、未向上游提交任何内容。**
