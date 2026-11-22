@@ -111,4 +111,22 @@ describe('reclaimDeadReservations', () => {
     expect(s.reservationOf('dead')?.estimatedUsd).toBe(2)
     expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(2)
   })
+  it('reclaims at the estimate when the cost figure is text SQL would have accepted', () => {
+    const s = makeStore()
+    claimFor(s, 'dead')
+    // The probe the re-review ran: a REAL column stores text, and SQL considers
+    // 'abc' >= 0 true. The sweep must fold the row like settlement does, not trust its WHERE.
+    const db = (
+      s as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }
+    ).db
+    db.prepare(
+      `INSERT INTO steward_run_costs
+         (runId, provider, inputTokens, outputTokens, estimatedUsd, source, at)
+         VALUES ('dead', 'claude', 1, 1, 'abc', 'session', 1)`
+    ).run()
+    const now = 1_000 + PERIOD * 3 + 1
+    expect(reclaimDeadReservations(s, now, PERIOD)).toBe(1)
+    expect(s.reservationOf('dead')?.estimatedUsd).toBe(2)
+    expect(s.spentUsd('2026-11-17', 'project', 'p1')).toBe(2)
+  })
 })

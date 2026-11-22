@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UsageScanWorktreeRef } from './usage-provider-contract'
 import { UsageProviderStoreLifecycle } from './usage-provider-store-lifecycle'
+import { joinInFlightScans } from './usage-scan-join'
 import {
   splitUsageCacheFile,
   type UsageCacheSplitRequest,
@@ -151,10 +152,7 @@ class TestUsageStore extends UsageProviderStoreLifecycle<
   /** Mirrors ClaudeUsageStore: wait the in-flight handle — no freshness fast-path. */
   async joinScan(): Promise<void> {
     await this.whenLoaded()
-    const inFlight = this.scanPromise
-    if (inFlight !== null) {
-      await inFlight
-    }
+    await joinInFlightScans(() => this.scanPromise)
   }
 }
 

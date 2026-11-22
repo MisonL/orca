@@ -970,7 +970,7 @@ Ruling: v1 冻结副本里的 `STALL_MINUTES` 删除（live 也无人使用）�
 **新增 Ruling**
 
 1. `providerSessionOnly` / `fresh`是可选扩展：两旗标缺省时调用方行为与既有 automation归属完全一致，不动 automations路径。
-   2.未绑定 provider session的 run不按窗口退猜——按预估结算并在接班会点名（round towards refusing）。代价：绑定链路失效时会持续多计，但方向是保守的，且计数可见。
+   2.未绑定 provider session的 run不按窗口退猜——按预估结算并在接班会点名。代价（第三轮复验后修正措辞）：预估不是花费上界——绑定链路失效时账面可能少计而非多计，方向不保守；真正的兜底是接班会把未定价 run 点名，让人看见缺口。
    3.回收用成本行结算时，审计行写实际结算金额而非预占额，避免审计与账实不符。
 
 **变异（本次修复）**
@@ -1032,3 +1032,34 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 2. **残余风险登记（推演，非实测）**：fresh 现在的保证链是——我们读到的 state 由「`joinScan` 释放之后才开始的扫描」写出（我们自己的重扫，或 await 窗口里别人新起而被 join 的扫描），任何这样的扫描**读文件的时刻都晚于退出通知**，因此看得见尾部写入。增量重读的判据核实过（`scanner.ts:50-62`）：mtime、**size**、ctime、physicalFileId 四者全等才免重读，转写是追加式 JSONL、任何写入都改 size，所以粗粒度 mtime 文件系统也漏不掉尾部写入——此路无残余，此前草案里担心的「同秒写入免重读」经查不成立。真正剩下的只有：`TestUsageStore.joinScan` 是镜像实现，真实实现变更时靠 store.test 新用例兜住同一时序，两侧漂移由该用例发现。
 
 **验证**：定向 store.test.ts 18 例全绿；段回归 usage+claude-usage+steward+ipc/boot 116 文件 /1457 例全绿；oxlint exit0。
+
+###第十一批·codex复审第三轮（复验 0a965f3ad9/0d7115a51b，2026-11-22午后）与返工
+
+第三轮评审结论「暂不可合并」：阻断 0；五条判定为 **3 部分关闭 + 1 未关闭 + 1 已关闭**，另有 1 次要。逐条核实（含自跑 SQLite 探针）全部成立，本条记录对应本次返工提交。
+
+1. **重要·回收 SQL 仍与结算判据漂移（文本数值）**：探针复现——`REAL` 列接受 `'abc'`/`'NaN'`/`Infinity`，SQL 里 `'abc' >=0` 为真，而 JS `isUsd` 全拒。**修（釜底抽薪）**：不再让三处各自比对判据，而是把「行折叠」收成 `settle-cost.ts` 的 `costReadingOfRow()`，谓词 `isPricedReading()` 改成带类型守卫的同一函数；结算（`settle-reservation.ts`）、回收（`store-budget.ts`，SELECT 只按身份取行、定价判断交给折叠）、接班会计数（`unpriced-ended.ts`）**三条路径消费同一对函数**。新增计数单元测试 `unpriced-ended.test.ts`（5 例）+ 回收文本数值用例（裸插 `estimatedUsd='abc'` 的 session 行按预估2结算）。**变异 mH**（打断共享折叠的 source 折价）同时打红回收与计数两条用例——漂移在结构上不可能了，不是注释上的承诺。
+2. **重要·同毫秒迟到行仍误判已定价**：时间戳确实无法给同毫秒的两条写入排序。**修（换判据）**：不比时间比**金额**——结算落库时把「实际走的数字」回写进预占行，所以「钱是否按成本行走」= `reservation.estimatedUsd === 折叠后的行金额`；同毫秒、乱序、时钟粒度全部免疫。IPC 用例把 late-row 改成 `late-same-ms`（行 at===settledAt===3000、行额1、预占结算额2）仍计数。**变异 mG**（丢掉金额比对）打红新单元测试。
+3. **重要·「round towards refusing」措辞残留**：第三轮指出 `run-cost-from-usage.ts`、`settle-cost.ts`、`run-end-cost.ts` 与台账 Ruling 还有四处旧口径。**修**：全部改为诚实表述（预估是 size-up 不是上界；账面可能少计；兜底是接班会点名让人看见缺口）。生产代码 `grep round-towards-refusing|conservative answer` 已零命中。
+4. **次要·joinScan 单次快照的唤醒窗口竞态**：评审确认现行 steward 路径不可达（B 必然晚于退出通知），但原语契约不严格。**修**：抽出 `usage/usage-scan-join.ts::joinInFlightScans(current, maxRounds=8)`——每轮唤醒后重读句柄，直到没有在飞为止；上限防扫描洪流（提前返回不破坏正确性：洪流里的扫描本身晚于本次调用）。`ClaudeUsageStore.joinScan` 与 lifecycle 测试镜像改为**调用同一函数**——评审指出的「镜像靠人工维持一致」随之消除（漂移只会发生在这一个函数里，且它有自己的单元测试）。**变异 mF**（退回单次快照）打红「wake-up window」用例。
+5. **已关闭确认（评审席原话）**：严格旗标 null-id 堵死、automations 缺省零改动、codex 独立类型未被牵连。
+
+**本轮变异（4 条，全部 RED(expected)、还原校验和一致；runner 新增 PARSE_ERROR 防御——中途一次伪 GREEN 实为变异语法不合法，已重做）**
+
+| 变异                                       | 目标               | 结果                                                         |
+| ------------------------------------------ | ------------------ | ------------------------------------------------------------ |
+| mF 单次快照 join                           | usage-scan-join    | 「waits out a scan that starts inside the wake-up window」红 |
+| mG 计数丢金额比对                          | unpriced-ended     | 「names a priced row whose settled money differs…」红        |
+| mH 打断共享折叠                            | settle-cost        | **回收 + 计数两条用例同时红**（共享判据的证据本体）          |
+| mE（上一单元）joinScan 退回 refresh(false) | claude-usage/store | 真实 store 时序用例红（见自查单元记录）                      |
+
+**验证（2026-11-22午后）**
+
+- 段回归 usage+claude-usage+steward+ipc/boot：**118 文件 /1466 例全绿**（净增 usage-scan-join.test 3 例 + unpriced-ended.test 5 例 + 回收文本数值 1例，另有两处用例改写）。
+- `tsc -p config/tsconfig.node.json`、`-p config/tsconfig.tc.web.json` 均 exit0；oxlint 默认 + js-plugins 对 usage/claude-usage/steward/ipc exit0；oxfmt 干净。
+- 行数预算：基类 338 物理行（有效 300 内，含本轮 2 行新增注释）；lifecycle 测试文件把 join镜像换成共享函数反而变短。
+
+**遗留（诚实边界）**
+
+- `isPricedReading` 收窄为类型守卫后，签名从 `boolean` 变了——这是内部 API，四处调用点都已核；外部无消费者。
+- 回收循环现在每条被回收的预占多一次 `costRow.get`（原来 `priced.get` 也是每行一次，持平）；IPC 计数每 run 两次查询（getRunCost + reservationOf），沿用「小查询换正确性」的既有取舍，量级仍是几百行本地 SQLite。
+- 同毫秒判据换成金额后，理论上「行额恰等于预估额且行确实迟到」会误判为已定价——但那时按预估结算的数字**就是**行额，账面没有失真，仅接班会少点一个名；比时间戳方案的任意误序窄得多。

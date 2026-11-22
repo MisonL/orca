@@ -4,7 +4,9 @@
  * The reservation charged the day what the attempt was *expected* to cost. Whether anything better
  * replaces that figure is a fact about this build: it can read the transcript scanner's attributed
  * cost only where the scanner runs, and an unattributed run must stay at its reserved figure rather
- * than at zero — "we do not know" rounds towards refusing, never towards spending.
+ * than at zero. The estimate is a size-up, not a ceiling — a run that cost more than it is
+ * under-recorded either way — which is why §9 also names those runs instead of letting the number
+ * pass as settled fact.
  */
 
 /** What one run is known to have cost, or nothing at all. */
@@ -20,6 +22,30 @@ export type SettledCost =
   | { spentUsd: number; source: 'reservation' }
 
 /**
+ * The one way a `steward_run_costs` row becomes a reading: raw columns in, folded source and JS
+ * number out. Settlement, the reclaim sweep and the briefing's tally all read rows through this
+ * function, so the three cannot answer the same question three ways.
+ *
+ * The fold is not cosmetic. A SQLite REAL column stores text when handed any — `'abc' >= 0` is
+ * true in SQL — and an IEEE inf/nan can be stored as a REAL no SQL comparison pins down;
+ * `Number()` turns the first back into NaN and the second into a value `isUsd` then refuses. No
+ * `WHERE` clause can ask `isUsd`, so the sweep selects rows by identity only and lets this fold
+ * decide pricing.
+ */
+export function costReadingOfRow(
+  row: Record<string, unknown> | null | undefined
+): CostReading | null {
+  if (row === null || row === undefined) {
+    return null
+  }
+  const source = String(row.source)
+  return {
+    estimatedUsd: row.estimatedUsd === null ? null : Number(row.estimatedUsd),
+    source: source === 'session' || source === 'tokens' ? source : 'run-count'
+  }
+}
+
+/**
  * The dollars a reservation settles for: the reading's figure when there is a real one, and the
  * reserved amount otherwise.
  *
@@ -28,7 +54,7 @@ export type SettledCost =
  * figure is the only accounting that lets the next claim see the day as it really is.
  */
 export function settledUsdOf(reservedUsd: number, reading: CostReading | null): SettledCost {
-  if (pricedReading(reading)) {
+  if (isPricedReading(reading)) {
     return { spentUsd: reading.estimatedUsd, source: reading.source }
   }
   return { spentUsd: reservedUsd, source: 'reservation' }
@@ -36,14 +62,11 @@ export function settledUsdOf(reservedUsd: number, reading: CostReading | null): 
 
 /**
  * Whether one reading settles a reservation at its own figure, i.e. whether settlement will use
- * it. The briefing’s “unpriced” count asks the same question of the same row, so the two cannot
- * drift: a `run-count` row or a null price is unpriced however it was attributed.
+ * it. The briefing's “unpriced” count and the reclaim sweep ask the same question of the same row,
+ * so the three cannot drift: a `run-count` row or an unquotable price is unpriced however it was
+ * attributed. This is the predicate — narrowed so a caller that branches on it reads a number.
  */
-export function isPricedReading(reading: CostReading | null): boolean {
-  return pricedReading(reading)
-}
-
-function pricedReading(
+export function isPricedReading(
   reading: CostReading | null
 ): reading is CostReading & { estimatedUsd: number; source: 'session' | 'tokens' } {
   return reading !== null && reading.source !== 'run-count' && isUsd(reading.estimatedUsd)

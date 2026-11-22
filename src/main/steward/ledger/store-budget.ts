@@ -1,5 +1,6 @@
 import { SerializedOccurrenceWriter } from './store-occurrences'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
+import { costReadingOfRow, isPricedReading } from '../budget/settle-cost'
 
 /**
  * Budget reservations (M4 §9): money is claimed **before** a run starts, inside the same
@@ -178,16 +179,17 @@ export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter 
           WHERE id = ? AND settledAt IS NULL`
       )
       // §9: a run priced before it died keeps that bill. Reclaiming at the reserved estimate would
-      // charge the day less than a cost row already says it spent. The `IN` whitelist is the same
-      // predicate settlement applies (`isPricedReading`): any other source — a legacy or unknown one
-      // — settles at the estimate, and reclaim must not price what the outcome path would not.
-      const priced = this.db.prepare(
-        `SELECT estimatedUsd FROM steward_run_costs
-          WHERE runId = ? AND source IN ('session', 'tokens') AND estimatedUsd IS NOT NULL AND estimatedUsd >=0`
+      // charge the day less than a cost row already says it spent. The SELECT matches by identity
+      // only — SQL cannot ask the pricing question (a REAL column stores 'abc', and `'abc' >= 0`
+      // is true there) — so the row folds through the same costReadingOfRow/isPricedReading pair
+      // the outcome settlement applies. A legacy or unquotable row stays at the estimate here
+      // exactly as it would when a judgement settles it.
+      const costRow = this.db.prepare(
+        'SELECT estimatedUsd, source FROM steward_run_costs WHERE runId = ?'
       )
       for (const row of reclaimed) {
-        const cost = priced.get(row.runId)?.estimatedUsd
-        const usd = cost === undefined ? row.estimatedUsd : Number(cost)
+        const reading = costReadingOfRow(costRow.get(row.runId))
+        const usd = isPricedReading(reading) ? reading.estimatedUsd : row.estimatedUsd
         settle.run(now, usd, row.id)
         row.estimatedUsd = usd
       }

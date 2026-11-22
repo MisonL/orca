@@ -23,6 +23,7 @@ import { buildBreakdown, buildDaily, buildSummary } from './claude-usage-report-
 import { buildRecentSessions } from './claude-usage-session-rows'
 import type { AutomationUsageLookupInput } from './claude-usage-automation-attribution'
 import { resolveAutomationRunUsage } from './claude-usage-automation-attribution'
+import { joinInFlightScans } from '../usage/usage-scan-join'
 import { parseClaudeUsageReport, serializeClaudeUsageReport } from './persisted-usage-report'
 
 // Pre-v6 totals lack stable fork ownership or the 1-hour cache-write split and must be rescanned.
@@ -162,9 +163,6 @@ export class ClaudeUsageStore extends UsageProviderStoreLifecycle<
    */
   async joinScan(): Promise<void> {
     await this.whenLoaded()
-    const inFlight = this.scanPromise
-    if (inFlight !== null) {
-      await inFlight
-    }
+    await joinInFlightScans(() => this.scanPromise)
   }
 }

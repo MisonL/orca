@@ -135,19 +135,26 @@ describe('registerStewardHandlers', () => {
     const ledger = makeLedger({
       listRuns: vi.fn(() => [
         runSummary({ id: 'priced', endedAt: 2000 }),
-        runSummary({ id: 'late-row', endedAt: 2000 }),
+        runSummary({ id: 'late-same-ms', endedAt: 2000 }),
         runSummary({ id: 'unpriced', endedAt: 2000 }),
         runSummary({ id: 'unpriced-null', endedAt: 2000 }),
         runSummary({ id: 'open', endedAt: null })
       ]),
-      // A run priced only after its reservation had settled at the estimate is still unpriced:
-      // the row can no longer move that money. 'late-row' settled at 3000, its row landed at 4000.
-      reservationOf: vi.fn((runId: string) => (runId === 'late-row' ? { settledAt: 3000 } : null)),
+      // Money that moved at the estimate stays unpriced even when the row landed in the very same
+      // millisecond as the settlement: timestamps cannot order them, the figures can. 'late-same-ms'
+      // settled at its estimate 2 while its row says 1; 'priced' settled at the row's own figure.
+      reservationOf: vi.fn((runId: string) =>
+        runId === 'late-same-ms'
+          ? { estimatedUsd: 2, settledAt: 3000 }
+          : runId === 'priced'
+            ? { estimatedUsd: 1, settledAt: 3000 }
+            : null
+      ),
       getRunCost: vi.fn((runId: string) =>
         runId === 'priced'
           ? { runId, estimatedUsd: 1, source: 'session', at: 2500 }
-          : runId === 'late-row'
-            ? { runId, estimatedUsd: 1, source: 'session', at: 4000 }
+          : runId === 'late-same-ms'
+            ? { runId, estimatedUsd: 1, source: 'session', at: 3000 }
             : runId === 'unpriced-null'
               ? { runId, estimatedUsd: null, source: 'session', at: 2500 }
               : null
@@ -160,8 +167,8 @@ describe('registerStewardHandlers', () => {
       unpricedEndedRuns: number
     }
 
-    // Mutation: only test row absence → a session row with a null price settles at the estimate but is
-    // not named; counting every ended run instead names runs that were priced.
+    // Mutation: judge pricing by row presence → the null-price row settles at the estimate but is
+    // not named; fall back to timestamp ordering → the same-millisecond late row reads as priced.
     expect(result.unpricedEndedRuns).toBe(3)
   })
 

@@ -1,5 +1,5 @@
 import type SyncDatabase from '../../sqlite/sync-database'
-import { settledUsdOf, SETTLING_OUTCOMES, type CostReading } from '../budget/settle-cost'
+import { costReadingOfRow, settledUsdOf, SETTLING_OUTCOMES } from '../budget/settle-cost'
 
 /**
  * Settling a run's budget reservation at the moment the run concludes (M4 §9), inside the caller's
@@ -49,16 +49,8 @@ export function settleReservationOfOutcome(
 }
 
 /** The cost row a run was priced with, or null when nothing priced it. */
-function costReadingOf(db: SyncDatabase, runId: string): CostReading | null {
-  const row = db
-    .prepare('SELECT estimatedUsd, source FROM steward_run_costs WHERE runId = ?')
-    .get(runId)
-  if (row === undefined) {
-    return null
-  }
-  const source = String(row.source)
-  return {
-    estimatedUsd: row.estimatedUsd === null ? null : Number(row.estimatedUsd),
-    source: source === 'session' || source === 'tokens' ? source : 'run-count'
-  }
+function costReadingOf(db: SyncDatabase, runId: string) {
+  return costReadingOfRow(
+    db.prepare('SELECT estimatedUsd, source FROM steward_run_costs WHERE runId = ?').get(runId)
+  )
 }

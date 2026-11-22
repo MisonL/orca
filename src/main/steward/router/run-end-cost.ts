@@ -14,8 +14,8 @@ import { runCostOfUsage, type RunUsageLookup } from '../budget/run-cost-from-usa
  * that instant would pin the later settlement to less than the run actually used. Those runs are
  * priced at their next, real ending.
  *
- * Never throws: failing to price a run must not hold its judgement, and the reservation settling at
- * its estimate is the conservative answer the ledger already implements.
+ * Never throws: failing to price a run must not hold its judgement — the reservation settles at
+ * its estimate and the briefing names the run, which is the fallback §9 chose.
  */
 export async function recordRunCostAtEnd(
   store: LedgerStore,

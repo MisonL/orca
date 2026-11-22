@@ -23,7 +23,8 @@ export type RunUsageLookup = (run: StewardRunSummary) => Promise<AgentRunUsage |
  * Only a `known` reading that names a provider is a recording. An unavailable one is "we do not
  * know", and writing it as a zero-dollar row would settle the run's reservation at zero — charging
  * the day nothing for spending that really happened. Leaving the row out keeps settlement at the
- * reserved estimate, the round-towards-refusing answer.
+ * reserved estimate, which §9 also makes visible in the briefing: an estimate, not a promise that
+ * the run stayed under it.
  *
  * The source is `session`: the figure comes from the provider's own by-session usage, not from
  * telemetry token counts. A session whose model has no price still records its tokens with a null
