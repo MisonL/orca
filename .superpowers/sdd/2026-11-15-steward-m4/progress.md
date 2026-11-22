@@ -1170,3 +1170,20 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - 待办已无：tsc、lint、fmt、变异均在上表；返工提交后本地 main 随快进同步。
 
 **评审席判定「已核查无问题」的复述**：串行 held/retry-success/retry-failure 的 timer 关系、临时连接清理、内存账本两侧一致、fencing 相位（1→2→3）、notifier→preload→use-steward-ledger 300ms 去抖链、orcad held 分支未动。
+
+###第十三批·codex复审第七轮（复验 e412f5acbb，2026-11-23凌晨）与返工
+
+第七轮评审结论「仍需返工」：阻断 0；**重要 1**（epoch 递增位置缺变异覆盖：把 `ownershipEpoch += 1` 挪进 `onLost`，现有 abandonment 用例照样绿——它恰好走 heartbeat 失主路径，钉的是「有没有 stop 发生」而非「stop 在哪」）、**次要 3**（死 PID 夹具直接用 `node:child_process` 的 `sh`——违反 cross-platform-support.md「Windows child processes 必须走 @orca/process-host、不保证有 sh」；`unhandledRejection` listener 只在成功尾部 `off`；新增注释偏辩护型）。逐条核实全部成立；重要 1 的缺口先在实现上复现（mT5b 实测：挪 bump 后新用例场景全绿），本条记录对应返工。
+
+1. **重要·epoch 变异缺口**：**修**：新增用例「abandons the takeover when a second boot supersedes it during recovery」——接管赢得租约、fence=2、await recovery 中，**第二次 boot** 到达（无失主、onLost 从未触发），其开头 `stopStewardRouter()` 作废首个接管：断言 fence 归 null、首个 recovery 落地后 router 不起。**变异 mT5c**（bump 挪进 onLost、stop 不带）实测**只**打红该新用例、其余 30 例绿、还原 sha 一致——递增位置从此有主。
+2. **次要·死 PID 夹具跨平台**：**修**：`spawnSync('sh')` 改为 `@orca/process-host` 的 `spawnProcess({ program: process.execPath, args: ['-e','process.exit(7)'] })` + await exit 事件（exit 后 pid 必已回收），并断言 `dead.status===7` 语义等价 `code===7`。修夹具时暴露我漏加 import（mT5b 现场 ReferenceError 抓到，属「失败名与预期不符」教训的又一次实证——同场目标用例虽红但连带红不可收）。
+3. **次要·listener 清理**：**修**：「waits out a runtime thunk…」主体入 try、`finally` 里 `process.off` + `warn.mockRestore`。
+4. **次要·注释冗长**：**处置**：接受批评；三处点名注释已收短（epoch JSDoc 6→2 行、`!judging` 与 unreachable 各删辩护句留判据）。**生产文件本轮 diff 12 行全部是注释**（`git diff --stat` 实证），逻辑零改动；收短后定向回归重跑 70 例全绿。
+
+**验证（2026-11-23凌晨，均在最终代码上）**
+
+- boot-ordering 单文件：**31/31 全绿**；定向 boot-ordering+lease+orcad+boot.test：**4 文件 / 70 例全绿**。
+- 变异：mT5c（bump 挪 onLost）RED 且**仅**打红新用例；mT5–mT8 全套复跑失败用例名逐条对应；全部 sha256 还原一致。
+- `tsc -p config/tsconfig.node.json`、`-p config/tsconfig.tc.web.json` exit 0；oxlint 默认+js-plugins exit 0；oxfmt 干净；`git diff --check` 干净。
+
+**评审席本轮确认关闭的点**：epoch 等价性（false ⟺ stop 被调过，无双臂误杀的实质形态）、boot-owner 忽略返回值的残留状态、takeRouterLease 抛错路径、判别联合三态语义、`lease===null` 不可达依据（`SyncDatabase.path` readonly）、二次 boot 替换与 declined 清 watch、死 PID 用例的 fence=2 相位、runtime thunk 用例的 reads 序列。recovery 一次性边界裁定获评审席认可（「与本提交无冲突」）。

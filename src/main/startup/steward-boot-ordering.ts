@@ -84,11 +84,8 @@ export const TAKEOVER_RETRY_MS = LEASE_HEARTBEAT_MS
 let viewerTimer: { stop(): void } | null = null
 
 /**
- * Bumped every time this process stops owning the ledger (a loss, a stop, a superseding boot). An
- * in-flight `becomeOwner` compares its generation across the recovery await: the recovery read is
- * the one window where the lease can be retaken, and a router started after that would run with the
- * fence already lifted to null — a second judge beside the new owner (§6.1's fencing is only worth
- * what it fences).
+ * Bumped whenever this process stops owning the ledger (a loss, a stop, a superseding boot), so an
+ * in-flight `becomeOwner` can see across the recovery await that the window closed underneath it.
  */
 let ownershipEpoch = 0
 
@@ -228,7 +225,7 @@ async function attemptTakeover(context: ViewerContext): Promise<void> {
     const judging = await becomeOwner(context, attempt.lease, attempt.runtime)
     if (!judging) {
       // The lease went away during recovery; the loss path already released it and re-armed the
-      // watcher, and nothing here may claim the panes saw a takeover that did not complete.
+      // watcher — nothing here may speak of a takeover that did not complete.
       return
     }
   } catch (error) {
@@ -263,8 +260,7 @@ function tryTakeLease(context: ViewerContext): LeaseAttempt {
       return { kind: 'wait' }
     }
     if (lease === null) {
-      // Unreachable by construction: a retry only ever runs for a file-backed ledger, and a private
-      // in-memory one answers null — which is why startViewerRetry refuses to arm a timer there.
+      // A retry only ever arms for a file-backed ledger; a private one has no path to answer null.
       return { kind: 'wait' }
     }
     return { kind: 'judging', lease, runtime }
