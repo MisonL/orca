@@ -1187,3 +1187,19 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - `tsc -p config/tsconfig.node.json`、`-p config/tsconfig.tc.web.json` exit 0；oxlint 默认+js-plugins exit 0；oxfmt 干净；`git diff --check` 干净。
 
 **评审席本轮确认关闭的点**：epoch 等价性（false ⟺ stop 被调过，无双臂误杀的实质形态）、boot-owner 忽略返回值的残留状态、takeRouterLease 抛错路径、判别联合三态语义、`lease===null` 不可达依据（`SyncDatabase.path` readonly）、二次 boot 替换与 declined 清 watch、死 PID 用例的 fence=2 相位、runtime thunk 用例的 reads 序列。recovery 一次性边界裁定获评审席认可（「与本提交无冲突」）。
+
+###第十四批·codex复审第八轮（复验 a64283c469，2026-11-23凌晨）与收口返工
+
+第八轮评审结论「仍需返工」：阻断 0；**重要 1**（epoch 还有第三种放置可全绿——bump 挪进 `startViewerRetry` 开头：现有全部用例的路径都会经过某次 re-arm，掩盖照样成立）、**次要 2**（死 PID 夹具没接 ChildProcess 的 `error` 事件——spawn 失败会挂到超时；夹具里 exit 后 `process.kill(pid,0)` 必抛 ESRCH 的探针在 Windows 无证据，判死语义是平台差异的）。逐条核实成立。评审 A.1 对两次 boot 调用序列的独立推演（第二次 boot 因接管者刚写的新鲜心跳 + 同 pid 不走死 pid 分支，**必然** held，`not.toHaveBeenCalled()` 精确）与我实现时的判断一致，该不变量自此有第三方核验记录。
+
+1. **重要·第三种 epoch 放置**：**修**：新增用例「abandons the takeover when a plain stop lands during recovery」——接管赢得租约（fence=2）、await recovery 中，**直接调 `stopStewardRouter()`**（无失主、无 re-arm、无第二次 boot——startViewerRetry 从未被经过），recovery 落地后断言 router 不起、fence 已归 null。**变异 mT5d**（bump 从 stop 挪进 startViewerRetry 开头，即评审命名的形态）实测**仅**打红该新用例、其余 30 例绿、还原 sha 一致。epoch 放置自此三种变异形态（删守卫 mT5 / 挪 onLost mT5c / 挪 startViewerRetry mT5d）各有用例钉住。
+2. **次要·spawn error 与 Windows 探针**：先按建议补了 `child.once('error',…)` 双事件结算；随后判定评审 B.2 指到更深处：boot 层「死 pid 接管」用例是对 `processIsAlive`/CAS 契约的**第二层重测**（AGENTS.md 反模式「一层契约多层重复测」），且其跨平台成立完全依赖 lease 层同款夹具（`steward-lease.test.ts:194` 用同样的 `spawnSync(process.execPath)` 造死 pid——Windows 时序若真有问题，先红的是那一层）。**裁定：删除该用例**，连带删 spawnProcess import；桌面侧重试赢得租约→becomeOwner 的路径已由 TTL 老化系列用例覆盖，§6.1-4 死 pid 契约留在 lease-owner 层测。评审席若复看，此处置的代价（boot 层不再演示死 pid 直落）如实登记。
+3. **次要·listener finally 与注释**：第七轮已关闭（评审席本轮确认「已关闭」）。
+
+**验证（2026-11-23凌晨，最终代码）**
+
+- boot-ordering 单文件 **31/31 全绿**（+1 新用例，−1 重复层用例）；定向 boot-ordering+lease+orcad+boot.test：**4 文件 / 70 例全绿**。
+- 变异：mT5d 精确仅打红新用例；mT5–mT8 全套复跑，失败用例名逐条对应；sha256 还原全部一致。
+- `tsc -p config/tsconfig.node.json`、`-p config/tsconfig.tc.web.json` exit 0；oxlint/oxfmt/`git diff --check` 干净。
+
+**评审席本轮确认项**：epoch 等价性（false ⟺ stop 被调过）、boot-owner 忽略返回值残留安全、takeRouterLease 抛错路径、判别联合三态、`lease===null` 不可达依据（SyncDatabase.path readonly）、二次 boot 替换与 declined 清 watch、A.1 两次 boot 序列与断言精确性、mT5 结论可独立重推、前七轮全部不变量（共享折叠/join 同函数/严格 session/金额判据/settled-or-will-settle 文案）静态复核未漂移、仓规（334/764 行、无 suppression、diff --check 干净）。

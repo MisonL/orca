@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { spawnProcess } from '@orca/process-host'
 
 // The lifecycle observer owns its own suite and pulls the daemon provider graph in; here it only has
 // to run before the open, so it is a recording stub.
@@ -522,43 +521,6 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     warn.mockRestore()
   })
 
-  it('takes the router lease over from a holder whose process died', async () => {
-    // §6.1 item 4, desktop side: a crash leaves a lease whose heartbeat is recent, so the TTL alone
-    // would keep this host passive for a minute. The heartbeat here is 5s old — inside the TTL, so
-    // staleness cannot win the CAS — and the pid is one that already exited and was reaped (EPERM
-    // for a live process would read as alive). Only the dead-pid branch can take over. The child is
-    // this build's own node (`process.execPath`), per cross-platform rules: no shell, no `sh`.
-    const { store: leased, path, fence } = fileStore()
-    const child = spawnProcess({
-      program: process.execPath,
-      args: ['-e', 'process.exit(7)'],
-      stdio: 'ignore'
-    })
-    const deadPid = child.pid
-    expect(deadPid !== undefined && deadPid > 0).toBe(true)
-    // The exit event fires after Node has reaped the child, so the pid answers ESRCH from here on.
-    const code = await new Promise<number | null>((resolve) => {
-      child.once('exit', (exitCode) => resolve(exitCode))
-    })
-    expect(code).toBe(7)
-    expect(() => process.kill(deadPid as number, 0)).toThrow(/ESRCH|no such process/i)
-    const db = otherProcess(path)
-    acquireLease(db, 'orcad-dead', deadPid as number, Date.now(), Date.now() - LEASE_TTL_MS, 0)
-    db.prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1').run(Date.now() - 5_000)
-    vi.mocked(openStewardLedger).mockResolvedValue(leased)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-
-    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
-
-    // Mutation: drop the dead-pid retry in `acquireStewardLease` → the boot stays a viewer.
-    expect(startRouterRuntime).toHaveBeenCalledWith({ store: leased, runtime })
-    expect(fence).toHaveBeenCalledWith(2)
-    expect(db.prepare('SELECT holder FROM steward_lease WHERE id = 1').get()).toEqual({
-      holder: `desktop-${String(process.pid)}`
-    })
-    warn.mockRestore()
-  })
-
   // Sixth-review round 1: the takeover await is a window. The lease is won, the fence is up, and
   // recovery is still running — and a live host takes the token back. Without a generation check,
   // the resuming takeover starts a router whose fence is already null, which is a second judge.
@@ -636,6 +598,38 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
 
     // The first recovery lands now. The token it won belongs to a boot that no longer exists.
     firstRecovery.resolve()
+    await flushMicrotasks()
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('abandons the takeover when a plain stop lands during recovery', async () => {
+    // The third shape of the same window: no lease loss, no second boot — just an explicit stop.
+    // Mutating the bump into `startViewerRetry` keeps every other case green (every takeover there
+    // passes through a re-arm); only a stop that never re-arms catches it.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path, fence } = fileStore()
+    const now = Date.now()
+    expect(
+      acquireLease(otherProcess(path), 'orcad-1', process.pid, now, now - LEASE_TTL_MS, 0)
+    ).toMatchObject({ acquired: true })
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const recovery = deferred()
+    vi.mocked(recoverStewardRuns).mockReturnValueOnce(recovery.promise)
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    otherProcess(path)
+      .prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1')
+      .run(Date.now() - LEASE_TTL_MS - 1)
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+    expect(fence).toHaveBeenCalledWith(2) // the takeover won and is awaiting recovery
+
+    stopStewardRouter()
+    expect(fence).toHaveBeenLastCalledWith(null)
+
+    recovery.resolve()
     await flushMicrotasks()
     expect(startRouterRuntime).not.toHaveBeenCalled()
     warn.mockRestore()
