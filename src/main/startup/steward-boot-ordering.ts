@@ -84,6 +84,15 @@ export const TAKEOVER_RETRY_MS = LEASE_HEARTBEAT_MS
 let viewerTimer: { stop(): void } | null = null
 
 /**
+ * Bumped every time this process stops owning the ledger (a loss, a stop, a superseding boot). An
+ * in-flight `becomeOwner` compares its generation across the recovery await: the recovery read is
+ * the one window where the lease can be retaken, and a router started after that would run with the
+ * fence already lifted to null — a second judge beside the new owner (§6.1's fencing is only worth
+ * what it fences).
+ */
+let ownershipEpoch = 0
+
+/**
  * Boot the ledger and then start the router on top of it — under the ledger's own lease, because a
  * ledger may have only one router (§6.1). The daemon (`orca-steward.ts`) does the same; this is the
  * window-mode half, and without it an `orca serve --supervise` and an open window would both tick.
@@ -114,13 +123,19 @@ export async function bootStewardLedgerAndRouter(
   runUsage?: RunUsageLookup
 ): Promise<void> {
   const store = await bootStewardLedgerAfterProviderReady(providerReady)
+  // Any earlier boot's mode — judging, or watching with a retry timer — ends here: this call is the
+  // process's latest word on the steward, and an orphaned watcher outliving a declined boot would
+  // keep retrying against a decision already taken.
+  stopStewardRouter()
+  if (store === null) {
+    return
+  }
+  const context: ViewerContext = { store, inputs: { runtime, budgetSettings, runUsage } }
   try {
-    const dispatchRuntime = runtime()
-    if (store === null || dispatchRuntime === null) {
+    const dispatchRuntime = context.inputs.runtime()
+    if (dispatchRuntime === null) {
       return
     }
-    stopStewardRouter()
-    const context: ViewerContext = { store, inputs: { runtime, budgetSettings, runUsage } }
     const lease = takeRouterLease(store, () => startViewerRetry(context))
     if (lease === 'held') {
       startViewerRetry(context)
@@ -129,6 +144,10 @@ export async function bootStewardLedgerAndRouter(
     await becomeOwner(context, lease, dispatchRuntime)
   } catch (error) {
     console.error('[steward] router not started; startup continues without it:', error)
+    // The lease may already be taken and fenced when the wiring failed: a heartbeat with no router
+    // on it locks every other host out for ever. Release it and watch — a retry may win it back.
+    stopStewardRouter()
+    startViewerRetry(context)
   }
 }
 
@@ -137,26 +156,36 @@ export async function bootStewardLedgerAndRouter(
  * open, then start the router. A viewer never reaches here — only its own ownership does. The
  * runtime is the one the caller proved before taking the lease: re-reading it here could answer null
  * *after* the beat is running, which would strand the lease with no router on it.
+ *
+ * Answers whether the router was started. Recovery is the one await inside an ownership: the lease
+ * can be retaken during it, and the stop that takes it lifts the fence — resuming regardless would
+ * start a judge whose writes sail through a null fence beside the new owner (§6.1's fencing exists
+ * precisely to make that impossible).
  */
 async function becomeOwner(
   context: ViewerContext,
   lease: RouterLease | null,
   dispatchRuntime: StewardDispatchRuntime
-): Promise<void> {
+): Promise<boolean> {
   const { store, inputs } = context
+  const epoch = ownershipEpoch
   if (lease !== null) {
     routerLease = lease
     store.holdLeaseFence(lease.owner.fencing)
   }
   // Only now may this process recover (M4 §6.1 item 5, Ruling 3): it holds the ledger's lease, or
-  // the ledger is private to it (in-memory). A viewer returns before this and touches no run.
+  // the ledger is private to it (in-memory). A viewer returned above and touches no run.
   await recoverStewardRuns(store)
+  if (epoch !== ownershipEpoch) {
+    return false
+  }
   stopRouter = startRouterRuntime({
     store,
     runtime: dispatchRuntime,
     ...(inputs.budgetSettings === undefined ? {} : { budgetSettings: inputs.budgetSettings }),
     ...(inputs.runUsage === undefined ? {} : { runUsage: inputs.runUsage })
   }).dispose
+  return true
 }
 
 /** Re-attempt the lease on a period. An in-memory ledger has no owner to wait out: no retry starts. */
@@ -181,28 +210,27 @@ function stopViewerRetry(): void {
 
 /**
  * One retry: take the lease if the row now allows it, judge if this process won. A held answer costs
- * one CAS and waits for the next period; an unreadable ledger waits too — the next attempt may find
- * it answerable again, and one line per period beats a stack per attempt.
+ * one CAS and waits for the next period; an unreadable ledger — or a state read that exploded —
+ * waits with a line in the log, because the next period may answer and a timer callback must never
+ * end in an unhandled rejection.
  */
 async function attemptTakeover(context: ViewerContext): Promise<void> {
-  let lease: RouterLease | 'held' | null
-  const dispatchRuntime = context.inputs.runtime()
-  // A runtime that is not there yet cannot judge; leave the ledger to its current owner and retry.
-  if (dispatchRuntime === null) {
+  const attempt = tryTakeLease(context)
+  if (attempt.kind === 'wait') {
     return
   }
-  try {
-    lease = takeRouterLease(context.store, () => startViewerRetry(context))
-  } catch (error) {
-    console.warn('[steward] desktop could not read the ledger to take the lease over:', error)
-    return
-  }
-  if (lease === 'held') {
+  if (attempt.kind === 'failed') {
+    console.warn('[steward] desktop could not take the lease over this period:', attempt.error)
     return
   }
   stopViewerRetry()
   try {
-    await becomeOwner(context, lease, dispatchRuntime)
+    const judging = await becomeOwner(context, attempt.lease, attempt.runtime)
+    if (!judging) {
+      // The lease went away during recovery; the loss path already released it and re-armed the
+      // watcher, and nothing here may claim the panes saw a takeover that did not complete.
+      return
+    }
   } catch (error) {
     // A failed takeover has already taken the lease and fenced the store: release both, then keep the
     // ledger to its owner and try again. Without this, a router wiring throw leaves a heartbeat with
@@ -215,6 +243,34 @@ async function attemptTakeover(context: ViewerContext): Promise<void> {
   // The panes were reading a steward that was not judging; tell them the answer changed.
   emitStewardChanged('all')
   console.warn('[steward] desktop took the router lease over; it is judging now')
+}
+
+type LeaseAttempt =
+  | { kind: 'judging'; lease: RouterLease; runtime: StewardDispatchRuntime }
+  | { kind: 'wait' }
+  | { kind: 'failed'; error: unknown }
+
+/** The retry's synchronous half, inside one try: both the runtime read and the lease CAS may fail. */
+function tryTakeLease(context: ViewerContext): LeaseAttempt {
+  try {
+    const runtime = context.inputs.runtime()
+    // A runtime that is not there yet cannot judge; leave the ledger to its current owner.
+    if (runtime === null) {
+      return { kind: 'wait' }
+    }
+    const lease = takeRouterLease(context.store, () => startViewerRetry(context))
+    if (lease === 'held') {
+      return { kind: 'wait' }
+    }
+    if (lease === null) {
+      // Unreachable by construction: a retry only ever runs for a file-backed ledger, and a private
+      // in-memory one answers null — which is why startViewerRetry refuses to arm a timer there.
+      return { kind: 'wait' }
+    }
+    return { kind: 'judging', lease, runtime }
+  } catch (error) {
+    return { kind: 'failed', error }
+  }
 }
 
 /**
@@ -263,6 +319,9 @@ function takeRouterLease(store: LedgerStore, onLostTail?: () => void): RouterLea
 
 /** Stop the router and watching. Idempotent; the test seam and the explicit-stop path. */
 export function stopStewardRouter(): void {
+  // Any in-flight ownership — a takeover still awaiting recovery — reads this bump when it wakes and
+  // abandons instead of starting a router whose fence this stop has already lifted.
+  ownershipEpoch += 1
   stopViewerRetry()
   const stop = stopRouter
   stopRouter = null

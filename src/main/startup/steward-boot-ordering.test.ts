@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -306,6 +307,9 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
   afterEach(() => {
     stopStewardRouter()
     vi.useRealTimers()
+    // A case that installs a takeover notifier and fails on an assertion mid-way must not leak it
+    // into the next case on this worker; the hook is the only place cleanup is guaranteed to run.
+    setStewardChangeNotifier(null)
     for (const db of connections.splice(0)) {
       db.close()
     }
@@ -350,8 +354,11 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
   it('leaves the router to the host that holds the lease, and recovers nothing', async () => {
     const { store: leased, path, fence } = fileStore()
     const now = Date.now()
+    // The holder pid is this process's: a fake pid that no OS can have reads as a crashed holder on
+    // Linux (ESRCH) and the lease-owner path would take it over at once, which this case must not
+    // depend on. Fresh heartbeat + live pid is what makes it a live owner everywhere.
     expect(
-      acquireLease(otherProcess(path), 'orcad-1', 111, now, now - LEASE_TTL_MS, 0)
+      acquireLease(otherProcess(path), 'orcad-1', process.pid, now, now - LEASE_TTL_MS, 0)
     ).toMatchObject({ acquired: true })
     vi.mocked(openStewardLedger).mockResolvedValue(leased)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -381,7 +388,7 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     // A takeover needs the current holder's heartbeat to be stale, so it happens "a minute later".
     const later = Date.now() + LEASE_TTL_MS + 1
     expect(
-      acquireLease(otherProcess(path), 'orcad-2', 222, later, later - LEASE_TTL_MS, 1)
+      acquireLease(otherProcess(path), 'orcad-2', process.pid, later, later - LEASE_TTL_MS, 1)
     ).toMatchObject({ acquired: true, fencing: 2 })
     vi.advanceTimersByTime(LEASE_HEARTBEAT_MS)
 
@@ -512,6 +519,177 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     await flushMicrotasks()
     expect(startRouterRuntime).toHaveBeenCalledWith({ store: leased, runtime })
     error.mockRestore()
+    warn.mockRestore()
+  })
+
+  it('takes the router lease over from a holder whose process died', async () => {
+    // §6.1 item 4, desktop side: a crash leaves a lease whose heartbeat is recent, so the TTL alone
+    // would keep this host passive for a minute. The heartbeat here is 5s old — inside the TTL, so
+    // staleness cannot win the CAS — and the pid is a real one that already exited (spawnSync reaps
+    // it; EPERM for a live process would read as alive). Only the dead-pid branch can take over.
+    const { store: leased, path, fence } = fileStore()
+    const dead = spawnSync('sh', ['-c', 'exit 7'], { encoding: 'utf8' })
+    const deadPid = Number(dead.pid)
+    expect(Number.isInteger(deadPid) && deadPid > 0).toBe(true)
+    expect(() => process.kill(deadPid, 0)).toThrow(/ESRCH|no such process/i)
+    const db = otherProcess(path)
+    acquireLease(db, 'orcad-dead', deadPid, Date.now(), Date.now() - LEASE_TTL_MS, 0)
+    db.prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1').run(Date.now() - 5_000)
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+
+    // Mutation: drop the dead-pid retry in `acquireStewardLease` → the boot stays a viewer.
+    expect(startRouterRuntime).toHaveBeenCalledWith({ store: leased, runtime })
+    expect(fence).toHaveBeenCalledWith(2)
+    expect(db.prepare('SELECT holder FROM steward_lease WHERE id = 1').get()).toEqual({
+      holder: `desktop-${String(process.pid)}`
+    })
+    warn.mockRestore()
+  })
+
+  // Sixth-review round 1: the takeover await is a window. The lease is won, the fence is up, and
+  // recovery is still running — and a live host takes the token back. Without a generation check,
+  // the resuming takeover starts a router whose fence is already null, which is a second judge.
+  it('abandons the takeover when the lease is retaken during recovery', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path, fence } = fileStore()
+    const now = Date.now()
+    expect(
+      acquireLease(otherProcess(path), 'orcad-1', process.pid, now, now - LEASE_TTL_MS, 0)
+    ).toMatchObject({ acquired: true })
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const pushed = vi.fn()
+    setStewardChangeNotifier(pushed)
+    const recovery = deferred()
+    vi.mocked(recoverStewardRuns).mockReturnValueOnce(recovery.promise)
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    otherProcess(path)
+      .prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1')
+      .run(Date.now() - LEASE_TTL_MS - 1)
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+    // The takeover won the lease (fence up) and is awaiting recovery.
+    expect(fence).toHaveBeenCalledWith(2)
+
+    // A live host retakes the token; the desktop's new beat sees it before recovery lands.
+    const later = Date.now() + LEASE_TTL_MS + 1
+    expect(
+      acquireLease(otherProcess(path), 'orcad-3', process.pid, later, later - LEASE_TTL_MS, 2)
+    ).toMatchObject({ acquired: true, fencing: 3 })
+    vi.advanceTimersByTime(LEASE_HEARTBEAT_MS)
+    await flushMicrotasks()
+
+    // Recovery finishes now. Mutation: start the router unconditionally after the await → it ticks
+    // with no fence (assertLeaseFence lets every null-fence write through) beside the new owner.
+    recovery.resolve()
+    await flushMicrotasks()
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+    expect(pushed).not.toHaveBeenCalled()
+    expect(warn.mock.calls.map((c) => String(c[0])).join('\n')).not.toContain(
+      'took the router lease over'
+    )
+    setStewardChangeNotifier(null)
+    warn.mockRestore()
+  })
+
+  it('releases the lease and starts watching when the initial owner cannot wire the router', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path, fence } = fileStore()
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(startRouterRuntime).mockImplementationOnce(() => {
+      throw new Error('the wiring could not start')
+    })
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    // Mutation: swallow the throw as before → the heartbeat keeps beating a lease with no router on
+    // it, every other host is locked out for ever, and no retry can fix what this one broke.
+    expect(error).toHaveBeenCalledWith(
+      '[steward] router not started; startup continues without it:',
+      expect.any(Error)
+    )
+    expect(fence).toHaveBeenLastCalledWith(null)
+
+    otherProcess(path)
+      .prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1')
+      .run(Date.now() - LEASE_TTL_MS - 1)
+
+    // The beat is gone, so the row is stale and the desktop's own watcher takes the lease back.
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+    expect(startRouterRuntime).toHaveBeenCalledTimes(2)
+    expect(fence).toHaveBeenLastCalledWith(2) // its own token, bumped past the abandoned 1
+    error.mockRestore()
+    warn.mockRestore()
+  })
+
+  it('stops the old watcher when a boot declines, without opening a takeover hole', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path } = fileStore()
+    const now = Date.now()
+    expect(
+      acquireLease(otherProcess(path), 'orcad-1', process.pid, now, now - LEASE_TTL_MS, 0)
+    ).toMatchObject({ acquired: true })
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+
+    // A later boot declines the ledger; its early return must not leave the old watcher armed.
+    vi.mocked(openStewardLedger).mockResolvedValueOnce(null)
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+
+    // Mutation: early-return before the stop → the orphan watcher keeps retrying against a boot
+    // that decided there is no steward this run.
+    otherProcess(path)
+      .prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1')
+      .run(Date.now() - LEASE_TTL_MS - 1)
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS * 2)
+    await flushMicrotasks()
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('waits out a runtime thunk that throws, without an unhandled rejection', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path } = fileStore()
+    const now = Date.now()
+    expect(
+      acquireLease(otherProcess(path), 'orcad-1', process.pid, now, now - LEASE_TTL_MS, 0)
+    ).toMatchObject({ acquired: true })
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // The boot read is fine; the first retry's read throws; the second answers the runtime again.
+    let reads = 0
+    const flaky = () => {
+      reads += 1
+      if (reads === 2) {
+        throw new Error('state read exploded')
+      }
+      return runtime
+    }
+    await bootStewardLedgerAndRouter(Promise.resolve(), flaky)
+
+    otherProcess(path)
+      .prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1')
+      .run(Date.now() - LEASE_TTL_MS - 1)
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+    // Mutation: read the runtime outside the try → the timer callback rejects unhandled.
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+    expect(unhandled).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+    expect(startRouterRuntime).toHaveBeenCalledWith({ store: leased, runtime })
+    process.off('unhandledRejection', unhandled)
     warn.mockRestore()
   })
 

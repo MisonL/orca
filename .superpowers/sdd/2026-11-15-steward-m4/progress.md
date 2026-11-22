@@ -1138,3 +1138,35 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - orcad 侧 viewer 不重试（`orcad-steward.ts` 的 held 分支）：orcad 的宿主生命周期由 launchd/服务管理器负责重启，桌面是兜底席；对称重试如需要再开一批。
 
 **纪律偏差登记**：接管批次 `1f36b68f96` 在独立评审前已快进进本地 main（此前各批均为「评审通过→返工→合并」）。原因：用户已授权快进策略且该项为小批次；补救：第六轮评审（/tmp/steward-rereview6-LMohmy）照常规格复审，实质缺陷照旧走「返工提交→复验」，本地 main 随返工移动。
+
+###第十二批·codex复审第六轮（复验 1f36b68f96 接管批次，2026-11-23凌晨）与返工
+
+第六轮评审结论「需要返工」：阻断 1、重要 2、次要 2、测试卫生 2。评审席注意到接管批次是「先合并后评审」（偏差已登记），本轮照常规格复审。逐条核实全部成立，本条记录对应返工提交。
+
+1. **阻断·接管在 recovery 等待窗口失主会起无 fence 的 router**：`becomeOwner` 拿到租约、设 fence 后 `await recoverStewardRuns`；此间活 host 抢回 token → `onLost → stopStewardRouter` 清 fence（`holdLeaseFence(null)`）并放回 lease；挂起的 becomeOwner 恢复后**无条件** `startRouterRuntime` ——而 `serialized-writer.ts:54-64` 对 `fence===null` 直接放行写入，于是旧接管流程与新主人并行判断。**修**：所有权代次 `ownershipEpoch`——`stopStewardRouter`（含失主、重复 boot、显式停）递增，`becomeOwner` 在 recovery 后对比代次，过期即返回 false 不起 router；`attemptTakeover` 只在 true 时推送 'all' 与日志。**用例**「abandons the takeover when the lease is retaken during recovery」：deferred recovery 把窗口撑开，抢回发生在等待中，恢复完成断言 router 未起、未推送、无接管日志。
+2. **重要·初始 boot owner 的 wiring 失败泄漏租约**：boot 路径拿到文件租约后 `startRouterRuntime` 抛错，外层 catch 只打日志——心跳继续空转持锁（别的 host 永被拒）、不进 viewer、retry 永不启动。**修**：catch 里 `stopStewardRouter()` + `startViewerRetry(context)`。**用例**「releases the lease and starts watching when the initial owner cannot wire the router」：抛错后 fence 归 null；随后自行老化行（不依赖 pid 判死），下一周期自己赢回并起 router（fencing 2 = 放弃的 1 之上再 bump）。
+3. **重要·接管时 provider 暂不可用后，recovery 不再尝试**：机制核实成立（`boot.ts:79,113-118` 进程级一次性 `recoveryPromise`），但评审建议的「接管时重新触发 recovery」需要 reset 该 promise，直接违反 `boot.ts:77` 的冻结契约（「recovering twice would race the first attempt」）且属 boot.ts 改动。**裁定**：不修机制，登记为边界——provider 读不到时 `probeInventory` 的 catch 返回 `complete:false`（`boot.ts:254-256`），恢复**保留所有 run 原状**并打一行日志（`boot.ts:177-185`；`boot.test.ts:268/295` 钉住），不会误 decline 全量；缺的只是「稍后再试」。代价：接管恰逢 provider 抖动的桌面，孤儿 run 保持原状直到下一次真正的 owner boot。
+4. **次要·早退留旧 viewer 定时器**：boot 早退在 `stopStewardRouter()` 之前。**修**：stop 移到函数体最前（store 为 null 也清）。**用例**「stops the old watcher when a boot declines」：held→watching→declined boot→老化+两周期，断言旧 watcher 不再接管。
+5. **次要·retry 的 runtime thunk 抛错未兜**：读 runtime 在 try外，定时器回调会吃未处理拒绝。**修**：读与 CAS 同入 try，catch 文案改「could not take the lease over this period」。**用例**「waits out a runtime thunk that throws」：第二次读抛、第三次恢复，断言 unhandledRejection 监听器 0 调用、下周期成功接管。
+6. **测试卫生（评审 D 项）**：`setStewardChangeNotifier(pushed)` 原只在成功路径尾部清理——断言中途失败即泄漏给同 worker 后续用例。修：lease describe 的 `afterEach` 兜 `setStewardChangeNotifier(null)`。
+7. **评审 B2 附带发现（既有用例跨平台不稳，成立）**：held 用例原先用假 pid 111/222——Linux 上 ESRCH 判死→立即接管，macOS 上 EPERM 判活。修：夹具一律 `process.pid`（活 pid）；「不抢占」用例（用例③）的真实判据由此澄清为 **TTL 心跳老化**而非 pid。**补新用例**「takes the router lease over from a holder whose process died」：`spawnSync` 真退出并回收的 pid + `kill(pid,0)` 断言 ESRCH + 心跳仅 5 秒前（**TTL 内**，新鲜度判据不可能赢）——实测显示赢的是死 pid 分支且发生在 boot 首次 acquire（比原设想更快，首条「boot 时不起 router」断言因此改掉，用例语义反而更强：不靠重试周期、不靠老化）。死 pid 分支（§6.1-4）自此有桌面侧覆盖。
+
+**本轮变异（4 条，全部 RED(expected)、失败用例名逐条对应、cp 备份 + sha256 还原一致；中途因修 tsc 错误重构了 `attemptTakeover`/`tryTakeLease`，变异、定向、tsc 全在最终代码上重跑）**
+
+| 变异                                             | 目标          | 结果                                             |
+| ------------------------------------------------ | ------------- | ------------------------------------------------ |
+| mT5 删 becomeOwner 的代次守卫（恢复即起 router） | boot-ordering | 「abandons the takeover…」红（router 起了）      |
+| mT6 boot catch 不回退（只打日志，不 stop/retry） | 同上          | 「releases the lease and starts watching…」红    |
+| mT7 早退挪回 stop 之前                           | 同上          | 「stops the old watcher when a boot declines」红 |
+| mT8 runtime 读挪回 try 外（tryTakeLease 形态）   | 同上          | 「waits out a runtime thunk…」红                 |
+
+**验证（2026-11-23凌晨，均在最终代码上）**
+
+- boot-ordering 单文件：**30/30 全绿**（24→30：本轮 +6 用例；4 条评审缺陷用例先行 RED 验证；1 条死 pid 用例；1 条 wiring 回退用例）。
+- 定向 boot-ordering + lease + orcad-steward + boot.test：**4 文件 / 69 例全绿**。
+- `tsc -p config/tsconfig.node.json` exit 0——它抓到重构前的 TS2322（`RouterLease | null` 直传 becomeOwner），修复为 `LeaseAttempt` 判别联合；`-p config/tsconfig.tc.web.json` exit 0。
+- oxlint 默认 + js-plugins exit 0；oxfmt 干净；`git diff --check` 干净；文件 338 物理行、有效行 <300（oxlint max-lines 实证）。
+- **steward 全域 + ipc steward 三件 + renderer/steward 段回归：101 文件 / 1378 例全绿**（exit 0，无失败）。
+- 待办已无：tsc、lint、fmt、变异均在上表；返工提交后本地 main 随快进同步。
+
+**评审席判定「已核查无问题」的复述**：串行 held/retry-success/retry-failure 的 timer 关系、临时连接清理、内存账本两侧一致、fencing 相位（1→2→3）、notifier→preload→use-steward-ledger 300ms 去抖链、orcad held 分支未动。
