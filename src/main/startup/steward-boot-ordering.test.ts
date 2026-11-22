@@ -22,10 +22,12 @@ import { openLedger } from '../steward/ledger/store'
 import { acquireLease, LEASE_HEARTBEAT_MS, LEASE_TTL_MS } from '../steward/lease/steward-lease'
 import { startRouterRuntime } from '../steward/router/router-runtime'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
+import { setStewardChangeNotifier } from '../steward/ledger/change-notifier'
 import {
   bootStewardLedgerAfterProviderReady,
   bootStewardLedgerAndRouter,
-  stopStewardRouter
+  stopStewardRouter,
+  TAKEOVER_RETRY_MS
 } from './steward-boot-ordering'
 
 const dispose = vi.fn()
@@ -396,5 +398,141 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     expect(startRouterRuntime).toHaveBeenCalledWith({ store, runtime })
     // The private ledger's host is its owner by construction, so it recovers like any owner.
     expect(recoverStewardRuns).toHaveBeenCalledWith(store)
+  })
+
+  // §6.1 Ruling 2, closed here: a viewer used to never re-attempt the lease, so a desktop left open
+  // while its owner died stayed unhosted until the app restarted. These cases fake the retry clock and
+  // age the real lease row, so the takeover is driven by staleness, not by waiting out 60s.
+  it('takes the lease back once the owner’s heartbeat goes stale, and tells the panes', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path, fence } = fileStore()
+    const now = Date.now()
+    // A live owner with a fresh beat: the desktop must stay a viewer at boot (pid = this process, so
+    // the crash-takeover path stays out of the way and only the aged beat below frees the lease).
+    expect(
+      acquireLease(otherProcess(path), 'orcad-1', process.pid, now, now - LEASE_TTL_MS, 0)
+    ).toMatchObject({ acquired: true })
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const pushed = vi.fn()
+    setStewardChangeNotifier(pushed)
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+
+    // Retry fires while the beat is still fresh: nothing is taken, or the desktop would displace a
+    // working owner. Mutation: retry acquires regardless of staleness → the router starts here.
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+
+    // The owner’s beat stops; its heartbeat ages out, and the next retry takes the ledger over.
+    otherProcess(path)
+      .prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1')
+      .run(Date.now() - LEASE_TTL_MS - 1)
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+
+    // Mutation: never retry (the Ruling-2 shape) → the router is still not started and the fence unset.
+    expect(startRouterRuntime).toHaveBeenCalledWith({ store: leased, runtime })
+    expect(fence).toHaveBeenCalledWith(2) // fencing bumps from the owner’s 1
+    expect(recoverStewardRuns).toHaveBeenCalledWith(leased)
+    expect(pushed).toHaveBeenCalledWith('all', undefined)
+    expect(warn.mock.calls.map((c) => String(c[0])).join('\n')).toContain(
+      'took the router lease over'
+    )
+    setStewardChangeNotifier(null)
+    warn.mockRestore()
+  })
+
+  it('watches again after losing the lease, rather than stalling with no router for good', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path, fence } = fileStore()
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    expect(startRouterRuntime).toHaveBeenCalledTimes(1)
+
+    // A live owner takes the ledger back: the desktop stops judging (beat sees a stale token).
+    const later = Date.now() + LEASE_TTL_MS + 1
+    expect(
+      acquireLease(otherProcess(path), 'orcad-2', 222, later, later - LEASE_TTL_MS, 1)
+    ).toMatchObject({ acquired: true, fencing: 2 })
+    vi.advanceTimersByTime(LEASE_HEARTBEAT_MS)
+    await flushMicrotasks()
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(fence).toHaveBeenLastCalledWith(null)
+
+    // Then that owner dies too. The desktop is a viewer watching again; its beat aged out, so the next
+    // retry reclaims it. Mutation: losing the lease never re-arms the retry → no second takeover.
+    otherProcess(path)
+      .prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1')
+      .run(Date.now() - LEASE_TTL_MS - 1)
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+
+    expect(startRouterRuntime).toHaveBeenCalledTimes(2)
+    expect(fence).toHaveBeenLastCalledWith(3) // fencing bumped past the viewer’s 2
+    warn.mockRestore()
+  })
+
+  it('releases the lease and keeps watching when the takeover wiring throws', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path, fence } = fileStore()
+    const now = Date.now()
+    expect(
+      acquireLease(otherProcess(path), 'orcad-1', process.pid, now, now - LEASE_TTL_MS, 0)
+    ).toMatchObject({ acquired: true })
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+
+    // The owner dies, the retry wins the lease — and then the router wiring fails.
+    vi.mocked(startRouterRuntime).mockImplementationOnce(() => {
+      throw new Error('the wiring could not start')
+    })
+    otherProcess(path)
+      .prepare('UPDATE steward_lease SET heartbeatAt = ? WHERE id = 1')
+      .run(Date.now() - LEASE_TTL_MS - 1)
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+
+    // Mutation: let the throw escape → the heartbeat keeps a lease with no router, and the timer's
+    // rejection is unhandled; the fence is never lifted.
+    expect(error).toHaveBeenCalledWith(
+      '[steward] takeover failed; releasing the lease and retrying:',
+      expect.any(Error)
+    )
+    expect(fence).toHaveBeenLastCalledWith(null)
+
+    // Watching resumed: a later retry with wiring in order takes it and judges.
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS)
+    await flushMicrotasks()
+    expect(startRouterRuntime).toHaveBeenCalledWith({ store: leased, runtime })
+    error.mockRestore()
+    warn.mockRestore()
+  })
+
+  it('does not take the ledger over while the owner keeps beating', async () => {
+    // The viewer must not displace a healthy owner: it retries, and every retry sees a fresh beat.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path, fence } = fileStore()
+    const now = Date.now()
+    expect(
+      acquireLease(otherProcess(path), 'orcad-1', process.pid, now, now - LEASE_TTL_MS, 0)
+    ).toMatchObject({ acquired: true })
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await bootStewardLedgerAndRouter(Promise.resolve(), () => runtime)
+    // Several retry periods, the owner’s beat never aged: still a viewer, no fence, no router.
+    vi.advanceTimersByTime(TAKEOVER_RETRY_MS * 5)
+    await flushMicrotasks()
+
+    expect(startRouterRuntime).not.toHaveBeenCalled()
+    expect(fence).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 })

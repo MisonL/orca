@@ -3,9 +3,11 @@ import type { StewardBudgetSettings } from '../../shared/steward-settings-types'
 import { openStewardLedger, recoverStewardRuns, type StewardBootOptions } from '../steward/boot'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import type { RunUsageLookup } from '../steward/budget/run-cost-from-usage'
+import { emitStewardChanged } from '../steward/ledger/change-notifier'
 import { ledgerDatabasePathOf } from '../steward/ledger/serialized-writer'
 import type { LedgerStore } from '../steward/ledger/store'
 import { acquireStewardLease, type StewardLeaseOwner } from '../steward/lease/lease-owner'
+import { LEASE_HEARTBEAT_MS } from '../steward/lease/steward-lease'
 import { startRouterRuntime } from '../steward/router/router-runtime'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 
@@ -62,6 +64,25 @@ type RouterLease = { store: LedgerStore; owner: StewardLeaseOwner; connection: S
 
 let routerLease: RouterLease | null = null
 
+/** The boot wiring a takeover reuses: the runtime thunk and §9's budget/usage readers. */
+type RouterInputs = {
+  runtime: () => StewardDispatchRuntime | null
+  budgetSettings?: () => StewardBudgetSettings | null | undefined
+  runUsage?: RunUsageLookup
+}
+
+/** What a viewer keeps so it can take the ledger over: the store and the wiring to judge with. */
+type ViewerContext = { store: LedgerStore; inputs: RouterInputs }
+
+/**
+ * How often a viewer re-attempts the lease (§6.1, Ruling 2). A dead holder frees the lease at once;
+ * a live holder that stopped beating frees it after the TTL, a few periods away.
+ */
+export const TAKEOVER_RETRY_MS = LEASE_HEARTBEAT_MS
+
+/** Present only while this process watches someone else's lease; cleared on takeover and by stop. */
+let viewerTimer: { stop(): void } | null = null
+
 /**
  * Boot the ledger and then start the router on top of it — under the ledger's own lease, because a
  * ledger may have only one router (§6.1). The daemon (`orca-steward.ts`) does the same; this is the
@@ -72,6 +93,10 @@ let routerLease: RouterLease | null = null
  * viewer returned before `recoverStewardRuns`, so it cannot spawn a terminal or hand a run to a
  * person while the owner is judging the same run. The token is installed on the store as a fence, so
  * a write attempted after a takeover rolls back instead of landing beside the new owner's.
+ *
+ * A viewer does not stay passive (Ruling2, closed here): it re-attempts the lease on a timer and
+ * takes the ledger over once the owner's beat goes stale or its process dies — otherwise a desktop
+ * left open is unhosted for as long as the owner is down, the one gap a 7×24 promise cannot have.
  *
  * The boot failure is the caller's, exactly as before: a ledger that could not open is a startup
  * problem, and the caller already has its try/catch for it. The router is not: it is a consumer of
@@ -95,26 +120,101 @@ export async function bootStewardLedgerAndRouter(
       return
     }
     stopStewardRouter()
-    const lease = takeRouterLease(store)
+    const context: ViewerContext = { store, inputs: { runtime, budgetSettings, runUsage } }
+    const lease = takeRouterLease(store, () => startViewerRetry(context))
     if (lease === 'held') {
+      startViewerRetry(context)
       return
     }
-    if (lease !== null) {
-      routerLease = lease
-      store.holdLeaseFence(lease.owner.fencing)
-    }
-    // Only now may this process recover (M4 §6.1 item 5, Ruling 3): it holds the ledger's lease, or
-    // the ledger is private to it (in-memory). A viewer returned above and touches no run.
-    await recoverStewardRuns(store)
-    stopRouter = startRouterRuntime({
-      store,
-      runtime: dispatchRuntime,
-      ...(budgetSettings === undefined ? {} : { budgetSettings }),
-      ...(runUsage === undefined ? {} : { runUsage })
-    }).dispose
+    await becomeOwner(context, lease, dispatchRuntime)
   } catch (error) {
     console.error('[steward] router not started; startup continues without it:', error)
   }
+}
+
+/**
+ * Judge: fence the ledger with the token this process just won, recover what the previous owner left
+ * open, then start the router. A viewer never reaches here — only its own ownership does. The
+ * runtime is the one the caller proved before taking the lease: re-reading it here could answer null
+ * *after* the beat is running, which would strand the lease with no router on it.
+ */
+async function becomeOwner(
+  context: ViewerContext,
+  lease: RouterLease | null,
+  dispatchRuntime: StewardDispatchRuntime
+): Promise<void> {
+  const { store, inputs } = context
+  if (lease !== null) {
+    routerLease = lease
+    store.holdLeaseFence(lease.owner.fencing)
+  }
+  // Only now may this process recover (M4 §6.1 item 5, Ruling 3): it holds the ledger's lease, or
+  // the ledger is private to it (in-memory). A viewer returns before this and touches no run.
+  await recoverStewardRuns(store)
+  stopRouter = startRouterRuntime({
+    store,
+    runtime: dispatchRuntime,
+    ...(inputs.budgetSettings === undefined ? {} : { budgetSettings: inputs.budgetSettings }),
+    ...(inputs.runUsage === undefined ? {} : { runUsage: inputs.runUsage })
+  }).dispose
+}
+
+/** Re-attempt the lease on a period. An in-memory ledger has no owner to wait out: no retry starts. */
+function startViewerRetry(context: ViewerContext): void {
+  stopViewerRetry()
+  if (ledgerDatabasePathOf(context.store) === undefined) {
+    return
+  }
+  const timer = setInterval(() => {
+    void attemptTakeover(context)
+  }, TAKEOVER_RETRY_MS)
+  // A viewer's timer must not be what keeps the process alive at shutdown.
+  timer.unref?.()
+  viewerTimer = { stop: () => clearInterval(timer) }
+}
+
+function stopViewerRetry(): void {
+  const timer = viewerTimer
+  viewerTimer = null
+  timer?.stop()
+}
+
+/**
+ * One retry: take the lease if the row now allows it, judge if this process won. A held answer costs
+ * one CAS and waits for the next period; an unreadable ledger waits too — the next attempt may find
+ * it answerable again, and one line per period beats a stack per attempt.
+ */
+async function attemptTakeover(context: ViewerContext): Promise<void> {
+  let lease: RouterLease | 'held' | null
+  const dispatchRuntime = context.inputs.runtime()
+  // A runtime that is not there yet cannot judge; leave the ledger to its current owner and retry.
+  if (dispatchRuntime === null) {
+    return
+  }
+  try {
+    lease = takeRouterLease(context.store, () => startViewerRetry(context))
+  } catch (error) {
+    console.warn('[steward] desktop could not read the ledger to take the lease over:', error)
+    return
+  }
+  if (lease === 'held') {
+    return
+  }
+  stopViewerRetry()
+  try {
+    await becomeOwner(context, lease, dispatchRuntime)
+  } catch (error) {
+    // A failed takeover has already taken the lease and fenced the store: release both, then keep the
+    // ledger to its owner and try again. Without this, a router wiring throw leaves a heartbeat with
+    // no ticking router and an unhandled rejection from the timer.
+    console.error('[steward] takeover failed; releasing the lease and retrying:', error)
+    stopStewardRouter()
+    startViewerRetry(context)
+    return
+  }
+  // The panes were reading a steward that was not judging; tell them the answer changed.
+  emitStewardChanged('all')
+  console.warn('[steward] desktop took the router lease over; it is judging now')
 }
 
 /**
@@ -123,8 +223,11 @@ export async function bootStewardLedgerAndRouter(
  * `'held'` is a mode, not a failure: the desktop keeps whatever it was already doing and simply does
  * not judge. `null` is "there is nothing to take" — an in-memory ledger is private to this process,
  * so there is no second host for a lease to exclude.
+ *
+ * `onLostTail` runs after this process stops its router on a loss. A viewer displaced again must go
+ * back to watching, so the takeover path re-arms the retry here rather than stalling with none.
  */
-function takeRouterLease(store: LedgerStore): RouterLease | 'held' | null {
+function takeRouterLease(store: LedgerStore, onLostTail?: () => void): RouterLease | 'held' | null {
   const path = ledgerDatabasePathOf(store)
   if (path === undefined) {
     return null
@@ -141,6 +244,7 @@ function takeRouterLease(store: LedgerStore): RouterLease | 'held' | null {
       onLost: (reason) => {
         console.warn(`[steward] desktop lost the router lease (${reason}); it will not judge again`)
         stopStewardRouter()
+        onLostTail?.()
       }
     })
     if (acquired.kind === 'held') {
@@ -157,8 +261,9 @@ function takeRouterLease(store: LedgerStore): RouterLease | 'held' | null {
   }
 }
 
-/** Stop the router if one is running. Idempotent; the test seam and the explicit-stop path. */
+/** Stop the router and watching. Idempotent; the test seam and the explicit-stop path. */
 export function stopStewardRouter(): void {
+  stopViewerRetry()
   const stop = stopRouter
   stopRouter = null
   stop?.()
