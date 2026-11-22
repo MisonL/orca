@@ -1023,3 +1023,12 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - oxlint（`.oxlintrc.json` + `js-plugins`）对 usage/claude-usage/steward/ipc exit0；`max-lines` 下基类靠删注释行回到300内、未牺牲判据；oxfmt --check 对本轮11个文件干净。
 
 > 旧阻断确认关闭；四条重要本轮修毕。剩余可合并前提仍看下一条外部/用户项：§6.3两条真升级端到端验收（闸 `update-continuity`）、GitHub/IM适配器平台身份 spike、最终 `git merge --ff-only`（需用户明确）。
+
+### 第三轮返工前自查（2026-11-22上午，针对 `0a965f3ad9` 的 fresh 语义）
+
+起第三轮 codex 复验（评审席规格 `/tmp/steward-rereview3-7dmUu5/spec.md`）前，我先自查了第二轮修复里评审席注定会追问的两处，其中一处是真缺口，已当场补上：
+
+1. **真实 store 侧没有测试直接测 `getAutomationRunUsage` 的等待-重扫序列**（第二轮的 joinScan 用例测在 lifecycle 测试子类的镜像实现上，归属用例测在注入 fake 的 resolution 层上；`claude-usage/store.test.ts` 既有用例只测「无在飞时 join 不等待」的反面）。评审会指出镜像与真实实现靠人工维持一致。**修**：`store.test.ts` 新增「waits the in-flight scan out, then rescans, when pricing a run that just ended」——真实 `ClaudeUsageStore` + fake worker 扫描 + 假时钟：先 `refresh(true)` 盖一个新鲜完成，再起一个在飞第三方扫描，带 `fresh:true` 调 `getAutomationRunUsage`，断言它停在等待里（扫描计数=2）、放行第三方扫描后自己的重扫落库（计数=3）。**变异 mE**（把 `joinScan` 换回第二轮被否定的 `refresh(false)` 等待）实测打红该用例、还原校验和一致——等待语义被钉住，不是恰好绿。
+2. **残余风险登记（推演，非实测）**：fresh 现在的保证链是——我们读到的 state 由「`joinScan` 释放之后才开始的扫描」写出（我们自己的重扫，或 await 窗口里别人新起而被 join 的扫描），任何这样的扫描**读文件的时刻都晚于退出通知**，因此看得见尾部写入。增量重读的判据核实过（`scanner.ts:50-62`）：mtime、**size**、ctime、physicalFileId 四者全等才免重读，转写是追加式 JSONL、任何写入都改 size，所以粗粒度 mtime 文件系统也漏不掉尾部写入——此路无残余，此前草案里担心的「同秒写入免重读」经查不成立。真正剩下的只有：`TestUsageStore.joinScan` 是镜像实现，真实实现变更时靠 store.test 新用例兜住同一时序，两侧漂移由该用例发现。
+
+**验证**：定向 store.test.ts 18 例全绿；段回归 usage+claude-usage+steward+ipc/boot 116 文件 /1457 例全绿；oxlint exit0。

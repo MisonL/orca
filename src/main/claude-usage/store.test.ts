@@ -719,6 +719,58 @@ describe('ClaudeUsageStore', () => {
     expect(JSON.parse(persisted)).not.toHaveProperty('processedFiles')
   })
 
+  it('waits the in-flight scan out, then rescans, when pricing a run that just ended', async () => {
+    // §9's exit reading: the third-party scan in flight may have read the transcript
+    // before the process died. joinScan must wait it out — and unlike refresh(false), which
+    // answers from the recent completion below and never waits, the reading must not join it.
+    const store = createStoreWithState({
+      scanState: {
+        enabled: true,
+        lastScanStartedAt: null,
+        lastScanCompletedAt: null,
+        lastScanError: null
+      }
+    })
+    // Prime the fingerprint and a recent completion, so refresh(false) takes its fast path.
+    await store.refresh(true)
+    vi.advanceTimersByTime(60_000)
+
+    let startScan = () => {}
+    let finishScan = () => {}
+    const scanStarted = new Promise<void>((resolve) => {
+      startScan = resolve
+    })
+    const scanFinished = new Promise<void>((resolve) => {
+      finishScan = resolve
+    })
+    vi.mocked(scanClaudeUsageFilesViaWorker).mockImplementationOnce(async () => {
+      startScan()
+      await scanFinished
+      return { sessions: [], dailyAggregates: [] }
+    })
+    const thirdParty = store.refresh(true)
+    await scanStarted
+
+    const usage = store.getAutomationRunUsage({
+      worktreeId: 'repo-1::/workspace/repo-a',
+      terminalSessionId: 'session-1',
+      startedAt: 1,
+      completedAt: Date.now(),
+      providerSessionOnly: true,
+      fresh: true
+    })
+
+    // Let the lookup reach its wait: the forced rescan may start only after the join ends.
+    await vi.advanceTimersByTimeAsync(0)
+    expect(scanClaudeUsageFilesViaWorker).toHaveBeenCalledTimes(2)
+
+    finishScan()
+    await thirdParty
+    expect((await usage).unavailableReason).toBe('no_matching_session')
+    // The exit reading ran its own scan after the third-party one ended, seeing what is on disk.
+    expect(scanClaudeUsageFilesViaWorker).toHaveBeenCalledTimes(3)
+  })
+
   it('joins a scan that is already in flight when the run finished before it started', async () => {
     const worktreeId = 'repo-1::/workspace/repo-a'
     const store = createStoreWithState({
