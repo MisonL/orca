@@ -138,17 +138,22 @@ describe('registerStewardHandlers', () => {
         runSummary({ id: 'late-same-ms', endedAt: 2000 }),
         runSummary({ id: 'unpriced', endedAt: 2000 }),
         runSummary({ id: 'unpriced-null', endedAt: 2000 }),
+        runSummary({ id: 'unpriced-claimless', endedAt: 2000 }),
         runSummary({ id: 'open', endedAt: null })
       ]),
       // Money that moved at the estimate stays unpriced even when the row landed in the very same
       // millisecond as the settlement: timestamps cannot order them, the figures can. 'late-same-ms'
       // settled at its estimate 2 while its row says 1; 'priced' settled at the row's own figure.
+      // Every named sample carries a reservation: a run that claimed no budget has no money that
+      // settled at an estimate, and must not be counted. 'unpriced-claimless' is that run.
       reservationOf: vi.fn((runId: string) =>
         runId === 'late-same-ms'
           ? { estimatedUsd: 2, settledAt: 3000 }
           : runId === 'priced'
             ? { estimatedUsd: 1, settledAt: 3000 }
-            : null
+            : runId === 'unpriced-claimless'
+              ? null
+              : { estimatedUsd: 2, settledAt: 3000 }
       ),
       getRunCost: vi.fn((runId: string) =>
         runId === 'priced'

@@ -4,7 +4,8 @@ import { RESERVATION_HEARTBEAT_MS } from './settle-cost'
 /**
  * The boot sweep for budget reservations whose owner died (M4 §9). A process that crashes between
  * claiming and settling leaves a row the heartbeat stops refreshing; after three periods it is an
- * orphan, and the sweep closes it **at its reserved amount** — counted as spent, never released.
+ * orphan, and the sweep closes it — **at the cost its run recorded, or at its reserved amount
+ * when nothing priced it** — counted as spent either way, never released.
  *
  * Runs before the router starts wiring anything, for the same reason the origin-claim sweep does: the
  * first judgement of this boot must already see the day as it really is, or it spends money a dead

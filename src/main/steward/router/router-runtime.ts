@@ -319,8 +319,9 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         // The two scans answer that by having no stop to call.
         const now = Date.now()
         // §9's router heartbeat: the reservations of runs still in flight are renewed, so a live run
-        // is never mistaken for an orphan, and then the ones whose beat stopped are closed at what
-        // they reserved. The order is the point — a blanket beat before the sweep would renew the
+        // is never mistaken for an orphan, and then the ones whose beat stopped are closed at their
+        // priced cost, or at what they reserved. The order is the point — a blanket beat before the
+        // sweep would renew the
         // dead rows too and no orphan would ever be recognised. Both run before the scans: a run the
         // watchdog is about to stop keeps its reservation until its own ending settles it, and a
         // closed ledger throws into the catch below — the next minute is the retry.

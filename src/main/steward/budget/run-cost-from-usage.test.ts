@@ -28,8 +28,8 @@ describe('runCostOfUsage', () => {
   })
 
   it('keeps the tokens of an unpriced session and leaves its dollars null', () => {
-    // Mutation: coerce a null price to zero → settlement would actually charge it, and the day
-    // loses the reservation's round-towards-refusing answer.
+    // Mutation: coerce a null price to zero → settlement would actually charge it, and a run
+    // whose real spending nobody priced would read as free.
     expect(runCostOfUsage('run-1', { ...known, estimatedCostUsd: null }, 7)).toMatchObject({
       inputTokens: 120,
       outputTokens: 30,

@@ -24,8 +24,8 @@ describe('settledUsdOf', () => {
   })
 
   it('settles at the reservation when nothing priced the run', () => {
-    // Mutation: settle an unpriced run at zero → "we do not know" rounds towards spending, which is
-    // the one direction a budget must never round.
+    // Mutation: settle an unpriced run at zero → 'we do not know' would read as costed,
+    // and the day's room goes on spending nobody measured.
     expect(settledUsdOf(2.5, null)).toEqual({ spentUsd: 2.5, source: 'reservation' })
     expect(settledUsdOf(2.5, { estimatedUsd: null, source: 'run-count' })).toEqual({
       spentUsd: 2.5,

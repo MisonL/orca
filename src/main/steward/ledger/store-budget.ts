@@ -138,8 +138,9 @@ export abstract class SerializedBudgetWriter extends SerializedOccurrenceWriter 
    * Scoped to in-flight runs on purpose. A blanket refresh would renew the rows a dead process left
    * behind as well, making "the heartbeat stopped" unreachable while any router lives — and with it
    * the reclaim this whole mechanism exists for. A run that ended without settling (or a run row
-   * that is gone) stops being refreshed and is swept after three periods, charged at what it
-   * reserved: the conservative half of §9's rule, since the money was already promised to a process.
+   * that is gone) stops being refreshed and is swept after three periods — charged at the figure
+   * its cost row reports when one priced it, and otherwise at what it reserved: the money stays
+   * counted either way, because it was already promised to a process.
    */
   heartbeatReservations(at: number): number {
     return this.runSerializedWrite(() => {
