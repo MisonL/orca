@@ -315,8 +315,8 @@ function takeRouterLease(store: LedgerStore, onLostTail?: () => void): RouterLea
 
 /** Stop the router and watching. Idempotent; the test seam and the explicit-stop path. */
 export function stopStewardRouter(): void {
-  // Any in-flight ownership — a takeover still awaiting recovery — reads this bump when it wakes and
-  // abandons instead of starting a router whose fence this stop has already lifted.
+  // The bump must land on every path that ends an ownership (the abandonment tests pin omissions);
+  // extra bumps elsewhere are unobservable, so no test pins this location itself — only gaps here.
   ownershipEpoch += 1
   stopViewerRetry()
   const stop = stopRouter

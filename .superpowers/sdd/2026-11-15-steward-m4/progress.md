@@ -1202,4 +1202,26 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - 变异：mT5d 精确仅打红新用例；mT5–mT8 全套复跑，失败用例名逐条对应；sha256 还原全部一致。
 - `tsc -p config/tsconfig.node.json`、`-p config/tsconfig.tc.web.json` exit 0；oxlint/oxfmt/`git diff --check` 干净。
 
-**评审席本轮确认项**：epoch 等价性（false ⟺ stop 被调过）、boot-owner 忽略返回值残留安全、takeRouterLease 抛错路径、判别联合三态、`lease===null` 不可达依据（SyncDatabase.path readonly）、二次 boot 替换与 declined 清 watch、A.1 两次 boot 序列与断言精确性、mT5 结论可独立重推、前七轮全部不变量（共享折叠/join 同函数/严格 session/金额判据/settled-or-will-settle 文案）静态复核未漂移、仓规（334/764 行、无 suppression、diff --check 干净）。
+**评审席本轮确认项**：epoch 等价性（false ⟺ stop 被调过）、boot-owner 忽略返回值残留安全、takeRouterLease 抛错路径、判别联合三态、`lease===null` 不可达依据（SyncDatabase.path readonly）、二次 boot 替换与 declined 清 watch、A.1 两次 boot 序列与断言精确性、mT5 结论可独立重推、前七轮全部不变量（共享折叠/join 同函数/严格 session/金额判据/settled-or-will-settle 文案）静态复核未漂移、仓规（334/758 行——764 为删除夹具用例前的旧数，第九轮已订正；无 suppression、diff --check 干净）。
+
+###第十五批·codex复审第九轮（复验 e56db5a209，2026-11-23）与收口
+
+第九轮评审结论「仍需返工」：阻断 0；重要 1（A.3：bump 挪进 `stopViewerRetry` 入口实测全绿——评审席按「bump 只能位于 stopStewardRouter」的验收口径判为测试充分性缺口）、次要 1（台账第八轮引用的测试行数 764 是删除夹具用例前的旧数，实为 758）。**B 项裁定：接受删除 boot 层死 pid 用例**（评审席独立确认 boot 与 retry 共用 `takeRouterLease`、无 boot 特有一支；判活契约归属 lease 层，`steward-lease.test.ts:199` 的 `spawnSync` 覆盖无平台 guard、风险单点在其归属层）。A.1 逐步序列推演确认断言精确（fence 2→null、`startRouterRuntime` 未被调用、`stopRouter` 在 stop 时刻仍为 null）；A.2 epoch 跨用例累积无隐患（只做相等比较）。
+
+**重要 1 的处置——反驳为等价变异，不改测试**：
+
+1. 评审席的观察**属实**：mT5g 形态（bump 移出 stop、放入 stopViewerRetry 入口）实测 31 例全绿、还原 sha 一致。
+2. 但「可全绿」不等于「有覆盖缺口」：`stopStewardRouter` 每次都调 `stopViewerRetry`，g 的 bump 集合是原版的**超集**——三个作废场景（retaken / second-boot / plain-stop）在 g 下依旧全部 bump，行为不变；g 多出的 bump 点（`startViewerRetry` 开头、`attemptTakeover` 赢约后）经逐路径核查**不可达任何在飞 ownership**（后者要执行到，前一次接管必已被 stop 作废），落在「无在飞」处即无观察对象。两版本在所有可达执行上逐位等价，无任何可观察契约能把它们分开——能分开它们的测试只能断言 bump 的源码位置，那正是仓规禁止的 change detector（AGENTS.md：fires on redesign, sleeps through bugs）。
+3. 反向完备性论证：漏 bump（少作废）四种形态 mT5（删比较）/mT5c（挪 onLost）/mT5d（挪 re-arm）/mT5f（只放 becomeOwner 入口、stop 不带）各有用例击红；过度 bump（误作废）会被成功接管用例击红。**行为契约两个方向都有钉子**，放置位置本身按定义不可测。
+4. 把这个边界写进 `stopStewardRouter` 的 bump 注释（约束型：钉 omission、明示位置本身不钉），替代原「解释为什么需要 epoch」的复述。
+5. mT5e（bump 加在 becomeOwner 入口、stop 保留）同理为等价变异：自我 bump 被紧随的捕获吸收。等价矩阵与结论记录于本批。
+
+**次要 1**：台账第七/八轮引用的 764 行订正为 758（已就地改，注明订正来源）。
+
+**验证（2026-11-23）**
+
+- 本轮生产改动仅 2 行注释替换 2 行；boot-ordering **31/31 全绿**（行为不变的直接证据）；oxlint/oxfmt/`git diff --check` 干净；文件 334 行不变。
+- mT5g 实测（评审形态）全绿 → 等价性论据；mT5f 实测三例红 → 「漏 bump」方向由 abandon 用例族整体覆盖。
+- 定向（boot-ordering+lease+orcad+boot.test）70 例与两套 tsc 随本批提交钩子复跑：见下。
+
+**接管线九轮评审的收口判定（作者）**：阻断清零；epoch 状态机、boot 兜底、观看/失主/接管失败路径、夹具与卫生均有独立评审确认 + 变异矩阵（mT1–mT8、mT5b–mT5g）钉死；剩余登记边界为 orcad 侧不重试、recovery 进程级一次性、Windows 实机时序。若第十轮不再出实质发现，本线以 `HEAD==main==返工提交` 收口。
