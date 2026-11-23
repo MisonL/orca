@@ -74,9 +74,9 @@ function openLedgerForBoot(ledgerPath: string): LedgerStore | null {
   return 'store' in after ? after.store : null
 }
 
-/** Set once per process; a second call must not re-run recovery over the same ledger. */
+/** Open runs once per process; recovery attempts never overlap, but each ownership may ask again. */
 let openPromise: Promise<LedgerStore | null> | null = null
-let recoveryPromise: Promise<void> | null = null
+let recoveryInFlight: Promise<void> | null = null
 
 /**
  * Open the steward ledger and install it as the process singleton. Runs once per process.
@@ -101,8 +101,10 @@ export function openStewardLedger(options: StewardBootOptions = {}): Promise<Led
 }
 
 /**
- * Recover the runs the ledger still holds open. Runs once per process: recovering twice would race
- * the first attempt. The caller must be the ledger's router owner (or its only host).
+ * Recover the runs the ledger still holds open. Attempts never overlap — two at once would race
+ * the first — but a call after a finished one runs again: the plan is a state machine over the
+ * open runs, so each new lease ownership gets a fresh look. That is what lets a takeover whose
+ * first attempt found the provider down recover once the provider answers again.
  *
  * Never throws: a failed recovery leaves the app (and launch recording) running without it.
  */
@@ -110,12 +112,20 @@ export function recoverStewardRuns(
   store: LedgerStore,
   options: StewardBootOptions = {}
 ): Promise<void> {
-  if (recoveryPromise === null) {
-    recoveryPromise = recoverOpenRuns(store, options).catch((error) => {
-      report('recovery failed; launches keep recording', error)
-    })
+  const inFlight = recoveryInFlight
+  if (inFlight !== null) {
+    return inFlight
   }
-  return recoveryPromise
+  const running = recoverOpenRuns(store, options).catch((error) => {
+    report('recovery failed; launches keep recording', error)
+  })
+  recoveryInFlight = running
+  running.finally(() => {
+    if (recoveryInFlight === running) {
+      recoveryInFlight = null
+    }
+  })
+  return running
 }
 
 /**
@@ -133,7 +143,7 @@ export async function bootStewardLedger(options: StewardBootOptions = {}): Promi
 /** Test-only: forget that boot ran, so the next calls run it again. */
 export function resetStewardBootForTests(): void {
   openPromise = null
-  recoveryPromise = null
+  recoveryInFlight = null
 }
 
 async function runOpen(options: StewardBootOptions): Promise<LedgerStore | null> {

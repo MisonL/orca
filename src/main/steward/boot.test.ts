@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SyncDatabase from '../sqlite/sync-database'
-import { bootStewardLedger, resetStewardBootForTests, type RecoveryStep } from './boot'
+import {
+  bootStewardLedger,
+  recoverStewardRuns,
+  resetStewardBootForTests,
+  type RecoveryStep
+} from './boot'
 import { setStewardChangeNotifier } from './ledger/change-notifier'
 import { getLedger, setLedger } from './ledger/ledger-singleton'
 import { clearTransitionMarker, raiseTransitionMarker } from './ledger/ledger-transition'
@@ -121,12 +126,17 @@ afterEach(() => {
 })
 
 describe('bootStewardLedger', () => {
-  it('runs recovery once and is idempotent', async () => {
+  it('gives every boot its own look, and only one look runs at a time', async () => {
+    // §6.1 Ruling 2's recovery contract: a finished attempt never strands the next ownership (a
+    // takeover whose provider was down recovers when it wins the lease again), while two attempts
+    // in flight share one plan — the race the guard exists for is the overlap, not the rerun.
     const path = ledgerPath()
     const recover = vi.fn(async () => [])
     await bootStewardLedger({ ledgerPath: path, recover, probeLive: completeProbe([]) })
     await bootStewardLedger({ ledgerPath: path, recover, probeLive: completeProbe([]) })
-    expect(recover).toHaveBeenCalledTimes(1)
+    expect(recover).toHaveBeenCalledTimes(2)
+    // Mutation: cache the settled promise forever → the second look never happens.
+    // Mutation: no in-flight join → see 'never runs two recoveries at once'.
   })
 
   it('installs the ledger so later launches are recorded', async () => {
@@ -427,6 +437,59 @@ describe('bootStewardLedger', () => {
     expect(states[0].state).toBe('running')
     expect(states[0].ptyId).toBe('pty-good-2')
     expect(readRunState(path, bad.id)).toBe('needs-human')
+  })
+
+  it('lets a new ownership recover after a skipped attempt (§6.1 Ruling 2 takeovers)', async () => {
+    const path = ledgerPath()
+    const cwd = temporaryDirectory()
+    const store = openAt(path)
+    const run = startRun(store, { cwd, ptyId: 'pty-1' })
+    const before = readRunState(path, run.id)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    // Ownership 1 (a desktop boot): the provider is down, so the recovery is skipped and the open
+    // run is left exactly as it was.
+    await recoverStewardRuns(store, {
+      probeLive: async () => ({ ids: new Set(), complete: false })
+    })
+    expect(readRunState(path, run.id)).toBe(before)
+
+    // Ownership 2 (a takeover after the provider returned): the plan is a state machine over the
+    // open runs, so the new owner gets its own look — the skipped run recovers now.
+    // Mutation: the once-per-process promise cache answers this instead of a fresh plan → no spawn.
+    const spawn = vi.fn(async () => 'pty-2')
+    await recoverStewardRuns(store, { spawn, probeLive: completeProbe([]) })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(readRunState(path, run.id)).toBe('running')
+    store.close()
+    warn.mockRestore()
+  })
+
+  it('never runs two recoveries at once', async () => {
+    const path = ledgerPath()
+    const cwd = temporaryDirectory()
+    const store = openAt(path)
+    startRun(store, { cwd, ptyId: 'pty-1' })
+    let releaseProbe = () => {}
+    const gate = new Promise<void>((resolve) => {
+      releaseProbe = resolve
+    })
+    const probeLive = vi.fn(async () => {
+      await gate
+      return { ids: new Set<string>(), complete: true }
+    })
+    const spawn = vi.fn(async () => 'pty-new')
+
+    // Two owners in flight at once — the overlap the guard exists for: the second call joins the
+    // first plan instead of starting a competing one. Mutation: drop the in-flight check → two plans.
+    const first = recoverStewardRuns(store, { probeLive, spawn })
+    const second = recoverStewardRuns(store, { probeLive, spawn })
+    expect(second).toBe(first)
+    releaseProbe()
+    await Promise.all([first, second])
+    expect(probeLive).toHaveBeenCalledTimes(1)
+    expect(spawn).toHaveBeenCalledTimes(1)
+    store.close()
   })
 
   it('does not recover the same run again on the next boot', async () => {

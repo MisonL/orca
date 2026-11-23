@@ -7,7 +7,7 @@ import { emitStewardChanged } from '../steward/ledger/change-notifier'
 import { ledgerDatabasePathOf } from '../steward/ledger/serialized-writer'
 import type { LedgerStore } from '../steward/ledger/store'
 import { acquireStewardLease, type StewardLeaseOwner } from '../steward/lease/lease-owner'
-import { LEASE_HEARTBEAT_MS } from '../steward/lease/steward-lease'
+import { LEASE_RETRY_MS } from '../steward/lease/steward-lease'
 import { startRouterRuntime } from '../steward/router/router-runtime'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 
@@ -75,10 +75,10 @@ type RouterInputs = {
 type ViewerContext = { store: LedgerStore; inputs: RouterInputs }
 
 /**
- * How often a viewer re-attempts the lease (§6.1, Ruling 2). A dead holder frees the lease at once;
- * a live holder that stopped beating frees it after the TTL, a few periods away.
+ * How often a viewer re-attempts the lease (§6.1, Ruling 2). Defined once at the lease layer so the
+ * desktop and orcad retry on the same period; re-exported here for this host's tests and timers.
  */
-export const TAKEOVER_RETRY_MS = LEASE_HEARTBEAT_MS
+export const TAKEOVER_RETRY_MS = LEASE_RETRY_MS
 
 /** Present only while this process watches someone else's lease; cleared on takeover and by stop. */
 let viewerTimer: { stop(): void } | null = null

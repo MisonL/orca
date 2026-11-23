@@ -1225,3 +1225,25 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - 定向（boot-ordering+lease+orcad+boot.test）70 例与两套 tsc 随本批提交钩子复跑：见下。
 
 **接管线九轮评审的收口判定（作者）**：阻断清零；epoch 状态机、boot 兜底、观看/失主/接管失败路径、夹具与卫生均有独立评审确认 + 变异矩阵（mT1–mT8、mT5b–mT5g）钉死；剩余登记边界为 orcad 侧不重试、recovery 进程级一次性、Windows 实机时序。若第十轮不再出实质发现，本线以 `HEAD==main==返工提交` 收口。
+
+###第十六批（2026-11-23，用户指令「发现的问题全部优化好」：收回三条登记边界）
+
+起因：第九批复验收口时，剩余登记边界为「orcad 侧不重试接管」「recovery 进程级一次性」「Windows 实机时序」。前两条属**可自修的代码缺口**（第三条是外部条件），按用户指令就地消掉，并把 orcad-steward 的租约状态机拆出以满足 max-lines。
+
+1. **recovery 由「进程级一次性」改为「在飞互斥、完成可再问」**（`src/main/steward/boot.ts`）：`recoveryPromise`（缓存到进程结束）换成 `recoveryInFlight`（在飞时 join，落地后置空）。依据：`recoverOpenRuns` 是关于 open runs 的状态机（证活跳过、证死重生、未知交人），重跑安全；provider 缺席时 `probeInventory` 返回 `complete:false`、run 原样不动。这样接管者首次恢复撞上 provider 未就绪、之后再赢回租约时可以补一次恢复。新增两条用例：「lets a new ownership recover after a skipped attempt」与「never runs two recoveries at once」；原「runs recovery once and is idempotent」改写为「gives every boot its own look, and only one look runs at a time」（期望值 1→2）。
+   - 变异：b1b（把 finally 里的置空删掉，恢复成永不重跑）→ 新跳过用例红；b2（删掉在飞 join）→ 并发用例红。均在干净树实测 RED(expected) 并 sha 还原。
+
+2. **orcad 侧接管重试（§6.1 Ruling 2 的守护形态对齐）**：`LEASE_RETRY_MS = LEASE_HEARTBEAT_MS` 定义在 lease 层，桌面 `TAKEOVER_RETRY_MS` 改为引用它。`orcad-steward` 重写为**活状态机**：`mode`/`fencing` 变成 live getter（owner↔viewer 随租约移动翻转）；观看时按 `LEASE_RETRY_MS` 重试；失主时 release（停 router、清 router-actions、`holdLeaseFence(null)`、停心跳、关独立连接）→ 重新发布 viewer 网关 → 再武装重试 → 回调 `onLeaseLost`；接管经 `becomeOwner`（fence → recover → **ownershipEpoch 复核** → wire → publish），epoch 只在 release 时 bump，恢复期间租约若又易主则该次接管作废（否则会用已被撤销的 fence 起一个判官）；boot 时 runtime 为 null 不取租约（桌面同规则）。
+   - 变异：o1（boot 失主后不重试）→「takes the lease back once the holder's heartbeat ages out」红；o2（失主不清 fence）→「keeps recording launches」红；o3（恢复落地不看 epoch）→「abandons a takeover whose recovery landed after the lease went away again」红；o4（boot 接线失败保留租约、不释放不重试）→ 新增用例「releases the lease it took when wiring fails at boot, and retries until it can judge」红。四条均在干净树实测 RED(expected) 并 sha 还原。
+
+3. **拆分 `orcad-steward.ts`（max-lines 300）**：租约生命史（类型、`hostOverLedger`、`openLeaseConnection`、`publishGateway`）落入新文件 `orcad-steward-lease-life.ts`（有效行 227），入口文件只留 boot 序列、`unavailableHost`、`currentStewardLease`、`stewardHasOpenRuns`、`stewardLedgerNow` 与启动注册（149 行）。orcad 测试新增一条 boot 接线失败用例（11 例）。
+
+**本轮排除的坑（工具面，如实登记）**：`npx tsc -p config/tsconfig.node.json`（无 `--noEmit`）按 composite 配置**真的往 src/ 里 emit 了 662 个 .js/.d.ts**，且 `tsc -p` 会因 src 下同名 .js 存在而让 Vitest 解析到陈旧产物——o4 变异一度「GREEN」，根因是新测试跑在 17:18 生成的旧 `.js` 上；旧 .js 落盘时新用例尚未存在。处置：把 662 个误产物整体搬到 `/tmp/steward-tsc-spill-20261123/`（不删，可回查），此后一律用 `node node_modules/typescript/bin/tsc --noEmit -p … --composite false`（同 package.json `typecheck:tsc:*` 的口径）。教训入记忆：类型检查必须走 noEmit 入口；变异「存活」先怀疑产物陈旧。
+
+**验证（2026-11-23，干净树、无 .js 产物）**
+
+- 定向：orcad 两套 **13 例全绿**；boot.test + boot-ordering + lease 三套 **66 例全绿**；orcad 单测（含新接线失败用例）11 例全绿。
+- 段回归 `src/main/orcad` + boot.test + bootstrap-ordering + lease：**91 文件 / 719 例，3 败 683 过**；三败均为既有平台/负载型（`orcad-forked-child-paths` 的 `/var` vs `/private/var` 拼写；`orcad-push-startup` 一条 30s 超时、单跑 11/11 绿；`orcad-runtime-entry-artifacts` 30s 超时、单跑 `--testTimeout=240000` 2/2 绿）。三者都不 import 本轮任何改动模块（逐文件 grep 无 steward），台账第五/七/九批已多次登记同一现象。
+- `tsc --noEmit -p config/tsconfig.node.json --composite false`、`--noEmit -p config/tsconfig.tc.web.json --composite false` 均 exit 0；oxlint（orcad 两文件+三个测试+lease）exit 0；oxfmt --check 干净；`git diff --check` 干净。
+
+**仍未消的两条（外部条件，非代码可修）**：GitHub/IM 适配器要平台身份 spike 与外部凭据；§6.3 两条端到端升级验收要真机跑真升级。另登记一条**设计面缺口**（见下条调查）：run-count 口径标签 `budgetBasisFor` 无生产调用方、远端 summary 无未定价字段、orcad 无成本行——这三者是同一件事的三面，已在「§9 口径标注」下留档待设计裁定，不在本批擅改冻结面。

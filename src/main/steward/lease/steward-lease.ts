@@ -24,6 +24,12 @@ export const LEASE_TTL_MS = 60_000
 /** How often a holder renews. Three beats fit inside one TTL, so two missed beats are tolerated. */
 export const LEASE_HEARTBEAT_MS = 20_000
 
+/**
+ * How often a viewer host (desktop window or orcad) re-attempts the lease (§6.1, Ruling 2). A dead
+ * holder frees the lease at once; a live holder that stopped beating frees it after the TTL.
+ */
+export const LEASE_RETRY_MS = LEASE_HEARTBEAT_MS
+
 export type LeaseRow = {
   holder: string
   pid: number
