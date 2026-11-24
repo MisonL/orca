@@ -196,15 +196,28 @@ export default function StewardPage(): React.JSX.Element {
   // §7.3: ⌥←/→ cycle the three tabs from anywhere in the view, and the pick persists like a click.
   const onTabCycleKeys = useStewardTabCycleKeys(tab, selectTab)
 
-  // The header only claims what a settled read showed; until then it says it is still opening.
-  const statusLine = error
-    ? translate('auto.components.steward.StewardPage.statusUnavailable', 'Ledger unavailable')
-    : !firstReadSettled
-      ? translate('auto.components.steward.StewardPage.statusOpening', 'Opening the ledger')
-      : translate(
-          'auto.components.steward.StewardPage.statusRunning',
-          'Orca is running · ledger open'
+  // The header only claims what a settled read showed; until then it says it is still opening. While
+  // a remote source is picked it names that source instead — the local ledger's state is not what is
+  // on screen, and saying it here would read as a claim about the remote one.
+  const statusLine =
+    remoteSource !== null
+      ? translate(
+          'auto.components.steward.StewardPage.statusRemote',
+          'Showing the steward on {{value0}}',
+          {
+            value0:
+              remoteEnvironments.find((environment) => environment.id === remoteSource)?.name ??
+              remoteSource
+          }
         )
+      : error
+        ? translate('auto.components.steward.StewardPage.statusUnavailable', 'Ledger unavailable')
+        : !firstReadSettled
+          ? translate('auto.components.steward.StewardPage.statusOpening', 'Opening the ledger')
+          : translate(
+              'auto.components.steward.StewardPage.statusRunning',
+              'Orca is running · ledger open'
+            )
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden" onKeyDown={onTabCycleKeys}>

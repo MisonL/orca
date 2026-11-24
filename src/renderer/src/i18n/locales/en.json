@@ -19260,7 +19260,8 @@
           "statusOpening": "Opening the ledger",
           "openSettings": "Steward settings",
           "sourceLabel": "Showing",
-          "sourceLocal": "This machine"
+          "sourceLocal": "This machine",
+          "statusRemote": "Showing the steward on {{value0}}"
         },
         "StewardPageSkeleton": {
           "loading": "Loading the steward ledger"
