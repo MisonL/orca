@@ -86,7 +86,12 @@ export type StewardApi = {
    * Daemon shape (§6.2/§6.4): read orcad's ledger through the paired connection. Only the four
    * `steward.read.*` methods are accepted; anything else answers `reachable: false`.
    */
+  /**
+   * Remote shape (§6.2/§6.4): read a steward on a named paired environment. Only the four
+   * `steward.read.*` methods are accepted; anything else answers `reachable: false`.
+   */
   remoteRead: (args: {
+    environmentId: string
     method:
       | 'steward.read.summary'
       | 'steward.read.projects'
@@ -94,8 +99,10 @@ export type StewardApi = {
       | 'steward.read.outcomes'
     params?: { sinceAt?: number; limit?: number }
   }) => Promise<StewardRemoteReadResult>
-  /** Daemon shape: forward one card answer to orcad; an unreachable host is a recorded non-delivery. */
-  remoteAnswer: (args: StewardHumanActionArgs) => Promise<StewardRemoteAnswerResult>
+  /** Remote shape: forward one card answer to that environment's steward. */
+  remoteAnswer: (
+    args: StewardHumanActionArgs & { environmentId: string }
+  ) => Promise<StewardRemoteAnswerResult>
   /** Subscribe to ledger changes; the returned function unsubscribes. */
   onChanged: (callback: (payload: StewardChangedPayload) => void) => () => void
 }

@@ -221,6 +221,35 @@ describe('the remote projections', () => {
     expect(second.ledgerMaxUpdatedAt).toBeGreaterThan(first.ledgerMaxUpdatedAt)
   })
 
+  it('a windowed read hands back a cursor inside the window, not the table maximum', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    for (const index of [1, 2, 3]) {
+      const decision = ledger.claimTrigger({
+        projectId: PROJECT_ID,
+        taskId: null,
+        runId: null,
+        triggerId: `window-${String(index)}`,
+        inputJson: '{}'
+      })
+      ledger.appendProjectEventOnce({
+        projectId: PROJECT_ID,
+        kind: 'decision-pending',
+        dedupeKey: `decision:${String(decision.id)}`,
+        payload: '{}',
+        at: index
+      })
+    }
+    const first = remoteDecisions(db, { limit: 2 }, 10)
+    expect(first.rows).toHaveLength(2)
+    // Mutation: `cursorOf` reads the whole table's maximum → the cursor equals the third row's stamp,
+    // so the second read is empty and the third decision is never delivered.
+    const second = remoteDecisions(db, { sinceAt: first.ledgerMaxUpdatedAt, limit: 2 }, 10)
+    expect(second.rows).toHaveLength(1)
+    expect(second.rows[0]?.decisionRef).not.toBe(first.rows[0]?.decisionRef)
+  })
+
   it('an outcome row shows a derived label with no worker text', () => {
     const ledger = store()
     seedProject(ledger)

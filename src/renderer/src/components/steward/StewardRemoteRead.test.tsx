@@ -31,7 +31,7 @@ describe('StewardRemoteRead', () => {
       reachable: true,
       rows: [row(), row({ ref: 'card-2', kind: 'card', label: '待答卡片', state: 'pending' })]
     })
-    render(<StewardRemoteRead refreshKey={1} read={read} />)
+    render(<StewardRemoteRead environmentId="env-1" refreshKey={1} read={read} />)
     expect(await screen.findByText('已验收')).toBeTruthy()
     expect(screen.getByText('待答卡片')).toBeTruthy()
   })
@@ -40,7 +40,12 @@ describe('StewardRemoteRead', () => {
     const onUnreachable = vi.fn()
     const read = async (): Promise<StewardRemoteOutcomesList> => ({ reachable: false, rows: [] })
     const { container } = render(
-      <StewardRemoteRead refreshKey={1} read={read} onUnreachable={onUnreachable} />
+      <StewardRemoteRead
+        environmentId="env-1"
+        refreshKey={1}
+        read={read}
+        onUnreachable={onUnreachable}
+      />
     )
     // Mutation: render an empty section on `reachable: false` → the container is not null and the
     // failure looks like "nothing produced".
@@ -56,11 +61,14 @@ describe('StewardRemoteRead', () => {
     ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
       steward: { remoteRead }
     }
-    render(<StewardRemoteRead refreshKey={1} />)
+    render(<StewardRemoteRead environmentId="env-1" refreshKey={1} />)
     // Mutation: call `listOutcomeRows` (the local ledger) instead → orcad is never asked and this
     // assertion fails.
     await waitFor(() =>
-      expect(remoteRead).toHaveBeenCalledWith({ method: 'steward.read.outcomes' })
+      expect(remoteRead).toHaveBeenCalledWith({
+        environmentId: 'env-1',
+        method: 'steward.read.outcomes'
+      })
     )
   })
 })

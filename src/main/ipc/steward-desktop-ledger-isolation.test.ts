@@ -19,6 +19,7 @@ import { describe, expect, it } from 'vitest'
 const SOURCES = join(import.meta.dirname, '..')
 const DESKTOP_OBSERVER_SOURCES = [
   'ipc/steward-remote-observer.ts',
+  'ipc/steward-desktop-rpc-bridge.ts',
   'ipc/steward.ts',
   'steward/remote/remote-projection.ts',
   'runtime/rpc/steward-read-rpc.ts'

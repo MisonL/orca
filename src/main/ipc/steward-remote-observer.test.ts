@@ -1,10 +1,10 @@
 /**
- * The desktop's observer channels (M4 §6.2 C-M4-6 item 4, §6.4): a read that cannot reach orcad says
- * so instead of showing an empty list, and an undeliverable answer becomes a visible
- * `answer-undelivered` record rather than a silent drop.
+ * The desktop's remote-half (M4 §6.2 C-M4-6, §6.4): a read that cannot be made says why in the
+ * view's own words, and an answer that never reached the instance is reported to the caller — never
+ * written into this machine's ledger, because the remote card's id has no meaning here.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getLedgerMock, handleHandlers, makeLedger } from './steward-test-support'
+import { getLedgerMock, handleHandlers } from './steward-test-support'
 import {
   answerOnce,
   installStewardDesktopRpcBridge,
@@ -13,94 +13,127 @@ import {
   type StewardDesktopRpcBridge
 } from './steward-remote-observer'
 
-// Every case starts from the registered channels: the harness's own pre-test reset clears the map
-// after module evaluation, so registration has to happen per test rather than once at import.
 beforeEach(() => {
   getLedgerMock.mockReset()
   registerStewardObserverHandlers()
 })
 
-function bridge(response: unknown): StewardDesktopRpcBridge {
-  return {
-    callerScope: vi.fn(() => ({
-      kind: 'runtime-paired' as const,
-      grants: ['steward-read' as const]
-    })),
-    call: vi.fn(async () => response as Awaited<ReturnType<StewardDesktopRpcBridge['call']>>)
-  }
+function bridge(response: unknown): StewardDesktopRpcBridge & { call: ReturnType<typeof vi.fn> } {
+  return { call: vi.fn(async () => response as never) }
 }
 
 describe('steward remote observer', () => {
-  it('reports a read as unreachable when there is no bridge at all', async () => {
+  it('reports unreachable when no dialer is installed at all', async () => {
     installStewardDesktopRpcBridge(null)
-    // Mutation: return `{ reachable: true, result: { rows: [] } }` on a missing bridge — an empty
-    // list that looks authoritative.
-    expect(await readOnce('steward.read.projects', {})).toEqual({
+    // Mutation: answer `reachable: true, result: { rows: [] }` with no bridge — an authoritative-looking empty list.
+    expect(await readOnce('env-1', 'steward.read.projects', {})).toEqual({
       reachable: false,
       reason: 'unreachable'
     })
   })
 
-  it('reports a refused or throwing call as unreachable', async () => {
-    const refused = bridge({
+  it('maps a refusal by its code instead of flattening every failure into unreachable', async () => {
+    const forbidden = bridge({
       id: '1',
       ok: false,
-      error: { code: 'steward_unavailable', message: 'x' },
+      error: { code: 'forbidden', message: 'not granted' },
       _meta: {}
     })
-    installStewardDesktopRpcBridge(refused)
-    expect((await readOnce('steward.read.projects', {})).reachable).toBe(false)
+    installStewardDesktopRpcBridge(forbidden)
+    // Mutation: map every failure to 'unreachable' → a stale pairing reads as a dead host and the
+    // person re-pairs the network instead of the device.
+    expect(await readOnce('env-1', 'steward.read.projects', {})).toEqual({
+      reachable: false,
+      reason: 'forbidden'
+    })
+    const noSteward = bridge({
+      id: '2',
+      ok: false,
+      error: { code: 'steward_unavailable', message: 'none' },
+      _meta: {}
+    })
+    installStewardDesktopRpcBridge(noSteward)
+    expect(await readOnce('env-1', 'steward.read.projects', {})).toEqual({
+      reachable: false,
+      reason: 'no-steward'
+    })
     const broken: StewardDesktopRpcBridge = {
-      callerScope: () => ({ kind: 'runtime-paired', grants: ['steward-read'] }),
       call: async () => {
         throw new Error('socket closed')
       }
     }
     installStewardDesktopRpcBridge(broken)
-    expect((await readOnce('steward.read.projects', {})).reachable).toBe(false)
-    installStewardDesktopRpcBridge(null)
-  })
-
-  it('passes a successful read through unchanged', async () => {
-    const ok = bridge({ id: '1', ok: true, result: { ledgerMaxUpdatedAt: 9, rows: [] }, _meta: {} })
-    installStewardDesktopRpcBridge(ok)
-    const answer = await readOnce('steward.read.projects', { sinceAt: 3 })
-    expect(answer).toEqual({ reachable: true, result: { ledgerMaxUpdatedAt: 9, rows: [] } })
-    expect(ok.call).toHaveBeenCalledWith('steward.read.projects', { sinceAt: 3 }, expect.anything())
-    installStewardDesktopRpcBridge(null)
-  })
-
-  it('the IPC read refuses a method the observer never exposes', async () => {
-    installStewardDesktopRpcBridge(bridge({ id: '1', ok: true, result: {}, _meta: {} }))
-    const handler = handleHandlers.get('steward:remote:read')
-    if (handler === undefined) {
-      throw new Error('steward:remote:read was not registered')
-    }
-    // Mutation: forward any method name → the call lands on `steward.control`.
-    expect(await handler({}, { method: 'steward.control', params: {} })).toEqual({
+    expect(await readOnce('env-1', 'steward.read.projects', {})).toEqual({
       reachable: false,
       reason: 'unreachable'
     })
     installStewardDesktopRpcBridge(null)
   })
 
-  it('an answer that cannot be delivered is recorded, not dropped', async () => {
+  it('dials exactly the environment the caller named', async () => {
+    const server = bridge({
+      id: '1',
+      ok: true,
+      result: { ledgerMaxUpdatedAt: 9, rows: [] },
+      _meta: {}
+    })
+    installStewardDesktopRpcBridge(server)
+    const answer = await readOnce('env-7', 'steward.read.projects', { sinceAt: 3 })
+    expect(answer).toEqual({ reachable: true, result: { ledgerMaxUpdatedAt: 9, rows: [] } })
+    // Mutation: drop the environment and use a "default" one → this lands on the wrong instance.
+    expect(server.call).toHaveBeenCalledWith('env-7', 'steward.read.projects', { sinceAt: 3 })
     installStewardDesktopRpcBridge(null)
-    const ledger = makeLedger({ appendProjectEventOnce: vi.fn(() => true) })
-    getLedgerMock.mockReturnValue(ledger)
-    const answer = await answerOnce({ action: 'acknowledge', targetId: 'event:12' })
-    expect(answer).toEqual({ ok: false, code: 'steward_unreachable', delivered: false })
+  })
+
+  it('refuses a method the observer never exposes, and a read with no environment', async () => {
+    const server = bridge({ id: '1', ok: true, result: {}, _meta: {} })
+    installStewardDesktopRpcBridge(server)
+    const handler = handleHandlers.get('steward:remote:read')
+    if (handler === undefined) {
+      throw new Error('steward:remote:read was not registered')
+    }
+    // Mutation: forward any method name → the call lands on `steward.control`.
+    expect(
+      await handler({}, { environmentId: 'env-1', method: 'steward.control', params: {} })
+    ).toEqual({ reachable: false, reason: 'unreachable' })
+    expect(await handler({}, { method: 'steward.read.projects', params: {} })).toEqual({
+      reachable: false,
+      reason: 'unknown-environment'
+    })
+    // Neither refusal reached the socket.
+    expect(server.call).not.toHaveBeenCalled()
+    installStewardDesktopRpcBridge(null)
+  })
+
+  it('passes the environment through an answer, and never writes to this machine ledger', async () => {
+    const server = bridge({ id: '1', ok: true, result: {}, _meta: {} })
+    installStewardDesktopRpcBridge(server)
+    const answer = await answerOnce('env-3', { action: 'acknowledge', targetId: 'event:12' })
+    expect(answer).toEqual({ ok: true })
+    expect(server.call).toHaveBeenCalledWith('env-3', 'steward.humanAction', {
+      action: 'acknowledge',
+      targetId: 'event:12'
+    })
+    installStewardDesktopRpcBridge(null)
+  })
+
+  it('reports an undelivered answer to the caller without touching the local ledger', async () => {
+    installStewardDesktopRpcBridge(null)
     const handler = handleHandlers.get('steward:remote:answer')
     if (handler === undefined) {
       throw new Error('steward:remote:answer was not registered')
     }
-    await handler({}, { action: 'acknowledge', targetId: 'event:12' })
-    // Mutation: drop `recordUndelivered` → nothing is appended and the click leaves no trace.
-    expect(ledger.appendProjectEventOnce).toHaveBeenCalledWith(
-      expect.objectContaining({
-        projectId: 'project-1',
-        payload: expect.stringContaining('answer-undelivered')
-      })
+    const answer = await handler(
+      {},
+      { environmentId: 'env-1', action: 'acknowledge', targetId: 'event:12' }
     )
+    // Mutation: restore the old `answer-undelivered` append → a remote id is hung on a local project.
+    expect(answer).toEqual({
+      ok: false,
+      code: 'steward_unreachable',
+      delivered: false,
+      reason: 'unreachable'
+    })
+    expect(getLedgerMock).not.toHaveBeenCalled()
   })
 })

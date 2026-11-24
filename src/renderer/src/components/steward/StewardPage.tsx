@@ -1,8 +1,6 @@
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Settings2 } from 'lucide-react'
 import { translate } from '@/i18n/i18n'
-import { cn } from '@/lib/utils'
 import { useAppStore } from '@/store'
 import type {
   StewardDecisionView,
@@ -25,24 +23,22 @@ import { StewardLedgerPane } from './steward-ledger-pane'
 import { StewardMessageComposer } from './steward-message-composer'
 import { StewardSettingsPane } from './steward-budget-setting'
 import { StewardOutcomesPane } from './StewardOutcomesPane'
+import { StewardRemotePane } from './StewardRemotePane'
+import { StewardSourcePicker } from './steward-source-picker'
+import { StewardTabs } from './steward-tabs'
 import { buildLedgerProjects } from './steward-ledger-model'
 import { mergePendingProjectEvents, mergePendingRuns, RUNS_LIMIT } from './steward-ledger-read'
-import { countPending, isStewardTab, STEWARD_TABS, type StewardTab } from './steward-view-types'
+import { countPending, isStewardTab, type StewardTab } from './steward-view-types'
 import { useStewardLedger } from './use-steward-ledger'
 import { useStewardTabCycleKeys } from './use-steward-keyboard'
 
-function tabLabel(tab: StewardTab): string {
-  if (tab === 'briefing') {
-    return translate('auto.components.steward.StewardPage.tabBriefing', 'Briefing')
-  }
-  if (tab === 'ledger') {
-    return translate('auto.components.steward.StewardPage.tabLedger', 'Project ledger')
-  }
-  return translate('auto.components.steward.StewardPage.tabDecisions', 'Needs your call')
-}
-
 export default function StewardPage(): React.JSX.Element {
   const ledger = useStewardLedger()
+  // §6.4: which steward this page shows. The desktop always runs its own (see `main-process-ready`),
+  // so the choice is never inferred from "has a ledger" — it is named here, and the local view is
+  // untouched while a remote one is shown.
+  const remoteEnvironments = useAppStore((s) => s.runtimeEnvironments)
+  const [remoteSource, setRemoteSource] = useState<string | null>(null)
   const {
     projectEvents,
     runs,
@@ -217,96 +213,88 @@ export default function StewardPage(): React.JSX.Element {
           {translate('auto.components.steward.StewardPage.heading', 'Steward')}
         </h1>
         <p className="text-xs text-muted-foreground">{statusLine}</p>
+        <div className="ml-auto">
+          <StewardSourcePicker
+            options={remoteEnvironments.map((environment) => ({
+              id: environment.id,
+              name: environment.name
+            }))}
+            value={remoteSource}
+            onChange={(next) => setRemoteSource(next)}
+          />
+        </div>
       </header>
       {error ? (
         <StewardPageErrorBanner code={error.code} refreshing={refreshing} onRetry={refresh} />
       ) : null}
-      <div
-        role="tablist"
-        aria-label={translate('auto.components.steward.StewardPage.tabsLabel', 'Steward sections')}
-        className="flex shrink-0 items-end gap-1 border-b border-border px-4"
-      >
-        {STEWARD_TABS.map((id) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            onClick={() => selectTab(id)}
-            className={cn(
-              '-mb-px border-b-2 px-3 py-2 text-sm transition-colors',
-              tab === id
-                ? 'border-primary text-foreground'
-                : 'border-transparent text-muted-foreground hover:text-foreground'
-            )}
-          >
-            {tabLabel(id)}
-          </button>
-        ))}
-        <button
-          type="button"
-          aria-label={translate(
-            'auto.components.steward.StewardPage.openSettings',
-            'Steward settings'
-          )}
-          aria-pressed={showSettings}
-          onClick={() => setShowSettings((open) => !open)}
-          className={cn(
-            'ml-auto -mb-px px-2 py-2 transition-colors',
-            showSettings ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
-          )}
-        >
-          <Settings2 className="size-4" aria-hidden />
-        </button>
-      </div>
-      <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col overflow-auto">
-        {loading ? (
-          <StewardPageSkeleton />
-        ) : error && !hasData ? null : showSettings ? (
-          <StewardSettingsPane
-            budget={budget}
-            onBudgetChange={(next) => updateSettings({ stewardBudget: next })}
+      {remoteSource !== null ? (
+        <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col overflow-auto">
+          <StewardRemotePane
+            environmentId={remoteSource}
+            environmentName={
+              remoteEnvironments.find((environment) => environment.id === remoteSource)?.name ??
+              remoteSource
+            }
           />
-        ) : (
-          <>
-            {tab === 'briefing' || tab === 'decisions' ? (
-              <div className="px-6 pt-4">
-                <StewardMessageComposer
+        </div>
+      ) : (
+        <>
+          <StewardTabs
+            tab={tab}
+            showSettings={showSettings}
+            onSelect={selectTab}
+            onToggleSettings={() => setShowSettings((open) => !open)}
+          />
+          <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col overflow-auto">
+            {loading ? (
+              <StewardPageSkeleton />
+            ) : error && !hasData ? null : showSettings ? (
+              <StewardSettingsPane
+                budget={budget}
+                onBudgetChange={(next) => updateSettings({ stewardBudget: next })}
+              />
+            ) : (
+              <>
+                {tab === 'briefing' || tab === 'decisions' ? (
+                  <div className="px-6 pt-4">
+                    <StewardMessageComposer
+                      projects={ledger.projects}
+                      draft={messageDraft}
+                      projectId={messageProjectId}
+                      onDraftChange={setMessageDraft}
+                      onProjectChange={setMessageProjectId}
+                    />
+                  </div>
+                ) : null}
+                <StewardBody
+                  tab={tab}
+                  hasData={hasData}
                   projects={ledger.projects}
-                  draft={messageDraft}
-                  projectId={messageProjectId}
-                  onDraftChange={setMessageDraft}
-                  onProjectChange={setMessageProjectId}
+                  runs={runs}
+                  projectEvents={projectEvents}
+                  pendingRuns={pendingRuns}
+                  pendingProjectEvents={pendingProjectEvents}
+                  tasks={tasks}
+                  tasksFailed={tasksFailed}
+                  outcomes={outcomes}
+                  outcomesFailed={outcomesFailed}
+                  schedules={schedules}
+                  schedulesFailed={schedulesFailed}
+                  unpricedEndedRuns={unpricedEndedRuns}
+                  budgetBasis={budgetBasis}
+                  lastSeenAt={lastSeenAt}
+                  lastSeenReadFailed={lastSeenReadFailed}
+                  decisions={decisions}
+                  decisionsReadFailed={decisionsReadFailed}
+                  highlightFirstDecision={highlightFirstDecision}
+                  onChanged={refresh}
+                  refreshKey={ledger.refreshing}
                 />
-              </div>
-            ) : null}
-            <StewardBody
-              tab={tab}
-              hasData={hasData}
-              projects={ledger.projects}
-              runs={runs}
-              projectEvents={projectEvents}
-              pendingRuns={pendingRuns}
-              pendingProjectEvents={pendingProjectEvents}
-              tasks={tasks}
-              tasksFailed={tasksFailed}
-              outcomes={outcomes}
-              outcomesFailed={outcomesFailed}
-              schedules={schedules}
-              schedulesFailed={schedulesFailed}
-              unpricedEndedRuns={unpricedEndedRuns}
-              budgetBasis={budgetBasis}
-              lastSeenAt={lastSeenAt}
-              lastSeenReadFailed={lastSeenReadFailed}
-              decisions={decisions}
-              decisionsReadFailed={decisionsReadFailed}
-              highlightFirstDecision={highlightFirstDecision}
-              onChanged={refresh}
-              refreshKey={ledger.refreshing}
-            />
-          </>
-        )}
-      </div>
+              </>
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }

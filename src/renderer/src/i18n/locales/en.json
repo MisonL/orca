@@ -19258,7 +19258,9 @@
           "statusRunning": "Orca is running · ledger open",
           "tabsLabel": "Steward sections",
           "statusOpening": "Opening the ledger",
-          "openSettings": "Steward settings"
+          "openSettings": "Steward settings",
+          "sourceLabel": "Showing",
+          "sourceLocal": "This machine"
         },
         "StewardPageSkeleton": {
           "loading": "Loading the steward ledger"
@@ -19541,6 +19543,20 @@
               "globalCapHint": "Default 60.",
               "globalNoCap": "No daily cap in total"
             }
+          },
+          "remote": {
+            "forbidden": "This machine is paired with that Orca, but was not granted steward access. Pair it again to grant it.",
+            "noSteward": "That Orca is reachable but has no steward running.",
+            "unknownEnvironment": "That environment is no longer known to this machine.",
+            "unreachable": "The steward instance on that machine cannot be reached.",
+            "answerRefused": "That instance refused the answer.",
+            "answerUndelivered": "The answer did not arrive. It is not recorded here; try again.",
+            "heading": "Steward on another machine",
+            "independent": "That instance dispatches and keeps its own ledger. This Orca still runs its own steward.",
+            "reading": "Reading that instance…",
+            "projects": "Projects",
+            "openRuns": "Sessions open",
+            "pendingCards": "Cards waiting"
           }
         },
         "StewardPermissionSelect": {

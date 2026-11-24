@@ -1,0 +1,26 @@
+/**
+ * What the desktop's remote steward channels answer (M4 §6.2/§6.4). Split from `steward-view-types`
+ * for its line budget; re-exported there so the IPC and preload layers keep one import site.
+ */
+
+/**
+ * Why a remote steward call produced no answer: unreachable, refused for lack of the paired grant, a
+ * host with no steward, or an environment this profile does not know. The view words each one.
+ */
+export type StewardRemoteFailureReason =
+  | 'unreachable'
+  | 'forbidden'
+  | 'no-steward'
+  | 'unknown-environment'
+
+export type StewardRemoteReadResult =
+  | { reachable: true; result: Record<string, unknown> }
+  | { reachable: false; reason: StewardRemoteFailureReason }
+
+/**
+ * The forwarded card answer. `delivered: false` means the call never reached the instance; the view
+ * offers a retry. Nothing is written to this machine's ledger — a remote card id means nothing here.
+ */
+export type StewardRemoteAnswerResult =
+  | { ok: true }
+  | { ok: false; code: string; delivered: boolean; reason?: StewardRemoteFailureReason }

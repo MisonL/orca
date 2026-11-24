@@ -1,0 +1,170 @@
+// @vitest-environment happy-dom
+
+/**
+ * The remote pane (§6.4): it polls the environment it names, words each refusal differently, and
+ * answers a card through that environment only. Non-delivery is shown, never written locally.
+ */
+import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { REMOTE_POLL_MS, StewardRemotePane } from './StewardRemotePane'
+
+type Answer =
+  | { reachable: true; result: Record<string, unknown> }
+  | { reachable: false; reason: string }
+
+const summary = {
+  ledgerMaxUpdatedAt: 4,
+  projects: 2,
+  openRuns: 1,
+  pendingDecisions: 1,
+  pendingCards: 1,
+  budgetBasis: null
+}
+
+function harness(answerFor: (method: string) => Answer) {
+  const remoteRead = vi.fn(async ({ method }: { method: string }) => answerFor(method))
+  const remoteAnswer = vi.fn(async () => ({ ok: true as const }))
+  ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
+    steward: { remoteRead, remoteAnswer }
+  }
+  return { remoteRead, remoteAnswer }
+}
+
+const rows = {
+  'steward.read.summary': summary,
+  'steward.read.decisions': {
+    ledgerMaxUpdatedAt: 4,
+    rows: [
+      {
+        decisionRef: 'ref-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        projectRef: 'ref-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        targetId: 'event:12',
+        stage: 'pending',
+        rule: 'dispatch',
+        verdictKind: 'escalate',
+        reason: 'needs a person',
+        originRef: null,
+        at: 3
+      }
+    ]
+  },
+  'steward.read.outcomes': {
+    ledgerMaxUpdatedAt: 4,
+    rows: [
+      {
+        ref: 'task-1',
+        projectRef: 'ref-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        kind: 'task',
+        state: 'accepted',
+        label: '已验收',
+        at: 3
+      }
+    ]
+  }
+}
+
+beforeEach(() => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+})
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('the remote steward pane', () => {
+  it('words a refusal by its reason instead of showing an empty steward', async () => {
+    harness((method) =>
+      method === 'steward.read.summary'
+        ? { reachable: false, reason: 'forbidden' }
+        : { reachable: false, reason: 'forbidden' }
+    )
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    // Mutation: render every failure as 'unreachable' → a stale pairing reads as a dead host.
+    await waitFor(() =>
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('pair')
+    )
+  })
+
+  it('reads the environment it was given, and never another', async () => {
+    const { remoteRead } = harness((method) => ({
+      reachable: true,
+      result: rows[method as keyof typeof rows]
+    }))
+    render(<StewardRemotePane environmentId="env-9" environmentName="Build box" />)
+    await waitFor(() => expect(remoteRead).toHaveBeenCalled())
+    // Mutation: drop the environment from the call → the desktop's own steward is queried instead.
+    for (const call of remoteRead.mock.calls) {
+      expect((call[0] as { environmentId?: string }).environmentId).toBe('env-9')
+    }
+  })
+
+  it('answers through the environment and reloads after a successful answer', async () => {
+    const { remoteRead, remoteAnswer } = harness((method) => ({
+      reachable: true,
+      result: rows[method as keyof typeof rows]
+    }))
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-decision]')).not.toBeNull()
+    )
+    const before = remoteRead.mock.calls.length
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-steward-remote-decision] button')?.click()
+    })
+    expect(remoteAnswer).toHaveBeenCalledWith({
+      environmentId: 'env-1',
+      action: 'approve-dispatch-once',
+      targetId: 'event:12'
+    })
+    await waitFor(() => expect(remoteRead.mock.calls.length).toBeGreaterThan(before))
+  })
+
+  it('shows a non-delivery as a retryable sentence and writes nothing anywhere', async () => {
+    harness((method) => ({ reachable: true, result: rows[method as keyof typeof rows] }))
+    const remoteAnswer = vi.fn(async () => ({
+      ok: false as const,
+      code: 'steward_unreachable',
+      delivered: false
+    }))
+    ;(
+      globalThis as unknown as { window: { api: { steward: Record<string, unknown> } } }
+    ).window.api.steward['remoteAnswer'] = remoteAnswer
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-decision]')).not.toBeNull()
+    )
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-steward-remote-decision] button')?.click()
+    })
+    // Mutation: restore `recordUndelivered` → it calls getLedger, which this test never provides.
+    await waitFor(() =>
+      expect(container.querySelectorAll('[role="alert"]').length).toBeGreaterThan(0)
+    )
+  })
+
+  it('polls, so an open pane follows the other instance without a change feed', async () => {
+    vi.useFakeTimers()
+    const { remoteRead } = harness((method) => ({
+      reachable: true,
+      result: rows[method as keyof typeof rows]
+    }))
+    render(<StewardRemotePane environmentId="env-1" environmentName="Build box" />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    const first = remoteRead.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS)
+    })
+    // Mutation: drop the interval → the pane freezes on whatever it read when it mounted.
+    expect(remoteRead.mock.calls.length).toBeGreaterThan(first)
+  })
+})

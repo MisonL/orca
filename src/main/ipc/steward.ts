@@ -31,6 +31,8 @@ import {
 } from '../../shared/steward-view-types'
 import { registerStewardOutcomeHandlers } from './steward-outcomes'
 import { registerStewardObserverHandlers } from './steward-remote-observer'
+import { installDesktopStewardRpcBridge } from './steward-desktop-rpc-bridge'
+import { getRuntimeEnvironmentRegistryRoot } from './runtime-environments/runtime-environment-registry-root'
 import { registerStewardM3Handlers } from './steward-m3'
 import { registerStewardScheduleHandlers } from './steward-schedules'
 import { unpricedEndedOf } from '../steward/budget/unpriced-ended'
@@ -61,6 +63,9 @@ const EVENT_NOT_FOUND: StewardError = { error: { code: 'steward_event_not_found'
 export function registerStewardHandlers(): void {
   registerStewardOutcomeHandlers()
   registerStewardObserverHandlers()
+  // §6.4's remote view dials an environment's steward over its paired runtime connection; install
+  // the production dialer here so the observer channels are not permanently `unknown-environment`.
+  installDesktopStewardRpcBridge(getRuntimeEnvironmentRegistryRoot())
 
   // The subscriber is process-wide and last-install-wins, so registering twice replaces the push
   // target instead of stacking a second one. The payload is exactly `{ scope, projectId? }`.

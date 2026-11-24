@@ -42,7 +42,12 @@ function rowsAfter<T extends { updatedAt?: unknown }>(
     .slice(0, limit)
 }
 
-/** The cursor a client passes back next time: the highest `updatedAt` it can still be handed. */
+/**
+ * The cursor a client passes back next time: the highest `updatedAt` among the rows actually handed
+ * over. It must be read from the window, not the table: a `limit`-truncated answer whose cursor came
+ * from a later row would skip every row between the cut and that stamp, and no later read would ever
+ * return them.
+ */
 function cursorOf(rows: readonly { updatedAt?: unknown }[], sinceAt: number): number {
   let max = sinceAt
   for (const row of rows) {
@@ -143,7 +148,7 @@ export function remoteProjects(
     .map((row) => ({ ...row, updatedAt: Number(row.createdAt) })) as ProjectRow[]
   const window = rowsAfter(rows, arg)
   return {
-    ledgerMaxUpdatedAt: cursorOf(rows, arg.sinceAt ?? 0),
+    ledgerMaxUpdatedAt: cursorOf(window, arg.sinceAt ?? 0),
     rows: window.map((row) => ({
       projectRef: remoteRefFor(db, 'project', String(row.id), now),
       kind: String(row.kind) as StewardRemoteProject['kind'],
@@ -172,11 +177,13 @@ export function remoteDecisions(
     .all() as DecisionRow[]
   const window = rowsAfter(rows, arg)
   const projected: StewardRemoteDecision[] = []
+  const delivered: DecisionRow[] = []
   for (const row of window) {
     const eventId = cardEventId(db, Number(row.id))
     if (eventId === null) {
       continue
     }
+    delivered.push(row)
     const originKey = originKeyOf(row.triggerJson)
     projected.push({
       decisionRef: remoteRefFor(db, 'decision', String(row.id), now),
@@ -193,7 +200,7 @@ export function remoteDecisions(
       at: Number(row.updatedAt ?? 0)
     })
   }
-  return { ledgerMaxUpdatedAt: cursorOf(rows, arg.sinceAt ?? 0), rows: projected }
+  return { ledgerMaxUpdatedAt: cursorOf(delivered, arg.sinceAt ?? 0), rows: projected }
 }
 
 /** The outcome states a 成果 row can carry, in the words the remote label uses. */
@@ -241,8 +248,10 @@ export function remoteOutcomes(
        ORDER BY id`
     )
     .all()
+  const taskWindow = rowsAfter(taskRows, arg)
+  const cardWindow = rowsAfter(cardRows, arg)
   const rows: StewardRemoteOutcome[] = [
-    ...rowsAfter(taskRows, arg).map((row) => {
+    ...taskWindow.map((row) => {
       const outcome = outcomeKindOf(row.outcome)
       const state = outcomeStateOf({
         outcome,
@@ -260,7 +269,7 @@ export function remoteOutcomes(
         at: Number(row.updatedAt ?? 0)
       }
     }),
-    ...rowsAfter(cardRows, arg).map((row) => ({
+    ...cardWindow.map((row) => ({
       ref: `card-${String(row.id)}`,
       projectRef: remoteRefFor(db, 'project', String(row.projectId), now),
       kind: 'card' as const,
@@ -271,7 +280,7 @@ export function remoteOutcomes(
   ]
   rows.sort((a, b) => a.at - b.at)
   return {
-    ledgerMaxUpdatedAt: cursorOf([...taskRows, ...cardRows], arg.sinceAt ?? 0),
+    ledgerMaxUpdatedAt: cursorOf([...taskWindow, ...cardWindow], arg.sinceAt ?? 0),
     rows
   }
 }

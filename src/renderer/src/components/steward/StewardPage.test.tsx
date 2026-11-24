@@ -27,7 +27,9 @@ const storeMock = vi.hoisted(() => {
       pendingStewardDecisionFocus: false,
       clearPendingStewardDecisionFocus,
       settings: {} as { stewardBudget?: Record<string, unknown> },
-      updateSettings
+      updateSettings,
+      // §6.4: the page offers a remote source only for paired environments; the shell tests run local.
+      runtimeEnvironments: [] as { id: string; name: string }[]
     },
     clearPendingStewardDecisionFocus,
     updateSettings

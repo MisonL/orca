@@ -18,8 +18,6 @@ import type {
   StewardListRunsResult,
   StewardListTasksArgs,
   StewardListTasksResult,
-  StewardRemoteAnswerResult,
-  StewardRemoteReadResult,
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
   StewardSubmitMessageArgs,
@@ -71,10 +69,8 @@ export const stewardApi = {
   /** M4 §5.4: create one timer. Desktop-local, per §6.2's two-remote-writes rule. */
   createSchedule: (args: StewardCreateScheduleArgs): Promise<StewardCreateScheduleResult> =>
     ipcRenderer.invoke('steward:createSchedule', args),
-  remoteRead: (args): Promise<StewardRemoteReadResult> =>
-    ipcRenderer.invoke('steward:remote:read', args),
-  remoteAnswer: (args: StewardHumanActionArgs): Promise<StewardRemoteAnswerResult> =>
-    ipcRenderer.invoke('steward:remote:answer', args),
+  remoteRead: (args) => ipcRenderer.invoke('steward:remote:read', args),
+  remoteAnswer: (args) => ipcRenderer.invoke('steward:remote:answer', args),
   onChanged: (callback: (payload: StewardChangedPayload) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: StewardChangedPayload) =>
       callback(payload)

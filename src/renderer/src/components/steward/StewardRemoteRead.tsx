@@ -8,7 +8,7 @@
  * cannot be made, it says so in the banner's channel instead of rendering an empty section, because
  * "unreachable" and "nothing was produced" must never look alike.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type React from 'react'
 import { translate } from '@/i18n/i18n'
 import type { StewardRemoteOutcome } from '../../../../shared/steward-remote-types'
@@ -19,6 +19,8 @@ export type StewardRemoteOutcomesList = {
 }
 
 export type StewardRemoteReadProps = {
+  /** Which paired environment's steward to read; the desktop always runs its own, so it is named. */
+  environmentId: string
   /** Changes whenever something asks for a refresh; the component re-reads on each new value. */
   refreshKey: unknown
   /** Called when orcad could not be reached, so the page can show its banner once. */
@@ -27,9 +29,11 @@ export type StewardRemoteReadProps = {
   read?: () => Promise<StewardRemoteOutcomesList>
 }
 
-export function defaultRemoteOutcomesRead(): Promise<StewardRemoteOutcomesList> {
+export function defaultRemoteOutcomesRead(
+  environmentId: string
+): Promise<StewardRemoteOutcomesList> {
   return window.api.steward
-    .remoteRead({ method: 'steward.read.outcomes' })
+    .remoteRead({ environmentId, method: 'steward.read.outcomes' })
     .then((answer) =>
       answer.reachable
         ? {
@@ -44,15 +48,18 @@ export function defaultRemoteOutcomesRead(): Promise<StewardRemoteOutcomesList> 
 }
 
 export function StewardRemoteRead({
+  environmentId,
   refreshKey,
   onUnreachable,
-  read = defaultRemoteOutcomesRead
+  read
 }: StewardRemoteReadProps): React.JSX.Element | null {
   const [list, setList] = useState<StewardRemoteOutcomesList | null>(null)
+  const defaultRead = useMemo(() => () => defaultRemoteOutcomesRead(environmentId), [environmentId])
+  const readNow = read ?? defaultRead
 
   useEffect(() => {
     let cancelled = false
-    void read().then((answer) => {
+    void readNow().then((answer) => {
       if (cancelled) {
         return
       }
@@ -64,7 +71,7 @@ export function StewardRemoteRead({
     return () => {
       cancelled = true
     }
-  }, [refreshKey, onUnreachable, read])
+  }, [refreshKey, onUnreachable, readNow])
 
   if (list === null || !list.reachable) {
     // Nothing, or the banner from the page: either way no empty-state masquerade.

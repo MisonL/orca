@@ -485,19 +485,9 @@ export function countPending(
   return count
 }
 
-/**
- * Daemon shape (M4 §6.2/§6.4): the desktop's read of orcad through its paired connection. A failed
- * call is `reachable: false` — the view says 「管家实例不可达」 — never an empty list that looks like
- * "the steward produced nothing".
- */
-export type StewardRemoteReadResult =
-  | { reachable: true; result: Record<string, unknown> }
-  | { reachable: false; reason: 'unreachable' }
-
-/**
- * The forwarded card answer. `delivered: false` means the call never reached orcad; the click is
- * recorded locally as `answer-undelivered` and the person is told to retry (C-M4-6 item 4).
- */
-export type StewardRemoteAnswerResult =
-  | { ok: true }
-  | { ok: false; code: string; delivered: boolean }
+// The remote channels' shapes live in their own file; re-exported so existing imports keep working.
+export type {
+  StewardRemoteAnswerResult,
+  StewardRemoteFailureReason,
+  StewardRemoteReadResult
+} from './steward-remote-channel-types'

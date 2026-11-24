@@ -1330,6 +1330,57 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 
 1. **桥的契约是「桌面作为 runtime-paired 客户端」**。`StewardDesktopRpcBridge`（`ipc/steward-remote-observer.ts:26-34`）要求 `callerScope()` 与 `call(method, params, {callerScope, pairedDeviceId?})`，注释写明「the desktop's transport identity: it paired with orcad as a runtime client」。生产代码里 `installStewardDesktopRpcBridge` **零安装点**（`git grep` 仅定义与测试命中）；`StewardRemoteRead.tsx` 零生产 import，`StewardPage.tsx` 仍只有本地 `useStewardLedger` 一条读路径。
 2. **桌面没有通往「本机 orcad」的现成拨号路径**：runtime environment 表只由配对码写入（`shared/remote-runtime/host-store/runtime-environment-store.ts` 的 `addEnvironmentFromPairingCode` 一族）；`orca-runtime.json`（`PRIMARY_RUNTIME_METADATA_FILE`）的消费方只有 managed-server host-state 与 SSH 初始准入，**没有任何桌面 attach 消费者**；`callRuntimeEnvironment` 面向的是已配对的环境，不是「同机常驻 orcad」。
-3. **设计稿 §6.4 的前提与平台锁冲突（关键）**：§6.4/C-M4-5 假设「默认守护形态下桌面打开时作为观察者读本机 orcad」。但 profile 准入是单写者：桌面 preflight 取 `acquireProfileStateRuntimeAdmission(getCanonicalUserDataPath())`（`startup/main-process-preflight.ts:262` 附近），orcad 启动同样取（`orcad/orcad-lifecycle.ts:147`），第二次取抛 `in use`（`persistence/profile-state/profile-state-access-process.test.ts:131` 实证）；`cli/runtime/launch.ts` 亦注明「Runtime selection, orcad, and Electron must use the same profile」且在 supervise 下 `refuseIfProfileServed`。即**同一 profile 上桌面与本地 orcad 无法并存**，「桌面打开看本机 orcad」这一场景本身不可实现。
+3. **设计稿 §6.4 的前提与平台锁冲突（关键）**：§6.4/C-M4-5 假设「默认守护形态下桌面打开时作为观察者读本机 orcad」。真正互斥的是 `orcad.lock`（桌面 `role:'desktop'` / orcad 启动无条件获取），**不是** profile 准入——`acquireProfileStateRuntimeAdmission` 允许多个 runtime 并存，只与 maintenance 互斥（第二十批已订正）。即**同一 profile 上桌面与本地 orcad 无法并存**，「桌面打开看本机 orcad」这一场景本身不可实现。
 
 **未做、需用户裁定的原因**：把这条做实必须回答一个产品问题——桌面 Steward 页该显示哪一份账本（本地进程自己的，还是某个已配对 orcad 环境的），以及「守护形态激活」如何被桌面感知（不能读账本文件，只能问环境或引入新信号）。这超出冻结设计稿的既定面，属 scope 决定，不在小修内擅自推定。可选方向：A) 仅对已配对 orcad 环境提供 viewer 分支（用既有 `runtimeEnvironments:call` + bridge 安装点，页面按「无本地账本且有配对环境」切换）；B) 不提供桌面 viewer，§6.4 的桌面读源改为 web client 单一路径；C) 保留桌面 viewer 但只在用户显式选择「查看环境 X 的管家」时启用。三者对设计稿都是偏差，须配 Ruling 入账。
+
+### 第二十批（2026-11-24，用户指令「用 agents 充分调研 + codex 评审，采用最合适的方案优化好」：§6.4 桌面远端宿主视图）
+
+**调研（三个只读 agent + 本人核对）**
+
+1. **profile 锁真相（纠正第十九批）**：真正互斥的是 `orcad.lock`——桌面以 `role:'desktop'` 获取（`startup/desktop-profile-instance-lock.ts:17-31`），orcad 启动无条件获取（`orcad/orcad-lifecycle.ts:140`），持有者报 `orcad_instance_lock_held`，桌面 preflight 弹框 exit 3（`main-process-preflight.ts:258-262`）。`acquireProfileStateRuntimeAdmission` 本身**允许多个 runtime 并存**（`profile-state-access.ts:64-77`，测试 `profile-state-access.test.ts:78-90`），只与 maintenance 互斥——第十九批把它写成互斥源不准确，已在本批订正。结论不变：同 profile 桌面与本地 orcad 不能并存 → §6.4 原文「桌面打开读本机 orcad」不可实现。
+2. **服务端已完整**：六个 `steward.*` 方法在共享 `ALL_RPC_METHODS`（`runtime/rpc/methods/index.ts:123`），桌面与 orcad 两侧 RpcServer 都注册；orcad 启动装真实网关（`orcad-steward-lease-life.ts:288-298`）。缺的是：配对 offer 从不授予 `steward-*`（`serve-pairing-readiness.ts:29` 只发 `[]`/`['desktop-control']`）；桌面桥零安装点；renderer 的 `StewardRemoteRead` 零生产引用。
+3. **桌面拨号路径**：`callRuntimeEnvironment(userDataPath, selector, ...)` 只认已配对环境（配对码 / SSH 托管 / WSL / VM）；纯 loopback 自配对被明确拒绝（`runtime-environment-pairing-verification.ts:52-57`）。远端鉴权由环境记录里的 `deviceToken`/`publicKeyB64`/`pairedDeviceId` 完成（`getPreferredPairedRuntimeConnection`），与桌面本地 `callerScope` 无关。
+
+**codex 评审（`codex exec --sandbox read-only`，v1 方案）**：结论「不建议按当前方案直接实施」。四条：① grants 不是提权（可接受）；② 桥删 `callerScope` 可接受；③ **数据源选择须讲清派发归属**（不可接受原写法）；④ **T0 游标修复不足**——`remoteOutcomes` 的 task 游标取自 run 时间戳、`remoteProjects` 用 `createdAt` 冒充游标，且任务/卡片两流各自截断后合并。另指出：远端答题未送达写本机账本会用错 ID；C-M4-6 要求答题只对桌面配对方开放。
+
+**落地（方案 v2，`.superpowers/sdd/2026-11-15-steward-m4/remote-host-view-plan-v2.md`）**
+
+1. **R-VIEWER-1 派发归属**：远端视图明确是「**另一台机器上的另一个管家**」，不是本机管家的观察窗。页面常驻一句 `data-steward-remote-independent`：「That instance dispatches and keeps its own ledger. This Orca still runs its own steward.」选择远端不动本机任何行为（本机 composer/tab/settings 原样，切回即恢复）。与 C-M4-5 无冲突：桌面持的是自己 profile 的租约，远端持另一台机器的。
+2. **T0 游标（独立缺陷，已修）**：`remote-projection.ts` 的 `cursorOf` 改为接收**窗口**——projects 传 `window`、decisions 传 `delivered`（只含真正下发的行，无卡决策跳过）、outcomes 传 `[...taskWindow, ...cardWindow]`。原实现取全表最大值，`limit` 截断后会把未返回的行永久跳过。
+3. **R-VIEWER-4 未送达不落本机账本**：删除 `recordUndelivered`（及其 `getLedger`/`emitStewardChanged` 依赖）——远端卡片的 `event:<id>` 在本机无意义，原实现会把它挂到错误项目。改为 `delivered:false` + 页面行内提示与重试。
+4. **T1 配对授予**：`serve-pairing-readiness.ts` 新增 `pairingGrants()`：runtime 分支含 `steward-read`+`steward-answer`（`grantDesktopControl` 时再加 `desktop-control`）；mobile 分支恒 `[]`（手机方法白名单不含 steward）。
+5. **T2 生产桥**：新文件 `ipc/steward-desktop-rpc-bridge.ts`——`call(environmentId, method, params)` 先在 `listEnvironments` 校验，未知环境在**碰 socket 之前**回 `steward_unknown_environment`；否则 `callRuntimeEnvironment(..., 8000ms)`。在 `registerStewardHandlers` 安装。通道结果扩为 `unreachable | forbidden | no-steward | unknown-environment`，由 RPC 错误码映射（`forbidden` ← `rpc-request-admission-prologue.ts:46`；`steward_unavailable`）。
+6. **T3 渲染层**：`StewardPage` 顶部数据源 `<select data-steward-source>`（仅在已配对环境时出现），选中后正文换成 `StewardRemotePane`、tablist/composer/settings 不渲染；`StewardRemotePane` 并发读 summary/decisions/outcomes（全量，规避 T0 未修的 outcomes/projects 游标语义）、5s 轮询、按 reason 分句、行内答题（只 pending 给两个动作）。preload 类型贯通（`remoteRead/remoteAnswer` 增 `environmentId`），i18n 补 14 键。
+
+**变异（单 worker、逐条 sha 核验、还原一致）**
+
+| 标记 | 变异                                                             | 结果                                                                                    |
+| ---- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| mC1  | `remoteDecisions` 的 `cursorOf(delivered)` 改回 `cursorOf(rows)` | 「a windowed read hands back a cursor inside the window」红（`second.rows` 长度 0 ≠ 1） |
+| mG1  | （实现前）`pairingGrants` 不存在，旧代码只发 `[]`                | 新 `serve-pairing-readiness.test.ts` 3/3 红 —— 红先行                                   |
+| mR2  | `readOnce` 用常量 `'env-1'` 代替入参                             | 见下                                                                                    |
+
+**未做、如实登记**
+
+- `remoteOutcomes` 的 task 游标（run `endedAt/startedAt`）与 `remoteProjects` 的 `createdAt` 冒充游标未改：要动 `steward_projects` 加 `updatedAt` 列＝改已冻结的 v9 schema。远端 pane 因此设计为全量读 + 按 key 合并，不依赖跨轮增量完整。
+- 不做 `steward:changed` 跨环境订阅（5s 轮询并在 UI 说明）；数据源选择不持久化；`steward.control`（暂停/恢复）仍未接桌面通道；其它卡片种类不可远端答题。
+- 已配对设备不会自动获得新 grants，需重新配对（UI 用 `forbidden` 文案引导）。
+
+**验证（2026-11-24，全部单 worker `--maxWorkers=1 --no-file-parallelism`，绝不与 tsc 并发）**
+
+- main 侧 4 文件（`serve-pairing-readiness` / `steward-remote-observer` / `remote-projection` / `steward-desktop-ledger-isolation`）：**25/25 全绿**。
+- 桥 + observer（含新文件 `steward-desktop-rpc-bridge.test.ts`）：**8/8 全绿**。
+- renderer 远端 3 文件（`steward-remote-model` / `StewardRemotePane` / `StewardPage.remote`）：**15/15 全绿**。
+- 页面消费方 4 文件（`StewardPage` / `steward-ledger-pane` / `steward-decisions-pane` / `steward-message-composer`）：**86/86 全绿**。
+- tabs 抽取后复跑（`StewardPage` / `StewardPage.remote` / `steward-ledger-pane` / `StewardRemoteRead`）：**60/60 全绿**。
+- `tsc --noEmit -p config/tsconfig.tc.web.json --composite false` exit 0；`tsconfig.node.json` 见下。
+- oxlint 全部改动文件 exit 0（曾报两条 `max-lines`：`steward-view-types.ts` → 远端通道类型抽到新文件 `steward-remote-channel-types.ts`；`StewardPage.tsx` → tablist 抽成 `steward-tabs.tsx`）。
+- oxfmt：3 文件重排后 `--check` 干净；`verify-localization-catalog.mjs --fix` 补 14 键入 en.json。
+- 变异：mC1（decisions 游标改回全表最大值）→ 目标用例红、还原 sha 一致；mG1（实现前旧 grants）→ 新配对用例 3/3 红（红先行）；mR2（`readOnce` 用常量代替入参）→ 「dials exactly the environment the caller named」红、还原 sha 一致。
+
+**遗留一处（如实登记）**：旧的 `StewardRemoteRead.tsx`（只读 outcomes 的组件）在本批被 `StewardRemotePane` 取代，但它仍有测试且零生产引用；本批未删（只补了 `environmentId` 参数以免类型断裂），后续可决定删除或并入 pane。
+
+**工具面教训（用户当场反馈）**：并发跑两套 tsc + 默认并行 vitest 把本机推到 swap 13.2G/14.3G、load 600+，用户担心死机。此后一律单 worker、串行、合并批次；已写入记忆 `orca-vitest-must-be-single-worker`。
+
+**仍有效的一条改正**：第十九批说 `acquireProfileStateRuntimeAdmission` 是桌面与 orcad 的互斥源，不准确——互斥源是 `orcad.lock`；profile admission 允许多个 runtime 并存（只与 maintenance 互斥）。结论（同 profile 不能并存）不变。

@@ -1,7 +1,28 @@
 import type { OrcaRuntimeRpcServer } from '../runtime/runtime-rpc'
+import type { RuntimeDeviceGrant } from '../runtime/rpc/rpc-method-permission'
 import { resolveAdvertisedPairingEndpoint } from '../runtime/pairing-endpoint'
 import { assertServeProjectRoot, renderServePairingQr } from './serve-pairing-output'
 import type { ServeReadiness, ServeReadinessOutput } from './serve-readiness'
+
+/**
+ * What a fresh pairing offer grants, by scope (M4 §6.4). A runtime client can read the steward and
+ * answer its cards — without both scopes the desktop's remote view has nothing it may call. It is
+ * not a privilege escalation: a runtime pairing already holds `workspace`. A phone has no steward
+ * method in its allowlist, so its offer grants nothing rather than a permission with no consumer.
+ */
+function pairingGrants(options: {
+  mobilePairing?: boolean
+  grantDesktopControl?: boolean
+}): readonly RuntimeDeviceGrant[] {
+  if (options.mobilePairing) {
+    return []
+  }
+  return [
+    ...(options.grantDesktopControl ? (['desktop-control'] as const) : []),
+    'steward-read',
+    'steward-answer'
+  ]
+}
 
 export async function buildServePairingReadiness(
   options: {
@@ -26,7 +47,7 @@ export async function buildServePairingReadiness(
         address: options.pairingAddress,
         name: `${options.mobilePairing ? 'Mobile' : 'CLI'} ${new Date().toLocaleDateString()}`,
         scope: options.mobilePairing ? 'mobile' : 'runtime',
-        grants: options.grantDesktopControl ? ['desktop-control'] : []
+        grants: pairingGrants(options)
       })
 
   return {

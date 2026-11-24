@@ -1,42 +1,43 @@
 /**
- * The desktop's observer half (M4 design §6.2 C-M4-6, §6.4): in daemon shape the ledger belongs to
- * orcad, the desktop holds no router, and this file is how the window still sees and answers.
+ * The desktop's remote-half of the steward view (M4 design §6.2 C-M4-6, §6.4): the window reads a
+ * steward that lives on another machine, over that environment's paired runtime connection.
  *
- * Two channels, both local-only and both `ipcMain`:
+ * Both channels are local-only `ipcMain`. The environment is chosen per call — this desktop always
+ * runs its own steward (its own profile, its own ledger), so "which instance" can never be inferred
+ * from the process; the view names it, and the bridge dials exactly that environment.
  *
- * - `steward:remote:read` reads through the paired runtime connection (the same four projections a
- *   web client gets), never by opening the ledger file. When orcad is unreachable the answer says so
- *   (`reachable: false`), which the view renders as 「管家实例不可达」 instead of an empty list.
- * - `steward:remote:answer` forwards one card answer over `steward.humanAction`. An orcad that cannot
- *   be reached is **not** silently dropped: the click is recorded locally as an `answer-undelivered`
- *   event on the card's project (when a local ledger exists) and the view is told to say so, so the
- *   person can retry after the instance is back (C-M4-6 item 4).
+ * - `steward:remote:read` asks for one of the four read projections. A call that cannot be made, or
+ *   that the remote refused, says why: `unreachable`, `forbidden` (the paired device was never granted
+ *   `steward-read`), `no-steward` (the host is reachable but runs no steward) or `unknown-environment`.
+ *   The view renders each as its own sentence instead of an empty list.
+ * - `steward:remote:answer` forwards one card answer over `steward.humanAction`. A non-delivery is
+ *   reported to the caller (`delivered: false`) and **never** written to this machine's ledger: the
+ *   remote card's id has no meaning here, so recording it locally would hang the note on an unrelated
+ *   project.
  */
 import { ipcMain } from 'electron'
 import type { RpcResponse } from '../runtime/rpc/core'
-import type { RpcCallerScope } from '../runtime/rpc/rpc-caller-scope'
-import type { StewardRemoteReadArg } from '../../shared/steward-remote-types'
-import type { StewardRemoteProject } from '../../shared/steward-remote-types'
+import type { StewardRemoteProject, StewardRemoteReadArg } from '../../shared/steward-remote-types'
 import { isRemoteRef } from '../steward/ledger/store-remote-refs'
 import type { StewardHumanActionArgs } from '../../shared/steward-view-types'
-import { getLedger } from '../steward/ledger/ledger-singleton'
-import { emitStewardChanged } from '../steward/ledger/change-notifier'
 
-/** What this file needs from the desktop's own runtime connection; injected so tests need none. */
+/** Why a remote steward call produced no answer. Each maps to its own sentence in the view. */
+export type StewardRemoteFailureReason =
+  | 'unreachable'
+  | 'forbidden'
+  | 'no-steward'
+  | 'unknown-environment'
+
+/** What this file needs from the desktop's runtime dialing; injected so tests need none. */
 export type StewardDesktopRpcBridge = {
-  /** The desktop's transport identity: it paired with orcad as a runtime client. */
-  callerScope: () => RpcCallerScope
-  call: (
-    method: string,
-    params: unknown,
-    options: { callerScope: RpcCallerScope; pairedDeviceId?: string }
-  ) => Promise<RpcResponse>
+  /** Call one method on the named environment's runtime. Identity comes from that environment's pair. */
+  call: (environmentId: string, method: string, params: unknown) => Promise<RpcResponse>
 }
 
 export type StewardRemoteReadChannel =
   | {
       reachable: false
-      reason: 'unreachable'
+      reason: StewardRemoteFailureReason
     }
   | {
       reachable: true
@@ -45,7 +46,13 @@ export type StewardRemoteReadChannel =
 
 export type StewardRemoteAnswerChannel =
   | { ok: true }
-  | { ok: false; code: string; delivered: boolean }
+  | {
+      ok: false
+      code: string
+      /** `false` means the call never reached the instance; the view offers a retry. */
+      delivered: boolean
+      reason?: StewardRemoteFailureReason
+    }
 
 let bridge: StewardDesktopRpcBridge | null = null
 
@@ -53,7 +60,7 @@ export function installStewardDesktopRpcBridge(next: StewardDesktopRpcBridge | n
   bridge = next
 }
 
-/** The four reads the desktop may ask orcad for; anything else is refused before the socket. */
+/** The four reads the desktop may ask a remote steward for; anything else is refused before the socket. */
 const READ_METHODS: ReadonlySet<string> = new Set([
   'steward.read.summary',
   'steward.read.projects',
@@ -61,56 +68,82 @@ const READ_METHODS: ReadonlySet<string> = new Set([
   'steward.read.outcomes'
 ])
 
+/** RPC error codes that are not "unreachable": they answer with a reason the view can word. */
+function reasonOfErrorCode(code: string): StewardRemoteFailureReason {
+  if (code === 'forbidden') {
+    return 'forbidden'
+  }
+  if (code === 'steward_unavailable') {
+    return 'no-steward'
+  }
+  return code === 'steward_unknown_environment' ? 'unknown-environment' : 'unreachable'
+}
+
 export function registerStewardObserverHandlers(): void {
   ipcMain.handle(
     'steward:remote:read',
     async (
       _event,
-      args?: { method?: string; params?: StewardRemoteReadArg }
+      args?: {
+        environmentId?: string
+        method?: string
+        params?: StewardRemoteReadArg
+      }
     ): Promise<StewardRemoteReadChannel> => {
       const method = args?.method
       if (method === undefined || !READ_METHODS.has(method)) {
         return { reachable: false, reason: 'unreachable' }
       }
-      return readOnce(method, args?.params ?? {})
+      if (args?.environmentId === undefined || args.environmentId === '') {
+        return { reachable: false, reason: 'unknown-environment' }
+      }
+      return readOnce(args.environmentId, method, args.params ?? {})
     }
   )
 
   ipcMain.handle(
     'steward:remote:answer',
-    async (_event, args?: StewardHumanActionArgs): Promise<StewardRemoteAnswerChannel> => {
+    async (
+      _event,
+      args?: StewardHumanActionArgs & { environmentId?: string }
+    ): Promise<StewardRemoteAnswerChannel> => {
       if (args === undefined || typeof args.targetId !== 'string') {
         return { ok: false, code: 'invalid_argument', delivered: false }
       }
-      const sent = await answerOnce({
+      if (args.environmentId === undefined || args.environmentId === '') {
+        return {
+          ok: false,
+          code: 'steward_unknown_environment',
+          delivered: false,
+          reason: 'unknown-environment'
+        }
+      }
+      return answerOnce(args.environmentId, {
         action: args.action,
         targetId: args.targetId,
         ...(args.feedback === undefined ? {} : { feedback: args.feedback })
       })
-      if (!('ok' in sent && sent.ok) && !sent.delivered) {
-        recordUndelivered(args)
-      }
-      return sent
     }
   )
 }
 
 /**
- * One read over the bridge. The connection is opened per call the same way the rest of the desktop's
- * runtime traffic is; a refused or broken call is `reachable: false` — the view's "unreachable"
- * state — rather than an exception the renderer has to interpret.
+ * One read over the bridge, on the named environment. A refused or broken call is a reason — the
+ * view's own sentences — rather than an exception the renderer has to interpret.
  */
 export async function readOnce(
+  environmentId: string,
   method: string,
   params: StewardRemoteReadArg
 ): Promise<StewardRemoteReadChannel> {
   if (bridge === null) {
+    // No dialer was installed: nothing can be reached, but the environment itself may be fine.
     return { reachable: false, reason: 'unreachable' }
   }
   try {
-    const response = await bridgeCall(method, params)
+    const response = await bridge.call(environmentId, method, params)
     if (!response.ok) {
-      return { reachable: false, reason: 'unreachable' }
+      return { reachable: false, reason: reasonOfErrorCode(response.error.code) }
     }
     return { reachable: true, result: response.result as Record<string, unknown> }
   } catch {
@@ -118,75 +151,35 @@ export async function readOnce(
   }
 }
 
-/** Answer one card through orcad. `delivered: false` means the call never reached an answer. */
+/** Answer one card on the named environment. `delivered: false` means the call never reached it. */
 export async function answerOnce(
+  environmentId: string,
   args: StewardHumanActionArgs
 ): Promise<StewardRemoteAnswerChannel> {
   if (bridge === null) {
-    return { ok: false, code: 'steward_unreachable', delivered: false }
+    return {
+      ok: false,
+      code: 'steward_unreachable',
+      delivered: false,
+      reason: 'unreachable'
+    }
   }
   try {
-    const response = await bridgeCall('steward.humanAction', {
+    const response = await bridge.call(environmentId, 'steward.humanAction', {
       action: args.action,
       targetId: args.targetId,
       ...(args.feedback === undefined ? {} : { feedback: args.feedback })
     })
-    return response.ok ? { ok: true } : { ok: false, code: response.error.code, delivered: true }
+    return response.ok
+      ? { ok: true }
+      : {
+          ok: false,
+          code: response.error.code,
+          delivered: reasonOfErrorCode(response.error.code) !== 'unreachable'
+        }
   } catch {
-    return { ok: false, code: 'steward_unreachable', delivered: false }
+    return { ok: false, code: 'steward_unreachable', delivered: false, reason: 'unreachable' }
   }
-}
-
-async function bridgeCall(method: string, params: unknown): Promise<RpcResponse> {
-  const active = bridge
-  if (active === null) {
-    throw new Error('no desktop runtime bridge')
-  }
-  const scope = active.callerScope()
-  return active.call(method, params, {
-    callerScope: scope,
-    ...(scope.kind === 'runtime-paired' && 'deviceId' in scope ? {} : {})
-  })
-}
-
-/**
- * The click that could not be delivered (C-M4-6 item 4). It is a local record for the person's own
- * view — the card itself is untracked, since orcad owns it — and it never stands in for an answer.
- */
-function recordUndelivered(args: StewardHumanActionArgs): void {
-  const ledger = getLedger()
-  if (ledger === null) {
-    return
-  }
-  try {
-    ledger.appendProjectEventOnce({
-      projectId: projectOfTarget(ledger, args.targetId),
-      kind: 'router-error',
-      dedupeKey: null,
-      payload: JSON.stringify({
-        detail: 'answer-undelivered',
-        action: args.action,
-        targetId: args.targetId,
-        at: Date.now()
-      }),
-      at: Date.now()
-    })
-    emitStewardChanged('decision', projectOfTarget(ledger, args.targetId))
-  } catch (error) {
-    console.error('[steward] could not record the undelivered answer:', error)
-  }
-}
-
-/** The project a card belongs to, from the card row itself; a run target carries its project via the run. */
-function projectOfTarget(
-  ledger: NonNullable<ReturnType<typeof getLedger>>,
-  targetId: string
-): string {
-  const match = /^event:(\d+)$/.exec(targetId)
-  if (match === null) {
-    return ''
-  }
-  return ledger.getProjectEvent(Number(match[1]))?.projectId ?? ''
 }
 
 /** Whether a value is a project ref the reads hand out — the observer's only accepted identity. */
