@@ -1428,3 +1428,41 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 **提交**：`11651d91b5`，已快进到本地 `main`（`git fetch . feat/steward-m4:main`，main 与 feat 对齐 0/0；未 push）。
 
 **仍未消（与第二十批一致，未动）**：`remoteOutcomes` task 游标 / `remoteProjects` 的 `createdAt` 冒充游标（需 v9 schema 加 `updatedAt` 列）；`steward.control` 未接桌面通道；其它卡片种类不可远端答题；数据源选择不持久化；无跨环境推送订阅；旧 `StewardRemoteRead.tsx` 零引用未删。
+
+### 第二十二批（2026-11-24，接第二十一批「继续」：远端 summary 补 §8.2 全局暂停）
+
+**起因**：第二十批登记的遗留项之一——「`steward.control`（暂停/恢复）仍未接桌面通道」。写侧确实还不能接（要 `steward-admin` grant，配对默认只发 read/answer，见 `serve-pairing-readiness.ts` 的 `pairingGrants()`——扩 grant 面属产品裁定），但**读侧不需要新 grant**：远端的人先在 summary 里看见「对面被谁暂停到什么时候」，才谈得上要不要去那台机器上恢复。本批补这一面。
+
+**Ruling R-VIEWER-7**：summary 增 `globalPausedUntil: number | null`，值是账本 `steward_control_state` 里 `global-paused-until` 的**原值**，经 `ledger.globalPauseUntil()` 折叠（与桌面 router 读暂停的同一函数）——不在宿主侧折成 boolean。理由：两台机器时钟不可能严格同步，「暂停是否还在生效」是**观看者**的问题；把截止时间原样交出去，客户端用自己的 `Date.now()` 判，过期自然沉默，宿主重启也没法用一个陈旧的「生效中」布尔骗过对端。代价：客户端时钟严重落后时会把已结束的暂停多显示一会儿——显示层问题，不产生任何写。
+
+**Ruling R-VIEWER-8**：pane 的时钟读数随每次轮询刷新（`setNow(Date.now())` 在 generation 校验之后），不做独立定时器。轮询本来就是 5s，暂停截止跨过的那一刻最迟 5s 后被下一次轮询刷新——对一个以「小时」计的暂停，这个粒度换来少一条计时路径。
+
+**改动**
+
+| 文件                                       | 内容                                                                                                                                                |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `shared/steward-remote-types.ts`           | `StewardRemoteSummary.globalPausedUntil: number \| null`                                                                                            |
+| `main/steward/remote/remote-projection.ts` | 第三参类型扩为 `RemoteSummaryLedger = UnpricedLedger & { globalPauseUntil() }`；summary 返回 `ledger.globalPauseUntil()`                            |
+| `renderer/…/steward-remote-model.ts`       | `narrowRemoteSummary` 用 `countOf` 读该字段（缺失/非有限/负 → null＝「没暂停」；老宿主没报与真没暂停在显示上等价沉默，但不会把 garbage 当截止时间） |
+| `renderer/…/StewardRemotePane.tsx`         | `globalPausedUntil > now` 时渲染 `data-steward-remote-paused`，文案 `remote.pausedUntil`（带 `formatLedgerTime` 的截止时间）；`now` 随轮询刷新      |
+| `remote-summary-pause.test.ts`（新）       | 真实 ledger：无行→null、设 9000→9000、**过去值仍原样报 500**（宿主不替客户端判过期）、清除→null                                                     |
+| 三处测试夹具                               | `StewardRemotePane.test.tsx` / `steward-remote-model.test.ts` 补 `globalPausedUntil: null` + 各自新用例                                             |
+
+**变异（单 worker、sha 核验、还原一致）**
+
+| 标记 | 变异                                                         | 结果                                                                                                         |
+| ---- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| mP1  | 投影 `globalPausedUntil: ledger.globalPauseUntil()` → `null` | 「repeats the ledger pause as recorded」红；还原＝cp 备份回写＋目标行 rg 复核＋复跑绿（未留变异前 sha 打印） |
+| mP2  | pane 条件 `globalPausedUntil > now` → `>= 0`（永不按时间判） | 「says nothing when the pause has run out」一侧红（过期暂停仍显示），还原 sha 一致                           |
+
+**验证（全部单 worker `--maxWorkers=1 --no-file-parallelism`；tsc 与 vitest 串行）**
+
+- 目标批 10 文件（`remote/` 全目录 + `StewardRemotePane` / `steward-remote-model` / `StewardPage.remote` / observer / bridge / `steward-read-rpc`）：**59 例全绿**。
+- 追加护栏：`steward-desktop-ledger-isolation.test.ts` **7/7 全绿**（本批未新增桌面可写通道，隔离表无须动）。
+- node 与 web两套 `tsc --noEmit` exit 0；oxlint exit 0；oxfmt 一文件重排后干净。
+- `verify-localization-catalog.mjs --fix`：新增 1 键 `remote.pausedUntil`（en），路径与 `translate` 调用逐字核对过；其余语言覆盖数照常未译，非本批引入。
+- **既有环境型 flake，未消**：`src/main/ipc/steward.test.ts` 与 budget 合批跑时两条 30s 超时（「registers every steward channel…」单跑三次：过、红、红；「hands each run’s attemptOf…」单跑不复现）。本批 diff 不碰 IPC 注册（7 文件清单里无 `ipc/`），台账第二十批返工段已登记过同文件同两例的超时史（当时单跑即绿）。判定为负载/环境抖动，与改动无因果；按纪律如实登记，不静默。
+
+**提交**：`80a95a1f09`（代码）+ 本条（台账），快进本地 `main`；未 push、不提 PR。
+
+**仍未消**：`steward.control` 写侧桌面通道（需扩 `pairingGrants` 加 `steward-admin`——默认发还是用户显式勾选，产品裁定）；outcomes/projects 游标语义（v9 schema）；其它卡片种类远端答题；数据源持久化；跨环境推送订阅；旧 `StewardRemoteRead.tsx` 零引用未删。
