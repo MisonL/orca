@@ -1293,3 +1293,33 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - `tsc --noEmit -p config/tsconfig.node.json --composite false` 与 `--noEmit -p config/tsconfig.tc.web.json --composite false`：**均 exit 0**。
 - `oxlint --config .oxlintrc.json <20 个改动文件>` exit 0；`oxfmt --check` 后修 4 文件，再 check 干净；`node config/scripts/verify-localization-catalog.mjs` → 21300 条引用全部对照 en.json，新增键 `auto.components.steward.steward.briefing.budgetBasisRunCount` 已入 en.json（其余 10 个 locale 覆盖率记录与历史持平）。
 - 仓规：未跑全仓 lint/test；测试命令统一 `npx vitest run --config config/vitest.config.ts <paths>`；无 `pkill`/`killall`/`git checkout --`/`stash`/`clean`；`orcad` / production Orca 均未启停。
+
+###第十八批（2026-11-24，用户「继续推进」：§6.3 升级卡文案与标题的可见性缺口）
+
+起因：上一批收口 §9 口径标注后继续盘点剩余登记项。Task 10 的端到端真机升级无法在本会话跑，但发现一条**不必真机就能证实的用户可见缺陷**：`markInterruptedForUpgrade` 写进卡片的 `detail` 是机器标记 `interrupted-by-upgrade`（`update-interrupt.ts:62`），而 `projectEventDetail` 对未知 `detail` 原样返回（`steward-history-copy.ts` 的 fallthrough）——卡片的「Reason」行与桌面通知直接把机器键给人看；`version` 与 `resume` 两个字段无人消费。设计稿 §6.3 的硬要求是「窗口常开形态下是续跑，并在卡片上标『因升级重启，已续跑』」。另外 `decisionTitle` 给所有 `interrupted` 一个标题「Process state unknown (it may still be running)」，这对升级后**已续跑**的会话是假的。
+
+1. **明细说人话**（`steward-history-copy.ts`）：新增 `upgradeInterruptionDetail(payload)`，只在 `detail === 'interrupted-by-upgrade'` 时命中，按 `resume === true` 分「Orca restarted for an update; this session continues from where it stopped」与「Orca restarted for an update; this session had no saved conversation and starts over」；`version` 存在时用带插值的一条拼上 `(update <version>)`，缺版本时给不带插值的句子（避免把 `undefined` 写给人）。其他 `interrupted`（看门狗的停机卡）仍走原 fallthrough，**正控**钉住它不丢原话。
+2. **标题不再说谎**（`steward-history-copy.ts` 的 `upgradeInterruptionTitle` + `steward-decisions-model.ts` 的 `decisionTitle`）：升级卡按 `resume` 标「Continued after an update」或「Restarted by an update」；其他 `interrupted` 保留原「Process state unknown (it may still be running)」。标题与明细共用同一个 payload 判据（同一 `parsePayload`、同一机器标记），不会一处认出升级、另一处没认出。
+3. **i18n**：5 个新键（两条明细、带版本插值、两条标题）由 `verify-localization-catalog.mjs --fix` 补进 `en.json`；其余 locale 的覆盖率与既有记录持平。无逐字断言文案的用例（仓规禁文案测试）：测试只断言**机器标记不出现**、**resume 两态不同**、**版本串保留**、**非升级 interrupted 原文保留**，以及标题互不相同/仍是卡片原 spec。
+
+**新增用例**
+
+- 新文件 `steward-history-copy.test.ts`（3 例）：机器标记被改写且两 resume 态不同、版本串保留；缺版本仍有非空说明；看门狗 `interrupted` 的 `detail` 原样保留（正控）。
+- `steward-decisions-model.test.ts`（+1）：升级卡与看门狗 `interrupted` 的标题必须不同，升级卡不得含机器标记，看门狗卡仍是 `cardSpecOf('interrupted').title`。
+
+**变异矩阵（干净树，逐条 sha 前后核验、还原一致）**
+
+| 标记 | 变异                                                                        | 打红的用例                                                                           |
+| ---- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| mU1  | `decisionTitle` 去掉 `upgradeInterruptionTitle` 分支                        | 「names an upgrade interruption for what it was, not for an unknown process (§6.3)」 |
+| mU2  | `upgradeInterruptionDetail` 去掉 `detail === 'interrupted-by-upgrade'` 判断 | 「keeps the watchdog's own interrupted detail verbatim (positive control)」          |
+
+**验证（2026-11-24）**
+
+- 定向：新历史文案 + 决策模型 + 决策卡片 + 决策 pane 共 4 文件 **62/62 全绿**；`src/renderer/src/components/steward` 全目录 **23 文件 / 279 例全绿**；`src/main/steward/updater` + `build-capabilities.test.ts` **6/6 全绿**。
+- `tsc --noEmit -p config/tsconfig.node.json --composite false` 与 `--noEmit -p config/tsconfig.tc.web.json --composite false` **均 exit 0**；oxlint 4 文件 exit 0；oxfmt --write 2 文件后格式干净；`verify-localization-catalog.mjs` 无新增引用错误。
+- 新文件 `steward-history-copy.ts` 288 行（有效 246）< max-lines 300；`steward-decisions-model.ts` 261 行（有效 201）< 300。
+
+**本轮未做、如实登记（真实可见缺口，非外部条件）**
+
+桌面在守护形态（orcad 持账本）下读不到 orcad 的账本新行：`ipc/steward-remote-observer.ts` 的两个通道依赖 `installStewardDesktopRpcBridge()`，而**全仓生产代码没有任何安装点**（`grep` 只见定义与测试）；`renderer/…/StewardRemoteRead.tsx` 也只在测试里 import，`StewardPage.tsx` 只有本地 `useStewardLedger` 一条读路径。设计稿 §6.4 要求「守护形态下桌面能秒级看到新卡片」且「桌面不打开账本文件」，两条目前**都未被生产接线兑现**（声明式隔离测试只证明 observer 模块不 import opener，不证明有桥）。修这条需要为桌面主进程选一个真实的 RPC 拨号路径到本机 orcad（既有 `runtimeEnvironments:call` 面向**远程配对环境**，本机 orcad 不在环境表里），并把远端 DTO 接进 `StewardPage` 的 viewer 分支——属多文件架构接线，**不在本轮小修范围**。代价：守护形态下开桌面看 steward，看到的是桌面自己那份账本（或无账本 banner），不是 orcad 正在判的那份；上面两条升级卡的可见性改进在桌面本地账本形态下有效，在守护形态 viewer 下仍受这条缺口限制。

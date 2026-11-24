@@ -22,6 +22,7 @@ import {
   type StewardCardAction
 } from './steward-decisions-cards'
 import { formatLedgerRunAnchor, projectDisplayName, runStateLabel } from './steward-ledger-model'
+import { upgradeInterruptionTitle } from './steward-history-copy'
 import {
   isPendingProjectEvent,
   isPendingProjectEventKind,
@@ -244,7 +245,9 @@ export function decisionTitle(item: StewardDecisionItem): string {
   if (item.source === 'run') {
     return runStateLabel(item.run.state)
   }
-  return cardSpecOf(item.event.kind)?.title ?? item.event.kind
+  // §6.3: an upgrade's interruption was continued, so it must not read as an unknown process.
+  const upgrade = upgradeInterruptionTitle(item.event)
+  return upgrade ?? cardSpecOf(item.event.kind)?.title ?? item.event.kind
 }
 
 /** R22: a card is dated by its own stamp, never by `run.updatedAt` (which moves when answered). */

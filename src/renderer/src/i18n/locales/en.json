@@ -19379,7 +19379,12 @@
               "eventRouterError": "Run failed",
               "eventInterrupted": "Interrupted",
               "eventAdmissionDeferred": "Queued",
-              "eventBudgetReclaimed": "Budget reservation reclaimed"
+              "eventBudgetReclaimed": "Budget reservation reclaimed",
+              "upgradeInterruptedResumed": "Orca restarted for an update; this session continues from where it stopped",
+              "upgradeInterruptedRestarted": "Orca restarted for an update; this session had no saved conversation and starts over",
+              "upgradeInterruptedVersion": "{{value0}} (update {{value1}})",
+              "upgradeTitleResumed": "Continued after an update",
+              "upgradeTitleRestarted": "Restarted by an update"
             }
           },
           "decisions": {

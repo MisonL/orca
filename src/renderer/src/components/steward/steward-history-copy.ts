@@ -82,6 +82,62 @@ function parseExitCause(value: unknown): TerminalExitCause | null {
   return null
 }
 
+/**
+ * §6.3's window-shape upgrade card: the payload's `detail` is a machine marker, not a sentence. Word
+ * it from `{version, resume}` so a person reads what happened — and so a raw key never reaches the
+ * screen. `null` for anything else, which keeps the watchdog's own `interrupted` details verbatim.
+ */
+function upgradeInterruptionDetail(payload: Record<string, unknown>): string | null {
+  if (payload['detail'] !== 'interrupted-by-upgrade') {
+    return null
+  }
+  const version = typeof payload['version'] === 'string' ? payload['version'] : null
+  const resumed = payload['resume'] === true
+  const answered = resumed
+    ? translate(
+        'auto.components.steward.steward.history.copy.upgradeInterruptedResumed',
+        'Orca restarted for an update; this session continues from where it stopped'
+      )
+    : translate(
+        'auto.components.steward.steward.history.copy.upgradeInterruptedRestarted',
+        'Orca restarted for an update; this session had no saved conversation and starts over'
+      )
+  return version === null
+    ? answered
+    : translate(
+        'auto.components.steward.steward.history.copy.upgradeInterruptedVersion',
+        '{{value0}} (update {{value1}})',
+        { value0: answered, value1: version }
+      )
+}
+
+/**
+ * The card a window-shape upgrade writes, worded for its own title — it must not borrow the
+ * watchdog's "process state unknown", because the process was in fact continued. `null` for every
+ * other `interrupted` event, so the watchdog's card keeps the title it always had.
+ */
+export function upgradeInterruptionTitle(event: {
+  kind: StewardProjectEventKind
+  payload: string
+}): string | null {
+  if (event.kind !== 'interrupted') {
+    return null
+  }
+  const payload = parsePayload(event.payload)
+  if (payload === null || payload['detail'] !== 'interrupted-by-upgrade') {
+    return null
+  }
+  return payload['resume'] === true
+    ? translate(
+        'auto.components.steward.steward.history.copy.upgradeTitleResumed',
+        'Continued after an update'
+      )
+    : translate(
+        'auto.components.steward.steward.history.copy.upgradeTitleRestarted',
+        'Restarted by an update'
+      )
+}
+
 function launchFailureReasonLabel(reason: string): string {
   return reason === 'agent_session_exited_during_start'
     ? translate(
@@ -197,9 +253,18 @@ export function projectEventDetail(event: StewardProjectEventView): string {
   if (event.kind === 'budget-reservation-reclaimed') {
     return reclaimedReservationDetail(payload) ?? event.payload
   }
-  // M3 cards cross IPC as `{detail}` only (the plan stays out), so the detail is the whole story.
+  if (event.kind === 'interrupted') {
+    return (
+      upgradeInterruptionDetail(payload) ?? fallthroughProjectEventDetail(payload, event.payload)
+    )
+  }
+  return fallthroughProjectEventDetail(payload, event.payload)
+}
+
+/** M3 cards cross IPC as `{detail}` only (the plan stays out), so the detail is the whole story. */
+function fallthroughProjectEventDetail(payload: Record<string, unknown>, raw: string): string {
   const detail = payload['detail']
-  return typeof detail === 'string' ? detail : event.payload
+  return typeof detail === 'string' ? detail : raw
 }
 
 export function timelineEntryLabel(entry: StewardTimelineEntry): string {

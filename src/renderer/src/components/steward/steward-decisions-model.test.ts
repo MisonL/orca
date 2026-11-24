@@ -12,7 +12,8 @@ import type {
   StewardProjectView,
   StewardRunView
 } from '../../../../shared/steward-view-types'
-import { buildDecisions, runEventKindLabel } from './steward-decisions-model'
+import { buildDecisions, decisionTitle, runEventKindLabel } from './steward-decisions-model'
+import { cardSpecOf } from './steward-decisions-cards'
 
 function project(overrides: Partial<StewardProjectView> = {}): StewardProjectView {
   return {
@@ -186,6 +187,32 @@ describe('buildDecisions', () => {
     )
 
     expect(decisions.pending[0]?.projectName).toBe('elsewhere')
+  })
+
+  it('names an upgrade interruption for what it was, not for an unknown process (§6.3)', () => {
+    const upgrade = event({
+      id: 9,
+      kind: 'interrupted',
+      at: 900,
+      payload: JSON.stringify({ detail: 'interrupted-by-upgrade', version: '2.0.0', resume: true })
+    })
+    const stalled = event({
+      id: 8,
+      kind: 'interrupted',
+      at: 800,
+      payload: JSON.stringify({ detail: 'The host says the process is still alive' })
+    })
+    const decisions = buildDecisions([project()], [], { 'project-1': [upgrade, stalled] })
+    const titleOf = (id: number): string | undefined => {
+      const item = decisions.pending.find((candidate) => candidate.key === `event:${String(id)}`)
+      return item === undefined ? undefined : decisionTitle(item)
+    }
+    // Mutation: title every `interrupted` event the same way → the upgrade card claims the process
+    // state is unknown while the run was in fact continued by the upgrade.
+    expect(titleOf(9)).not.toBe(titleOf(8))
+    expect(titleOf(9)).not.toContain('interrupted-by-upgrade')
+    // The watchdog stop keeps its own title.
+    expect(titleOf(8)).toBe(cardSpecOf('interrupted')?.title)
   })
 })
 
