@@ -111,10 +111,19 @@ function originKeyOf(triggerJson: string | null): string | null {
   }
 }
 
+/**
+ * What the summary asks of the ledger: §9's unpriced tally (the briefing's own rule over the same
+ * two accessors) and §8.2's global pause, both through the store's own folds rather than a second
+ * reading of the tables.
+ */
+export type RemoteSummaryLedger = UnpricedLedger & {
+  globalPauseUntil(): number | null
+}
+
 export function remoteSummary(
   db: SyncDatabase,
   sinceAt: number,
-  ledger: UnpricedLedger
+  ledger: RemoteSummaryLedger
 ): StewardRemoteSummary & { ledgerMaxUpdatedAt: number } {
   const count = (sql: string): number => Number(db.prepare(sql).get()?.n ?? 0)
   const ledgerMaxUpdatedAt = Number(
@@ -142,7 +151,9 @@ export function remoteSummary(
         .all()
         .map((row) => ({ id: String(row.id), endedAt: Number(row.endedAt) }))
     ),
-    budgetBasis: budgetBasisOfValue(basisRow?.value)
+    budgetBasis: budgetBasisOfValue(basisRow?.value),
+    // §8.2: the raw figure the ledger holds — the client's own clock decides whether it is still on.
+    globalPausedUntil: ledger.globalPauseUntil()
   }
 }
 

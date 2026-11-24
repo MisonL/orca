@@ -49,6 +49,9 @@ export function narrowRemoteSummary(value: unknown): StewardRemoteSummary | null
     // rather than quoting a zero it never counted. The other counts stay mandatory: a summary
     // missing one of those is a shape this build did not write.
     unpricedEndedRuns: countOf(record['unpricedEndedRuns']),
+    // §8.2: the pause is a timestamp, not a verdict — the view compares it with its own clock.
+    // A value that is not a finite number reads as "no pause", the same as an absent one.
+    globalPausedUntil: countOf(record['globalPausedUntil']),
     budgetBasis:
       typeof basis === 'string' && BUDGET_BASES.has(basis)
         ? (basis as StewardRemoteSummary['budgetBasis'])

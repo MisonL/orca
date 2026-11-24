@@ -19,7 +19,8 @@ const summary = {
   pendingDecisions: 1,
   pendingCards: 1,
   unpricedEndedRuns: 0,
-  budgetBasis: null
+  budgetBasis: null,
+  globalPausedUntil: null
 }
 
 function harness(answerFor: (method: string) => Answer) {
@@ -167,6 +168,36 @@ describe('the remote steward pane', () => {
     })
     // Mutation: drop the interval → the pane freezes on whatever it read when it mounted.
     expect(remoteRead.mock.calls.length).toBeGreaterThan(first)
+  })
+
+  it('says when the other instance is globally paused, and says nothing when the pause has run out', async () => {
+    vi.useFakeTimers({ now: new Date('2026-11-24T10:00:00Z') })
+    const paused = (until: number | null): void => {
+      cleanup()
+      harness((method) => ({
+        reachable: true,
+        result:
+          method === 'steward.read.summary'
+            ? { ...summary, globalPausedUntil: until }
+            : rows[method as keyof typeof rows]
+      }))
+    }
+    const future = Date.now() + 60 * 60 * 1000
+    paused(future)
+    const on = render(<StewardRemotePane environmentId="env-1" environmentName="Build box" />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    // Mutation: drop the banner, or compare the pause against the host's clock instead of this
+    // one → a paused steward looks like a running one and the person hunts for a stall instead.
+    expect(on.container.querySelector('[data-steward-remote-paused]')).not.toBeNull()
+    // A pause whose deadline has passed is not a pause: the ledger keeps the old figure.
+    paused(Date.now() - 1000)
+    const off = render(<StewardRemotePane environmentId="env-1" environmentName="Build box" />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(off.container.querySelector('[data-steward-remote-paused]')).toBeNull()
   })
 
   it('says how many ended sessions settled at their estimate', async () => {

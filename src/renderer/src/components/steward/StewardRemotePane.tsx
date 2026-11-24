@@ -19,6 +19,7 @@ import type {
   StewardRemoteSummary
 } from '../../../../shared/steward-remote-types'
 import type { StewardRemoteFailureReason } from '../../../../shared/steward-view-types'
+import { formatLedgerTime } from './steward-ledger-model'
 import {
   isRemoteDecision,
   isRemoteOutcome,
@@ -77,6 +78,10 @@ export function StewardRemotePane({
   const [failure, setFailure] = useState<StewardRemoteFailureReason | null>(null)
   const [answerError, setAnswerError] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
+  // §8.2: whether a recorded pause is still on is this client's question — the host records the
+  // deadline, not a verdict — so the comparison runs on a reading of this machine's clock, refreshed
+  // with every poll.
+  const [now, setNow] = useState(() => Date.now())
   const generation = useRef(0)
 
   const load = useCallback(async (): Promise<void> => {
@@ -96,6 +101,7 @@ export function StewardRemotePane({
       if (mine !== generation.current) {
         return
       }
+      setNow(Date.now())
       const reason = [summary, decisions, outcomes].find(
         (value): value is StewardRemoteFailureReason => typeof value === 'string'
       )
@@ -244,6 +250,21 @@ export function StewardRemotePane({
                     '{{value0}} ended sessions have budgets that settled or will settle at the estimate.',
                     { value0: String(snapshot.summary.unpricedEndedRuns) }
                   )}
+            </p>
+          ) : null}
+          {snapshot.summary.globalPausedUntil !== null &&
+          snapshot.summary.globalPausedUntil > now ? (
+            // §8.2: a paused host dispatches nothing. Saying so here — with the deadline this
+            // client's own clock reads — keeps a stalled steward from looking like a working one.
+            <p
+              data-steward-remote-paused=""
+              className="mt-2 text-xs leading-5 text-muted-foreground"
+            >
+              {translate(
+                'auto.components.steward.steward.remote.pausedUntil',
+                'That instance is paused until {{value0}}.',
+                { value0: formatLedgerTime(snapshot.summary.globalPausedUntil) }
+              )}
             </p>
           ) : null}
           {snapshot.summary.budgetBasis === 'run-count' ? (

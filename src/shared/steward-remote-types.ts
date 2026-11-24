@@ -44,6 +44,12 @@ export type StewardRemoteSummary = {
    * Null means nobody recorded one — a remote client makes no claim rather than guessing.
    */
   budgetBasis: StewardBudgetBasis | null
+  /**
+   * §8.2: when the judging host's global pause ends, as the ledger records it; null when none is
+   * set. The value is raw — a client compares it against its own clock rather than trusting the
+   * host to have filtered it.
+   */
+  globalPausedUntil: number | null
 }
 
 export type StewardRemoteProject = {

@@ -20,7 +20,8 @@ const summary = {
   pendingDecisions: 3,
   pendingCards: 4,
   unpricedEndedRuns: 2,
-  budgetBasis: 'run-count'
+  budgetBasis: 'run-count',
+  globalPausedUntil: null
 }
 
 describe('narrowRemoteSummary', () => {
@@ -45,6 +46,19 @@ describe('narrowRemoteSummary', () => {
     expect(narrowRemoteSummary(olderHost)?.unpricedEndedRuns).toBeNull()
     expect(narrowRemoteSummary({ ...summary, unpricedEndedRuns: -1 })?.unpricedEndedRuns).toBeNull()
     expect(narrowRemoteSummary({ ...summary, unpricedEndedRuns: 3 })?.unpricedEndedRuns).toBe(3)
+  })
+
+  it('reads the §8.2 global pause as a raw figure, and anything else as no pause', () => {
+    // Mutation: coerce the pause to a boolean here → the pane can no longer say until when, and a
+    // clock comparison moves from the view (which knows its own time) into this pure rule.
+    expect(narrowRemoteSummary({ ...summary, globalPausedUntil: 9_000 })?.globalPausedUntil).toBe(
+      9_000
+    )
+    const { globalPausedUntil: _omitted, ...olderHost } = summary
+    expect(narrowRemoteSummary(olderHost)?.globalPausedUntil).toBeNull()
+    expect(
+      narrowRemoteSummary({ ...summary, globalPausedUntil: 'tomorrow' })?.globalPausedUntil
+    ).toBeNull()
   })
 })
 

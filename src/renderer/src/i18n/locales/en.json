@@ -19557,7 +19557,8 @@
             "reading": "Reading that instance…",
             "projects": "Projects",
             "openRuns": "Sessions open",
-            "pendingCards": "Cards waiting"
+            "pendingCards": "Cards waiting",
+            "pausedUntil": "That instance is paused until {{value0}}."
           }
         },
         "StewardPermissionSelect": {
