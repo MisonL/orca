@@ -23,6 +23,8 @@
 /** A `steward_remote_refs` reference (`'ref-' + 22 bytes base64url`). Opaque, random, stable. */
 export type StewardRemoteRef = string
 
+import type { StewardBudgetBasis } from './steward-run-list-view-types'
+
 export type StewardRemoteSummary = {
   /** The cursor an incremental read passes back as `sinceAt` next time (§6.4, `updatedAt`). */
   ledgerMaxUpdatedAt: number
@@ -30,6 +32,11 @@ export type StewardRemoteSummary = {
   openRuns: number
   pendingDecisions: number
   pendingCards: number
+  /**
+   * §9: how the judging host counts the day's budget, as that host recorded it in the ledger.
+   * Null means nobody recorded one — a remote client makes no claim rather than guessing.
+   */
+  budgetBasis: StewardBudgetBasis | null
 }
 
 export type StewardRemoteProject = {

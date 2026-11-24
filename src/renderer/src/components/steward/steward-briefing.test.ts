@@ -46,6 +46,7 @@ function subject(
     runs: readonly StewardBriefingRun[]
     projectEvents: StewardBriefingSubject['projectEvents']
     unpricedEndedRuns?: number
+    budgetBasis?: StewardBriefingSubject['budgetBasis']
   },
   pending: {
     pendingRuns?: readonly StewardBriefingRun[]
@@ -57,7 +58,8 @@ function subject(
     projectEvents: window.projectEvents,
     pendingRuns: pending.pendingRuns ?? [],
     pendingProjectEvents: pending.pendingProjectEvents ?? {},
-    unpricedEndedRuns: window.unpricedEndedRuns ?? 0
+    unpricedEndedRuns: window.unpricedEndedRuns ?? 0,
+    budgetBasis: window.budgetBasis ?? null
   }
 }
 
@@ -87,7 +89,8 @@ describe('buildBriefing', () => {
       launchesFailed: 1,
       decisionsAppeared: 2,
       waitingDecisions: 2,
-      unpricedEndedRuns: 0
+      unpricedEndedRuns: 0,
+      budgetBasis: null
     })
   })
 
@@ -143,7 +146,8 @@ describe('buildBriefing', () => {
       decisionsAppeared: 2,
       // The failed launch recorded before the visit is still unanswered, so it still waits.
       waitingDecisions: 3,
-      unpricedEndedRuns: 0
+      unpricedEndedRuns: 0,
+      budgetBasis: null
     })
   })
 
@@ -173,7 +177,8 @@ describe('buildBriefing', () => {
       launchesFailed: 0,
       decisionsAppeared: 0,
       waitingDecisions: 1,
-      unpricedEndedRuns: 0
+      unpricedEndedRuns: 0,
+      budgetBasis: null
     })
   })
 
@@ -206,7 +211,8 @@ describe('buildBriefing', () => {
       launchesFailed: 1,
       decisionsAppeared: 0,
       waitingDecisions: 0,
-      unpricedEndedRuns: 0
+      unpricedEndedRuns: 0,
+      budgetBasis: null
     })
   })
 
@@ -226,7 +232,8 @@ describe('buildBriefing', () => {
       launchesFailed: 0,
       decisionsAppeared: 0,
       waitingDecisions: 0,
-      unpricedEndedRuns: 0
+      unpricedEndedRuns: 0,
+      budgetBasis: null
     })
   })
 
@@ -251,7 +258,8 @@ describe('buildBriefing', () => {
       launchesFailed: 0,
       decisionsAppeared: 0,
       waitingDecisions: 2,
-      unpricedEndedRuns: 0
+      unpricedEndedRuns: 0,
+      budgetBasis: null
     })
   })
 
@@ -271,5 +279,27 @@ describe('buildBriefing', () => {
       LAST_SEEN
     )
     expect(shown?.unpricedEndedRuns).toBe(2)
+  })
+
+  it('carries the recorded basis through, and claims none when nobody recorded one (M4 §9)', () => {
+    const shown = buildBriefing(
+      subject({
+        runs: [run({ startedAt: LAST_SEEN + 1, endedAt: LAST_SEEN + 2 })],
+        projectEvents: {},
+        budgetBasis: 'run-count'
+      }),
+      LAST_SEEN
+    )
+    // Mutation: hard-code 'session' in the briefing → an orcad-hosted ledger tells a person dollars
+    // are being counted when the host can only count runs.
+    expect(shown?.budgetBasis).toBe('run-count')
+    const unrecorded = buildBriefing(
+      subject({
+        runs: [run({ startedAt: LAST_SEEN + 1, endedAt: LAST_SEEN + 2 })],
+        projectEvents: {}
+      }),
+      LAST_SEEN
+    )
+    expect(unrecorded?.budgetBasis).toBeNull()
   })
 })

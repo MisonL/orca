@@ -45,6 +45,8 @@ const INITIAL_SNAPSHOT: LedgerSnapshot = {
   schedules: [],
   schedulesFailed: false,
   unpricedEndedRuns: 0,
+  // §9: no basis until a judging host records one; the briefing then says nothing about it.
+  budgetBasis: null,
   loading: true,
   error: null
 }

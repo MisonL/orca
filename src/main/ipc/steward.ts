@@ -122,7 +122,8 @@ export function registerStewardHandlers(): void {
             projectId === undefined ? pending : pending.filter((run) => run.projectId === projectId)
           return {
             runs: scoped.map((run) => toRunView(run, includeSensitive, runExit(ledger, run.id))),
-            unpricedEndedRuns: unpricedEndedOf(ledger, scoped)
+            unpricedEndedRuns: unpricedEndedOf(ledger, scoped),
+            budgetBasis: ledger.budgetBasis()
           }
         }
         // The store cannot filter by project, so a project-scoped list is filtered here and only
@@ -138,7 +139,8 @@ export function registerStewardHandlers(): void {
         // runs from a local SQLite file, so the cost is accepted rather than pre-joined in the store.
         return {
           runs: capped.map((run) => toRunView(run, includeSensitive, runExit(ledger, run.id))),
-          unpricedEndedRuns: unpricedEndedOf(ledger, capped)
+          unpricedEndedRuns: unpricedEndedOf(ledger, capped),
+          budgetBasis: ledger.budgetBasis()
         }
       })
     }

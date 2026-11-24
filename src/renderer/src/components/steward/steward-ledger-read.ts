@@ -26,6 +26,7 @@ import type {
   StewardTaskView
 } from '../../../../shared/steward-view-types'
 import type { StewardViewErrorCode } from './steward-view-types'
+import type { StewardBudgetBasis } from '../../../../shared/steward-run-list-view-types'
 
 /**
  * Sessions the ledger pane lists. This is a **display window** only — the pending set deliberately
@@ -71,6 +72,11 @@ export type StewardLedgerData = {
   schedulesFailed: boolean
   /** §9: ended runs whose budgets settled or will settle at the estimate. */
   unpricedEndedRuns: number
+  /**
+   * §9: how the judging host counts the day's budget, as that host recorded it. Null keeps
+   * "nobody recorded one" distinct from a claim, so the briefing never guesses on a viewer.
+   */
+  budgetBasis: StewardBudgetBasis | null
 }
 
 export type StewardLedgerRead =
@@ -174,7 +180,8 @@ export async function readStewardLedger(): Promise<StewardLedgerRead> {
             ? schedulesResult.schedules
             : [],
         schedulesFailed: schedulesResult === null || 'error' in schedulesResult,
-        unpricedEndedRuns: runsResult.unpricedEndedRuns
+        unpricedEndedRuns: runsResult.unpricedEndedRuns,
+        budgetBasis: runsResult.budgetBasis ?? null
       }
     }
   } catch {

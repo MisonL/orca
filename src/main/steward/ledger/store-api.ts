@@ -21,6 +21,7 @@ import type { StewardTriggerStore } from './store-triggers'
 import type { FinishRunResult, WatchdogSettleInput } from './store-run-writes'
 import type { BeginAttemptRunInput, TakeoverLaunchFacts } from './store-router-dispatch'
 import type { AnswerPendingInput, SettleDecisionInput } from './store-router-decisions'
+import type { StewardBudgetBasis } from '../../../shared/steward-run-list-view-types'
 
 export type StartRunInput = Omit<
   StewardRun,
@@ -130,6 +131,12 @@ export type LedgerStore = StewardTriggerStore &
     /** When a global pause ends, or null when none is set (the queue's retry time after a pause). */
     globalPauseUntil(): number | null
     isGloballyPaused(midnight: number): boolean
+    /**
+     * How the judging host counts the day's budget (§9): `session` when it prices runs, `run-count`
+     * when it cannot, null when no host has recorded one. Recorded by the router at start.
+     */
+    budgetBasis(): StewardBudgetBasis | null
+    setBudgetBasis(basis: StewardBudgetBasis, now?: number): void
     /** Whether the project's own pause has not yet expired (v9, design §8.2). */
     isProjectAutoPaused(projectId: string, now: number): boolean
 

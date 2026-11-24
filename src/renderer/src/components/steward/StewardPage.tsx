@@ -13,6 +13,7 @@ import type {
   StewardScheduleView,
   StewardTaskView
 } from '../../../../shared/steward-view-types'
+import type { StewardBudgetBasis } from '../../../../shared/steward-run-list-view-types'
 import {
   StewardLedgerEmptyState,
   StewardPageErrorBanner,
@@ -54,6 +55,7 @@ export default function StewardPage(): React.JSX.Element {
     schedules,
     schedulesFailed,
     unpricedEndedRuns,
+    budgetBasis,
     loading,
     refreshing,
     error,
@@ -293,6 +295,7 @@ export default function StewardPage(): React.JSX.Element {
               schedules={schedules}
               schedulesFailed={schedulesFailed}
               unpricedEndedRuns={unpricedEndedRuns}
+              budgetBasis={budgetBasis}
               lastSeenAt={lastSeenAt}
               lastSeenReadFailed={lastSeenReadFailed}
               decisions={decisions}
@@ -323,6 +326,7 @@ function StewardBody({
   schedules,
   schedulesFailed,
   unpricedEndedRuns,
+  budgetBasis,
   lastSeenAt,
   lastSeenReadFailed,
   decisions,
@@ -347,6 +351,8 @@ function StewardBody({
   schedules: readonly StewardScheduleView[]
   schedulesFailed: boolean
   unpricedEndedRuns: number
+  /** §9: the basis the judging host recorded; null when none was recorded. */
+  budgetBasis: StewardBudgetBasis | null
   lastSeenAt: number | null
   lastSeenReadFailed: boolean
   decisions: readonly StewardDecisionView[]
@@ -414,6 +420,7 @@ function StewardBody({
         lastSeenAt={lastSeenAt}
         decisions={decisions}
         unpricedEndedRuns={unpricedEndedRuns}
+        budgetBasis={budgetBasis}
         // §7.4: a log that could not be read is named beside the briefing's own failure.
         anchorReadFailed={lastSeenReadFailed || decisionsReadFailed}
       />

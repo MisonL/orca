@@ -2,6 +2,7 @@ import { addAgentToolCallObserver } from '../../agent-hooks/agent-tool-call-obse
 import { ptyPaneKey } from '../../ipc/pty/pane/key-state'
 import type { RuntimeTerminalClose } from '../../../shared/runtime-terminal-contracts'
 import { dispatchTask, type StewardDispatchRuntime } from '../dispatch/dispatch-task'
+import { budgetBasisFor } from '../budget/dollar-gate'
 import { budgetPlanOf } from '../budget/budget-plan'
 import type { RunUsageLookup } from '../budget/run-cost-from-usage'
 import { reclaimDeadReservations } from '../budget/reclaim-reservations'
@@ -367,6 +368,16 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
   // Registered after the wiring, never before: a start that threw above would otherwise leave the
   // IPC layer holding a runner whose timers and exit subscriber were rolled back.
   setRouterActions(runner)
+
+  // §9's basis is a fact about this host's wiring, not about a judgement: record it now that the
+  // router is really the one judging, so a viewer process — which cannot see the owner's scanner —
+  // can repeat it instead of guessing. A takeover overwrites it, because the fact belongs to
+  // whoever judges now. Never fatal: a ledger that cannot take this row still judges.
+  try {
+    store.setBudgetBasis(budgetBasisFor(input.runUsage !== undefined), Date.now())
+  } catch (error) {
+    console.error('[steward] could not record the budget basis; viewers will not claim one:', error)
+  }
 
   // The last step of the boot, and the only one not a subscription: runs the exit fan-out closed
   // while there was no router to hear it — a crash before this function ran, a notifier that threw —

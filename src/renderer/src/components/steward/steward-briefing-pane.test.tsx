@@ -334,4 +334,36 @@ describe('StewardBriefingPane M3 positioning and log', () => {
 
     expect(container.querySelector('h2')).toBeNull()
   })
+
+  it('marks a run-counted budget on the briefing, and says nothing about a basis nobody recorded', () => {
+    const runCounted = render(
+      <StewardBriefingPane
+        runs={[makeRun({ startedAt: 10, endedAt: 20 })]}
+        projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
+        lastSeenAt={1000}
+        budgetBasis="run-count"
+      />
+    )
+    // Mutation: never render the note → an orcad-hosted ledger silently counts runs while a person
+    // believes the dollar caps in settings are being compared.
+    expect(
+      runCounted.container
+        .querySelector('[data-steward-budget-basis]')
+        ?.getAttribute('data-steward-budget-basis')
+    ).toBe('run-count')
+    runCounted.unmount()
+
+    const unrecorded = render(
+      <StewardBriefingPane
+        runs={[makeRun({ startedAt: 10, endedAt: 20 })]}
+        projectEvents={{}}
+        pendingRuns={[]}
+        pendingProjectEvents={{}}
+        lastSeenAt={1000}
+      />
+    )
+    expect(unrecorded.container.querySelector('[data-steward-budget-basis]')).toBeNull()
+  })
 })

@@ -122,7 +122,8 @@ describe('registerStewardHandlers', () => {
           attemptOf: null
         }
       ],
-      unpricedEndedRuns: 0
+      unpricedEndedRuns: 0,
+      budgetBasis: null
     })
     expect(result.runs[0]).not.toHaveProperty('agentCommand')
     expect(result.runs[0]).not.toHaveProperty('agentArgs')
@@ -175,6 +176,21 @@ describe('registerStewardHandlers', () => {
     // Mutation: judge pricing by row presence → the null-price row settles at the estimate but is
     // not named; fall back to timestamp ordering → the same-millisecond late row reads as priced.
     expect(result.unpricedEndedRuns).toBe(3)
+  })
+
+  it('hands the basis the judging host recorded to the briefing (M4 §9)', async () => {
+    const ledger = makeLedger({
+      listRuns: vi.fn(() => [runSummary()]),
+      budgetBasis: vi.fn(() => 'run-count' as const)
+    })
+    getLedgerMock.mockReturnValue(ledger)
+    await loadHandlers()
+
+    const result = (await handlerFor('steward:listRuns')(null, {})) as {
+      budgetBasis: string | null
+    }
+    // Mutation: answer a fixed 'session' → an orcad-hosted ledger claims dollar pricing it cannot do.
+    expect(result.budgetBasis).toBe('run-count')
   })
 
   it('includes the sensitive run fields when includeSensitive is true', async () => {

@@ -19378,7 +19378,8 @@
               "eventProgressStalled": "Commands failing",
               "eventRouterError": "Run failed",
               "eventInterrupted": "Interrupted",
-              "eventAdmissionDeferred": "Queued"
+              "eventAdmissionDeferred": "Queued",
+              "eventBudgetReclaimed": "Budget reservation reclaimed"
             }
           },
           "decisions": {
@@ -19479,7 +19480,8 @@
             "lastJudged": "Last judgement {{value0}} minutes ago",
             "logHeading": "What the steward did",
             "unpricedOne": "One ended session has a budget that settled or will settle at the estimate.",
-            "unpriced": "{{value0}} ended sessions have budgets that settled or will settle at the estimate."
+            "unpriced": "{{value0}} ended sessions have budgets that settled or will settle at the estimate.",
+            "budgetBasisRunCount": "This host cannot read session costs: each session is booked at its planned estimate, and the day is counted in runs."
           },
           "notify": {
             "titleOne": "A decision needs you",
@@ -19545,6 +19547,19 @@
         },
         "StewardRemoteRead": {
           "title": "Stable history"
+        },
+        "outcomes": {
+          "accepted": "已验收",
+          "awaitingReview": "等你过目",
+          "running": "进行中",
+          "retrying": "重试中",
+          "abandoned": "已放弃",
+          "files": "{{count}} 个文件 +{{added}}/−{{removed}}",
+          "commands": "{{count}} 条验收命令",
+          "attempt": "第 {{count}} 次",
+          "title": "成果",
+          "acceptedHeading": "成果",
+          "inProgressHeading": "进行中"
         }
       }
     },

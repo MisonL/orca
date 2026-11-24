@@ -6,8 +6,32 @@
  * because the snapshot needs two booleans — not another projection of the whole ledger.
  */
 import { SerializedLedgerWriter } from './serialized-writer'
+import type { StewardBudgetBasis } from '../../../shared/steward-run-list-view-types'
+
+/** The control-state row §9's basis lives in; one key, so a re-read can never disagree with a write. */
+const BUDGET_BASIS_KEY = 'budget-basis'
+
+/**
+ * The one fold from a stored value to §9's basis. The ledger's reader and the remote projection
+ * both call it, so a viewer can never quote a value the judging host's own read would refuse.
+ */
+export function budgetBasisOfValue(value: unknown): StewardBudgetBasis | null {
+  return value === 'session' || value === 'tokens' || value === 'run-count' ? value : null
+}
 
 export abstract class SerializedControlStateReader extends SerializedLedgerWriter {
+  /**
+   * How the host that judges today counts the budget (M4 §9): `session` when it prices runs from
+   * the transcript scanner, `run-count` when it cannot. Null means no judging host has recorded
+   * one — a viewer must not turn that absence into a claim.
+   */
+  budgetBasis(): StewardBudgetBasis | null {
+    const row = this.db
+      .prepare("SELECT value FROM steward_control_state WHERE key = 'budget-basis'")
+      .get()
+    return budgetBasisOfValue(row === undefined ? null : row.value)
+  }
+
   /** Whether a global pause is in effect for the day `midnight` starts. */
   isGloballyPaused(midnight: number): boolean {
     const row = this.db
@@ -78,6 +102,23 @@ export abstract class SerializedControlStateReader extends SerializedLedgerWrite
  * a key name or a column. `null` clears: a resume is the absence of the row/column, not a past time.
  */
 export abstract class SerializedControlStateWriter extends SerializedControlStateReader {
+  /**
+   * Record how this host counts the budget (M4 §9). Written when the router starts judging, not on
+   * a judgement: the basis is a property of the host's wiring, and a reader must be able to tell
+   * "runs are counted, not dollars" before the first run has ended. A takeover overwrites it — the
+   * fact belongs to whoever judges now.
+   */
+  setBudgetBasis(basis: StewardBudgetBasis, now: number = Date.now()): void {
+    this.runSerializedWrite(() => {
+      this.db
+        .prepare(
+          `INSERT INTO steward_control_state (key, value, at) VALUES (?, ?, ?)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value, at = excluded.at`
+        )
+        .run(BUDGET_BASIS_KEY, basis, now)
+    })
+  }
+
   /** The global pause: one control-state row, written by the lease holder on a person's command. */
   setGlobalPauseUntil(until: number | null, now: number): void {
     this.runSerializedWrite(() => {

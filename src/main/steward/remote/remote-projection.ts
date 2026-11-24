@@ -24,6 +24,7 @@ import { evidencePassedFor } from '../outcomes/collect-outcome-facts'
 import { outcomeStateOf, type OutcomeState } from '../../../shared/steward-outcome-projection'
 import type { StewardRunOutcomeKind, StewardRunView } from '../../../shared/steward-view-types'
 import { remoteRefFor } from '../ledger/store-remote-refs'
+import { budgetBasisOfValue } from '../ledger/store-control-state'
 
 const DEFAULT_LIMIT = 200
 const MAX_LIMIT = 500
@@ -112,6 +113,11 @@ export function remoteSummary(
   const ledgerMaxUpdatedAt = Number(
     db.prepare("SELECT value FROM steward_cursor WHERE name = 'updatedAt'").get()?.value ?? sinceAt
   )
+  // §9: the judging host records its basis in the ledger; this projection only repeats it through
+  // the ledger's own fold, so a remote client and a local reader cannot disagree about it.
+  const basisRow = db
+    .prepare("SELECT value FROM steward_control_state WHERE key = 'budget-basis'")
+    .get()
   return {
     ledgerMaxUpdatedAt,
     projects: count('SELECT COUNT(*) AS n FROM steward_projects'),
@@ -119,7 +125,8 @@ export function remoteSummary(
       "SELECT COUNT(*) AS n FROM steward_runs WHERE state IN ('launching', 'running', 'recovering')"
     ),
     pendingDecisions: count("SELECT COUNT(*) AS n FROM steward_decisions WHERE stage = 'pending'"),
-    pendingCards: count('SELECT COUNT(*) AS n FROM steward_project_events WHERE handledAt IS NULL')
+    pendingCards: count('SELECT COUNT(*) AS n FROM steward_project_events WHERE handledAt IS NULL'),
+    budgetBasis: budgetBasisOfValue(basisRow?.value)
   }
 }
 

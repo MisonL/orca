@@ -14,6 +14,7 @@ import type {
   StewardProjectEventView,
   StewardRunView
 } from '../../../../shared/steward-view-types'
+import type { StewardBudgetBasis } from '../../../../shared/steward-run-list-view-types'
 import { buildBriefing, type StewardBriefing } from './steward-briefing'
 import {
   foldedLine,
@@ -215,7 +216,8 @@ export function StewardBriefingPane({
   decisions = NO_DECISIONS,
   now,
   anchorReadFailed = false,
-  unpricedEndedRuns = 0
+  unpricedEndedRuns = 0,
+  budgetBasis = null
 }: {
   runs: readonly StewardRunView[]
   projectEvents: Readonly<Record<string, readonly StewardProjectEventView[]>>
@@ -235,6 +237,12 @@ export function StewardBriefingPane({
   anchorReadFailed?: boolean
   /** §9: ended runs whose budgets settled or will settle at the estimate. */
   unpricedEndedRuns?: number
+  /**
+   * §9: how the judging host counts the budget, as it recorded in the ledger. `run-count` is the
+   * design's stated orcad fallback, and it must be said out loud there; null means nobody recorded
+   * one and the pane makes no claim.
+   */
+  budgetBasis?: StewardBudgetBasis | null
 }): React.JSX.Element {
   // Reading the clock during render is impure; the first effect is enough for a "minutes ago" line.
   const [fallbackNow, setFallbackNow] = useState<number | null>(null)
@@ -244,6 +252,27 @@ export function StewardBriefingPane({
     }
   }, [now, decisions])
   const positioning = <PositioningNotice decisions={decisions} now={now ?? fallbackNow} />
+  /**
+   * §9: the basis is a standing fact, like the positioning line — the orcad form has no transcript
+   * scanner, so its day is counted in runs and the dollar caps never apply. Said on every path,
+   * including silence, because a person reading the caps in settings needs to know they are idle.
+   */
+  const standing = (
+    <>
+      {budgetBasis === 'run-count' ? (
+        <p
+          data-steward-budget-basis="run-count"
+          className="text-xs leading-5 text-muted-foreground"
+        >
+          {translate(
+            'auto.components.steward.steward.briefing.budgetBasisRunCount',
+            'This host cannot read session costs: each session is booked at its planned estimate, and the day is counted in runs.'
+          )}
+        </p>
+      ) : null}
+      {positioning}
+    </>
+  )
   // §7.4: a failed read is named. It must win over the pending guard below, or a rejected read would
   // be indistinguishable from "nothing happened" — the one claim this pane must not make without
   // evidence. (The page also holds the body back until the read settles.)
@@ -256,14 +285,14 @@ export function StewardBriefingPane({
             'The briefing could not be read.'
           )}
         </p>
-        {positioning}
+        {standing}
       </div>
     )
   }
   // Reading the anchor is not the same as having none: claiming "never opened" while the answer is
   // still in flight would be the one wrong sentence in this pane.
   if (lastSeenAt === null) {
-    return <div className="px-6 py-4">{positioning}</div>
+    return <div className="px-6 py-4">{standing}</div>
   }
   const briefing = buildBriefing(
     { runs, projectEvents, pendingRuns, pendingProjectEvents, unpricedEndedRuns },
@@ -273,7 +302,7 @@ export function StewardBriefingPane({
   const folded = foldedLine(log.folded)
   if (briefing === null && log.rows.length === 0 && folded === null) {
     // §7.4: health is silence, but the positioning line is always on screen.
-    return <div className="px-6 py-4">{positioning}</div>
+    return <div className="px-6 py-4">{standing}</div>
   }
   const heading =
     briefing === null || briefing.firstVisit
@@ -314,7 +343,7 @@ export function StewardBriefingPane({
           </li>
         )}
       </ul>
-      {positioning}
+      {standing}
     </section>
   )
 }

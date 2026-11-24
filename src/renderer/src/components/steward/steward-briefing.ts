@@ -10,6 +10,7 @@
  * the view shows no briefing at all. There is deliberately no "all clear" sentence to return.
  */
 import type { StewardProjectEventView, StewardRunView } from '../../../../shared/steward-view-types'
+import type { StewardBudgetBasis } from '../../../../shared/steward-run-list-view-types'
 import { isPendingProjectEvent, isPendingRun } from './steward-view-types'
 
 /** The run fields the briefing reads: the two lifecycle anchors and the decision predicate's pair. */
@@ -39,6 +40,11 @@ export type StewardBriefingSubject = {
    * fact about accounting, not news — reported beside the briefing, never making silence speak.
    */
   unpricedEndedRuns: number
+  /**
+   * §9: how the judging host counts the day's budget, recorded by that host in the ledger. Null
+   * means nobody recorded one, and the briefing makes no claim — the same rule as silence.
+   */
+  budgetBasis?: StewardBudgetBasis | null
 }
 
 export type StewardBriefing = {
@@ -53,6 +59,8 @@ export type StewardBriefing = {
   waitingDecisions: number
   /** §9: ended runs whose budgets settled or will settle at the estimate. */
   unpricedEndedRuns: number
+  /** §9: the basis the judging host recorded; null when none was recorded. */
+  budgetBasis: StewardBudgetBasis | null
 }
 
 /**
@@ -142,6 +150,7 @@ export function buildBriefing(
     launchesFailed,
     decisionsAppeared,
     waitingDecisions,
-    unpricedEndedRuns: subject.unpricedEndedRuns
+    unpricedEndedRuns: subject.unpricedEndedRuns,
+    budgetBasis: subject.budgetBasis ?? null
   }
 }

@@ -380,4 +380,15 @@ describe('mergePendingProjectEvents', () => {
     // Mutation: drop the field from the data → the briefing can never name an unpriced run.
     expect(result.ok && result.data.unpricedEndedRuns).toBe(1)
   })
+
+  it('carries the recorded budget basis, and keeps "nothing recorded" distinguishable (M4 §9)', async () => {
+    stubApi({ runs: { runs: [], unpricedEndedRuns: 0, budgetBasis: 'run-count' } })
+    const recorded = await readStewardLedger()
+    // Mutation: default a missing basis to 'session' → a viewer claims dollar pricing nobody did.
+    expect(recorded.ok && recorded.data.budgetBasis).toBe('run-count')
+
+    stubApi({ runs: { runs: [], unpricedEndedRuns: 0, budgetBasis: null } })
+    const unrecorded = await readStewardLedger()
+    expect(unrecorded.ok && unrecorded.data.budgetBasis).toBeNull()
+  })
 })

@@ -189,6 +189,34 @@ describe('startRouterRuntime', () => {
     expect(getRouterActions()).toBeNull()
   })
 
+  it('records that it judges by run count when the host cannot price runs (§9)', () => {
+    const { store } = bootLedger()
+    // Nothing has judged yet: a reader must not be able to claim a basis.
+    expect(store.budgetBasis()).toBeNull()
+    // Not through `wire()`: this handle is disposed here so the second case sees a fresh start.
+    const wiring = startRouterRuntime({ store, runtime: makeRuntime() })
+    // Mutation: drop the record at start → an orcad-hosted ledger can never say "runs, not dollars".
+    expect(store.budgetBasis()).toBe('run-count')
+    wiring.dispose()
+  })
+
+  it('records the session basis, and a later host replaces it, when runs can be priced (§9)', () => {
+    const { store } = bootLedger()
+    const first = startRouterRuntime({ store, runtime: makeRuntime() })
+    expect(store.budgetBasis()).toBe('run-count')
+    first.dispose()
+    // A takeover by a host holding the transcript scanner: the recorded fact follows the new judge.
+    const second = startRouterRuntime({
+      store,
+      runtime: makeRuntime(),
+      runUsage: async () => null
+    })
+    // Mutation: write the basis only when the row is absent → the desktop takeover keeps saying
+    // "run-count" while it prices every run.
+    expect(store.budgetBasis()).toBe('session')
+    second.dispose()
+  })
+
   it('judges an exit against a run the close already ended', async () => {
     const { store, runId } = bootLedger()
     wire(store)

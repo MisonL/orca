@@ -1247,3 +1247,49 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - `tsc --noEmit -p config/tsconfig.node.json --composite false`、`--noEmit -p config/tsconfig.tc.web.json --composite false` 均 exit 0；oxlint（orcad 两文件+三个测试+lease）exit 0；oxfmt --check 干净；`git diff --check` 干净。
 
 **仍未消的两条（外部条件，非代码可修）**：GitHub/IM 适配器要平台身份 spike 与外部凭据；§6.3 两条端到端升级验收要真机跑真升级。另登记一条**设计面缺口**（见下条调查）：run-count 口径标签 `budgetBasisFor` 无生产调用方、远端 summary 无未定价字段、orcad 无成本行——这三者是同一件事的三面，已在「§9 口径标注」下留档待设计裁定，不在本批擅改冻结面。
+
+###第十七批（2026-11-24，用户「继续」：§9 口径标注缺口收口）
+
+起因：第十六批末尾登记的设计面缺口——「run-count 口径标签 `budgetBasisFor` 无生产调用方、远端 summary 无未定价字段、orcad 无成本行」。本轮只处理**可用现有账本事实自修**的那一面：让**判官**把「按什么口径计费」记进账本，让观看者（桌面 viewer、远端 web client）如实复述，接班会按 §9 原文「在接班会里如实标注」显式说明。**未**扩远端 DTO 加未定价计数（见裁定 3），**未**给 orcad 造成本行（无扫描器就是没有，伪造比缺失更糟）。
+
+1. **口径入账**（`store-control-state.ts`）：新增 `budget-basis` 控制状态行。`budgetBasisOfValue()` 是唯一折叠（只认 `session|tokens|run-count`，其余一律 null），账本读 `budgetBasis()` 与远端投影 `remoteSummary()` 都调它，两处不可能对同一行给出不同答案。`setBudgetBasis()` 用 `ON CONFLICT DO UPDATE`（不是 `OR IGNORE`）——接管时新判官必须能改写。
+2. **判官启动即记录**（`router-runtime.ts`）：`startRouterRuntime` 在 `setRouterActions(runner)` 之后、清扫之前，`store.setBudgetBasis(budgetBasisFor(input.runUsage !== undefined))`。位置语义：只有真正起判官的进程才写，viewer 永不写；失败只记录不致命（账本仍可判，只是观看者拿不到口径）。这同时把 `budgetBasisFor` 从「零生产调用」接进了生产。
+3. **两条读取路径同一事实**：本地 `steward:listRuns` 两个分支都返回 `budgetBasis`（`StewardListRunsResult` 扩字段）；远端 `steward.read.summary` 的 `StewardRemoteSummary` 同步加 `budgetBasis`。两条路径都走 `budgetBasisOfValue`。null = 没人记录过，观看者不宣称任何口径。
+4. **接班会如实标注**（`steward-briefing-pane.tsx`）：新增常驻块（与 positioning 同列，`data-steward-budget-basis`），仅当 `budgetBasis === 'run-count'` 时渲染一句：「This host cannot read session costs: each session is booked at its planned estimate, and the day is counted in runs.」。`session` 不需要注记（默认口径照常工作）；null 不渲染（不宣称）。常驻块在**全部四条渲染路径**上（anchor 失败、anchor 未就绪、静默、正常），因此不存在「口径只在有话可说时可见」的漏面。
+5. **类型贯通**：`StewardBudgetBasis = 'session' | 'tokens' | 'run-count'` 定义于 `steward-run-list-view-types.ts`（与 `BudgetBasis` 同集，避免两处枚举漂移）；`StewardBriefingSubject.budgetBasis?` / `StewardBriefing.budgetBasis` / `StewardLedgerData.budgetBasis` / `StewardBriefingPane.budgetBasis?` / `useStewardLedger` 初值 null 全部接通。
+
+**裁定（本轮自行决定，记录代价）**
+
+1. **`tokens` 保留在集合内**：`BudgetBasis` 本就有三值，虽然当前无生产方产出 `tokens`，折叠函数仍接受它——收窄成两值会让未来接 token 估算时必须再改一次账本读与远端 DTO 两处。代价：无。
+2. **`session` 口径不渲染说明**：§9 原文只要求「不可用时如实标注 run 计数」，默认口音照常不需要额外句子；多一句会让「健康是静默」（§7.4）在默认路径上首次被打破。代价：用户看不到「正在按 session 计价」——这是默认值，不沉默即成立。
+3. **未给远端 DTO 加未定价计数**：上一轮调查曾设想同时扩 `unpricedEndedRuns` 到 summary，但远端**生产消费者**（`StewardRemoteRead.tsx`）尚未在页面装配（全仓只有测试 import），字段加了也没有人看；且 `unpricedEndedOf` 的判据绑 `reservationOf`/`getRunCost` 两表折叠，远端投影目前只读 `db` 直查——复制判据会成为第二处口径。**决定**：本批只加 `budgetBasis`（一个事实、零派生），未定价计数留待远端页面真正装配时连判据一起搬。代价：web client 看不到未定价计数，但**能**看到口径，后者正是 §9 对 orcad 形态的硬要求；前者是附加项。
+4. **`budgetBasisFor(hasSessionScanner)` 与 `runUsage` 存在性绑定**：判据是「router 拿到 runUsage 就等于宿主有扫描器」。桌面 `main-process-ready.ts` 无条件传 `createRunUsageLookup(...)`（内部才判 `store().claude === null`），所以桌面永远是 `session`；orcad 不传，恒 `run-count`。这是**宿主形态**级事实，不是运行期实际扫描成功率——`runUsage` 内部因某 run 未绑定会话返回 null 的窄窗口**不**降级口径，因为那是单次归因失败，不是「这个宿主没有扫描能力」。代价：若某天桌面的 `ClaudeUsageStore` 构造失败但 `runUsage` 闭包仍存在，桌面会自报 `session` 而实际拿不到成本行——届时该由 `createRunUsageLookup` 的返回 null 触发接班会里的未定价计数点名（既有机制），不是口径标签要处理的情况。
+
+**变异矩阵（干净树，逐条 sha 前后核验、还原一致）**
+
+| 标记 | 变异                                             | 打红的用例                                                                                                     |
+| ---- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| mB1  | `router-runtime` 删 `store.setBudgetBasis(...)`  | 「records that it judges by run count…」+「records the session basis, and a later host replaces it…」          |
+| mB2  | `setBudgetBasis` 换成 `INSERT OR IGNORE`         | 「records the basis a later reader repeats, and a takeover may replace it」（另：router 的 takeover 用例亦红） |
+| mB3  | `remoteSummary` 的 basis 后缀 `?? 'session'`     | 「carries the basis the judging host recorded, and null before one exists」                                    |
+| mB4  | `steward:listRuns` 硬编码 `'session'`            | 「hands the basis the judging host recorded to the briefing (M4 §9)」                                          |
+| mB5  | pane 里 `budgetBasis === 'run-count'` 改 `false` | 「marks a run-counted budget on the briefing, and says nothing about a basis nobody recorded」                 |
+
+**新增/改动用例**
+
+- 新文件 `store-budget-basis.test.ts`（3 例）：未记录 → null；写入后读回、可被接管覆盖；库内写入脏值 `'dollars-ish'` → null（折叠唯一入口）。
+- 新文件 `remote-summary-basis.test.ts`（1 例）：远端 summary 在记录前 null、记录后原样返。
+- `router-runtime.test.ts`（+2）：无 `runUsage` → `run-count`；再次 start（带 `runUsage`）→ `session`（覆盖语义）。
+- `ipc/steward.test.ts`（+1）：listRuns 透传判官记录的口径；`makeLedger` 补 `budgetBasis: vi.fn(() => null)` 默认桩；「strips the four sensitive run fields」的 `toEqual` 补 `budgetBasis: null`。
+- `steward-briefing.test.ts`（+1、改 6 处 toEqual 补 `budgetBasis: null`）：`subject()` 增 `budgetBasis` 透传；断言「run-count 原样带出、未记录为 null」。
+- `steward-ledger-read.test.ts`（+1）：`readStewardLedger` 带 `budgetBasis`，null 与 'run-count' 可区分。
+- `steward-briefing-pane.test.tsx`（+1）：`data-steward-budget-basis` 仅当 `run-count` 时出现。
+
+**验证（2026-11-24）**
+
+- 定向（store-budget-basis + remote/* + router-runtime + ipc/steward + ipc/steward-remote-observer + ipc/steward-desktop-ledger-isolation + renderer/steward/* + orcad 两套）：**30 文件 / 380 例全绿**。
+- steward 主段（`src/main/steward` + 四份 ipc/rpc 相关）：**82 文件 / 1120 例全绿**。
+- 跨段（`src/renderer/src/components/steward` + `src/main/orcad` + `src/main/startup` + `src/main/ipc`）：**18 例失败 / 6360 过**——失败文件中 7 个渲染文件在跑中**先**因 `steward-briefing-pane.tsx` 的一处**单引号字符串内撇号**（`day's`）触发 oxc 解析失败（已在本批内修正并复跑 `src/renderer/src/components/steward` 275/275 全绿）；其余 11 个失败文件全部**非**本批改动，逐一 `grep budgetBasis|store-control-state|remote-projection|steward-briefing|steward-ledger-read|router-runtime|steward-run-list-view-types|steward-remote-types` = 0 命中，与第五/七/九/十六批登记的 `pty*` 时序型、`orcad-push-startup`/`main-process-quit-*` 30s 超时型、`orcad-forked-child-paths` 的 `/var` vs `/private/var` 拼写型一致。**未新增基线对照**（仓规禁止 stash/checkout，且这些文件与本轮 diff 无交集）。
+- `tsc --noEmit -p config/tsconfig.node.json --composite false` 与 `--noEmit -p config/tsconfig.tc.web.json --composite false`：**均 exit 0**。
+- `oxlint --config .oxlintrc.json <20 个改动文件>` exit 0；`oxfmt --check` 后修 4 文件，再 check 干净；`node config/scripts/verify-localization-catalog.mjs` → 21300 条引用全部对照 en.json，新增键 `auto.components.steward.steward.briefing.budgetBasisRunCount` 已入 en.json（其余 10 个 locale 覆盖率记录与历史持平）。
+- 仓规：未跑全仓 lint/test；测试命令统一 `npx vitest run --config config/vitest.config.ts <paths>`；无 `pkill`/`killall`/`git checkout --`/`stash`/`clean`；`orcad` / production Orca 均未启停。
