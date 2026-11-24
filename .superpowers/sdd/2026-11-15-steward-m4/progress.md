@@ -1379,6 +1379,8 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - oxfmt：3 文件重排后 `--check` 干净；`verify-localization-catalog.mjs --fix` 补 14 键入 en.json。
 - 变异：mC1（decisions 游标改回全表最大值）→ 目标用例红、还原 sha 一致；mG1（实现前旧 grants）→ 新配对用例 3/3 红（红先行）；mR2（`readOnce` 用常量代替入参）→ 「dials exactly the environment the caller named」红、还原 sha 一致。
 
+**收口补充（同日，提交 `9c554e5221`）**：远端数据源选中时，页头原来仍显示本机账本状态（"Orca is running · ledger open"），会被读成对远端实例的断言。改为 `statusRemote`「Showing the steward on <环境名>」；i18n 补 1 键。`StewardPage` 与 `StewardPage.remote` 复跑 **35/35 全绿**，web tsc exit 0。
+
 **遗留一处（如实登记）**：旧的 `StewardRemoteRead.tsx`（只读 outcomes 的组件）在本批被 `StewardRemotePane` 取代，但它仍有测试且零生产引用；本批未删（只补了 `environmentId` 参数以免类型断裂），后续可决定删除或并入 pane。
 
 **工具面教训（用户当场反馈）**：并发跑两套 tsc + 默认并行 vitest 把本机推到 swap 13.2G/14.3G、load 600+，用户担心死机。此后一律单 worker、串行、合并批次；已写入记忆 `orca-vitest-must-be-single-worker`。
