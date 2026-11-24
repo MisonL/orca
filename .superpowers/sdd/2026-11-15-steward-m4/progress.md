@@ -1323,3 +1323,13 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 **本轮未做、如实登记（真实可见缺口，非外部条件）**
 
 桌面在守护形态（orcad 持账本）下读不到 orcad 的账本新行：`ipc/steward-remote-observer.ts` 的两个通道依赖 `installStewardDesktopRpcBridge()`，而**全仓生产代码没有任何安装点**（`grep` 只见定义与测试）；`renderer/…/StewardRemoteRead.tsx` 也只在测试里 import，`StewardPage.tsx` 只有本地 `useStewardLedger` 一条读路径。设计稿 §6.4 要求「守护形态下桌面能秒级看到新卡片」且「桌面不打开账本文件」，两条目前**都未被生产接线兑现**（声明式隔离测试只证明 observer 模块不 import opener，不证明有桥）。修这条需要为桌面主进程选一个真实的 RPC 拨号路径到本机 orcad（既有 `runtimeEnvironments:call` 面向**远程配对环境**，本机 orcad 不在环境表里），并把远端 DTO 接进 `StewardPage` 的 viewer 分支——属多文件架构接线，**不在本轮小修范围**。代价：守护形态下开桌面看 steward，看到的是桌面自己那份账本（或无账本 banner），不是 orcad 正在判的那份；上面两条升级卡的可见性改进在桌面本地账本形态下有效，在守护形态 viewer 下仍受这条缺口限制。
+
+###第十九批（2026-11-24，桌面 viewer RPC 桥缺口的复核：设计前提与平台锁冲突）
+
+对上批登记的「桌面 viewer RPC 桥」做了一次定向复核（只读，无代码改动），结论是这条不能按设计稿字面接线，需要用户在产品面上做决定。证据：
+
+1. **桥的契约是「桌面作为 runtime-paired 客户端」**。`StewardDesktopRpcBridge`（`ipc/steward-remote-observer.ts:26-34`）要求 `callerScope()` 与 `call(method, params, {callerScope, pairedDeviceId?})`，注释写明「the desktop's transport identity: it paired with orcad as a runtime client」。生产代码里 `installStewardDesktopRpcBridge` **零安装点**（`git grep` 仅定义与测试命中）；`StewardRemoteRead.tsx` 零生产 import，`StewardPage.tsx` 仍只有本地 `useStewardLedger` 一条读路径。
+2. **桌面没有通往「本机 orcad」的现成拨号路径**：runtime environment 表只由配对码写入（`shared/remote-runtime/host-store/runtime-environment-store.ts` 的 `addEnvironmentFromPairingCode` 一族）；`orca-runtime.json`（`PRIMARY_RUNTIME_METADATA_FILE`）的消费方只有 managed-server host-state 与 SSH 初始准入，**没有任何桌面 attach 消费者**；`callRuntimeEnvironment` 面向的是已配对的环境，不是「同机常驻 orcad」。
+3. **设计稿 §6.4 的前提与平台锁冲突（关键）**：§6.4/C-M4-5 假设「默认守护形态下桌面打开时作为观察者读本机 orcad」。但 profile 准入是单写者：桌面 preflight 取 `acquireProfileStateRuntimeAdmission(getCanonicalUserDataPath())`（`startup/main-process-preflight.ts:262` 附近），orcad 启动同样取（`orcad/orcad-lifecycle.ts:147`），第二次取抛 `in use`（`persistence/profile-state/profile-state-access-process.test.ts:131` 实证）；`cli/runtime/launch.ts` 亦注明「Runtime selection, orcad, and Electron must use the same profile」且在 supervise 下 `refuseIfProfileServed`。即**同一 profile 上桌面与本地 orcad 无法并存**，「桌面打开看本机 orcad」这一场景本身不可实现。
+
+**未做、需用户裁定的原因**：把这条做实必须回答一个产品问题——桌面 Steward 页该显示哪一份账本（本地进程自己的，还是某个已配对 orcad 环境的），以及「守护形态激活」如何被桌面感知（不能读账本文件，只能问环境或引入新信号）。这超出冻结设计稿的既定面，属 scope 决定，不在小修内擅自推定。可选方向：A) 仅对已配对 orcad 环境提供 viewer 分支（用既有 `runtimeEnvironments:call` + bridge 安装点，页面按「无本地账本且有配对环境」切换）；B) 不提供桌面 viewer，§6.4 的桌面读源改为 web client 单一路径；C) 保留桌面 viewer 但只在用户显式选择「查看环境 X 的管家」时启用。三者对设计稿都是偏差，须配 Ruling 入账。
