@@ -1388,3 +1388,43 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 **工具面教训（用户当场反馈）**：并发跑两套 tsc + 默认并行 vitest 把本机推到 swap 13.2G/14.3G、load 600+，用户担心死机。此后一律单 worker、串行、合并批次；已写入记忆 `orca-vitest-must-be-single-worker`。
 
 **仍有效的一条改正**：第十九批说 `acquireProfileStateRuntimeAdmission` 是桌面与 orcad 的互斥源，不准确——互斥源是 `orcad.lock`；profile admission 允许多个 runtime 并存（只与 maintenance 互斥）。结论（同 profile 不能并存）不变。
+
+### 第二十一批（2026-11-24，接第二十批「继续」：远端 summary 补未定价计数）
+
+**起因**：第十七批裁定 3 ——「未定价计数留待远端页面真正装配时连判据一起搬」。第二十批已把远端 pane 装配完成，本批把这一面补上（无需动 v9 schema）。
+
+**Ruling R-VIEWER-5**：远端 summary 增 `unpricedEndedRuns`，判据**不复制**——宿主侧直接调 `unpricedEndedOf(ledger, endedRuns)`，ledger 就是网关手里的 `LedgerStore`（`getRunCost`/`reservationOf` 两个访问器），行全取（`SELECT id, endedAt FROM steward_runs WHERE endedAt IS NOT NULL`）而非本地 briefing 的显示窗口。代价：一次 summary 读多两次单表全表 SELECT（`steward_run_costs` / `steward_budget_reservations` 各一次 per run）；若判据漂移，本用例与 `unpriced-ended.test.ts` 会同时红，结构上不可能各自演化。
+
+**Ruling R-VIEWER-6**：DTO 字段允许为 `null`（旧宿主不报），渲染层把「未报告」与「报了 0」区分开，pane 只在 `>0` 时打印接班会同一句（`briefing.unpriced` / `unpricedOne`），不新增文案键（i18n 目录零改动）。代价：如果某宿主真算出 0，pane 与他本地 briefing 一样沉默——符合 §7.4「健康是沉默」。
+
+**改动**
+
+| 文件                                            | 内容                                                                                               |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `shared/steward-remote-types.ts`                | `unpricedEndedRuns: number \| null`                                                                |
+| `main/steward/remote/remote-projection.ts`      | `remoteSummary(db, sinceAt, ledger)` 第三参接入 `UnpricedLedger`；`unpricedEndedOf(ledger, ended)` |
+| `main/steward/remote/steward-remote-gateway.ts` | `summary: (sinceAt) => remoteSummary(db, sinceAt, input.store)`                                    |
+| `renderer/…/steward-remote-model.ts`            | `narrowRemoteSummary` 用 `countOf` 读该字段（缺失/负数 → null）                                    |
+| `renderer/…/StewardRemotePane.tsx`              | `>0` 时渲染 `data-steward-remote-unpriced` 段落                                                    |
+| `remote-summary-unpriced.test.ts`（新）         | 真实 ledger 夹具六种形态一例断 3                                                                   |
+| `remote-summary-basis.test.ts`                  | 补第三参；`StewardRemotePane.test.tsx` / `steward-remote-model.test.ts` 夹具补字段 + 三条新用例    |
+
+**变异（单 worker、sha 前后核验、还原一致）**
+
+| 标记 | 变异                                                                 | 结果                                                                          |
+| ---- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| mW1  | `unpricedEndedRuns: unpricedEndedOf(ledger, ended)` → `ended.length` | 「counts exactly the runs the briefing would name」红（断言得 5，正确答案 3） |
+| mW2  | pane 的条件首项 `!== null &&` → `false &&`（永不渲染）               | 「says how many ended sessions settled at their estimate」红                  |
+| mW3  | `narrowRemoteSummary` 的 `countOf(...)` → `?? 0`                     | 「reads a missing unpriced tally as "not reported", never as zero」红         |
+
+**验证（全部单 worker `--maxWorkers=1 --no-file-parallelism`；tsc 与 vitest 串行）**
+
+- 目标批：`remote/`+`steward-read-rpc`+`steward-desktop-rpc-bridge`+`StewardRemotePane`+`steward-remote-model`+`StewardPage.remote` = **8 文件 / 50 例全绿**。
+- `tsc --noEmit -p config/tsconfig.node.json --composite false` exit 0；`tsconfig.tc.web.json` exit 0。
+- oxlint 改动目录 exit 0；oxfmt `--check` 干净（曾两文件需重排，已修）。
+- `verify-localization-catalog.mjs` exit 0，**零新增键**。
+- **`src/main/orcad` 全目录仍有 7 例红，判定为本批无关**：`orcad-forked-child-paths`（`/var` vs `/private/var` 路径规范形，单独跑仍红）、`orcad-push-startup` 两条 30s 超时（单独跑仍超时）、`orcad-bundled-runtime.integration` 三条、`orcad-runtime-entry-artifacts`、`orcad-help.integration`。依据：① 台账第九批第 277/358/578/757 行已多次登记同 `var/private/var` 与超时flake，且在 HEAD 基线复现；② 这七个文件都不 import 本批改动的模块（`rg` 命中为 0；`orcad-steward-lease-life.ts` 只是调 `createStewardRemoteGateway`，本批只改其内部的 `summary` 一行且类型签名仍兼容）；③ 失败件与本批 diff 无交集。**未做 HEAD 基线对照**（仓规禁 stash/checkout），但对照组为「本批之前同样红」的历史记录。
+
+**提交**：`11651d91b5`，已快进到本地 `main`（`git fetch . feat/steward-m4:main`，main 与 feat 对齐 0/0；未 push）。
+
+**仍未消（与第二十批一致，未动）**：`remoteOutcomes` task 游标 / `remoteProjects` 的 `createdAt` 冒充游标（需 v9 schema 加 `updatedAt` 列）；`steward.control` 未接桌面通道；其它卡片种类不可远端答题；数据源选择不持久化；无跨环境推送订阅；旧 `StewardRemoteRead.tsx` 零引用未删。
