@@ -25,6 +25,7 @@ import { outcomeStateOf, type OutcomeState } from '../../../shared/steward-outco
 import type { StewardRunOutcomeKind, StewardRunView } from '../../../shared/steward-view-types'
 import { remoteRefFor } from '../ledger/store-remote-refs'
 import { budgetBasisOfValue } from '../ledger/store-control-state'
+import { unpricedEndedOf, type UnpricedLedger } from '../budget/unpriced-ended'
 
 const DEFAULT_LIMIT = 200
 const MAX_LIMIT = 500
@@ -112,7 +113,8 @@ function originKeyOf(triggerJson: string | null): string | null {
 
 export function remoteSummary(
   db: SyncDatabase,
-  sinceAt: number
+  sinceAt: number,
+  ledger: UnpricedLedger
 ): StewardRemoteSummary & { ledgerMaxUpdatedAt: number } {
   const count = (sql: string): number => Number(db.prepare(sql).get()?.n ?? 0)
   const ledgerMaxUpdatedAt = Number(
@@ -131,6 +133,15 @@ export function remoteSummary(
     ),
     pendingDecisions: count("SELECT COUNT(*) AS n FROM steward_decisions WHERE stage = 'pending'"),
     pendingCards: count('SELECT COUNT(*) AS n FROM steward_project_events WHERE handledAt IS NULL'),
+    // §9's unpriced tally is the briefing's own rule over the ledger's own accessors: this answer
+    // repeats the count, and never re-derives what "settled at the estimate" means.
+    unpricedEndedRuns: unpricedEndedOf(
+      ledger,
+      db
+        .prepare('SELECT id, endedAt FROM steward_runs WHERE endedAt IS NOT NULL')
+        .all()
+        .map((row) => ({ id: String(row.id), endedAt: Number(row.endedAt) }))
+    ),
     budgetBasis: budgetBasisOfValue(basisRow?.value)
   }
 }

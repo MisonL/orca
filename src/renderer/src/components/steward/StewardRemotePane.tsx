@@ -227,6 +227,25 @@ export function StewardRemotePane({
               <dd>{snapshot.summary.pendingCards}</dd>
             </div>
           </dl>
+          {snapshot.summary.unpricedEndedRuns !== null && snapshot.summary.unpricedEndedRuns > 0 ? (
+            // §9: the same sentence the local briefing prints, because it is the same fact — a
+            // remote reader must not take an estimate for settled money.
+            <p
+              data-steward-remote-unpriced=""
+              className="mt-2 text-xs leading-5 text-muted-foreground"
+            >
+              {snapshot.summary.unpricedEndedRuns === 1
+                ? translate(
+                    'auto.components.steward.steward.briefing.unpricedOne',
+                    'One ended session has a budget that settled or will settle at the estimate.'
+                  )
+                : translate(
+                    'auto.components.steward.steward.briefing.unpriced',
+                    '{{value0}} ended sessions have budgets that settled or will settle at the estimate.',
+                    { value0: String(snapshot.summary.unpricedEndedRuns) }
+                  )}
+            </p>
+          ) : null}
           {snapshot.summary.budgetBasis === 'run-count' ? (
             <p
               data-steward-budget-basis="run-count"

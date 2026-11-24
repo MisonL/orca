@@ -18,6 +18,7 @@ const summary = {
   openRuns: 1,
   pendingDecisions: 1,
   pendingCards: 1,
+  unpricedEndedRuns: 0,
   budgetBasis: null
 }
 
@@ -166,5 +167,50 @@ describe('the remote steward pane', () => {
     })
     // Mutation: drop the interval → the pane freezes on whatever it read when it mounted.
     expect(remoteRead.mock.calls.length).toBeGreaterThan(first)
+  })
+
+  it('says how many ended sessions settled at their estimate', async () => {
+    harness((method) => ({
+      reachable: true,
+      result:
+        method === 'steward.read.summary'
+          ? { ...summary, unpricedEndedRuns: 2 }
+          : rows[method as keyof typeof rows]
+    }))
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    // Mutation: drop the line, or read the count from `pendingCards` → the sentence is missing or
+    // quotes the wrong number; a lockscreen reader would take the estimate for settled fact.
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-unpriced]')?.textContent).toContain('2')
+    )
+  })
+
+  it('stays silent when the host counted nothing unpriced, or did not report a count', async () => {
+    const quiet = (unpricedEndedRuns: number | undefined): void => {
+      cleanup()
+      harness((method) => ({
+        reachable: true,
+        result:
+          method === 'steward.read.summary'
+            ? { ...summary, unpricedEndedRuns }
+            : rows[method as keyof typeof rows]
+      }))
+    }
+    quiet(0)
+    const zero = render(<StewardRemotePane environmentId="env-1" environmentName="Build box" />)
+    await waitFor(() =>
+      expect(zero.container.querySelector('[data-steward-remote-summary]')).not.toBeNull()
+    )
+    // Mutation: render the sentence at zero → the pane says a settled thing about nothing.
+    expect(zero.container.querySelector('[data-steward-remote-unpriced]')).toBeNull()
+    // A host that predates the tally omits the field; quoting 0 would be inventing a count.
+    quiet(undefined)
+    const absent = render(<StewardRemotePane environmentId="env-1" environmentName="Build box" />)
+    await waitFor(() =>
+      expect(absent.container.querySelector('[data-steward-remote-summary]')).not.toBeNull()
+    )
+    expect(absent.container.querySelector('[data-steward-remote-unpriced]')).toBeNull()
   })
 })

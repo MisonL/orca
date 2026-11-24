@@ -19,6 +19,7 @@ const summary = {
   openRuns: 1,
   pendingDecisions: 3,
   pendingCards: 4,
+  unpricedEndedRuns: 2,
   budgetBasis: 'run-count'
 }
 
@@ -36,6 +37,14 @@ describe('narrowRemoteSummary', () => {
   it('treats an unknown basis as none, so the pane claims no basis rather than echoing garbage', () => {
     // Mutation: pass `budgetBasis` through unchecked → the pane would render an unknown value.
     expect(narrowRemoteSummary({ ...summary, budgetBasis: 'dollars-ish' })?.budgetBasis).toBeNull()
+  })
+
+  it('reads a missing unpriced tally as "not reported", never as zero', () => {
+    const { unpricedEndedRuns: _dropped, ...olderHost } = summary
+    // Mutation: default the missing tally to 0 → the pane claims a host counted and found none.
+    expect(narrowRemoteSummary(olderHost)?.unpricedEndedRuns).toBeNull()
+    expect(narrowRemoteSummary({ ...summary, unpricedEndedRuns: -1 })?.unpricedEndedRuns).toBeNull()
+    expect(narrowRemoteSummary({ ...summary, unpricedEndedRuns: 3 })?.unpricedEndedRuns).toBe(3)
   })
 })
 

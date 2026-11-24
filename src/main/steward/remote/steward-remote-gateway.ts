@@ -129,7 +129,7 @@ export function createStewardRemoteGateway(input: StewardGatewayInput): StewardR
   }
 
   return {
-    summary: (sinceAt) => remoteSummary(db, sinceAt),
+    summary: (sinceAt) => remoteSummary(db, sinceAt, input.store),
     projects: (arg) => remoteProjects(db, arg, now()),
     decisions: (arg) => remoteDecisions(db, arg, now()),
     outcomes: (arg) => remoteOutcomes(db, arg, now()),

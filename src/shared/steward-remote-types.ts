@@ -33,6 +33,13 @@ export type StewardRemoteSummary = {
   pendingDecisions: number
   pendingCards: number
   /**
+   * §9: ended runs whose budget settled (or will settle) at the estimate rather than at a priced
+   * figure. Computed on the judging host by the same rule its own briefing uses, so the two cannot
+   * disagree; the count names no run. Null means that host did not report one — a remote client says
+   * nothing rather than quoting a zero it never counted.
+   */
+  unpricedEndedRuns: number | null
+  /**
    * §9: how the judging host counts the day's budget, as that host recorded it in the ledger.
    * Null means nobody recorded one — a remote client makes no claim rather than guessing.
    */

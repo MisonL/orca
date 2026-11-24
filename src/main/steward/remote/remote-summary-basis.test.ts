@@ -40,8 +40,8 @@ describe('remote summary', () => {
     const db = (ledger as unknown as { db: Parameters<typeof remoteSummary>[0] }).db
     // Mutation: default a missing row to 'session' → a web client says dollars are counted while
     // the host only counts runs.
-    expect(remoteSummary(db, 0).budgetBasis).toBeNull()
+    expect(remoteSummary(db, 0, ledger).budgetBasis).toBeNull()
     ledger.setBudgetBasis('run-count', 5)
-    expect(remoteSummary(db, 0).budgetBasis).toBe('run-count')
+    expect(remoteSummary(db, 0, ledger).budgetBasis).toBe('run-count')
   })
 })

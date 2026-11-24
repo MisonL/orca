@@ -45,6 +45,10 @@ export function narrowRemoteSummary(value: unknown): StewardRemoteSummary | null
     openRuns,
     pendingDecisions,
     pendingCards,
+    // A host that predates §9's tally omits it; the pane then says nothing about unpriced runs
+    // rather than quoting a zero it never counted. The other counts stay mandatory: a summary
+    // missing one of those is a shape this build did not write.
+    unpricedEndedRuns: countOf(record['unpricedEndedRuns']),
     budgetBasis:
       typeof basis === 'string' && BUDGET_BASES.has(basis)
         ? (basis as StewardRemoteSummary['budgetBasis'])
