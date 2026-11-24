@@ -1355,11 +1355,11 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 
 **变异（单 worker、逐条 sha 核验、还原一致）**
 
-| 标记 | 变异                                                             | 结果                                                                                    |
-| ---- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| mC1  | `remoteDecisions` 的 `cursorOf(delivered)` 改回 `cursorOf(rows)` | 「a windowed read hands back a cursor inside the window」红（`second.rows` 长度 0 ≠ 1） |
-| mG1  | （实现前）`pairingGrants` 不存在，旧代码只发 `[]`                | 新 `serve-pairing-readiness.test.ts` 3/3 红 —— 红先行                                   |
-| mR2  | `readOnce` 用常量 `'env-1'` 代替入参                             | 见下                                                                                    |
+| 标记 | 变异                                                             | 结果                                                                                      |
+| ---- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| mC1  | `remoteDecisions` 的 `cursorOf(delivered)` 改回 `cursorOf(rows)` | 「a windowed read hands back a cursor inside the window」红（`second.rows` 长度 0 ≠ 1）   |
+| mG1  | （实现前）`pairingGrants` 不存在，旧代码只发 `[]`                | 新 `serve-pairing-readiness.test.ts` 3/3 红 —— 红先行                                     |
+| mR2  | `readOnce` 用常量 `'env-1'` 代替入参                             | 「dials exactly the environment the caller named」红（1 failed / 5 passed），sha 还原一致 |
 
 **未做、如实登记**
 
