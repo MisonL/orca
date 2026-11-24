@@ -1381,6 +1381,8 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 
 **收口补充（同日，提交 `9c554e5221`）**：远端数据源选中时，页头原来仍显示本机账本状态（"Orca is running · ledger open"），会被读成对远端实例的断言。改为 `statusRemote`「Showing the steward on <环境名>」；i18n 补 1 键。`StewardPage` 与 `StewardPage.remote` 复跑 **35/35 全绿**，web tsc exit 0。
 
+**返工（同日，提交 `a24d2d7507`）**：首版把 `installDesktopStewardRpcBridge(app.getPath('userData'))` 放在 `registerStewardHandlers()` 里，`steward.test.ts` 的 electron mock 无 `app` 导出 → 该文件 34 例全红（`No "app" export is defined on the "electron" mock`）。改为 `registerStewardHandlers(userDataPath?: string)`，生产调用方（`register-core-handlers.ts`）传 `app.getPath('userData')`；测试只注册通道时桥保持未安装（读回 `unreachable`）。复跑 `steward.test.ts` + observer + bridge + isolation **49/49 全绿**；`steward-m3` / `steward-schedules` / `steward-outcomes` 单跑 **24/25 + 20/20 全绿**（唯一失败的「masks recorded text by default」在单跑 steward-m3 时 20/20 全绿，属合并批次时的 30s 超时）。
+
 **遗留一处（如实登记）**：旧的 `StewardRemoteRead.tsx`（只读 outcomes 的组件）在本批被 `StewardRemotePane` 取代，但它仍有测试且零生产引用；本批未删（只补了 `environmentId` 参数以免类型断裂），后续可决定删除或并入 pane。
 
 **工具面教训（用户当场反馈）**：并发跑两套 tsc + 默认并行 vitest 把本机推到 swap 13.2G/14.3G、load 600+，用户担心死机。此后一律单 worker、串行、合并批次；已写入记忆 `orca-vitest-must-be-single-worker`。
