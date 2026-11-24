@@ -231,8 +231,8 @@ export function registerCoreHandlers(
   if (automations) {
     registerAutomationHandlers(store, automations)
   }
-  // Steward IPC: the view reads the ledger over these channels.
-  registerStewardHandlers()
+  // Steward IPC: the view reads the ledger over these channels; the §6.4 dialer needs this profile.
+  registerStewardHandlers(app.getPath('userData'))
   if (keybindings) {
     registerKeybindingHandlers(keybindings, () => void pluginService?.reconcileActivationState())
   }
