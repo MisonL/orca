@@ -72,7 +72,7 @@ export abstract class SerializedRunWriter extends SerializedTaskWriter {
       // The 15 `RUN_COLUMNS` placeholders stay as they were; the v8 columns each add their own `?`.
       this.db
         .prepare(
-          `INSERT INTO steward_runs (${RUN_COLUMNS}, attemptOf, baseSha) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO steward_runs (${RUN_COLUMNS}, attemptOf, baseSha, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           run.id,
@@ -91,7 +91,8 @@ export abstract class SerializedRunWriter extends SerializedTaskWriter {
           run.ptyId,
           run.worktreeId,
           run.attemptOf,
-          run.baseSha
+          run.baseSha,
+          nextUpdatedAt(this.db)
         )
       return { run, created: true }
     })
@@ -157,7 +158,9 @@ export abstract class SerializedRunWriter extends SerializedTaskWriter {
         throw new Error(`steward ledger run ${id} is ${from} and cannot become ${state}`)
       }
       // endedAt stays untouched: every state reachable here is still in flight.
-      this.db.prepare('UPDATE steward_runs SET state = ? WHERE id = ?').run(state, id)
+      this.db
+        .prepare('UPDATE steward_runs SET state = ?, updatedAt = ? WHERE id = ?')
+        .run(state, nextUpdatedAt(this.db), id)
       this.insertEvent({
         runId: id,
         kind: 'recovery',

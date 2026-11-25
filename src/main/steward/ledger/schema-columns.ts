@@ -17,7 +17,8 @@ export const LEDGER_TABLE_COLUMNS: Readonly<
     'permissionLevel',
     'createdAt',
     'autoPausedUntil',
-    'autoPausedReason'
+    'autoPausedReason',
+    'updatedAt'
   ],
   steward_tasks: [
     'id',
@@ -29,7 +30,8 @@ export const LEDGER_TABLE_COLUMNS: Readonly<
     'parentTaskId',
     'handledAt',
     'attemptCount',
-    'acceptanceJson'
+    'acceptanceJson',
+    'updatedAt'
   ],
   steward_runs: [
     'id',

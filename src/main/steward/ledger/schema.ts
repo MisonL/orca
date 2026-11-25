@@ -3,7 +3,7 @@ import { V9_TABLES_ADDED_IN, V9_TABLE_DDL } from './schema-v9-tables'
 
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 10
+export const LEDGER_SCHEMA_VERSION = 11
 
 /** One column a migration adds: enough to rebuild `ADD COLUMN x TYPE [NOT NULL] [DEFAULT v]` exactly. */
 export type LedgerColumn = {
@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS steward_projects (
   permissionLevel TEXT NOT NULL,
   createdAt INTEGER NOT NULL,
   autoPausedUntil INTEGER,
-  autoPausedReason TEXT
+  autoPausedReason TEXT,
+  updatedAt INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS steward_tasks (
@@ -79,7 +80,8 @@ CREATE TABLE IF NOT EXISTS steward_tasks (
   parentTaskId TEXT,
   handledAt INTEGER,
   attemptCount INTEGER NOT NULL DEFAULT 0,
-  acceptanceJson TEXT
+  acceptanceJson TEXT,
+  updatedAt INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS steward_runs (

@@ -12,6 +12,7 @@ import {
 import { setStewardChangeNotifier } from './ledger/change-notifier'
 import { getLedger, setLedger } from './ledger/ledger-singleton'
 import { clearTransitionMarker, raiseTransitionMarker } from './ledger/ledger-transition'
+import { LEDGER_SCHEMA_VERSION } from './ledger/schema'
 import { openLedger, type LedgerStore } from './ledger/store'
 import type { StewardRun } from './ledger/types'
 
@@ -624,7 +625,10 @@ describe('boot during an upgrade', () => {
     })
     const check = new SyncDatabase(path)
     try {
-      expect(Number(check.prepare('PRAGMA user_version').get()?.user_version)).toBe(10)
+      // The current build's stamp, not a literal: every schema bump would otherwise re-fail here.
+      expect(Number(check.prepare('PRAGMA user_version').get()?.user_version)).toBe(
+        LEDGER_SCHEMA_VERSION
+      )
     } finally {
       check.close()
     }

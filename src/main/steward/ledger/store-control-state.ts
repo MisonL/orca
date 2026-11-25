@@ -5,6 +5,7 @@
  * in transition mode and never handed a store (see `ledger-transition.ts`). The methods are narrow,
  * because the snapshot needs two booleans — not another projection of the whole ledger.
  */
+import { nextUpdatedAt } from './ledger-cursor'
 import { SerializedLedgerWriter } from './serialized-writer'
 import type { StewardBudgetBasis } from '../../../shared/steward-run-list-view-types'
 
@@ -140,9 +141,9 @@ export abstract class SerializedControlStateWriter extends SerializedControlStat
     this.runSerializedWrite(() => {
       this.db
         .prepare(
-          'UPDATE steward_projects SET autoPausedUntil = ?, autoPausedReason = ? WHERE id = ?'
+          'UPDATE steward_projects SET autoPausedUntil = ?, autoPausedReason = ?, updatedAt = ? WHERE id = ?'
         )
-        .run(until, reason, projectId)
+        .run(until, reason, nextUpdatedAt(this.db), projectId)
     })
   }
 }

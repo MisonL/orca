@@ -164,10 +164,12 @@ export function remoteProjects(
 ): StewardRemoteReadResult<StewardRemoteProject> {
   const rows = db
     .prepare(
-      'SELECT id, kind, permissionLevel, autoPausedUntil, createdAt FROM steward_projects ORDER BY createdAt, id'
+      'SELECT id, kind, permissionLevel, autoPausedUntil, createdAt, updatedAt FROM steward_projects ORDER BY createdAt, id'
     )
     .all()
-    .map((row) => ({ ...row, updatedAt: Number(row.createdAt) })) as ProjectRow[]
+    // v11: the row's own cursor. Before it, this borrowed `createdAt`, which never moves again — a
+    // project whose permission was tightened was invisible to a client that had already read it.
+    .map((row) => ({ ...row, updatedAt: Number(row.updatedAt) })) as ProjectRow[]
   const window = rowsAfter(rows, arg)
   return {
     ledgerMaxUpdatedAt: cursorOf(window, arg.sinceAt ?? 0),
@@ -253,7 +255,7 @@ export function remoteOutcomes(
       `SELECT t.id AS taskId, t.projectId, t.goal, t.attemptCount, t.state AS taskState,
               MAX(o.outcome) AS outcome,
               MAX(CASE WHEN e.kind = 'report' THEN 1 ELSE 0 END) AS hasReport,
-              MAX(COALESCE(r.endedAt, r.startedAt, 0)) AS updatedAt
+              MAX(t.updatedAt) AS updatedAt
        FROM steward_tasks t
        JOIN steward_runs r ON r.taskId = t.id
        LEFT JOIN steward_run_outcomes o ON o.runId = r.id

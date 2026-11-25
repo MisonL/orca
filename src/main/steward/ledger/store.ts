@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { getAppEnvironment } from '../../../shared/app-environment'
 import type SyncDatabase from '../../sqlite/sync-database'
 import { openLedgerDatabase } from './open-ledger'
+import { nextUpdatedAt } from './ledger-cursor'
 import { IN_FLIGHT_RUN_STATES_SQL } from './run-states'
 import { SerializedScheduleWriter } from './store-schedules'
 import type { TaskCreateInput } from './store-inputs'
@@ -141,13 +142,21 @@ class SqliteLedgerStore extends SerializedScheduleWriter implements LedgerStore 
     return this.runSerializedWrite(() => {
       this.db
         .prepare(
-          `INSERT INTO steward_projects (id, worktreeId, kind, permissionLevel, createdAt)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO steward_projects (id, worktreeId, kind, permissionLevel, createdAt, updatedAt)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO UPDATE SET
              worktreeId = excluded.worktreeId,
-             kind = excluded.kind`
+             kind = excluded.kind,
+             updatedAt = excluded.updatedAt`
         )
-        .run(input.id, input.worktreeId, input.kind, input.permissionLevel, Date.now())
+        .run(
+          input.id,
+          input.worktreeId,
+          input.kind,
+          input.permissionLevel,
+          Date.now(),
+          nextUpdatedAt(this.db)
+        )
       const row = this.db
         .prepare(
           'SELECT id, worktreeId, kind, permissionLevel, createdAt FROM steward_projects WHERE id = ?'

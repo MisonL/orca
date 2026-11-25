@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { reserveBudgetInTransaction, type ReserveBudgetInput } from './dispatch-budget-reservation'
 import { claimOriginInTransaction } from './dispatch-origin-claims'
+import { nextUpdatedAt } from './ledger-cursor'
 import { requireRow } from './rows'
 import { SerializedRouterOverrideWriter } from './store-router-overrides'
 import type { ProjectEventInsert } from './store-inputs'
@@ -137,8 +138,8 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOve
           )
         }
         this.db
-          .prepare('UPDATE steward_tasks SET attemptCount = ? WHERE id = ?')
-          .run(Number(task.attemptCount) + 1, input.taskId)
+          .prepare('UPDATE steward_tasks SET attemptCount = ?, updatedAt = ? WHERE id = ?')
+          .run(Number(task.attemptCount) + 1, nextUpdatedAt(this.db), input.taskId)
       }
       this.insertDispatchRun(input, runId, at)
       this.insertEvent({
@@ -268,8 +269,10 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOve
         at
       })
       this.db
-        .prepare('UPDATE steward_tasks SET attemptCount = MAX(attemptCount - 1, 0) WHERE id = ?')
-        .run(String(run.taskId))
+        .prepare(
+          'UPDATE steward_tasks SET attemptCount = MAX(attemptCount - 1, 0), updatedAt = ? WHERE id = ?'
+        )
+        .run(nextUpdatedAt(this.db), String(run.taskId))
       // The attempt never spawned, so whatever it reserved is money never promised to a process.
       // Only an **unsettled** row is released: a settled one is money the sweep already counted as
       // spent (a reservation whose run may have worked must stay charged), and deleting it here

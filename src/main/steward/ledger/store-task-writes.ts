@@ -1,4 +1,5 @@
 import { SerializedControlStateWriter } from './store-control-state'
+import { nextUpdatedAt } from './ledger-cursor'
 import type { TaskCreateInput } from './store-inputs'
 import type { StewardTask } from './types'
 
@@ -27,8 +28,8 @@ export abstract class SerializedTaskWriter extends SerializedControlStateWriter 
       .prepare(
         `INSERT INTO steward_tasks
            (id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
-            parentTaskId, handledAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            parentTaskId, handledAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         task.id,
@@ -40,7 +41,8 @@ export abstract class SerializedTaskWriter extends SerializedControlStateWriter 
         task.attemptCount,
         task.acceptanceJson,
         task.parentTaskId,
-        task.handledAt
+        task.handledAt,
+        nextUpdatedAt(this.db)
       )
     return task
   }

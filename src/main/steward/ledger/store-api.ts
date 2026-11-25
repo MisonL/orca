@@ -304,4 +304,6 @@ export type LedgerStore = StewardTriggerStore &
     answerPending(input: AnswerPendingInput): void
     /** Move a task into a state. Tests and M4 only: M3 derives a task's state from its runs. */
     setTaskState(taskId: string, state: RunState): void
+    /** Set a task's attempt count, stamping the row for the remote cursor (§6.4). */
+    setTaskAttemptCount(taskId: string, attemptCount: number): void
   }

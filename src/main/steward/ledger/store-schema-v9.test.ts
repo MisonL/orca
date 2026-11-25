@@ -153,7 +153,14 @@ describe('schema v9', () => {
     // Mutation: offset by `COUNT(*)` of the previous table → the decision at id 7 collides with an
     // event stamped 8, and a delta read past one of them never returns the other.
     expect(new Set(stamps).size).toBe(stamps.length)
-    expect(cursor).toBe(Math.max(...stamps))
+    // v11 raised the cursor again over projects and tasks (they gained their own `updatedAt`), so a
+    // client that read before this upgrade is handed those rows once. All five tables share the one
+    // counter, so the cursor is the maximum over all of them — never below these three.
+    const laterStamps = raw(path, (db) => [
+      ...db.prepare('SELECT updatedAt FROM steward_projects').all(),
+      ...db.prepare('SELECT updatedAt FROM steward_tasks').all()
+    ])
+    expect(cursor).toBe(Math.max(...stamps, ...laterStamps.map((row) => Number(row.updatedAt))))
   })
 
   /**

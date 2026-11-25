@@ -1466,3 +1466,51 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 **提交**：`80a95a1f09`（代码）+ 本条（台账），快进本地 `main`；未 push、不提 PR。
 
 **仍未消**：`steward.control` 写侧桌面通道（需扩 `pairingGrants` 加 `steward-admin`——默认发还是用户显式勾选，产品裁定）；outcomes/projects 游标语义（v9 schema）；其它卡片种类远端答题；数据源持久化；跨环境推送订阅；旧 `StewardRemoteRead.tsx` 零引用未删。
+
+### 第二十三批（2026-11-25，接「继续推进」：v11 schema —— projects/tasks 自带 updatedAt，远端游标补完）
+
+**起因**：第二十批 codex 复核留下的两条 T0 残余（登记三批未动，理由是「要改已冻结的 v9 schema」）：`remoteProjects` 用 `createdAt` 冒充游标、`remoteOutcomes` 的 task 行借用 run 的 `endedAt/startedAt`。两者都是**真缺陷**——前者权限被收紧/项目被暂停后客户端永远收不到；后者 retry 既结束也不开始一个 run（第一次 retry 会新起 run 所以碰巧能过，第二次尝试路径靠的都是任务自己的计数）。
+
+**Ruling R-VIEWER-9（推翻冻结）**：动 schema，但**只做纯追加**——新增 v11 版本、给 `steward_projects` 与 `steward_tasks` 各加一个可空 `updatedAt`，迁移里按 v9 同款规则回填（偏移取 `MAX` 不取 `COUNT`；任务按 `createdAt, id` 排序取秩；cursor 抬到全表最大）。理由：C-M4-19 的「纯追加 + 过渡模式」前提在 v9 已建立，v10 已有先例（新增表）；同一条路径现在只是加两列，旧二进制仍能读。代价：所有写入路径必须同时打戳（漏一处＝该变化对远端不可见，且只在新文件上体现），本批逐一列清并各配一条变异。
+
+**写入点清单（凡改这两张表必须打戳）**
+
+| 表               | 写入点                                                                       | 处理                                                                                                             |
+| ---------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| steward_projects | `upsertProject`（store.ts，含 ON CONFLICT 分支）                             | `updatedAt = excluded.updatedAt`                                                                                 |
+|                  | `setProjectPermission`（store-project.ts）                                   | 加 `updatedAt = nextUpdatedAt`                                                                                   |
+|                  | `setProjectAutoPauseUntil`（store-control-state.ts）                         | 同上                                                                                                             |
+| steward_tasks    | `insertTask`（store-task-writes.ts）                                         | INSERT 带 `updatedAt`                                                                                            |
+|                  | `beginAttemptRun` 计数 +1（store-router-dispatch.ts）                        | 同上                                                                                                             |
+|                  | rollback 计数 −1（store-router-dispatch.ts）                                 | 同上                                                                                                             |
+|                  | `setTaskState`（store-router-outcomes.ts）                                   | 同上                                                                                                             |
+|                  | **新** `setTaskAttemptCount`（store-router-outcomes.ts + store-api.ts 声明） | 测试缝，同样打戳                                                                                                 |
+| steward_runs     | `startRun` / `setRunState`                                                   | 顺手一起补上——之前 `startRun` 的 `updatedAt` 一直是 NULL，靠 `RUN_UPDATED_AT_SQL` 的 fallback 才正确；现在显式打 |
+
+**关键取舍**：`remoteOutcomes` 的 task 行改用 `MAX(t.updatedAt)`（原为 `MAX(COALESCE(r.endedAt, r.startedAt, 0))`）；`remoteProjects` 改用 `row.updatedAt`（原为 `Number(row.createdAt)`）。`steward_projects` 的 `updatedAt` 在 `ORDER BY createdAt, id` 里**不**参与排序（那是展示顺序，与游标无关）。
+
+**测试**
+
+- 新 `remote-cursor-rows.test.ts`（4 例）：项目权限变更/暂停后重投；task 经 router 真路线（claimTrigger→beginAttemptRun）重投；直写计数也打戳。
+- 新 `store-schema-v11.test.ts`（1 例）：v10 文件（DROP COLUMN 打回 v10 形状）打开后两列都在、两行都打戳、秩唯一、cursor=最大戳。
+- `store-schema-v9.test.ts` 的 cursor 断言改为「全表最大」（原来只算三表，v11 回填让 cursor 变大是正确行为）。
+- `boot.test.ts` 的 `toBe(10)` 改 `LEDGER_SCHEMA_VERSION`（硬编码会每次 bump 都失败）。
+- 修 oxlint 一条 `consistent-type-imports`（新测试的 `refKeyOf` 只作类型用）。
+
+**变异（单 worker、逐条 sha 前后、还原一致）**
+
+| 标记 | 变异                          | 结果                                                 |
+| ---- | ----------------------------- | ---------------------------------------------------- |
+| mX1  | 删项目回填 SQL 的 UPDATE      | v11 schema 用例红                                    |
+| mX2  | `setProjectPermission` 不打戳 | 「re-delivers a project whose permission changed」红 |
+| mX3  | `beginAttemptRun` 计数不打戳  | 「re-delivers a task whose attempt count changed」红 |
+| mX4  | `setTaskAttemptCount` 不打戳  | 「stamps a direct attempt-count write too」红        |
+| mX5  | 投影回 `createdAt`            | 两条项目用例红                                       |
+| mX6  | 投影回 run 时间戳             | 「stamps a direct attempt-count write too」红        |
+
+**验证（单 worker；tsc 与 vitest 串行）**
+
+- `src/main/steward` 全目录 + `ipc/steward.test.ts` + `steward-m3` + `boot-ordering`：**85 文件 / 1149 例全绿**（先前的 `boot.test.ts` 失败已由版本改为常量修复）。
+- 四处 schema 版本套件（v8/v9/v10/v11）：**23/23 全绿**。
+- node 与 web 两套 `tsc --noEmit` exit 0；oxlint 改动目录 exit 0；oxfmt 六个文件重排后 `--check` 干净。
+- `src/main/{orcad,startup,ipc}` 合批回归**在写台账时仍在跑**；已知其中 orcad 目录有历史性 7 例环境型 flake（`var/private/var`、30s 超时），见第二十一批登记。

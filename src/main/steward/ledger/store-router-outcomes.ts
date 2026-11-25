@@ -8,6 +8,7 @@ import {
 } from './router-rows'
 import { releaseOriginClaimsOfRun } from './dispatch-origin-claims'
 import { settleReservationOfOutcome } from './settle-reservation'
+import { nextUpdatedAt } from './ledger-cursor'
 import { SerializedDecisionWriter } from './store-decision'
 import type { RunState } from './types'
 
@@ -46,6 +47,22 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
     return row !== undefined
   }
 
+  /**
+   * Set a task's attempt count, stamping the row for the remote cursor (§6.4). Tests and the
+   * recovery path use it; the router's own increments go through its dispatch and rollback writes.
+   */
+  setTaskAttemptCount(taskId: string, attemptCount: number): void {
+    this.runSerializedWrite(() => {
+      const row = this.db.prepare('SELECT id FROM steward_tasks WHERE id = ?').get(taskId)
+      if (!row) {
+        throw new Error(`steward ledger is missing task ${taskId}`)
+      }
+      this.db
+        .prepare('UPDATE steward_tasks SET attemptCount = ?, updatedAt = ? WHERE id = ?')
+        .run(attemptCount, nextUpdatedAt(this.db), taskId)
+    })
+  }
+
   /** Move a task into a state. Tests and M4 only: M3 derives a task's state from its runs. */
   setTaskState(taskId: string, state: RunState): void {
     this.runSerializedWrite(() => {
@@ -53,7 +70,9 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
       if (!row) {
         throw new Error(`steward ledger is missing task ${taskId}`)
       }
-      this.db.prepare('UPDATE steward_tasks SET state = ? WHERE id = ?').run(state, taskId)
+      this.db
+        .prepare('UPDATE steward_tasks SET state = ?, updatedAt = ? WHERE id = ?')
+        .run(state, nextUpdatedAt(this.db), taskId)
     })
   }
 

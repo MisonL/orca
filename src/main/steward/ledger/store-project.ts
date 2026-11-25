@@ -5,6 +5,7 @@ import {
   toStewardProject,
   toStewardProjectEvent
 } from './rows'
+import { nextUpdatedAt } from './ledger-cursor'
 import { insertProjectEventRow } from './project-event-insert'
 import type { ProjectEventInsert } from './store-inputs'
 import { SerializedWatchdogWriter } from './store-watchdog-writes'
@@ -89,8 +90,8 @@ export abstract class SerializedProjectWriter extends SerializedWatchdogWriter {
       }
       const at = now ?? Date.now()
       this.db
-        .prepare('UPDATE steward_projects SET permissionLevel = ? WHERE id = ?')
-        .run(level, projectId)
+        .prepare('UPDATE steward_projects SET permissionLevel = ?, updatedAt = ? WHERE id = ?')
+        .run(level, nextUpdatedAt(this.db), projectId)
       this.insertProjectEvent({
         projectId,
         kind: 'permission-changed',
