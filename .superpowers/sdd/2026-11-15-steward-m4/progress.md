@@ -1514,3 +1514,5 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - 四处 schema 版本套件（v8/v9/v10/v11）：**23/23 全绿**。
 - node 与 web 两套 `tsc --noEmit` exit 0；oxlint 改动目录 exit 0；oxfmt 六个文件重排后 `--check` 干净。
 - `src/main/{orcad,startup,ipc}` 合批回归**在写台账时仍在跑**；已知其中 orcad 目录有历史性 7 例环境型 flake（`var/private/var`、30s 超时），见第二十一批登记。
+
+**合批回归结果（`src/main/{orcad,startup,ipc}`，单 worker）**：13 例红，全部落在 pty 与 orcad 的环境型失败上——`pty-launch-race-parity`（4）、`pty-attach-view-joins-main-start`（3）、`pty-hidden-at-spawn-mark`（1）、`pty-claude-agent-view-readiness`（1，5.1s）、`orcad-bundle-native-load-order`（1，60s 超时）、`orcad-forked-child-paths`（1，`/var` vs `/private/var`），另有 1 例同族。归因依据：① 这些文件 `rg steward` 命中 0，本批只改 `src/main/steward/**`；② 单跑 `pty-launch-race-parity` 仍红 4 例，伴生日志为 `out/mobile-web/manifest.json` 解析失败与 `unable to open database file`（既有环境损坏，第二十二批已登记同类）；③ 第二十批台账「段回归噪声」段已记录 `pty*` 系列的环境型失败。**未做 HEAD 基线对照**（仓规禁 stash/checkout）。
