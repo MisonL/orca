@@ -5,6 +5,24 @@ import { runEnded, seedCard } from './runner-runs.test-support'
 
 const { NOW, makeRunner, msg, seedProject, seedTask, seedRunningRun } = s
 
+/** The progress watchdog's alert, written the way `progress-watchdog.ts` writes it (run-scoped key). */
+function seedProgressStalledCard(): { eventId: number } {
+  s.state.store.appendProjectEventOnce({
+    projectId: 'p1',
+    kind: 'progress-stalled',
+    dedupeKey: 'progress-stalled:r1',
+    payload: JSON.stringify({ detail: 'The run kept running commands that all failed.' }),
+    runId: 'r1',
+    taskId: 't1',
+    at: NOW
+  })
+  const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'progress-stalled')
+  if (card === undefined) {
+    throw new Error('the progress-stalled card was not written')
+  }
+  return { eventId: card.id }
+}
+
 describe('router runner: human answers', () => {
   it('refuses "approve this once" on a card already answered, before anything is dispatched', async () => {
     const r = makeRunner()
@@ -266,8 +284,37 @@ describe('router runner: human answers', () => {
     const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
     await expect(
       r.handleHumanAction({ action: 'stop-run', targetId: `event:${String(card.eventId)}` })
-    ).rejects.toThrow(/it is a evidence-passed card, not interrupted or stalled/)
+    ).rejects.toThrow(
+      /it is a evidence-passed card, not interrupted or stalled or progress-stalled/
+    )
     expect(s.state.stopRun).not.toHaveBeenCalled()
+  })
+
+  // The progress watchdog's alert is a card with the same two questions a stall card asks (§8.1,
+  // and the answer table §2.4 gives both kinds the same two). A card whose buttons the router
+  // refuses is worse than no card: the person presses "ask it to stop" and nothing happens.
+  it('a stop-run on a progress-stalled card stops the live run', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedProgressStalledCard()
+    await r.handleHumanAction({ action: 'stop-run', targetId: `event:${String(card.eventId)}` })
+    expect(s.state.stopRun).toHaveBeenCalledWith('r1')
+    expect(s.state.store.getRun('r1')?.state).toBe('needs-human')
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(
+      true
+    )
+  })
+
+  it('acknowledge consumes a progress-stalled card', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    const card = seedProgressStalledCard()
+    await r.handleHumanAction({ action: 'acknowledge', targetId: `event:${String(card.eventId)}` })
+    expect(s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled).toBe(
+      true
+    )
+    expect(s.state.store.getOutcome('r1')).toBeNull()
+    expect(s.state.dispatched).toHaveLength(0)
   })
 
   it('acknowledge consumes the card without concluding anything about the run', async () => {

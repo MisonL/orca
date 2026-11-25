@@ -95,16 +95,23 @@ async function redoOutput(input: HumanActionCall): Promise<void> {
 }
 
 /**
- * "Mark handled": the card is consumed and nothing is concluded about the run. Four cards offer it:
- * the two failure cards, the stall card and the budget card (§2.4 as amended in review 11A — the
- * budget card had no other consumer). The other three ask something only an accept / redo / approve
- * / stop answer settles, so acknowledging them would close a question unanswered.
+ * "Mark handled": the card is consumed and nothing is concluded about the run. Five cards offer it:
+ * the two failure cards, the two stall cards and the budget card (§2.4 as amended in review 11A —
+ * the budget card had no other consumer). The other three ask something only an accept / redo /
+ * approve / stop answer settles, so acknowledging them would close a question unanswered.
+ *
+ * "Keep waiting" is the whole content of the answer: the `human-action` event it writes is a run
+ * event, which moves the run's plate, so the progress watchdog's grace restarts from the person's
+ * answer rather than from the alert nobody answered.
  */
 function acknowledge(input: HumanActionCall): void {
   const card = requireCardOfKinds(input, 'acknowledge', [
     'router-error',
     'interrupted',
     'stalled',
+    // The progress watchdog's alert offers the same two answers as the silence one (§2.4), because
+    // it asks the same question: keep waiting, or stop it now.
+    'progress-stalled',
     // The budget card has no other consumer (review 11A S6): acknowledging it is how the daily stop
     // leaves the queue without changing the day's budget.
     'budget-stop'
@@ -203,8 +210,9 @@ function rejectDispatch(input: HumanActionCall): void {
 }
 
 /**
- * "Stop": only the two cards about a possibly-live run offer it (`interrupted`, `stalled`); any other
- * card asking for a stop is a mistake, not a command. The card names the run.
+ * "Stop": only the three cards about a possibly-live run offer it (`interrupted`, `stalled`,
+ * `progress-stalled`); any other card asking for a stop is a mistake, not a command. The card names
+ * the run.
  *
  * The terminal is asked to stop before the card is consumed — a consumed card over a live process
  * would be worse than a stop whose card still asks — and a stop the runtime could not perform throws
@@ -215,7 +223,7 @@ function rejectDispatch(input: HumanActionCall): void {
  * was on screen reaches the same answer — satisfied by fact — and keeps the ending it has.
  */
 async function stopRun(input: HumanActionCall): Promise<void> {
-  const card = requireCardOfKinds(input, 'stop-run', ['interrupted', 'stalled'])
+  const card = requireCardOfKinds(input, 'stop-run', ['interrupted', 'stalled', 'progress-stalled'])
   const run = runOfCard(input, card)
   if (IN_FLIGHT_RUN_STATES.has(run.state)) {
     const stopped = await input.deps.stopRun(run.id)
