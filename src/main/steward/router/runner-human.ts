@@ -1,4 +1,5 @@
 import type { RouterRule } from '../../../shared/steward-m3-types'
+import { emitStewardChanged } from '../ledger/change-notifier'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardProjectEvent, StewardRunSummary } from '../ledger/types'
@@ -10,8 +11,22 @@ import { cardIdOf, outcomeOf, type CardKind, type HumanActionCall } from './runn
  * changes the ledger does it in one commit (`answerPending`: the `human-action` event, the card's
  * handled marker, the decision and the optional outcome), and an answer that asks for more work
  * becomes one more trigger — `evaluate` decides what that means, this file does not.
+ *
+ * Every answer is also announced on the change feed once it has committed (§6.1's rule for writes:
+ * whoever writes says so). The answering pane re-reads after its call returns, but the attention
+ * badge and every paired reader hear only `steward:changed`, and four answers — accept, acknowledge,
+ * reject, stop — write no judgement afterwards whose own emit would cover them.
  */
 export async function performHumanAction(input: HumanActionCall): Promise<void> {
+  await dispatchAnswer(input)
+  const card = cardOf(input.deps.store, input.targetId)
+  if (card !== null) {
+    emitStewardChanged('decision', card.projectId)
+  }
+}
+
+/** The answer itself; the announce is the caller's, so no path can write without one. */
+async function dispatchAnswer(input: HumanActionCall): Promise<void> {
   switch (input.action) {
     case 'accept-output':
       return acceptOutput(input)

@@ -1663,3 +1663,31 @@ mD3 与 mD4 首版变异无效（mD3 类型转换仍是原语义；mD4 赋值 fa
 **提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
 
 **仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）。
+
+### 第二十八批（2026-11-26，接「继续推进」：答案路径不发变更信号）
+
+**起因**：一条独立审查（对 §6.4 远端链路）与我自己的自查同向指出：M3 七条答案经 `performHumanAction` 写账本（`answerPending` / `rejectOnce`），但从不 `emitStewardChanged`。`store` 层不自带 emit——「谁写谁 emit」是既有纪律（`record-launch`、`dispatch-failure`、`recovery`、`runner-records` 的 conclude/writeCard 都遵守）。后果有两个，都是用户可见的：① 本机计数徽标（`use-steward-attention-count` 只在 `steward:changed` 时重读）答题后数字不降，直到下一个无关变更；② 配对桌面（第二十六批 feed）在另一窗口答题后只能等 60s 心跳。其中 accept / acknowledge / reject / stop 四条答案之后没有任何判断流程，程序里也不存在其它 emit 会覆盖它们。
+
+**改动**
+
+- `runner-human.ts`：`performHumanAction` 拆成内部 `dispatchAnswer` + 统一公告——答案提交后按卡片 `projectId` emit `('decision', projectId)`。位置选 router 层而非网关：本地 IPC 答案与远端 RPC 答案共用这一条路径，网关处补只能覆盖后者。
+- `runner-human.test.ts` +2：`accept-output`（无后续判断的最典型）与 `reject-dispatch`（veto 提交）各断言监听者收到 `('decision','p1')`。
+
+**红-绿-变异**
+
+1. 红：两例失败，均为 `expected [] to deep equally contain [ 'decision', 'p1' ]`（28 例中 2 红）——`heard` 完全为空，证明答案路径零信号。
+2. 绿：加公告后 28/28。
+3. mI1 删掉答案公告：恰好这两条红、失败名逐条对上；还原后 sha `3c82c7ec…` 与基线一致（`mktemp -d` + `.path` 备份）。
+
+**独立审查的其它发现（已核实，分流处理）**
+
+- **确认一半，记下一批**：远端面板 `mergeRemoteRows` 只增不减（防瞬时截断是注释里写明的取舍）。核实投影后：宿主会把已答卡片也作为 `state: handled` 行返回，窗口内重读会以同 key 覆盖旧行——所以「答完永远 pending」不成立；残余风险是卡片落在读窗口外（`sinceAt` 增量读）或旧宿主不返回 handled 行时，旧 pending 行会留着且按钮可点（宿主回 `already answered`）。另：本机答题后远端 pane 出现同一卡的 pending+handled 两行——`ref` 都是 `card-N`，为何两行需下一批复现确认（若是 `mergeRemoteRows` 的 key 取错则是真缺陷）。修法涉及「窗口替换 vs 合并」的口径，单独批次处理。
+- **边界，不在本线**：`subscribeStewardChanges` 在 `keepAlive:false` 的运行时（移动端）上，长轮询 180s 空闲断开会与 30s keepAlive 心跳产生误回落轮询；真实但归属传输层。
+- **边界**：`gateway.dispose()` 会全局卸载「当前安装的」网关，若同一进程换装过会卸掉别人的；boot 只装一次，现实中不触发，记边界。
+- **待证**：网关复用 lease 的 `db` 句柄、redo/retry 落在旧 lease 进程——都需要接线层审查或真机，不入本批。
+
+**验证**：node/web 两套 `tsc --noEmit` exit 0（node 侧本机负载下一次跑了 10 分钟被转后台，最终 exit 0）。回归 `src/renderer/src/components/steward` + `src/main/steward` + 四个 steward IPC 测试文件：**116 文件 / 1425 例**，首跑 1 失败 + 1 worker 启动超时，均为本机负载型 flake，逐条复跑排除——`steward-m3.test.ts` 的 `masks recorded text…` 在 `--testTimeout=120000` 下 20/20 全绿（该用例实测约 20s），`use-steward-attention-count.test.tsx` 11/11 全绿；oxlint 两文件 exit 0。投影核实订正了一条审查措辞：宿主会把已答卡片以 `state: handled` 重新返回并按同 key 覆盖，所以「答完永远 pending」不成立，残余风险只在窗口外/旧宿主，已写进下方分流条目。
+
+**提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
+
+**仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）；远端 merge 只增不减（下一批）。

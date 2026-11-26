@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { addStewardChangeListener } from '../ledger/change-notifier'
 import { buildSnapshot } from './snapshot'
 import * as s from './runner.test-support'
 import { runEnded, seedCard } from './runner-runs.test-support'
@@ -466,6 +467,63 @@ describe('router runner: human answers', () => {
     expect(s.state.dispatched).toHaveLength(1)
     expect(s.state.dispatched[0].goal).toContain('the retry never ran')
     expect(s.state.dispatched[0]).toMatchObject({ attemptOf: 'r1' })
+  })
+
+  it('tells the change feed about an answer that writes no judgement of its own', async () => {
+    const r = makeRunner()
+    seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
+    s.state.store.finishRun('r1', 'finished', NOW, { kind: 'finished', payload: '{}', at: NOW })
+    const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    s.state.store.settleAcceptance({
+      decisionId: card.decisionId,
+      outcome: {
+        runId: 'r1',
+        taskId: 't1',
+        outcome: 'evidence-passed',
+        evidenceJson: '{}',
+        decidedBy: 'auto',
+        at: NOW
+      }
+    })
+    const heard: [string, string | undefined][] = []
+    const stop = addStewardChangeListener((scope, projectId) => {
+      heard.push([scope, projectId])
+    })
+    try {
+      await r.handleHumanAction({
+        action: 'accept-output',
+        targetId: `event:${String(card.eventId)}`,
+        decisionId: card.decisionId
+      })
+    } finally {
+      stop()
+    }
+    // Mutation: drop the answer's announce → the answering pane still re-reads itself, but the
+    // attention badge and every paired desktop only hear `steward:changed`, so the card they show
+    // as waiting stays counted until an unrelated change happens to arrive.
+    expect(heard).toContainEqual(['decision', 'p1'])
+  })
+
+  it('tells the change feed about a veto answer too', async () => {
+    const r = makeRunner()
+    seedProject('full')
+    await r.submit(msg('m7'))
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    const heard: [string, string | undefined][] = []
+    const stop = addStewardChangeListener((scope, projectId) => {
+      heard.push([scope, projectId])
+    })
+    try {
+      await r.handleHumanAction({
+        action: 'reject-dispatch',
+        targetId: `event:${String(card?.id)}`
+      })
+    } finally {
+      stop()
+    }
+    // The veto and the closed card are one commit of their own (rejectOnce), and no judgement
+    // follows it: without the answer's own announce, nobody but the answering pane hears it.
+    expect(heard).toContainEqual(['decision', 'p1'])
   })
 
   it('fences the person’s feedback so it cannot pose as a rule (C-M4-17)', async () => {
