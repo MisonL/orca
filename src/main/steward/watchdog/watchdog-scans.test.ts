@@ -7,6 +7,7 @@
  * sees afterwards is the run's state, its `watchdog-terminated` event and its card.
  */
 import { describe, expect, it, vi } from 'vitest'
+import { addStewardChangeListener } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import { makeStore, NOW, seedRunningRun } from '../router/runner.test-support'
 import type { StopAdmission } from './stop-and-settle'
@@ -304,6 +305,68 @@ describe('C-M4-22: what the host said decides what is written', () => {
 })
 
 describe('the progress watchdog', () => {
+  it('announces the silence alert on the change feed', async () => {
+    const store = makeStore()
+    silentRun(store, SILENT_ALERT_MINUTES)
+    const heard: [string, string | undefined][] = []
+    const stop = addStewardChangeListener((scope, projectId) => {
+      heard.push([scope, projectId])
+    })
+    try {
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed) })
+    } finally {
+      stop()
+    }
+    // Mutation: write the card without announcing → the badge and every paired desktop wait for an
+    // unrelated change, and the one alert that exists to reach a person who is not looking is the
+    // one that goes unheard.
+    expect(heard).toContainEqual(['decision', 'p1'])
+  })
+
+  it('announces the progress alert on the change feed', async () => {
+    const store = makeStore()
+    const plate = NOW - 10 * 60_000
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: plate })
+    for (const [index, code] of [1, 2, 127].entries()) {
+      commandEvent(store, 'r1', code, plate + index * 1000)
+    }
+    const heard: [string, string | undefined][] = []
+    const stop = addStewardChangeListener((scope, projectId) => {
+      heard.push([scope, projectId])
+    })
+    try {
+      await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed) })
+    } finally {
+      stop()
+    }
+    // Same rule as the silence alert: stage one writes the card and nothing else, so without the
+    // announcement a stalled run asks a question nobody hears until the next ledger change.
+    expect(heard).toContainEqual(['decision', 'p1'])
+  })
+
+  it('announces the stop card on both settlement paths', async () => {
+    const heardFor = async (
+      answer: () => Promise<StopAdmission>
+    ): Promise<[string, string | undefined][]> => {
+      const store = makeStore()
+      silentRun(store, SILENT_STOP_MINUTES)
+      const heard: [string, string | undefined][] = []
+      const stop = addStewardChangeListener((scope, projectId) => {
+        heard.push([scope, projectId])
+      })
+      try {
+        await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(answer) })
+      } finally {
+        stop()
+      }
+      return heard
+    }
+    // A proven kill settles the run and writes its card in one pass; a live process writes only the
+    // card. Mutation: announce on neither → both leaves the person's only record unheard.
+    expect(await heardFor(killed)).toContainEqual(['decision', 'p1'])
+    expect(await heardFor(stillLive)).toContainEqual(['decision', 'p1'])
+  })
+
   it('alerts on a streak of failures after a long run, and only kills after its grace', async () => {
     const store = makeStore()
     // The run is three hours old and its plate is 40 minutes old — both longer than L — so a grace

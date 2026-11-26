@@ -1,3 +1,4 @@
+import { emitStewardChanged } from '../ledger/change-notifier'
 import { runPlate } from './run-silence'
 import {
   SILENT_ALERT_MINUTES,
@@ -44,7 +45,7 @@ export async function startWatchdogScan(input: WatchdogScanInput): Promise<strin
     if (silenceOf(input, plate) >= alert * 60_000) {
       // The alert is the same card M3's stall scan wrote, so the view and its "stop" action need no
       // change; what is new is that silence now has a deadline behind it.
-      input.store.appendProjectEventOnce({
+      const wrote = input.store.appendProjectEventOnce({
         projectId: run.projectId,
         kind: 'stalled',
         dedupeKey: `stall:${run.id}`,
@@ -55,6 +56,10 @@ export async function startWatchdogScan(input: WatchdogScanInput): Promise<strin
         taskId: run.taskId,
         at: input.now
       })
+      if (wrote) {
+        // Same rule as the progress alert: the card is the only thing this pass writes for a run.
+        emitStewardChanged('decision', run.projectId)
+      }
     }
   }
   return killed

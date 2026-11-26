@@ -15,6 +15,7 @@
  *
  * Neither function kills anything. The steward never stops a run to make an upgrade convenient.
  */
+import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRun } from '../ledger/types'
 
@@ -54,8 +55,9 @@ export function markInterruptedForUpgrade(input: {
   }
   let marked = 0
   for (const run of runs) {
+    const projectId = projectOf(input.store, run)
     const wrote = input.store.appendProjectEventOnce({
-      projectId: projectOf(input.store, run),
+      projectId,
       kind: 'interrupted',
       dedupeKey: upgradeInterruptKey(run.id, input.version),
       payload: JSON.stringify({
@@ -70,6 +72,9 @@ export function markInterruptedForUpgrade(input: {
     })
     if (wrote) {
       marked += 1
+      // A window-mode upgrade that keeps running asks "resume?" in the ledger only; without this the
+      // question reaches nobody until the next unrelated change.
+      emitStewardChanged('decision', projectId)
     }
   }
   return { mode: 'window', openRuns: runs.length, marked }

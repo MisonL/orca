@@ -1,3 +1,4 @@
+import { emitStewardChanged } from '../ledger/change-notifier'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
@@ -103,6 +104,8 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
       settle: 'failed',
       card: interruptCard(input)
     })
+    // One pass writes the run's ending and its card; nothing after this announces either.
+    emitStewardChanged('decision', input.run.projectId)
     return { kind: 'settled-failed' }
   }
   if (admission.ptyStopVerdict === 'live') {
@@ -112,7 +115,7 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     // opposite of "the steward ended it", and keeping it would settle the alive run as `failed`
     // whenever it finishes normally.
     input.store.retractWatchdogTermination(input.run.id)
-    input.store.appendProjectEventOnce({
+    const wrote = input.store.appendProjectEventOnce({
       projectId: input.run.projectId,
       kind: 'interrupted',
       dedupeKey: input.cardKey('stop-unconfirmed', input.run.id),
@@ -125,6 +128,9 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
       taskId: input.run.taskId,
       at: input.at
     })
+    if (wrote) {
+      emitStewardChanged('decision', input.run.projectId)
+    }
     return { kind: 'still-live', card: 'stop-unconfirmed' }
   }
   // Unverifiable (or no verdict at all): the kill was asked for and the process may already be gone.

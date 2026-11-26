@@ -1,3 +1,4 @@
+import { emitStewardChanged } from '../ledger/change-notifier'
 import { notProgressing, recentCommands } from './progress-streak'
 import { runPlate } from './run-silence'
 import { PROGRESS_STOP_DELAY_MINUTES, act, judgeable, silenceOf } from './watchdog-scan'
@@ -40,7 +41,7 @@ export async function startProgressScan(input: WatchdogScanInput): Promise<strin
     if (alert === null) {
       // Stage one: the commands are failing and the watchdog is watching. No state is written and no
       // attempt is replaced — a person reads the card, and the worker may still turn it around.
-      input.store.appendProjectEventOnce({
+      const wrote = input.store.appendProjectEventOnce({
         projectId: run.projectId,
         kind: 'progress-stalled',
         dedupeKey: progressCardKey(run.id),
@@ -51,6 +52,11 @@ export async function startProgressScan(input: WatchdogScanInput): Promise<strin
         taskId: run.taskId,
         at: input.now
       })
+      if (wrote) {
+        // The alert is stage one's only product: nothing else here will announce it, and it exists
+        // to reach someone who is not looking at the ledger.
+        emitStewardChanged('decision', run.projectId)
+      }
       continue
     }
     // Stage two: the alert has stood for L minutes with no new event since. A worker that kept working

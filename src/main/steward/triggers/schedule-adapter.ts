@@ -17,6 +17,7 @@
  * instants are the future, and `takeDueOccurrence` is the one write that consumes an instant.
  */
 import { randomUUID } from 'node:crypto'
+import { emitStewardChanged } from '../ledger/change-notifier'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardSchedule } from '../ledger/store-schedules'
@@ -203,7 +204,7 @@ function agreesWithStored(
 
 /** One card per schedule: the same question, however many passes notice it. */
 function askAboutSemantics(schedule: StewardSchedule, now: number, store: LedgerStore): void {
-  store.appendProjectEventOnce({
+  const wrote = store.appendProjectEventOnce({
     projectId: schedule.projectId,
     kind: 'decision-pending',
     dedupeKey: `schedule-semantics:${schedule.id}`,
@@ -212,6 +213,9 @@ function askAboutSemantics(schedule: StewardSchedule, now: number, store: Ledger
     }),
     at: now
   })
+  if (wrote) {
+    emitStewardChanged('decision', schedule.projectId)
+  }
 }
 
 /** Extend the materialised window to 30 days past `now`, and record where the frontier now is. */
@@ -334,7 +338,7 @@ function reportExhausted(
     return
   }
   summary.exhausted.push(schedule.id)
-  store.appendProjectEventOnce({
+  const wrote = store.appendProjectEventOnce({
     projectId: schedule.projectId,
     kind: 'decision-pending',
     dedupeKey: `schedule-exhausted:${schedule.id}`,
@@ -346,6 +350,9 @@ function reportExhausted(
     }),
     at: now
   })
+  if (wrote) {
+    emitStewardChanged('decision', schedule.projectId)
+  }
 }
 
 /**
@@ -359,7 +366,7 @@ function reportBlocked(
   store: LedgerStore
 ): void {
   const reason = state.kind === 'skipped' ? state.reason : state.kind
-  store.appendProjectEventOnce({
+  const wrote = store.appendProjectEventOnce({
     projectId: schedule.projectId,
     kind: 'decision-pending',
     dedupeKey: `schedule-blocked:${schedule.id}`,
@@ -371,6 +378,9 @@ function reportBlocked(
     }),
     at: now
   })
+  if (wrote) {
+    emitStewardChanged('decision', schedule.projectId)
+  }
 }
 
 /** Start the pass on an interval; the returned function stops it. */

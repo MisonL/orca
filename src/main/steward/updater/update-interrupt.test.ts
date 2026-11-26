@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { addStewardChangeListener } from '../ledger/change-notifier'
 import { openLedgerDatabase } from '../ledger/open-ledger'
 import { ledgerStoreOn, type LedgerStore } from '../ledger/store'
 import { markInterruptedForUpgrade, upgradeInterruptKey } from './update-interrupt'
@@ -58,6 +59,22 @@ describe('markInterruptedForUpgrade', () => {
       marked: 0
     })
     expect(store.listProjectEvents('p1').filter((e) => e.kind === 'interrupted')).toEqual([])
+  })
+
+  it('announces the interruption card on the change feed', () => {
+    const store = storeWithOpenRun()
+    const heard: [string, string | undefined][] = []
+    const stop = addStewardChangeListener((scope, projectId) => {
+      heard.push([scope, projectId])
+    })
+    try {
+      markInterruptedForUpgrade({ store, mode: 'window', version: '2.0.0' })
+    } finally {
+      stop()
+    }
+    // Mutation: write the card without announcing → a window-mode upgrade that keeps running asks
+    // "resume?" in the ledger and nowhere a person is looking.
+    expect(heard).toContainEqual(['decision', 'p1'])
   })
 
   it('window shape leaves exactly one card per run per version', () => {

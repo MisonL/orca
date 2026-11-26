@@ -5,6 +5,7 @@
  * test that asked the implementation what it was about to write would pass whatever it wrote.
  */
 import { describe, expect, it } from 'vitest'
+import { addStewardChangeListener } from '../ledger/change-notifier'
 import { makeStore, type Store } from '../ledger/store-router-fixtures.test-support'
 import { SCHEDULE_PARSER_VERSION } from './schedule-dialect'
 import {
@@ -161,6 +162,26 @@ describe('firing what is due', () => {
 })
 
 describe('the admission gate', () => {
+  it('announces the card it writes on the change feed', () => {
+    const store = makeStore()
+    const schedule = seedSchedule(store)
+    const at = nineAmOn(Date.now())
+    store.rollOccurrences('p1', [{ scheduleId: schedule.id, at }])
+    const { pass } = harness(store, { known: false })
+    const heard: [string, string | undefined][] = []
+    const stop = addStewardChangeListener((scope, projectId) => {
+      heard.push([scope, projectId])
+    })
+    try {
+      pass(at + 60_000)
+    } finally {
+      stop()
+    }
+    // Mutation: write the "why it did not dispatch" card without announcing → a schedule that
+    // refuses every instant tells nobody why until an unrelated ledger change happens by.
+    expect(heard).toContainEqual(['decision', 'p1'])
+  })
+
   it('records the instant and dispatches nothing when a capability is missing', () => {
     const store = makeStore()
     const schedule = seedSchedule(store)

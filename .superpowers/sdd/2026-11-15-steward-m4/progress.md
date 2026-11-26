@@ -1715,3 +1715,27 @@ mD3 与 mD4 首版变异无效（mD3 类型转换仍是原语义；mD4 赋值 fa
 **提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
 
 **仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）；`keepAlive:false` 运行时的长轮询误回落（传输层）；`gateway.dispose()` 全局卸载边界；网关复用 lease db / 旧进程 redo 待证。
+
+### 第三十批（2026-11-26，接「继续推进」：看门狗与定时器的卡片不宣告）
+
+**起因**：批次 28 之后，把「写账本 → 发信号」的对照审计做穷尽。对全部 12 处 `appendProjectEventOnce` 调用点逐一核对，发现 6 个文件 8 处写卡后零 emit——而这些卡恰恰都是「提醒」类：看门狗的静默告警、无进展告警、停止卡片，定时器的三张问卡，升级中断卡。看门狗的存在意义就是「没人盯着时把问题送到人面前」，而它写的卡只有 `steward:changed` 一条到达路径。
+
+**审计判定（12 处全覆盖）**
+
+- **需补（8 处 / 6 文件）**：`progress-watchdog.ts:43`、`stall-watchdog.ts:47`、`stop-and-settle.ts:98`（terminateRunForWatchdog 一条写 run+卡）与 `:115`、`schedule-adapter.ts:206/337/362`、`update-interrupt.ts:57`。
+- **设计上不补（3 处）**：`dispatch-task.ts:302`、`runner-unstarted.ts:68`、`runner.ts:283` 的 `admission-deferred`——注释明说「Silent by design: a queued dispatch is not a pending decision and does not reach a badge」，且后两者随后由 `conclude` 的 emit 覆盖。
+- **已覆盖（1 处）**：`dispatch-failure.ts:198`（`writeLaunchFailedCard` 自带 emit）。
+
+**改动**：8 处写点改为记录 `appendProjectEventOnce` 的返回值，只在真正写入（去重未命中）时 `emitStewardChanged('decision', projectId)`。测试 +5（watchdog 3 条、schedule 1 条、updater 1 条；其中 stop 一条同时覆盖「证实已杀」与「进程仍活」两条结算路径）。
+
+**红-绿-变异**
+
+1. 红：5 条新用例全红（`heard` 为空）。
+2. 绿：三个测试文件 52/52。
+3. 变异 mK1–mK5 分别删掉 `progress-watchdog` / `stall-watchdog` / `stop-and-settle`（两处）/ `schedule-adapter`（reportBlocked）/ `update-interrupt` 的宣告：**各自只红对应一条用例**，其余全绿；五个文件还原后 sha 与备份逐一一致。
+
+**验证**：node/web 两套 `tsc --noEmit` exit 0；oxlint 八个文件 exit 0；回归（渲染层 steward + `src/main/steward` + 四个 steward IPC 文件）**117 文件 / 1442 例全绿**（exit 0）。
+
+**提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
+
+**仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）；`keepAlive:false` 运行时的长轮询误回落（传输层）；`gateway.dispose()` 全局卸载边界；网关复用 lease db / 旧进程 redo 待证。
