@@ -24,6 +24,7 @@
 export type StewardRemoteRef = string
 
 import type { StewardBudgetBasis } from './steward-run-list-view-types'
+import type { StewardProjectEventKind } from './steward-view-types'
 
 export type StewardRemoteSummary = {
   /** The cursor an incremental read passes back as `sinceAt` next time (§6.4, `updatedAt`). */
@@ -84,6 +85,23 @@ export type StewardRemoteOutcome = {
   /** A short label the client renders; never the worker's own text. */
   label: string
   at: number
+  /**
+   * Cards only: the card's own kind. It decides which answers the card offers, and the remote pane
+   * reads that from the very table the desktop uses, so the two can never disagree. Absent on a
+   * task/run row, and on a card delivered by a host that predates the field — such a card is shown
+   * without buttons rather than with guessed ones.
+   */
+  cardKind?: StewardProjectEventKind
+  /**
+   * Cards only: the handle an answer names (`event:<id>`). Written by the host, never derived on the
+   * client — the answer is keyed on this exact string.
+   */
+  targetId?: string
+  /**
+   * Cards only: whether the card names a run. `retry-once` needs one; the router refuses it on a
+   * card without a run, so the pane must not offer it there.
+   */
+  hasRun?: boolean
 }
 
 export type StewardRemoteReadArg = {

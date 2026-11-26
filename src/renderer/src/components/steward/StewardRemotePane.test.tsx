@@ -4,7 +4,7 @@
  * The remote pane (§6.4): it polls the environment it names, words each refusal differently, and
  * answers a card through that environment only. Non-delivery is shown, never written locally.
  */
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REMOTE_POLL_MS, StewardRemotePane } from './StewardRemotePane'
 
@@ -63,6 +63,30 @@ const rows = {
       }
     ]
   }
+}
+
+/** The outcomes answer with one extra card row, merged over `rows`. */
+function withCards(...cards: Record<string, unknown>[]): typeof rows {
+  const outcomes = rows['steward.read.outcomes']
+  return {
+    ...rows,
+    'steward.read.outcomes': {
+      ...outcomes,
+      rows: [...outcomes.rows, ...cards] as unknown as typeof outcomes.rows
+    }
+  }
+}
+
+const evidenceCard = {
+  ref: 'card-7',
+  projectRef: 'ref-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+  kind: 'card',
+  state: 'pending',
+  label: '待答卡片',
+  at: 4,
+  cardKind: 'evidence-passed',
+  targetId: 'event:7',
+  hasRun: true
 }
 
 beforeEach(() => {
@@ -243,5 +267,91 @@ describe('the remote steward pane', () => {
       expect(absent.container.querySelector('[data-steward-remote-summary]')).not.toBeNull()
     )
     expect(absent.container.querySelector('[data-steward-remote-unpriced]')).toBeNull()
+  })
+
+  it('answers any card kind, with the buttons the desktop would show on it', async () => {
+    const answers = withCards(evidenceCard)
+    const { remoteAnswer } = harness((method) => ({
+      reachable: true,
+      result: answers[method as keyof typeof rows]
+    }))
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-outcome="card-7"]')).not.toBeNull()
+    )
+    // Mutation: keep the pane's own two-button list → an evidence card gets approve/reject, which
+    // the router refuses by kind, and the person cannot accept the output from here.
+    const accept = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[data-steward-remote-outcome="card-7"] button'
+      )
+    ].find((button) => button.textContent === 'Accept the output')
+    expect(accept).toBeDefined()
+    await act(async () => {
+      accept?.click()
+    })
+    expect(remoteAnswer).toHaveBeenCalledWith({
+      environmentId: 'env-1',
+      action: 'accept-output',
+      targetId: 'event:7'
+    })
+  })
+
+  it('carries the feedback a redo needs', async () => {
+    const answers = withCards(evidenceCard)
+    const { remoteAnswer } = harness((method) => ({
+      reachable: true,
+      result: answers[method as keyof typeof rows]
+    }))
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-feedback]')).not.toBeNull()
+    )
+    fireEvent.change(container.querySelector('[data-steward-remote-feedback]') as HTMLElement, {
+      target: { value: 'the log is misleading' }
+    })
+    const redo = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[data-steward-remote-outcome="card-7"] button'
+      )
+    ].find((button) => button.textContent === 'Redo with feedback')
+    await act(async () => {
+      redo?.click()
+    })
+    // Mutation: drop the feedback from the call → the redo is submitted with no reason, and the
+    // worker that gets it is told to redo without being told what was wrong.
+    expect(remoteAnswer).toHaveBeenCalledWith({
+      environmentId: 'env-1',
+      action: 'redo-output',
+      targetId: 'event:7',
+      feedback: 'the log is misleading'
+    })
+  })
+
+  it('leaves the decision card to the decision list instead of showing its buttons twice', async () => {
+    const answers = withCards({
+      ...evidenceCard,
+      ref: 'card-12',
+      targetId: 'event:12',
+      cardKind: 'decision-pending'
+    })
+    harness((method) => ({
+      reachable: true,
+      result: answers[method as keyof typeof rows]
+    }))
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-decision]')).not.toBeNull()
+    )
+    // Mutation: answer every card from the outcomes list → the same card has two button sets, one
+    // of which answers without the rule's reason the decision row exists to show.
+    expect(container.querySelector('[data-steward-remote-outcome="card-12"] button')).toBeNull()
+    expect(container.querySelector('[data-steward-remote-decision] button')).not.toBeNull()
   })
 })

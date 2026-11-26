@@ -1516,3 +1516,48 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 - `src/main/{orcad,startup,ipc}` 合批回归**在写台账时仍在跑**；已知其中 orcad 目录有历史性 7 例环境型 flake（`var/private/var`、30s 超时），见第二十一批登记。
 
 **合批回归结果（`src/main/{orcad,startup,ipc}`，单 worker）**：13 例红，全部落在 pty 与 orcad 的环境型失败上——`pty-launch-race-parity`（4）、`pty-attach-view-joins-main-start`（3）、`pty-hidden-at-spawn-mark`（1）、`pty-claude-agent-view-readiness`（1，5.1s）、`orcad-bundle-native-load-order`（1，60s 超时）、`orcad-forked-child-paths`（1，`/var` vs `/private/var`），另有 1 例同族。归因依据：① 这些文件 `rg steward` 命中 0，本批只改 `src/main/steward/**`；② 单跑 `pty-launch-race-parity` 仍红 4 例，伴生日志为 `out/mobile-web/manifest.json` 解析失败与 `unable to open database file`（既有环境损坏，第二十二批已登记同类）；③ 第二十批台账「段回归噪声」段已记录 `pty*` 系列的环境型失败。**未做 HEAD 基线对照**（仓规禁 stash/checkout）。
+
+### 第二十四批（2026-11-26，接「继续」：其它卡片种类远端可答）
+
+**起因**：第二十批起台账反复登记「其它卡片种类不可远端答题」。勘察发现两件事叠在一起：
+
+1. `StewardRemoteOutcome` 的 card 行只有 `state`/`label`，没有卡片种类、答案句柄、是否带 run 三个事实，pane 无从选按钮；`answer` 回调硬编码成 decision-pending 的两个动作。
+2. 更靠里的一处真缺陷：`CARD_SPECS` 给 `progress-stalled` 配了 `acknowledge`/`stop-run`，桌面按钮也照画，但路由器的两个守卫名单里都没有它——**看门狗刚出的进展卡两个按钮按下去都是「这张卡没问这个问题」**。同一处 `CardKind` 联合类型和 `dedupeKeyOf` 也都漏了它（后者导致 tsc 报错：写卡时 `dedupeKeyOf` 返回 `undefined`，再调 `.replace` 直接崩）。
+
+**Ruling R-VIEWER-10（按设计表而非按实现）**：`progress-stalled` 属于可答卡片，答案与 `stalled` 同（§2.4 答案表 + §8.1），所以补齐的是类型、去重键、两个守卫名单，不改冻结设计表。`acknowledge` 写的 `human-action` 事件落在 run 上，会移动 `runPlate`，因此「先等着」会把看门狗宽限从人的答复重新起算——不是空动作。
+
+**改动**
+
+- 路由：`runner-context.ts` 的 `CardKind` 补 `progress-stalled`；`runner-records.ts` 的 `dedupeKeyOf` 补同款 `progress-stalled:<runId>` 键（与 `progress-watchdog.ts` 的 `progressCardKey` 完全一致，规则出的卡与看门狗的卡合并）；`runner-human.ts` 的 `acknowledge`/`stopRun` 守卫名单补之。
+- 投影：`StewardRemoteOutcome` 新增 `cardKind?`/`targetId?`/`hasRun?` 三个可选字段（旧宿主没报→按钮不画，不猜）；`remoteOutcomes` 的卡片查询补 `runId` 与 `progress-stalled`，按 `CARD_KINDS` 白名单放行，`launch-failed`（唯一答案是 M2 的 IPC marker，没有 RPC 对应物）仍不投影。
+- 渲染：`remoteCardActions` 复用桌面的 `cardActions`，`mark-handled` 用类型谓词滤掉（RPC 七种动作里没有它）；`isCardKind` 先挡未知种类，避免 `CARD_SPECS` 无默认分支在 render 里抛异常拖垮整页；面板按反馈框（只有 redo 读） + 按钮渲染，`decision-pending` 的按钮仍只由 decisions 列表提供，避免同一张卡两组按钮且丢掉规则的原因。
+
+**测试（新文件 2 个）**
+
+- `remote-card-answers.test.ts`（4）：kind/handle/hasRun 三字段；无 run 卡；progress-stalled 交付；launch-failed 排除。
+- `runner-records-progress.test.ts`（2）：每 run 一键并能合并；无 run 时按 decisionId 兜底。
+- `StewardRemotePane.test.tsx` +3（任意种类可答、redo 反馈、decision 卡不双按钮）；`steward-remote-model.test.ts` +7（含未知种类、mark-handled、hasRun、state、handle 正则）；`runner-human.test.ts` +2（stop/ack）并改旧断言为新名单。
+
+**变异（单 worker、sha 前后、全部还原一致）**
+
+| 标记    | 变异                                           | 结果                            |
+| ------- | ---------------------------------------------- | ------------------------------- |
+| mA1     | 从 `acknowledge` 名单删 progress-stalled       | 对应新用例红                    |
+| mA2     | 从 `stopRun` 名单删 progress-stalled           | stop 新用例 + 旧 by-kind 断言红 |
+| mB1c    | `remoteCardActions` 写死 `kind:'router-error'` | 桌面同表/反馈/pane 共 4 例红    |
+| mB2/mB7 | 模型/投影 `hasRun:true`                        | 各自「无 run 不提供 retry」红   |
+| mB3     | 去掉 state 门                                  | 「已答卡不给按钮」红            |
+| mB4     | handle 从 ref 猜                               | 两条 handle 用例红              |
+| mB5/mC3 | 不过滤 `mark-handled`                          | 对应用例红                      |
+| mB6     | 投影不写 cardKind                              | 3 例红                          |
+| mB8     | 查询删 progress-stalled                        | 交付用例红                      |
+| mB9     | pane 不跳过 decision 卡                        | 双按钮用例红                    |
+| mB10    | pane 不传 feedback                             | 反馈用例红                      |
+| mC1     | `dedupeKeyOf` 删新 case                        | 2 例红                          |
+| mC2     | 删 `isCardKind` 门                             | 未知种类用例红                  |
+
+**验证**：node/web 两套 `tsc --noEmit` exit 0（补 `CardKind`、补去重键后）；`src/main/steward` + `src/renderer/src/components/steward` **110 文件 / 1381 例全绿**；RPC/IPC 边界 3 文件 / 59 例全绿；oxlint/oxfmt 改动目录干净。注意 `| tail` 会吞掉 tsc 退出码（本批一度把 `node-exit=0` 误当 tsc 通过），后改为直接运行看 `$?`。
+
+**提交**：`4748c514dd`（路由修复）+ 本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
+
+**仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；数据源选择不持久化；跨环境推送订阅（5s 轮询）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）。

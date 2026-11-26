@@ -47,6 +47,15 @@ export type StewardCardAction = {
 }
 
 /**
+ * Whether a value off the wire names a kind this table knows. The lookup below is by key, and
+ * `CARD_SPECS` holds no default branch: an unknown kind reaches `definition.actions` and throws, so
+ * a caller that received one must ask here first.
+ */
+export function isCardKind(value: unknown): value is StewardProjectEventKind {
+  return typeof value === 'string' && Object.hasOwn(CARD_SPECS, value)
+}
+
+/**
  * The table stores only what does not depend on language: category and answers. Titles and notes are
  * translated at call time (`cardTitle` / `cardNote`), so a language switch is reflected immediately —
  * a table that translated itself at module load would freeze the wording at the startup language.

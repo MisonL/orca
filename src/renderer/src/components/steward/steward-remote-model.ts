@@ -11,6 +11,8 @@ import type {
   StewardRemoteProject,
   StewardRemoteSummary
 } from '../../../../shared/steward-remote-types'
+import type { HumanAction } from '../../../../shared/steward-m3-types'
+import { cardActions, isCardKind, type StewardCardAction } from './steward-decisions-cards'
 
 const BUDGET_BASES = new Set(['session', 'tokens', 'run-count'])
 
@@ -129,4 +131,53 @@ export function remoteDecisionActions(
   stage: StewardRemoteDecision['stage']
 ): readonly ('approve-dispatch-once' | 'reject-dispatch')[] {
   return stage === 'pending' ? ['approve-dispatch-once', 'reject-dispatch'] : []
+}
+
+/** The card handle the host wrote, parsed only after it matches: nothing is guessed from a ref. */
+const CARD_TARGET = /^event:(\d+)$/
+
+/**
+ * The answers a remote card offers, from the desktop's own table (`cardActions`) — the whole point
+ * of §6.4's "the same questions, answered from elsewhere": a card must not offer one set of buttons
+ * on the machine that owns it and another on the machine looking in.
+ *
+ * A row is answerable only when the host sent everything the answer needs: the card's kind, the
+ * handle the answer names, and whether it names a run. A host that predates one of those is shown
+ * the card without buttons instead of guessed at — an answer built on a guess is a refusal the
+ * person cannot explain.
+ */
+export function remoteCardActions(row: StewardRemoteOutcome): RemoteCardAction[] {
+  if (
+    row.kind !== 'card' ||
+    row.state !== 'pending' ||
+    row.cardKind === undefined ||
+    row.hasRun === undefined
+  ) {
+    return []
+  }
+  // The kind came off a socket: the answer table has no default branch, so an unknown one would throw
+  // here, in a render, taking the whole pane with it.
+  if (!isCardKind(row.cardKind)) {
+    return []
+  }
+  const match = CARD_TARGET.exec(row.targetId ?? '')
+  if (match === null) {
+    return []
+  }
+  return cardActions({
+    kind: row.cardKind,
+    eventId: Number(match[1]),
+    hasRun: row.hasRun
+  }).filter(isSendableAnswer)
+}
+
+/** The actions a person may actually send over RPC: everything but M2's own IPC marker. */
+export type RemoteCardAction = StewardCardAction & { action: HumanAction }
+
+/**
+ * `mark-handled` is M2's own IPC marker, and the remote surface has no such method: a card whose only
+ * answer it is (`launch-failed`) has no answer over RPC, so no button is offered for it.
+ */
+function isSendableAnswer(action: StewardCardAction): action is RemoteCardAction {
+  return action.action !== 'mark-handled'
 }

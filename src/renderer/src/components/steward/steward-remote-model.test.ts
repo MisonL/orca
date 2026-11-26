@@ -10,8 +10,10 @@ import {
   mergeRemoteRows,
   narrowRemoteRows,
   narrowRemoteSummary,
+  remoteCardActions,
   remoteDecisionActions
 } from './steward-remote-model'
+import type { StewardRemoteOutcome } from '../../../../shared/steward-remote-types'
 
 const summary = {
   ledgerMaxUpdatedAt: 7,
@@ -108,5 +110,74 @@ describe('remoteDecisionActions', () => {
     expect(remoteDecisionActions('pending')).toEqual(['approve-dispatch-once', 'reject-dispatch'])
     // Mutation: offer answers on applied decisions → the button can only be refused.
     expect(remoteDecisionActions('applied')).toEqual([])
+  })
+})
+
+describe('remoteCardActions', () => {
+  const card = (overrides: Partial<StewardRemoteOutcome>): StewardRemoteOutcome => ({
+    ref: 'card-7',
+    projectRef: 'ref-p',
+    kind: 'card',
+    state: 'pending',
+    label: '待答卡片',
+    at: 3,
+    cardKind: 'evidence-passed',
+    targetId: 'event:7',
+    hasRun: true,
+    ...overrides
+  })
+
+  it('builds the answers the desktop would offer on the same card', () => {
+    const actions = remoteCardActions(card({}))
+    // Mutation: hard-code the two decision answers here → an evidence card gets approve/reject,
+    // which the router refuses by kind.
+    expect(actions.map((action) => action.action)).toEqual(['accept-output', 'redo-output'])
+    expect(actions.every((action) => action.targetId === 'event:7')).toBe(true)
+    // The feedback field belongs to the redo and nothing else, exactly as on the desktop.
+    expect(actions.find((action) => action.action === 'redo-output')?.takesFeedback).toBe(true)
+  })
+
+  it('drops an answer that needs a run when the card names none', () => {
+    const actions = remoteCardActions(card({ cardKind: 'router-error', hasRun: false }))
+    // Mutation: pass `hasRun: true` regardless → "retry once" is offered on a card the router
+    // refuses, so the person presses a button that cannot work.
+    expect(actions.map((action) => action.action)).not.toContain('retry-once')
+    expect(actions.map((action) => action.action)).toEqual(['acknowledge', 'reject-dispatch'])
+  })
+
+  it('offers nothing on a card that is already handled', () => {
+    // Mutation: ignore the state → a stale row keeps a live button that can only be refused.
+    expect(remoteCardActions(card({ state: 'handled' }))).toEqual([])
+  })
+
+  it('offers nothing when the host did not send the whole handle', () => {
+    const { targetId: _gone, ...withoutHandle } = card({})
+    // Mutation: build `event:${ref}` from the row's own ref → the answer names an id that may not
+    // be the card's, and the failure looks like a refusal rather than a stale host.
+    expect(remoteCardActions(withoutHandle as StewardRemoteOutcome)).toEqual([])
+    const { hasRun: _none, ...withoutRun } = card({})
+    expect(remoteCardActions(withoutRun as StewardRemoteOutcome)).toEqual([])
+    const { cardKind: _kind, ...withoutKind } = card({})
+    expect(remoteCardActions(withoutKind as StewardRemoteOutcome)).toEqual([])
+  })
+
+  it('offers nothing for a kind this build does not know, instead of throwing in a render', () => {
+    // The kind came off a socket. `cardActions` has no default branch, so an unknown kind would throw
+    // while rendering and take the whole pane with it.
+    const future = card({ cardKind: 'future-kind' as StewardRemoteOutcome['cardKind'] })
+    expect(remoteCardActions(future)).toEqual([])
+    // A known kind with no card at all (`note`) is the same answer for a different reason.
+    expect(remoteCardActions(card({ cardKind: 'note' }))).toEqual([])
+  })
+
+  it('offers nothing for a card whose only answer is the desktop marker', () => {
+    // `launch-failed` is answered by `steward:setDecisionHandled`, which has no RPC counterpart.
+    expect(remoteCardActions(card({ cardKind: 'launch-failed' }))).toEqual([])
+  })
+
+  it('ignores a target that is not a card handle', () => {
+    // Mutation: accept any string → `Number('x')` becomes NaN and the answer names no card.
+    expect(remoteCardActions(card({ targetId: 'run-9' }))).toEqual([])
+    expect(remoteCardActions(card({ targetId: 'event:7x' }))).toEqual([])
   })
 })

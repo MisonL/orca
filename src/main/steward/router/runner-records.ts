@@ -230,6 +230,10 @@ function dedupeKeyOf(
       // One stall card per task, not per run: a task that stalls across two attempts is one question
       // (design §2.4), and the second attempt's stall must not ask it again.
       return `stall:${input.taskId ?? String(where.decisionId)}`
+    case 'progress-stalled':
+      // The progress watchdog writes its alert with this same key (`progress-watchdog.ts`'s
+      // `progressCardKey`), so a rule-raised one merges into the watchdog's instead of asking twice.
+      return `progress-stalled:${input.runId ?? String(where.decisionId)}`
   }
 }
 

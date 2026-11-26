@@ -22,7 +22,11 @@ import type {
 } from '../../../shared/steward-remote-types'
 import { evidencePassedFor } from '../outcomes/collect-outcome-facts'
 import { outcomeStateOf, type OutcomeState } from '../../../shared/steward-outcome-projection'
-import type { StewardRunOutcomeKind, StewardRunView } from '../../../shared/steward-view-types'
+import type {
+  StewardProjectEventKind,
+  StewardRunOutcomeKind,
+  StewardRunView
+} from '../../../shared/steward-view-types'
 import { remoteRefFor } from '../ledger/store-remote-refs'
 import { budgetBasisOfValue } from '../ledger/store-control-state'
 import { unpricedEndedOf, type UnpricedLedger } from '../budget/unpriced-ended'
@@ -227,15 +231,18 @@ export function remoteDecisions(
   return { ledgerMaxUpdatedAt: cursorOf(delivered, arg.sinceAt ?? 0), rows: projected }
 }
 
-/** The outcome states a 成果 row can carry, in the words the remote label uses. */
 /**
  * 成果清单 for remote clients (§6.4): one row per task with a run, in the same five states the
  * desktop's section shows, plus a row per card. The state comes from the shared pure rule
  * (`outcomeStateOf`) over recorded facts only; the label is a fixed phrase per state — never the
  * worker's goal text, which is what a lockscreen would otherwise display.
  *
- * The cursor for these rows is the task's newest run `updatedAt`: tasks are rewritten in place and
- * carry no counter of their own, so "which task changed since `sinceAt`" is answered by its runs.
+ * A card row additionally carries the card's kind, its answer handle and whether it names a run, so
+ * the remote pane offers the same buttons the desktop does (see `StewardRemoteOutcome`). A kind with
+ * no RPC answer — `launch-failed`, whose only answer is M2's IPC marker — is not in the list at all.
+ *
+ * The cursor for these rows is the task's own `updatedAt` (v11), not its runs': a task's row is
+ * rewritten in place, so its runs' stamps answer a different question.
  */
 const STATE_LABEL: Record<OutcomeState, string> = {
   accepted: '已验收',
@@ -267,8 +274,8 @@ export function remoteOutcomes(
     .all()
   const cardRows = db
     .prepare(
-      `SELECT id, projectId, kind, handledAt, updatedAt FROM steward_project_events
-       WHERE kind IN ('decision-pending', 'evidence-passed', 'budget-stop', 'stalled', 'router-error', 'interrupted')
+      `SELECT id, projectId, kind, runId, handledAt, updatedAt FROM steward_project_events
+       WHERE kind IN ('decision-pending', 'evidence-passed', 'budget-stop', 'stalled', 'progress-stalled', 'router-error', 'interrupted')
        ORDER BY id`
     )
     .all()
@@ -293,14 +300,30 @@ export function remoteOutcomes(
         at: Number(row.updatedAt ?? 0)
       }
     }),
-    ...cardWindow.map((row) => ({
-      ref: `card-${String(row.id)}`,
-      projectRef: remoteRefFor(db, 'project', String(row.projectId), now),
-      kind: 'card' as const,
-      state: row.handledAt === null ? 'pending' : 'handled',
-      label: row.handledAt === null ? '待答卡片' : '已答卡片',
-      at: Number(row.updatedAt ?? 0)
-    }))
+    ...cardWindow.flatMap((row) => {
+      // §6.4: a card crosses with what it takes to answer it — its kind (the desktop's own answer
+      // table turns that into buttons), the handle the answer names, and whether it names a run.
+      // The handle is the only internal id that crosses, on purpose: an answer is keyed on it.
+      const cardKind = cardKindOf(row.kind)
+      if (cardKind === null) {
+        // Only the kinds in the query's list are read, so this is a row this build cannot name —
+        // an answer built on a guessed kind would offer the wrong question, so the row stays out.
+        return []
+      }
+      return [
+        {
+          ref: `card-${String(row.id)}`,
+          projectRef: remoteRefFor(db, 'project', String(row.projectId), now),
+          kind: 'card' as const,
+          state: row.handledAt === null ? 'pending' : 'handled',
+          label: row.handledAt === null ? '待答卡片' : '已答卡片',
+          at: Number(row.updatedAt ?? 0),
+          cardKind,
+          targetId: `event:${String(row.id)}`,
+          hasRun: row.runId !== null && row.runId !== undefined
+        }
+      ]
+    })
   ]
   rows.sort((a, b) => a.at - b.at)
   return {
@@ -315,6 +338,17 @@ const RUN_OUTCOME_KINDS: ReadonlySet<string> = new Set([
   'rejected',
   'failed',
   'not-verified'
+])
+
+/** The card kinds a paired client may answer: every kind the router has an answer for. */
+const CARD_KINDS: ReadonlySet<string> = new Set<StewardProjectEventKind>([
+  'decision-pending',
+  'evidence-passed',
+  'budget-stop',
+  'stalled',
+  'progress-stalled',
+  'router-error',
+  'interrupted'
 ])
 
 const RUN_STATES: ReadonlySet<string> = new Set([
@@ -338,5 +372,12 @@ function outcomeKindOf(value: unknown): StewardRunOutcomeKind | null {
 function runStateOf(value: unknown): StewardRunView['state'] | null {
   return typeof value === 'string' && RUN_STATES.has(value)
     ? (value as StewardRunView['state'])
+    : null
+}
+
+/** A card row's kind, or null when the row holds a kind this build does not answer. */
+function cardKindOf(value: unknown): StewardProjectEventKind | null {
+  return typeof value === 'string' && CARD_KINDS.has(value)
+    ? (value as StewardProjectEventKind)
     : null
 }

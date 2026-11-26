@@ -92,7 +92,10 @@ export type HumanActionCall = HumanActionInput & {
   submit(trigger: RouterTrigger): Promise<SubmitOutcome>
 }
 
-/** Every card kind the router writes (design §2.4's six); `admission-deferred` is silent and never a card. */
+/**
+ * Every card kind the router answers (design §2.4's six, plus the progress watchdog's alert, which
+ * M4 §8.1 gave the same two answers as a stall); `admission-deferred` is silent and never a card.
+ */
 export type CardKind =
   | 'decision-pending'
   | 'evidence-passed'
@@ -100,6 +103,7 @@ export type CardKind =
   | 'interrupted'
   | 'budget-stop'
   | 'stalled'
+  | 'progress-stalled'
 
 /** One card to write, with the subject it is about (both may be null for a project-wide card). */
 export type CardInput = {

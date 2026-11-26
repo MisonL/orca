@@ -18,6 +18,7 @@ import type {
   StewardRemoteOutcome,
   StewardRemoteSummary
 } from '../../../../shared/steward-remote-types'
+import type { HumanAction } from '../../../../shared/steward-m3-types'
 import type { StewardRemoteFailureReason } from '../../../../shared/steward-view-types'
 import { formatLedgerTime } from './steward-ledger-model'
 import {
@@ -26,6 +27,7 @@ import {
   mergeRemoteRows,
   narrowRemoteRows,
   narrowRemoteSummary,
+  remoteCardActions,
   remoteDecisionActions
 } from './steward-remote-model'
 
@@ -77,6 +79,8 @@ export function StewardRemotePane({
   const [snapshot, setSnapshot] = useState<Snapshot>(EMPTY)
   const [failure, setFailure] = useState<StewardRemoteFailureReason | null>(null)
   const [answerError, setAnswerError] = useState<string | null>(null)
+  // One feedback field per card, exactly as the desktop keeps it: only a redo reads it.
+  const [feedback, setFeedback] = useState<Readonly<Record<string, string>>>({})
   const [loaded, setLoaded] = useState(false)
   // §8.2: whether a recorded pause is still on is this client's question — the host records the
   // deadline, not a verdict — so the comparison runs on a reading of this machine's clock, refreshed
@@ -144,10 +148,15 @@ export function StewardRemotePane({
   )
 
   const answer = useCallback(
-    (action: 'approve-dispatch-once' | 'reject-dispatch', targetId: string): void => {
+    (action: HumanAction, targetId: string, reason?: string): void => {
       setAnswerError(null)
       void window.api.steward
-        .remoteAnswer({ environmentId, action, targetId })
+        .remoteAnswer({
+          environmentId,
+          action,
+          targetId,
+          ...(reason === undefined || reason === '' ? {} : { feedback: reason })
+        })
         .then((result) => {
           if (!result.ok) {
             // Never written locally: the remote card's id means nothing on this machine.
@@ -315,12 +324,54 @@ export function StewardRemotePane({
         </ul>
       ) : null}
       {snapshot.outcomes.length > 0 ? (
-        <ul data-steward-remote-outcomes="" className="mt-4 space-y-1">
-          {snapshot.outcomes.map((row) => (
-            <li key={row.ref} className="text-sm" data-state={row.state}>
-              {row.label}
-            </li>
-          ))}
+        <ul data-steward-remote-outcomes="" className="mt-4 space-y-2">
+          {snapshot.outcomes.map((row) => {
+            // A decision card is answered in the list above, where the rule's reason sits beside
+            // the buttons; the same two answers here would ask twice, once without the reason.
+            const actions = row.cardKind === 'decision-pending' ? [] : remoteCardActions(row)
+            return (
+              <li
+                key={row.ref}
+                className="text-sm"
+                data-steward-remote-outcome={row.ref}
+                data-state={row.state}
+              >
+                {row.label}
+                {actions.length > 0 ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    {actions.some((action) => action.takesFeedback === true) ? (
+                      <input
+                        type="text"
+                        data-steward-remote-feedback=""
+                        value={feedback[row.ref] ?? ''}
+                        placeholder={translate(
+                          'auto.components.steward.steward.decisions.pane.feedbackPlaceholder',
+                          'Feedback for the retry'
+                        )}
+                        onChange={(event) =>
+                          setFeedback((previous) => ({
+                            ...previous,
+                            [row.ref]: event.target.value
+                          }))
+                        }
+                        className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-transparent px-2 text-xs"
+                      />
+                    ) : null}
+                    {actions.map((action) => (
+                      <button
+                        key={action.action}
+                        type="button"
+                        className="text-xs underline"
+                        onClick={() => answer(action.action, action.targetId, feedback[row.ref])}
+                      >
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </li>
+            )
+          })}
         </ul>
       ) : null}
     </section>
