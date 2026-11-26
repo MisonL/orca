@@ -1492,6 +1492,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'steward.read.outcomes': StewardRemoteReadParams,
   'steward.read.projects': StewardRemoteReadParams,
   'steward.read.summary': null,
+  'steward.subscribeChanges': null,
   'terminal.adoptOrphans': TerminalAdoptOrphans,
   'terminal.agentStatus': TerminalHandle,
   'terminal.clearBuffer': TerminalHandle,

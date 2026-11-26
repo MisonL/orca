@@ -129,3 +129,15 @@ export type StewardRemoteHumanActionArg = {
   targetId: string
   feedback?: string
 }
+
+/**
+ * One frame of `steward.subscribeChanges` (§6.4): the host's ledger changed, so a reader should read
+ * again. It carries no rows — the subscription exists so the pane re-reads on the event instead of on
+ * a clock, and every row still arrives through the four reads, where the whitelist above applies.
+ */
+export type StewardRemoteChange = {
+  /** The part that changed; `all` is a change that spans parts (a global pause, most often). */
+  scope: 'run' | 'project' | 'decision' | 'all'
+  /** The one project the change belongs to, as the opaque ref — or null, never the raw path. */
+  projectRef: StewardRemoteRef | null
+}

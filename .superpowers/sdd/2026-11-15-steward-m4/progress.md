@@ -1598,3 +1598,47 @@ mD3 与 mD4 首版变异无效（mD3 类型转换仍是原语义；mD4 赋值 fa
 **提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
 
 **仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；跨环境推送订阅（5s 轮询）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）。
+
+### 第二十六批（2026-11-26，接「继续」：跨环境推送订阅）
+
+**起因**：第二十批起登记的「跨环境推送订阅（现为 5s 轮询）」——远端面板每 5 秒三次读，既慢又重；宿主的账本变更信号（`emitStewardChanged`）只在本机进程内被消费，远端读者听不到。
+
+**Ruling R-FEED-12（第七条 RPC，与「六种方法」措辞偏离）**：设计把「没有跨环境变更订阅」当作既有边界、由轮询承担；台账长期登记未做。新增 `steward.subscribeChanges` 是一条**只读变更信号**——帧里不携带任何行数据（仍然走四次读，§6.4 的字段白名单不受影响），权限用 `steward-read`，与「读需要什么授权，读信号就需要什么授权」一致。若不新增，桌面只能靠轮询，延迟与流量都不可接受。
+
+**改动**
+
+- **共享类型**：`StewardRemoteChange = { scope: 'run'|'project'|'decision'|'all'; projectRef: string | null }`。`projectRef` 而不是 `projectId`：后者是含绝对路径的 id，§6.4 的边界规则不允许它过网；网关用 `lookupRemoteRef` 翻译，从未发过 ref 的项目发 `null`（**不**按需创建）。
+- **宿主 RPC**（`steward-read-rpc.ts`）：`defineStreamingMethod` 注册 `steward.subscribeChanges`（`params: null`、权限 `steward-read`）；处理函数持 `ctx.signal`，中止时退订并 `emit({type:'end'})`。**没有 signal 的派发直接拒绝**（`steward_action_refused`）——不可取消的连接上挂监听者就是泄漏。
+- **网关**（`steward-remote-gateway.ts`）：`subscribeChanges` 转接 `addStewardChangeListener`；`control` 的五条写（每个分支）在写后 `emitStewardChanged`——控制行由网关写、路由不写，不推的话远端自己的暂停谁都不知道。
+- **渲染层**：新增 `steward-remote-changes.ts`（订阅；错误帧/断开/传输缺失一律 `onUnavailable` → 回落轮询）；数据逻辑从面板抽成 `use-remote-steward.ts`（读、合并、**合并去抖**：一次决策写多事件只重读一次、60s 心跳兜底、暂停截止的 `now` 自清计时器）；`StewardRemotePane.tsx` 只剩渲染与答题，行数 379→298。
+- **生成的契约**：`pnpm run generate:rpc-params-catalog` 只多一行 `'steward.subscribeChanges': null`。
+
+**测试**
+
+- `steward-read-rpc.test.ts` +5（共 24）：转发并 end、无 read 授权/手机拒绝、只有 `steward-read` 也能订阅（正控）、无 signal 拒绝、无网关 `steward_unavailable`。
+- `steward-remote-gateway-subscribe.test.ts`（新，5）：ref 而非路径、无 ref 发 null、退订后不再转发、全局暂停推送、项目暂停带 ref。
+- `steward-remote-changes.test.ts`（新，3）：订阅目标与转发、错误/关闭归为不可用、传输抛错也安全返回。
+- `StewardRemotePane.test.tsx` +2 改 1（共 13）：有 feed 不轮询且帧触发重读、断流回落轮询、卸载退订。
+
+**变异（单 worker；还原后 sha 与基线逐一核对）**
+
+| 标记 | 变异                        | 结果（失败用例名逐条对上）                                               |
+| ---- | --------------------------- | ------------------------------------------------------------------------ |
+| mF1  | 帧里发 `projectId` 而非 ref | 网关 3 例红（ref/无 ref/项目暂停）                                       |
+| mF2  | `pause-global` 写后不 push  | 「pushes a global pause written through control」红                      |
+| mF3  | 中止时不 `stop()`           | 「forwards each ledger change and ends when the connection goes away」红 |
+| mF4  | 权限改 `steward-answer`     | 「is allowed to the read grant alone, without steward-answer」红         |
+| mG1  | `onEvent` 不转发            | 「subscribes ... and forwards each frame」红                             |
+| mG2  | 订阅成功时仍开 5s 轮询      | 「reads on the feed instead of the clock」红                             |
+| mG3  | 卸载不退订                  | 「ends the feed when the pane goes away」红                              |
+
+**过程教训（已记入本批）**
+
+1. **备份时机**：变异备份必须在所有编译修复**之后**拍。本批备份拍在 tsc 第一次报错之前，导致 mF1/mF2 后的还原把「未用 import」「`_params: null`」两处已修错误带回工作区；发现方式是还原后 sha 与预期不符、随后重跑了 tsc 才发现。改法：修完 → 刷新备份并**在同一命令里**打 sha。
+2. **`no tests` 不是红**：mG1 首跑输出 `Test Files no tests`（worker 启动超时，属本机负载型 flake），按规矩重跑取完整输出，才拿到预期失败名与断言差异。
+
+**验证**：node/web 两套 `tsc --noEmit` exit 0（最终态）；回归 `src/main/steward` + `src/renderer/src/components/steward` + rpc/dashboard/orcad 四个 steward 相关文件 **117 文件 / 1437 例全绿**；oxlint 改动 10 文件 exit 0；oxfmt 11 文件 `--check` 干净。
+
+**提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
+
+**仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）。

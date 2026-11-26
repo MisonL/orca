@@ -7,44 +7,24 @@
  * instance dispatches on its own — the two must never read as one ledger.
  *
  * Every read is a full window (`limit` clamps on the host); rows are merged by key so a transient
- * truncation never makes a row vanish. There is no cross-environment change feed, so the pane polls
- * and says so.
+ * truncation never makes a row vanish. Reads follow the host's change feed when it has one and the
+ * clock when it does not (see `use-remote-steward`).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type React from 'react'
 import { translate } from '@/i18n/i18n'
-import type {
-  StewardRemoteDecision,
-  StewardRemoteOutcome,
-  StewardRemoteSummary
-} from '../../../../shared/steward-remote-types'
 import type { HumanAction } from '../../../../shared/steward-m3-types'
 import type { StewardRemoteFailureReason } from '../../../../shared/steward-view-types'
 import { formatLedgerTime } from './steward-ledger-model'
-import {
-  isRemoteDecision,
-  isRemoteOutcome,
-  mergeRemoteRows,
-  narrowRemoteRows,
-  narrowRemoteSummary,
-  remoteCardActions,
-  remoteDecisionActions
-} from './steward-remote-model'
+import { remoteCardActions, remoteDecisionActions } from './steward-remote-model'
+import { useRemoteSteward } from './use-remote-steward'
 
-export const REMOTE_POLL_MS = 5_000
+export { REMOTE_POLL_MS } from './use-remote-steward'
 
 export type StewardRemotePaneProps = {
   environmentId: string
   environmentName: string
 }
-
-type Snapshot = {
-  summary: StewardRemoteSummary | null
-  decisions: StewardRemoteDecision[]
-  outcomes: StewardRemoteOutcome[]
-}
-
-const EMPTY: Snapshot = { summary: null, decisions: [], outcomes: [] }
 
 /** One sentence per reason, so "unreachable" and "not allowed" never look alike. */
 function reasonText(reason: StewardRemoteFailureReason): string {
@@ -76,71 +56,10 @@ export function StewardRemotePane({
   environmentId,
   environmentName
 }: StewardRemotePaneProps): React.JSX.Element {
-  const [snapshot, setSnapshot] = useState<Snapshot>(EMPTY)
-  const [failure, setFailure] = useState<StewardRemoteFailureReason | null>(null)
+  const { snapshot, failure, loaded, now, reload } = useRemoteSteward(environmentId)
   const [answerError, setAnswerError] = useState<string | null>(null)
   // One feedback field per card, exactly as the desktop keeps it: only a redo reads it.
   const [feedback, setFeedback] = useState<Readonly<Record<string, string>>>({})
-  const [loaded, setLoaded] = useState(false)
-  // §8.2: whether a recorded pause is still on is this client's question — the host records the
-  // deadline, not a verdict — so the comparison runs on a reading of this machine's clock, refreshed
-  // with every poll.
-  const [now, setNow] = useState(() => Date.now())
-  const generation = useRef(0)
-
-  const load = useCallback(async (): Promise<void> => {
-    const mine = ++generation.current
-    const read = (
-      method: 'steward.read.summary' | 'steward.read.decisions' | 'steward.read.outcomes'
-    ): Promise<unknown> =>
-      window.api.steward.remoteRead({ environmentId, method }).then((answer) => {
-        return answer.reachable ? answer.result : answer.reason
-      })
-    try {
-      const [summary, decisions, outcomes] = await Promise.all([
-        read('steward.read.summary'),
-        read('steward.read.decisions'),
-        read('steward.read.outcomes')
-      ])
-      if (mine !== generation.current) {
-        return
-      }
-      setNow(Date.now())
-      const reason = [summary, decisions, outcomes].find(
-        (value): value is StewardRemoteFailureReason => typeof value === 'string'
-      )
-      setLoaded(true)
-      if (reason !== undefined) {
-        setFailure(reason)
-        return
-      }
-      setFailure(null)
-      setSnapshot((previous) => ({
-        summary: narrowRemoteSummary(summary),
-        decisions: mergeRemoteRows(
-          previous.decisions,
-          narrowRemoteRows(decisions, isRemoteDecision) ?? [],
-          (row) => row.decisionRef
-        ),
-        outcomes: mergeRemoteRows(
-          previous.outcomes,
-          narrowRemoteRows(outcomes, isRemoteOutcome) ?? [],
-          (row) => row.ref
-        )
-      }))
-    } catch {
-      if (mine === generation.current) {
-        setLoaded(true)
-        setFailure('unreachable')
-      }
-    }
-  }, [environmentId])
-
-  useEffect(() => {
-    void load()
-    const timer = setInterval(() => void load(), REMOTE_POLL_MS)
-    return () => clearInterval(timer)
-  }, [load])
 
   const pending = useMemo(
     () => snapshot.decisions.filter((row) => row.stage === 'pending'),
@@ -173,7 +92,7 @@ export function StewardRemotePane({
             )
             return
           }
-          void load()
+          reload()
         })
         .catch(() => {
           setAnswerError(
@@ -184,7 +103,7 @@ export function StewardRemotePane({
           )
         })
     },
-    [environmentId, load]
+    [environmentId, reload]
   )
 
   return (

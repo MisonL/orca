@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 
 /**
- * The remote pane (§6.4): it polls the environment it names, words each refusal differently, and
- * answers a card through that environment only. Non-delivery is shown, never written locally.
+ * The remote pane (§6.4): it reads the environment it names — on the host's change feed when there
+ * is one, on the clock when there is not — words each refusal differently, and answers a card
+ * through that environment only. Non-delivery is shown, never written locally.
  */
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +12,16 @@ import { REMOTE_POLL_MS, StewardRemotePane } from './StewardRemotePane'
 type Answer =
   | { reachable: true; result: Record<string, unknown> }
   | { reachable: false; reason: string }
+
+type StreamCallbacks = {
+  onResponse: (response: {
+    ok: boolean
+    result?: unknown
+    error?: { code: string; message: string }
+  }) => void
+  onError?: (error: unknown) => void
+  onClose?: () => void
+}
 
 const summary = {
   ledgerMaxUpdatedAt: 4,
@@ -30,6 +41,24 @@ function harness(answerFor: (method: string) => Answer) {
     steward: { remoteRead, remoteAnswer }
   }
   return { remoteRead, remoteAnswer }
+}
+
+/**
+ * The runtime transport a paired desktop has: the pane subscribes through it. Without this,
+ * `window.api.runtimeEnvironments` is absent and the pane falls back to polling — which is the
+ * fallback's only test seam in this suite, so it stays deliberate.
+ */
+function withChangeFeed() {
+  const calls: StreamCallbacks[] = []
+  const unsubscribe = vi.fn()
+  const subscribe = vi.fn(async (_args: unknown, callbacks: StreamCallbacks) => {
+    calls.push(callbacks)
+    return { unsubscribe, sendBinary: () => undefined }
+  })
+  ;(
+    globalThis as unknown as { window: { api: { runtimeEnvironments: unknown } } }
+  ).window.api.runtimeEnvironments = { subscribe }
+  return { calls, unsubscribe, subscribe }
 }
 
 const rows = {
@@ -176,7 +205,7 @@ describe('the remote steward pane', () => {
     )
   })
 
-  it('polls, so an open pane follows the other instance without a change feed', async () => {
+  it('polls when the host has no change feed, so an open pane still follows it', async () => {
     vi.useFakeTimers()
     const { remoteRead } = harness((method) => ({
       reachable: true,
@@ -190,8 +219,62 @@ describe('the remote steward pane', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS)
     })
-    // Mutation: drop the interval → the pane freezes on whatever it read when it mounted.
+    // Mutation: drop the fallback interval → the pane freezes on whatever it read when it mounted.
     expect(remoteRead.mock.calls.length).toBeGreaterThan(first)
+  })
+
+  it('reads on the feed instead of the clock, and the clock resumes only when it stops', async () => {
+    vi.useFakeTimers()
+    const { remoteRead } = harness((method) => ({
+      reachable: true,
+      result: rows[method as keyof typeof rows]
+    }))
+    const feed = withChangeFeed()
+    render(<StewardRemotePane environmentId="env-1" environmentName="Build box" />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(feed.calls).toHaveLength(1)
+    const initial = remoteRead.mock.calls.length
+    // Silent for longer than the fallback period: a live feed must not be polled alongside.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 4)
+    })
+    // Mutation: keep the 5 s interval running beside the feed → this count grows.
+    expect(remoteRead.mock.calls.length).toBe(initial)
+    await act(async () => {
+      feed.calls[0]?.onResponse({ ok: true, result: { scope: 'run', projectRef: null } })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    // Mutation: ignore frames → the change frame reads nothing and the count stays put.
+    expect(remoteRead.mock.calls.length).toBeGreaterThan(initial)
+    const afterFrame = remoteRead.mock.calls.length
+    await act(async () => {
+      feed.calls[0]?.onClose?.()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS)
+    })
+    // Mutation: fall back without a poll timer → a closed feed leaves the pane frozen.
+    expect(remoteRead.mock.calls.length).toBeGreaterThan(afterFrame)
+  })
+
+  it('ends the feed when the pane goes away', async () => {
+    const { remoteRead } = harness((method) => ({
+      reachable: true,
+      result: rows[method as keyof typeof rows]
+    }))
+    const feed = withChangeFeed()
+    const { unmount } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() => expect(remoteRead).toHaveBeenCalled())
+    await waitFor(() => expect(feed.calls).toHaveLength(1))
+    unmount()
+    // Mutation: keep the subscription → a dead pane leaves a listener on the host's stream.
+    expect(feed.unsubscribe).toHaveBeenCalled()
   })
 
   it('says when the other instance is globally paused, and says nothing when the pause has run out', async () => {

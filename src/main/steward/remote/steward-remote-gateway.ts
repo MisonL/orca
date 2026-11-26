@@ -1,7 +1,7 @@
 /**
  * The steward's own RPC answers on an orcad host (M4 design §6.2, §6.4, §8.2).
  *
- * Installing this is what turns the four read methods and the two write methods from
+ * Installing this is what turns the four read methods, the change feed and the two write methods from
  * `steward_unavailable` into answers. It is built from three facts the orcad startup already has —
  * the ledger, the live router handle (or null when this host is a viewer), and the lease token —
  * and nothing else; the RPC layer itself stays free of the ledger (`steward-read-rpc.ts`).
@@ -26,7 +26,8 @@ import type { StewardLeaseOwner } from '../lease/lease-owner'
 import type { HumanAction } from '../../../shared/steward-m3-types'
 import type { RouterActions } from '../router/router-actions'
 import type { LedgerStore } from '../ledger/store'
-import { refKeyOf, unknownRefMessage } from '../ledger/store-remote-refs'
+import { lookupRemoteRef, refKeyOf, unknownRefMessage } from '../ledger/store-remote-refs'
+import { addStewardChangeListener, emitStewardChanged } from '../ledger/change-notifier'
 import { installStewardRemoteGateway } from '../../runtime/rpc/steward-read-rpc'
 import {
   remoteDecisions,
@@ -134,6 +135,20 @@ export function createStewardRemoteGateway(input: StewardGatewayInput): StewardR
     decisions: (arg) => remoteDecisions(db, arg, now()),
     outcomes: (arg) => remoteOutcomes(db, arg, now()),
 
+    /**
+     * The ledger's own change signal, forwarded as the ref-vocabulary frame. `projectId` is a path and
+     * must not cross (§6.4's boundary rule), so it is translated to the ref the client was handed; a
+     * project whose ref was never handed out sends `null` rather than the raw id.
+     */
+    subscribeChanges(listener) {
+      return addStewardChangeListener((scope, projectId) => {
+        listener({
+          scope,
+          projectRef: projectId === undefined ? null : lookupRemoteRef(db, 'project', projectId)
+        })
+      })
+    },
+
     async humanAction(arg, _caller) {
       const refused = routerRefusal()
       if (refused !== null) {
@@ -165,10 +180,14 @@ export function createStewardRemoteGateway(input: StewardGatewayInput): StewardR
         case 'pause-global':
           input.store.setGlobalPauseUntil(arg.until, at)
           auditGlobal(caller, `pause-global until ${String(arg.until)}`)
+          // Control rows are written by this gateway, not by the router, so nothing else would push
+          // the change: a reader listening on the feed must hear a pause the moment it is recorded.
+          emitStewardChanged('all')
           return { ok: true }
         case 'resume-global':
           input.store.setGlobalPauseUntil(null, at)
           auditGlobal(caller, 'resume-global')
+          emitStewardChanged('all')
           return { ok: true }
         case 'pause-project':
         case 'resume-project': {
@@ -192,6 +211,7 @@ export function createStewardRemoteGateway(input: StewardGatewayInput): StewardR
             input.store.setProjectAutoPauseUntil(projectId, null, null)
             audit(projectId, caller, 'resume-project', 'resumed by a person')
           }
+          emitStewardChanged('project', projectId)
           return { ok: true }
         }
         default:

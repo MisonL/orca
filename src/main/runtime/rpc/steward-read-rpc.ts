@@ -1,15 +1,17 @@
 /**
  * The steward's RPC surface (M4 design §6.2 C-M4-6, §6.4 C-M4-18, §8.2 C-M4-23).
  *
- * Six methods, no others: four reads, and the two writes the design allows — answering a card and
- * controlling pause. The desktop in daemon mode is an observer and answers through
- * `steward.humanAction` exactly like a paired client; a desktop that owns the router writes its own
- * ledger through IPC and never calls these.
+ * Seven methods, no others: four reads, the change feed the remote pane listens on, and the two
+ * writes the design allows — answering a card and controlling pause. The desktop in daemon mode is an
+ * observer and answers through `steward.humanAction` exactly like a paired client; a desktop that
+ * owns the router writes its own ledger through IPC and never calls these.
  *
  * The gateway is injected rather than imported so this module stays out of the runtime's dependency
  * graph: `runtime/rpc/methods/index.ts` is shared by orcad and the desktop, and the steward's ledger
  * stack must not be pulled into a process that has none. orcad installs the gateway during startup;
  * until it does, every steward method answers `steward_unavailable` instead of failing to dispatch.
+ * The change feed follows the same rule: its listener comes from the gateway, so the notifier module
+ * stays on the steward side of that line.
  *
  * Params are validated here, by hand, with the care a schema would give them: this is a network
  * boundary, and a ref that is not a ref, a `targetId` that is not `event:\d+`, or over-long feedback
@@ -18,7 +20,7 @@
  * generic mapper passes through with its own code (`mapRuntimeError` keeps an error's `code` when it
  * has one, so the codes below reach the client verbatim).
  */
-import { defineMethod, InvalidArgumentError, type RpcContext } from './core'
+import { defineMethod, defineStreamingMethod, InvalidArgumentError, type RpcContext } from './core'
 import { resolveRpcCallerIdentity } from './rpc-caller-identity'
 import {
   StewardRemoteControlParams,
@@ -28,6 +30,7 @@ import {
   type StewardRemoteHumanActionParamsType
 } from '../../../shared/rpc-contract/steward-remote-params'
 import type {
+  StewardRemoteChange,
   StewardRemoteControlArg,
   StewardRemoteHumanActionArg,
   StewardRemoteProject,
@@ -57,6 +60,11 @@ export type StewardRemoteGateway = {
   projects(arg: StewardRemoteReadArg): StewardRemoteReadResult<StewardRemoteProject>
   decisions(arg: StewardRemoteReadArg): StewardRemoteReadResult<unknown>
   outcomes(arg: StewardRemoteReadArg): StewardRemoteReadResult<unknown>
+  /**
+   * The host's own ledger changes, as the frames `steward.subscribeChanges` forwards. Returns the
+   * unsubscribe; the streaming method calls it when the client's connection goes away.
+   */
+  subscribeChanges(listener: (change: StewardRemoteChange) => void): () => void
   humanAction(
     arg: StewardRemoteHumanActionArg,
     caller: StewardRemoteCaller
@@ -171,6 +179,39 @@ const gate = <T>(work: (gateway: StewardRemoteGateway) => T): (() => T) => {
   return () => work(gatewayOrRefuse())
 }
 
+/** The frame that ends a stream; `emit` has no other way to say "finished" (see `orchestration.crewSubscribe`). */
+const STREAM_END = { type: 'end' }
+
+/**
+ * `steward.subscribeChanges`: hold the connection open and forward each ledger change. The signal is
+ * the only cancellation the dispatcher offers, and a listener that outlived its connection would
+ * leak one per dead socket — so a dispatch that cannot be cancelled is refused rather than served
+ * forever.
+ */
+function streamChanges(ctx: RpcContext, emit: (result: unknown) => void): Promise<void> {
+  const gateway = gatewayOrRefuse()
+  const signal = ctx.signal
+  if (signal === undefined) {
+    throw new StewardRpcError(
+      STEWARD_RPC_ERROR_CODES.refused,
+      'a change subscription needs a connection that can be cancelled'
+    )
+  }
+  return new Promise<void>((resolve) => {
+    const stop = gateway.subscribeChanges((change) => emit(change))
+    const release = (): void => {
+      stop()
+      signal.removeEventListener('abort', release)
+      emit(STREAM_END)
+      resolve()
+    }
+    signal.addEventListener('abort', release, { once: true })
+    if (signal.aborted) {
+      release()
+    }
+  })
+}
+
 export const STEWARD_REMOTE_METHODS = [
   defineMethod({
     name: 'steward.read.summary',
@@ -198,6 +239,15 @@ export const STEWARD_REMOTE_METHODS = [
     params: StewardRemoteReadParams,
     handler: (params: StewardRemoteReadArg): unknown =>
       gate((gateway) => gateway.outcomes(readArg(params)))()
+  }),
+  // A read in every sense that matters: it carries no rows, only "read again", and the grant it
+  // needs is the one that reads.
+  defineStreamingMethod({
+    name: 'steward.subscribeChanges',
+    permission: 'steward-read',
+    params: null,
+    handler: (_params: void, ctx: RpcContext, emit: (result: unknown) => void): Promise<void> =>
+      streamChanges(ctx, emit)
   }),
   defineMethod({
     name: 'steward.humanAction',

@@ -1,10 +1,11 @@
 /**
- * The six steward RPC methods (M4 design §6.4 C-M4-18): who may call which, and what a refused call
+ * The steward RPC methods (M4 design §6.4 C-M4-18): who may call which, and what a refused call
  * answers with. Every case names the mutation that reddens it.
  *
  * The matrix is run through the real dispatcher with caller scopes built the way a paired device
  * builds them: `callerScopeOf` on a registry row whose grants were persisted and read back — not a
  * hand-made `{ grants: [...] }` literal, which would pass even if pairing dropped the grant on save.
+ * The change feed is dispatched through the streaming path, which is the only one that carries it.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,6 +25,7 @@ import {
 } from './steward-read-rpc'
 import type { StewardRemoteCaller } from './steward-read-rpc'
 import type {
+  StewardRemoteChange,
   StewardRemoteControlArg,
   StewardRemoteHumanActionArg
 } from '../../../shared/steward-remote-types'
@@ -35,11 +37,18 @@ const READ_METHODS = [
   'steward.read.outcomes'
 ] as const
 const ALL_STEWARD_METHODS = [...READ_METHODS, 'steward.humanAction', 'steward.control']
+/** The one method that only the streaming path carries; the unary dispatcher refuses it. */
+const FEED_METHOD = 'steward.subscribeChanges'
 
 const TARGET = 'event:42'
 const PROJECT_REF = `ref-${'a'.repeat(30)}`
 
-type Recorded = { calls: string[]; callers: StewardRemoteCaller[] }
+type Recorded = {
+  calls: string[]
+  callers: StewardRemoteCaller[]
+  changeListeners: ((change: StewardRemoteChange) => void)[]
+  changeStops: number
+}
 
 function gateway(recorded: Recorded): StewardRemoteGateway {
   const empty = { ledgerMaxUpdatedAt: 0, rows: [] }
@@ -65,6 +74,13 @@ function gateway(recorded: Recorded): StewardRemoteGateway {
     outcomes: () => {
       recorded.calls.push('outcomes')
       return empty
+    },
+    subscribeChanges: (listener: (change: StewardRemoteChange) => void) => {
+      recorded.calls.push('subscribeChanges')
+      recorded.changeListeners.push(listener)
+      return () => {
+        recorded.changeStops += 1
+      }
     },
     humanAction: async (arg: StewardRemoteHumanActionArg, caller: StewardRemoteCaller) => {
       recorded.calls.push(`humanAction:${arg.targetId}`)
@@ -103,6 +119,33 @@ async function dispatchAs(
   return dispatcher.dispatch(request(method, params))
 }
 
+/** The streaming dispatcher, built the same way; the feed is only carried by this path. */
+function streamDispatcher(scope: RpcCallerScope | undefined): RpcDispatcher {
+  return new RpcDispatcher({
+    runtime: new OrcaRuntimeService(),
+    methods: STEWARD_REMOTE_METHODS,
+    ...(scope === undefined ? {} : { callerScope: scope })
+  })
+}
+
+/** The frames a streaming dispatch wrote, parsed as the client would read them. */
+function framedReply(): { frames: RpcResponse[]; reply: (response: string) => void } {
+  const frames: RpcResponse[] = []
+  return {
+    frames,
+    reply: (response: string) => frames.push(JSON.parse(response) as RpcResponse)
+  }
+}
+
+async function untilHeld(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200 && !predicate(); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  if (!predicate()) {
+    throw new Error('the awaited condition never held')
+  }
+}
+
 function errorCode(response: RpcResponse): string | null {
   return response.ok ? null : response.error.code
 }
@@ -111,7 +154,7 @@ const directories: string[] = []
 let recorded: Recorded
 
 beforeEach(() => {
-  recorded = { calls: [], callers: [] }
+  recorded = { calls: [], callers: [], changeListeners: [], changeStops: 0 }
   installStewardRemoteGateway(gateway(recorded))
 })
 
@@ -288,5 +331,71 @@ describe('the steward method boundary', () => {
       until: Date.now() + 60_000
     })
     expect(errorCode(response)).toBe(STEWARD_RPC_ERROR_CODES.unknownRef)
+  })
+})
+
+describe('the steward change feed (streaming)', () => {
+  it('forwards each ledger change and ends when the connection goes away', async () => {
+    const { frames, reply } = framedReply()
+    const controller = new AbortController()
+    const done = streamDispatcher(undefined).dispatchStreaming(request(FEED_METHOD), reply, {
+      signal: controller.signal
+    })
+    await untilHeld(() => recorded.changeListeners.length === 1)
+    // Mutation: forward the raw projectId instead of the gateway's ref frame → this frame changes.
+    recorded.changeListeners[0]({ scope: 'run', projectRef: null })
+    await untilHeld(() => frames.length === 1)
+    expect(frames[0]).toMatchObject({ ok: true, result: { scope: 'run', projectRef: null } })
+    // Mutation: never call the unsubscribe → `changeStops` stays 0 after the client leaves.
+    controller.abort()
+    await done
+    expect(recorded.changeStops).toBe(1)
+    // Mutation: skip the end frame → the client waits for a stream that already finished.
+    expect(frames.at(-1)).toMatchObject({ ok: true, result: { type: 'end' } })
+  })
+
+  it('is refused without steward-read, and a phone gets nothing', async () => {
+    for (const scope of [pairedWith([]), { kind: 'mobile' } as RpcCallerScope]) {
+      const { frames, reply } = framedReply()
+      await streamDispatcher(scope).dispatchStreaming(request(FEED_METHOD), reply, {
+        signal: new AbortController().signal
+      })
+      // Mutation: grant the feed to steward-answer or to mobile → the first frame becomes ok.
+      expect(errorCode(frames[0])).toMatch(/forbidden|not available/)
+      expect(recorded.changeListeners).toEqual([])
+    }
+  })
+
+  it('is allowed to the read grant alone, without steward-answer', async () => {
+    const { frames, reply } = framedReply()
+    const controller = new AbortController()
+    const done = streamDispatcher(pairedWith(['steward-read'])).dispatchStreaming(
+      request(FEED_METHOD),
+      reply,
+      { signal: controller.signal }
+    )
+    await untilHeld(() => recorded.changeListeners.length === 1)
+    controller.abort()
+    await done
+    // Mutation: require a stronger grant on the feed → the refusal below opens the stream as a
+    // forbidden frame, and `changeListeners` stays empty.
+    expect(frames.every((frame) => frame.ok)).toBe(true)
+  })
+
+  it('refuses a feed that could never be cancelled', async () => {
+    const { frames, reply } = framedReply()
+    // No signal: the dispatcher could not tell this client had gone, so the listener would be immortal.
+    await streamDispatcher(undefined).dispatchStreaming(request(FEED_METHOD), reply)
+    expect(errorCode(frames[0])).toBe(STEWARD_RPC_ERROR_CODES.refused)
+    expect(recorded.changeListeners).toEqual([])
+  })
+
+  it('answers steward_unavailable for the feed until a gateway is installed', async () => {
+    installStewardRemoteGateway(null)
+    const { frames, reply } = framedReply()
+    await streamDispatcher(undefined).dispatchStreaming(request(FEED_METHOD), reply, {
+      signal: new AbortController().signal
+    })
+    expect(errorCode(frames[0])).toBe(STEWARD_RPC_ERROR_CODES.unavailable)
   })
 })
