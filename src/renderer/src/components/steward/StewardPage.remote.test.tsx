@@ -27,6 +27,10 @@ vi.mock('@/store', () => ({
 
 import StewardPage from './StewardPage'
 
+/** The two persisted-UI calls the page makes for its own source; identity matters to the assertions. */
+const uiGet = vi.fn<(input?: unknown) => Promise<Record<string, unknown>>>()
+const uiSet = vi.fn<(patch: Record<string, unknown>) => Promise<void>>()
+
 function project(): StewardProjectView {
   return {
     id: 'project-1',
@@ -37,42 +41,54 @@ function project(): StewardProjectView {
   }
 }
 
+let environmentRender: { id: string; name: string }[] = []
+
 function createApi(overrides: Record<string, unknown> = {}): void {
-  ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
-    ui: {
-      get: vi.fn(async () => ({ stewardActiveTab: 'briefing', lastSeenStewardAt: 1 })),
-      set: vi.fn(async () => {})
-    },
-    steward: {
-      listProjects: vi.fn(async () => ({ projects: [project()] })),
-      listProjectEvents: vi.fn(async () => ({ events: [] })),
-      listRuns: vi.fn(async () => ({ runs: [], unpricedEndedRuns: 0, budgetBasis: null })),
-      listTasks: vi.fn(async () => ({ tasks: [] })),
-      listSchedules: vi.fn(async () => ({ schedules: [] })),
-      listOutcomes: vi.fn(async () => ({ outcomes: [] })),
-      listOutcomeRows: vi.fn(async () => ({ rows: [] })),
-      listDecisions: vi.fn(async () => ({ decisions: [] })),
-      onChanged: vi.fn(() => () => {}),
-      remoteRead: vi.fn(async () => ({
-        reachable: true as const,
-        result: {
-          ledgerMaxUpdatedAt: 1,
-          projects: 1,
-          openRuns: 0,
-          pendingDecisions: 0,
-          pendingCards: 0,
-          budgetBasis: null,
-          rows: []
-        }
-      })),
-      remoteAnswer: vi.fn(async () => ({ ok: true as const })),
-      ...overrides
+  const steward = {
+    listProjects: vi.fn(async () => ({ projects: [project()] })),
+    listProjectEvents: vi.fn(async () => ({ events: [] })),
+    listRuns: vi.fn(async () => ({ runs: [], unpricedEndedRuns: 0, budgetBasis: null })),
+    listTasks: vi.fn(async () => ({ tasks: [] })),
+    listSchedules: vi.fn(async () => ({ schedules: [] })),
+    listOutcomes: vi.fn(async () => ({ outcomes: [] })),
+    listOutcomeRows: vi.fn(async () => ({ rows: [] })),
+    listDecisions: vi.fn(async () => ({ decisions: [] })),
+    onChanged: vi.fn(() => () => {}),
+    remoteRead: vi.fn(async () => ({
+      reachable: true as const,
+      result: {
+        ledgerMaxUpdatedAt: 1,
+        projects: 1,
+        openRuns: 0,
+        pendingDecisions: 0,
+        pendingCards: 0,
+        budgetBasis: null,
+        rows: []
+      }
+    })),
+    remoteAnswer: vi.fn(async () => ({ ok: true as const })),
+    ...overrides
+  }
+  Object.defineProperty(storeMock.state, 'runtimeEnvironments', {
+    configurable: true,
+    get: () => environmentRender,
+    set: (next: { id: string; name: string }[]) => {
+      environmentRender = next
     }
+  })
+  ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
+    ui: { get: uiGet, set: uiSet },
+    steward
   }
 }
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  storeMock.state.runtimeEnvironments = []
+  uiGet.mockReset()
+  uiGet.mockResolvedValue({ stewardActiveTab: 'briefing', lastSeenStewardAt: 1 })
+  uiSet.mockReset()
+  uiSet.mockResolvedValue(undefined)
   createApi()
 })
 
@@ -121,5 +137,86 @@ describe('the steward page data source', () => {
     )
     // Mutation: drop the independence sentence → the person reads two ledgers as one.
     expect(container.querySelector('[data-steward-remote-independent]')).not.toBeNull()
+  })
+
+  it('writes the choice so the page opens on the same source next time', async () => {
+    storeMock.state.runtimeEnvironments = [{ id: 'env-1', name: 'Build box' }]
+    const { container } = render(<StewardPage />)
+    await act(async () => {})
+    const select = container.querySelector('[data-steward-source]') as HTMLSelectElement
+    await act(async () => {
+      select.value = 'env-1'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    // Mutation: keep the choice in component state -> it is gone the moment the page remounts.
+    await waitFor(() => expect(uiSet).toHaveBeenCalledWith({ stewardRemoteSource: 'env-1' }))
+    // Choosing this machine again is a write too: an absent field would leave the old id in place.
+    await act(async () => {
+      select.value = ''
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await waitFor(() => expect(uiSet).toHaveBeenCalledWith({ stewardRemoteSource: 'local' }))
+  })
+
+  it('reopens on the remembered environment without a click', async () => {
+    storeMock.state.runtimeEnvironments = [{ id: 'env-1', name: 'Build box' }]
+    vi.mocked(uiGet).mockResolvedValue({
+      stewardActiveTab: 'briefing',
+      lastSeenStewardAt: 1,
+      stewardRemoteSource: 'env-1'
+    })
+    const { container } = render(<StewardPage />)
+    // Mutation: read the field but never restore from it -> the page comes back on its own steward.
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-pane]')).not.toBeNull()
+    )
+    expect(container.querySelector('[role="tablist"]')).toBeNull()
+  })
+
+  it('never pulls a click back to the remembered source', async () => {
+    storeMock.state.runtimeEnvironments = [{ id: 'env-1', name: 'Build box' }]
+    vi.mocked(uiGet).mockResolvedValue({
+      stewardActiveTab: 'briefing',
+      lastSeenStewardAt: 1,
+      stewardRemoteSource: 'env-1'
+    })
+    const { container, rerender } = render(<StewardPage />)
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-pane]')).not.toBeNull()
+    )
+    const select = container.querySelector('[data-steward-source]') as HTMLSelectElement
+    await act(async () => {
+      select.value = ''
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    // A catalog update after the click (a new array, as the store hands it out): the restore must
+    // not run again and undo the choice.
+    environmentRender = [{ id: 'env-1', name: 'Build box' }]
+    await act(async () => {
+      rerender(<StewardPage />)
+    })
+    await waitFor(() => expect(container.querySelector('[role="tablist"]')).not.toBeNull())
+    // Mutation: restore on every catalog/tab change instead of once -> the page snaps back to the
+    // remembered environment the person just left, and the click looks like it did nothing.
+    await act(async () => {})
+    expect(container.querySelector('[data-steward-remote-pane]')).toBeNull()
+  })
+
+  it('falls back to this machine when the remembered environment is no longer paired', async () => {
+    storeMock.state.runtimeEnvironments = [{ id: 'env-2', name: 'Other box' }]
+    vi.mocked(uiGet).mockResolvedValue({
+      stewardActiveTab: 'briefing',
+      lastSeenStewardAt: 1,
+      stewardRemoteSource: 'env-1'
+    })
+    const { container } = render(<StewardPage />)
+    await act(async () => {})
+    // Mutation: trust the stored id -> an unpaired environment greets every open with a refusal.
+    // Asserted after the restore effect has run, so the absence below is its decision.
+    expect(uiGet).toHaveBeenCalled()
+    await waitFor(() => expect(container.querySelector('[role="tablist"]')).not.toBeNull())
+    expect(container.querySelector('[data-steward-remote-pane]')).toBeNull()
+    // The remembered id is not rewritten: a pairing that comes back restores the choice.
+    expect(uiSet).not.toHaveBeenCalledWith({ stewardRemoteSource: 'local' })
   })
 })

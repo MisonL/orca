@@ -1561,3 +1561,40 @@ codex对「复审修复提交」再跑一遍，结论仍「暂不可合并」：
 **提交**：`4748c514dd`（路由修复）+ 本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
 
 **仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；数据源选择不持久化；跨环境推送订阅（5s 轮询）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）。
+
+### 第二十五批（2026-11-26，接「继续」：数据源选择持久化）
+
+**起因**：第二十批起台账反复登记「数据源选择不持久化」——`StewardSourcePicker` 的选择只活在组件 state 里，关掉 Steward 页再打开就回到本机。这是不依赖任何产品裁定的最后一项，与既有 `stewardActiveTab` 的持久化是同一条 `window.api.ui.set` 链路。
+
+**两条规则（Ruling R-VIEWER-11）**
+
+1. 选本机时**显式写入** `'local'`，不留空串：存储值必须是「用户选过什么」，`''` 不是一种数据源，Zod 白名单也拒它。
+2. 存储里的环境 id 若已不在目录里（解除配对/对端改名），**读作本机但不改写存储值**：页面显示与本机一致，可配对一回来，旧选择原样恢复。若此时改写，用户重新配对后要重选一次——那是把「暂时不可用」错记成「不再想要」。
+
+**改动**
+
+- 新增 `steward-remote-source.ts`：`LOCAL_STEWARD_SOURCE`、`stewardRemoteSourceOf`（读取侧归一）、`persistedStewardSourceOf`（写入侧归一）、`resolveStoredStewardSource`（按目录校验，未知返回 null）。
+- `StewardPage.tsx`：`selectSource` 同时写 state 与 `ui.set`；既有 `ui.get()` effect 顺带取 `stewardRemoteSource`；新增一次性恢复 effect，用 `sourceRestoredRef` 做闩，目录晚到也不会把用户的点击拉回去。
+- 持久化链路三处：`PersistedUIState.stewardRemoteSource?: string`、`UiUpdateFields` 的 Zod（`'local'` 或 1–256 字符 id）、`UI_STATE_GLOBAL_FIELDS`（桌面全局，WSL 搬移不涉及）。
+
+**测试**
+
+- `steward-remote-source.test.ts`（3）：读取侧归一（`'local'`/空串/非串→null）、写入侧归一、按目录校验。
+- `StewardPage.remote.test.tsx` +4：点击写入存储、无点击时按存储恢复、点击后目录变化不拉回、目录里没有的 id 回本机。
+- `persistence-steward-ui-state.test.ts` +1：`env-gone` 可往返、`'local'` 可写、`''` 被拒。
+
+**变异（单 worker、sha 前后、全部还原一致；`StewardPage.tsx` 备份 sha `d383919afe5c3c6e12c947591a8bb3429681561ea6c8b9f1ee232256ea875bf9`）**
+
+| 标记 | 变异                                    | 结果                   |
+| ---- | --------------------------------------- | ---------------------- |
+| mD1  | `selectSource` 不写 `ui.set`            | 写入用例红             |
+| mD3b | `resolveStoredStewardSource` 不校验目录 | 「已解除配对回本机」红 |
+| mD4  | 闩不做一次性（每次 render 都恢复）      | 「不把点击拉回」红     |
+
+mD3 与 mD4 首版变异无效（mD3 类型转换仍是原语义；mD4 赋值 false 等价于删除）。改法：mD3 改成「把 env-1 硬加进 known」，同时加强用例（`await act` 后再断言、加 `expect(uiGet).toHaveBeenCalled()`）；mD4 让测试在点击后触发一次目录身份变化的重渲染。两者之后才变红。
+
+**验证**：node/web 两套 `tsc --noEmit` exit 0；`steward-remote-source.test.ts` + `StewardPage.remote.test.tsx` 合跑 10 例全绿；`persistence-steward-ui-state.test.ts` 3 例全绿；steward 全目录 + persistence 回归 **132 文件 / 1653 例全绿**（exit 0）；oxlint 改动 8 文件 exit 0；oxfmt 8 文件 `--check` 干净。
+
+**提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
+
+**仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；跨环境推送订阅（5s 轮询）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）。

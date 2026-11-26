@@ -127,6 +127,9 @@ export const UiUpdateFields = z
     // Why: sync hydration ignores this persisted startup view, so paired windows stay put.
     activeView: TopLevelViewSchema.optional(),
     stewardActiveTab: z.enum(['briefing', 'ledger', 'decisions']).optional(),
+    // §6.4: the data source is `'local'` or an environment id. Bounded here because it is a file
+    // field read back by every client; the page resolves it against the catalog before showing it.
+    stewardRemoteSource: z.union([z.literal('local'), z.string().min(1).max(256)]).optional(),
     lastSeenStewardAt: z.number().finite().optional(),
     sidebarWidth: z.number().finite().optional(),
     sidebarOpen: z.boolean().optional(),

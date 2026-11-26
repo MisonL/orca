@@ -25,6 +25,11 @@ import { StewardSettingsPane } from './steward-budget-setting'
 import { StewardOutcomesPane } from './StewardOutcomesPane'
 import { StewardRemotePane } from './StewardRemotePane'
 import { StewardSourcePicker } from './steward-source-picker'
+import {
+  persistedStewardSourceOf,
+  resolveStoredStewardSource,
+  stewardRemoteSourceOf
+} from './steward-remote-source'
 import { StewardTabs } from './steward-tabs'
 import { buildLedgerProjects } from './steward-ledger-model'
 import { mergePendingProjectEvents, mergePendingRuns, RUNS_LIMIT } from './steward-ledger-read'
@@ -39,6 +44,17 @@ export default function StewardPage(): React.JSX.Element {
   // untouched while a remote one is shown.
   const remoteEnvironments = useAppStore((s) => s.runtimeEnvironments)
   const [remoteSource, setRemoteSource] = useState<string | null>(null)
+  // §6.4: the pick is remembered across openings (the same `ui.set` the tab uses). The stored id is
+  // kept even when its environment is gone, so a pairing that comes back finds the choice intact;
+  // what the page *shows* is resolved against the catalog on every render.
+  const [storedSource, setStoredSource] = useState<unknown>(null)
+  const [storedSourceRead, setStoredSourceRead] = useState(false)
+  const selectSource = useCallback((next: string | null) => {
+    setRemoteSource(next)
+    window.api.ui
+      .set({ stewardRemoteSource: persistedStewardSourceOf(next) })
+      .catch(() => undefined)
+  }, [])
   const {
     projectEvents,
     runs,
@@ -87,7 +103,8 @@ export default function StewardPage(): React.JSX.Element {
 
   // Why: `stewardActiveTab` is not a store field and not in the persisted-UI write baseline, so the
   // read and the write both go straight through `window.api.ui` — the same path
-  // `setAutomationHostFilter` uses (see persisted-ui-write-baseline.ts).
+  // `setAutomationHostFilter` uses (see persisted-ui-write-baseline.ts). `stewardRemoteSource` is the
+  // second such field and rides the same read.
   useEffect(() => {
     let cancelled = false
     window.api.ui
@@ -99,6 +116,9 @@ export default function StewardPage(): React.JSX.Element {
           }
           // §9: 0 means the view has never been left before, which the briefing words differently.
           setLastSeenAt(ui?.lastSeenStewardAt ?? 0)
+          // §6.4: the remembered data source. It is applied in its own effect, because whether it is
+          // usable depends on the environment catalog rather than on this read.
+          setStoredSource(stewardRemoteSourceOf(ui?.stewardRemoteSource))
         }
       })
       .catch(() => {
@@ -110,12 +130,29 @@ export default function StewardPage(): React.JSX.Element {
       .finally(() => {
         if (!cancelled) {
           setPersistedRead(true)
+          setStoredSourceRead(true)
         }
       })
     return () => {
       cancelled = true
     }
   }, [])
+
+  // §6.4: open on the remembered source once, after both the stored value and the catalog are in.
+  // `storedSourceRead` keeps a slow catalog from letting the user's click be overwritten, because the
+  // restore runs at most once and never again.
+  const sourceRestoredRef = useRef(false)
+  useEffect(() => {
+    if (sourceRestoredRef.current || !storedSourceRead) {
+      return
+    }
+    sourceRestoredRef.current = true
+    const known = remoteEnvironments.map((environment) => environment.id)
+    const restored = resolveStoredStewardSource(storedSource, known)
+    if (restored !== null) {
+      setRemoteSource(restored)
+    }
+  }, [remoteEnvironments, storedSource, storedSourceRead])
 
   // §9: the anchor is written when the view is left — which is exactly when this page unmounts
   // (`AppWorkspaceShell` renders it only for `activeView === 'steward'`). A write while still open
@@ -233,7 +270,7 @@ export default function StewardPage(): React.JSX.Element {
               name: environment.name
             }))}
             value={remoteSource}
-            onChange={(next) => setRemoteSource(next)}
+            onChange={selectSource}
           />
         </div>
       </header>

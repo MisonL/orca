@@ -41,6 +41,11 @@ export type PersistedUIState = {
   activeView: TopLevelView
   /** Selected Steward tab; optional so older builds ignore it. */
   stewardActiveTab?: 'briefing' | 'ledger' | 'decisions'
+  /**
+   * Which steward the page shows (§6.4): `'local'`, or the id of a paired environment. Optional so
+   * older builds ignore it; an id whose environment is gone opens as `'local'` without rewriting it.
+   */
+  stewardRemoteSource?: string
   /** Last time the user looked at Steward; optional so older builds ignore it. */
   lastSeenStewardAt?: number
   sidebarWidth: number
