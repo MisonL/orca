@@ -41,10 +41,14 @@ function rowsAfter<T extends { updatedAt?: unknown }>(
 ): T[] {
   const since = arg.sinceAt ?? -1
   const limit = Math.min(Math.max(1, arg.limit ?? DEFAULT_LIMIT), MAX_LIMIT)
-  return rows
+  const window = rows
     .filter((row) => typeof row.updatedAt === 'number' && row.updatedAt > since)
     .sort((a, b) => Number(a.updatedAt) - Number(b.updatedAt))
-    .slice(0, limit)
+  // Two read styles share this window. A stateless client (no cursor — the remote pane) asks what
+  // is here now, so an over-full window keeps the newest rows; taking the oldest instead would
+  // hide every card newer than the first `limit` on a busy project. A cursor client walks forward
+  // from where it stopped and keeps the oldest `limit` past it, so its cursor advances.
+  return arg.sinceAt === undefined ? window.slice(-limit) : window.slice(0, limit)
 }
 
 /**

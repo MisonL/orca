@@ -1691,3 +1691,27 @@ mD3 与 mD4 首版变异无效（mD3 类型转换仍是原语义；mD4 赋值 fa
 **提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
 
 **仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）；远端 merge 只增不减（下一批）。
+
+### 第二十九批（2026-11-26，接「继续推进」：远端无游标读拿到的是最旧窗口）
+
+**起因**：追第二十八批遗留的「merge 只增不减」残余风险时，发现真根因在投影不在合并：`rowsAfter` 一律升序 `slice(0, limit)`，即取**最旧**的 limit 行。远端面板从不传 `sinceAt`（无状态全量读），也没有任何生产消费者传——所以每个真实读者在项目行数超过 limit（默认 200）后：已答卡片因 `updatedAt` 刷新被挤出窗口，pane 上永远留着旧 pending 行且按钮可点（宿主回 already answered）；**最新的卡片/决策/任务行则完全进不了窗口**，新卡直接不显示。三处投影（projects/decisions/outcomes）共用这一个函数。
+
+**改动**
+
+- `remote-projection.ts` `rowsAfter`：全量读（`sinceAt === undefined`）取 `slice(-limit)`（最新窗口，仍按升序输出）；带游标的增量读保持 `slice(0, limit)`（从游标起最旧 limit 行，游标才能前进）。两种读者语义写进注释。
+- `remote-projection.test.ts` +1：`a stateless read hands back the newest window, not the oldest`（3 行、limit 2，断言窗口等于全量输出后两条）。
+- 既有 `a windowed read hands back a cursor inside the window` 改为从 `sinceAt: 0` 起步的增量读者——其原意（cursor 取窗口内最大而非全表最大，中间行不能被跳过）不变，构造随契约变更调整。
+
+**红-绿-变异**
+
+1. 红：新用例 `expected [ …(2) ] to deeply equal [ …(2) ]`（窗口内容不一致），其余 9 例绿。
+2. 绿：10/10。
+3. mJ1 全量分支改回 `slice(0, limit)`：只红新用例。
+4. mJ2 增量分支也改 `slice(-limit)`：只红 `a windowed read hands back a cursor inside the window`（第二读 0 行）。
+5. 两次还原后 sha 均回到基线 `9023c032…`；remote 目录 7 文件 26 例全绿。
+
+**验证**：node/web 两套 `tsc --noEmit` exit 0；oxlint 两文件 exit 0；`src/main/steward/remote` 目录 7 文件 26 例全绿；聚焦回归（remote + ledger + 渲染层 steward + 三个 IPC 桥测试）**70 文件 / 752 例全绿**（exit 0）。
+
+**提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
+
+**仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）；`keepAlive:false` 运行时的长轮询误回落（传输层）；`gateway.dispose()` 全局卸载边界；网关复用 lease db / 旧进程 redo 待证。

@@ -221,6 +221,37 @@ describe('the remote projections', () => {
     expect(second.ledgerMaxUpdatedAt).toBeGreaterThan(first.ledgerMaxUpdatedAt)
   })
 
+  it('a stateless read hands back the newest window, not the oldest', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    for (const index of [1, 2, 3]) {
+      const decision = ledger.claimTrigger({
+        projectId: PROJECT_ID,
+        taskId: null,
+        runId: null,
+        triggerId: `stateless-${String(index)}`,
+        inputJson: '{}'
+      })
+      ledger.appendProjectEventOnce({
+        projectId: PROJECT_ID,
+        kind: 'decision-pending',
+        dedupeKey: `decision:${String(decision.id)}`,
+        payload: '{}',
+        at: index
+      })
+    }
+    const all = remoteDecisions(db, {}, 10)
+    expect(all.rows).toHaveLength(3)
+    // The remote pane carries no cursor: it asks what is waiting now, and a project that has ever
+    // exceeded `limit` would otherwise hide every newer card behind the oldest ones — mutation:
+    // take `slice(0, limit)` for a stateless read and this window is the first two rows.
+    const windowed = remoteDecisions(db, { limit: 2 }, 10)
+    expect(windowed.rows.map((row) => row.decisionRef)).toEqual(
+      all.rows.slice(1).map((row) => row.decisionRef)
+    )
+  })
+
   it('a windowed read hands back a cursor inside the window, not the table maximum', () => {
     const ledger = store()
     seedProject(ledger)
@@ -241,7 +272,10 @@ describe('the remote projections', () => {
         at: index
       })
     }
-    const first = remoteDecisions(db, { limit: 2 }, 10)
+    // A cursor client from the beginning walks forward one `limit` at a time; each cursor it gets
+    // back must sit inside the window it was handed, or the rows between the cut and the cursor's
+    // stamp are skipped forever.
+    const first = remoteDecisions(db, { sinceAt: 0, limit: 2 }, 10)
     expect(first.rows).toHaveLength(2)
     // Mutation: `cursorOf` reads the whole table's maximum → the cursor equals the third row's stamp,
     // so the second read is empty and the third decision is never delivered.
