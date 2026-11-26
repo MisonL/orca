@@ -141,10 +141,21 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
         polling = setInterval(reload, REMOTE_POLL_MS)
       }
     }
-    void subscribeStewardChanges(environmentId, {
-      onChange: reload,
-      onUnavailable: startPolling
-    }).then((unsubscribe) => {
+    // Unsubscribing is an async IPC round trip, so a frame can still land after cleanup. Both
+    // callbacks check `cancelled`: a late one must not read on a dead pane's behalf, and above all
+    // must not start a poll timer nobody will ever clear.
+    const onChange = (): void => {
+      if (!cancelled) {
+        reload()
+      }
+    }
+    const onUnavailable = (): void => {
+      if (cancelled) {
+        return
+      }
+      startPolling()
+    }
+    void subscribeStewardChanges(environmentId, { onChange, onUnavailable }).then((unsubscribe) => {
       if (cancelled) {
         unsubscribe()
       } else {

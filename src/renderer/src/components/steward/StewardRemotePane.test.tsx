@@ -277,6 +277,35 @@ describe('the remote steward pane', () => {
     expect(feed.unsubscribe).toHaveBeenCalled()
   })
 
+  it('ignores frames that arrive after the pane is gone', async () => {
+    vi.useFakeTimers()
+    const { remoteRead } = harness((method) => ({
+      reachable: true,
+      result: rows[method as keyof typeof rows]
+    }))
+    const feed = withChangeFeed()
+    const { unmount } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(feed.calls).toHaveLength(1)
+    unmount()
+    // Unsubscribing is an async IPC round trip: a frame can still land between the unmount and the
+    // unsubscribe taking effect. It must not start a poll timer nobody will ever clear, nor read on
+    // a dead pane's behalf.
+    await act(async () => {
+      feed.calls[0]?.onError?.({ code: 'late', message: 'arrived after unmount' })
+    })
+    const after = remoteRead.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 3)
+    })
+    // Mutation: let the callbacks run after cleanup → the fallback timer keeps reading forever.
+    expect(remoteRead.mock.calls.length).toBe(after)
+  })
+
   it('says when the other instance is globally paused, and says nothing when the pause has run out', async () => {
     vi.useFakeTimers({ now: new Date('2026-11-24T10:00:00Z') })
     const paused = (until: number | null): void => {

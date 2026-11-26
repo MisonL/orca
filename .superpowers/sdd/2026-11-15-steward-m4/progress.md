@@ -1642,3 +1642,24 @@ mD3 与 mD4 首版变异无效（mD3 类型转换仍是原语义；mD4 赋值 fa
 **提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
 
 **仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）。
+
+### 第二十七批（2026-11-26，接「继续推进」：卸载后的 feed 竞态）
+
+**起因**：第二十六批的自查发现一处真竞态——`subscribeStewardChanges` 的退订是一次异步 IPC 往返，卸载面板后到退订生效之间仍可能有 error/close 帧到达。原回调直接 `reload()` / `startPolling()`，于是死面板会新建 5s 轮询计时器且永远没人清（每 5 秒三次远端读），并可能在卸载后触发 setState。
+
+**改动**
+
+- `StewardRemotePane.test.tsx` +1（共 14）：`ignores frames that arrive after the pane is gone`——卸载后投递 `onError`，记录读次数，推进 3 个轮询周期后断言次数不变。
+- `use-remote-steward.ts`：两个回调改成具名函数，统一查 `cancelled`；`cancelled` 在 cleanup 里置 true。保留 `.then` 里「已取消就立即退订」的竞态处理不变。
+
+**红-绿-变异**
+
+1. 先写测试、未改实现：`1 failed | 13 passed`，失败名即新用例。
+2. 加守卫后：`14 passed`，exit 0。
+3. mH1 去掉两个 `cancelled` 守卫：sha `bcfc58c6…` 落盘，`1 failed | 13 passed`，失败名仍为新用例；从备份还原后 sha 回到 `da712f89…`（基线一致）。备份用 `mktemp -d` 目录 + `.path` 文件，不用固定 /tmp 文件名。
+
+**验证**：oxfmt/oxlint 两文件 exit 0；node `tsc --noEmit` exit 0；web `tsc --noEmit` 初次报 `onError` 可选调用 TS2722，改成 `onError?.(...)` 后 exit 0；`StewardRemotePane.test.tsx` 14/14 全绿；第二十六批外围六个契约/权限文件 6 文件 49 例全绿。steward 目录整体回归（`src/renderer/src/components/steward` + `src/main/steward`，单 worker 无文件并行）**113 文件 / 1399 例全绿**（exit 0）。
+
+**提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
+
+**仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）。
