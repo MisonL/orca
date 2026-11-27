@@ -542,8 +542,10 @@ describe('router runner: human answers', () => {
       }
       release()
     }
+    let entered = false
     const r = makeRunner({
       dispatch: async () => {
+        entered = true
         await held
         return {
           ok: true,
@@ -570,10 +572,12 @@ describe('router runner: human answers', () => {
         .then(() => {
           settled = true
         })
-      // Let the answer's synchronous commit and the queued submit settle as far as they can.
-      for (let turn = 0; turn < 5; turn += 1) {
-        await Promise.resolve()
-      }
+      // Wait for the follow-up dispatch to be *reached* rather than counting microtask turns: the
+      // queue depth between the answer and `dispatch` is the runner's own business, and a count that
+      // merely happens to land inside it proves nothing about the state under test.
+      await vi.waitFor(() => {
+        expect(entered).toBe(true)
+      })
       // The answer committed; the follow-up dispatch is still queued behind the held promise.
       expect(
         s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled

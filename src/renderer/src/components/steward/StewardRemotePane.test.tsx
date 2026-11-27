@@ -384,6 +384,188 @@ describe('the remote steward pane', () => {
     )
   })
 
+  it('ignores an answer that lands after the source switched, instead of reading the old host', async () => {
+    // The answer's success callback holds the *click-time* `reload` and `markAnswered`, whose
+    // environment is the one the click was made in. Landing after a switch, the read's generation
+    // bump is the newest one — nothing in the switch refuses it — so it re-reads the old host and
+    // merges its rows into the new host's panel, and the answer would close a *new* host's card
+    // that shares the old card's event id (ids are per-host, and collide by nature).
+    const reads: { environmentId: string; method: string }[] = []
+    let releaseAnswer: () => void = () => undefined
+    const answerGate = new Promise<void>((resolve) => {
+      releaseAnswer = () => resolve()
+    })
+    // B's own card, pending, with the SAME answer handle the answer for A names (`event:12`): a
+    // markAnswered that ignores the source would close this card without anyone answering it.
+    const bCard = {
+      ref: 'card-12',
+      projectRef: 'ref-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      kind: 'card',
+      state: 'pending',
+      label: '待答卡片',
+      at: 4,
+      cardKind: 'router-error',
+      targetId: 'event:12',
+      hasRun: false
+    }
+    const remoteRead = vi.fn(
+      async ({ environmentId, method }: { environmentId: string; method: string }) => {
+        reads.push({ environmentId, method })
+        if (environmentId === 'env-A') {
+          return { reachable: true, result: rows[method as keyof typeof rows] }
+        }
+        return {
+          reachable: true,
+          result:
+            method === 'steward.read.summary'
+              ? summary
+              : method === 'steward.read.outcomes'
+                ? { ledgerMaxUpdatedAt: 4, rows: [bCard] }
+                : { ledgerMaxUpdatedAt: summary.ledgerMaxUpdatedAt, rows: [] }
+        }
+      }
+    )
+    const remoteAnswer = vi.fn(async () => {
+      await answerGate
+      return { ok: true as const }
+    })
+    ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
+      steward: { remoteRead, remoteAnswer }
+    }
+    const { container, rerender } = render(
+      <StewardRemotePane environmentId="env-A" environmentName="A" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-decision]')).not.toBeNull()
+    )
+    fireEvent.click(
+      container.querySelector<HTMLButtonElement>(
+        '[data-steward-remote-decision] button'
+      ) as HTMLButtonElement
+    )
+    await waitFor(() => expect(remoteAnswer).toHaveBeenCalled())
+    rerender(<StewardRemotePane environmentId="env-B" environmentName="B" />)
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-steward-remote-outcome="card-12"] button')
+      ).not.toBeNull()
+    )
+    const before = reads.length
+    await act(async () => {
+      releaseAnswer()
+      await answerGate
+    })
+    // Mutation: drop the hook's source check in `reload` → a full read of env-A follows the late
+    // answer, and its rows merge into B.
+    expect(reads.slice(before).every((read) => read.environmentId === 'env-B')).toBe(true)
+    // Mutation: drop the hook's source check in `markAnswered` → B's card-12 flips to handled
+    // because the old host's answer named the same `event:` id.
+    expect(
+      container.querySelector('[data-steward-remote-outcome="card-12"]')?.getAttribute('data-state')
+    ).toBe('pending')
+    expect(container.querySelector('[data-steward-remote-decision]')).toBeNull()
+  })
+
+  it('does not show a refused answer from the old host under the new host', async () => {
+    // The refusal sentence is the pane's own state, and a callback outlives a source switch: an
+    // answer that the old host refused must not be printed as if the new host refused it. (The
+    // read path is the hook's own gate; this guard covers only the panel-local message.)
+    let releaseAnswer: (value: { ok: boolean; delivered: boolean }) => void = () => undefined
+    const answerGate = new Promise<{ ok: boolean; delivered: boolean }>((resolve) => {
+      releaseAnswer = resolve
+    })
+    const remoteRead = vi.fn(
+      async ({ environmentId, method }: { environmentId: string; method: string }) => {
+        if (environmentId === 'env-A') {
+          return { reachable: true, result: rows[method as keyof typeof rows] }
+        }
+        return {
+          reachable: true,
+          result:
+            method === 'steward.read.summary'
+              ? summary
+              : { ledgerMaxUpdatedAt: summary.ledgerMaxUpdatedAt, rows: [] }
+        }
+      }
+    )
+    const remoteAnswer = vi.fn(async () => await answerGate)
+    ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
+      steward: { remoteRead, remoteAnswer }
+    }
+    const { container, rerender } = render(
+      <StewardRemotePane environmentId="env-A" environmentName="A" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-decision]')).not.toBeNull()
+    )
+    fireEvent.click(
+      container.querySelector<HTMLButtonElement>(
+        '[data-steward-remote-decision] button'
+      ) as HTMLButtonElement
+    )
+    await waitFor(() => expect(remoteAnswer).toHaveBeenCalled())
+    rerender(<StewardRemotePane environmentId="env-B" environmentName="B" />)
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-decision]')).toBeNull()
+    )
+    await act(async () => {
+      releaseAnswer({ ok: false, delivered: true })
+      await answerGate
+    })
+    // Mutation: drop the pane's source check around `setAnswerError` → "That instance refused the
+    // answer." appears under B, about an answer B never received.
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('closes an answered card at once, even when the next read no longer returns it', async () => {
+    // Over the window's quota the projection keeps unanswered cards first, so a just-answered card
+    // can be absent from every later read. The merge keeps rows a read did not return — so without
+    // the answer's own record, the pane would show a still-waiting card whose answer is already
+    // recorded, and clicking it again is refused with "already been answered".
+    let outcomesReads = 0
+    const remoteRead = vi.fn(async ({ method }: { environmentId: string; method: string }) => {
+      if (method === 'steward.read.outcomes') {
+        outcomesReads += 1
+        return {
+          reachable: true,
+          result:
+            outcomesReads === 1
+              ? withCards(evidenceCard)['steward.read.outcomes']
+              : { ledgerMaxUpdatedAt: 4, rows: [] }
+        }
+      }
+      return {
+        reachable: true,
+        result: method === 'steward.read.summary' ? summary : { ledgerMaxUpdatedAt: 4, rows: [] }
+      }
+    })
+    const remoteAnswer = vi.fn(async () => ({ ok: true as const }))
+    ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
+      steward: { remoteRead, remoteAnswer }
+    }
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-steward-remote-outcome="card-7"] button')
+      ).not.toBeNull()
+    )
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-steward-remote-outcome="card-7"] button')
+        ?.click()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(outcomesReads).toBeGreaterThan(1))
+    // Mutation: wait for the next read to report the answer → this row stays "pending" forever when
+    // the answered card no longer fits the window.
+    expect(
+      container.querySelector('[data-steward-remote-outcome="card-7"]')?.getAttribute('data-state')
+    ).toBe('handled')
+    expect(container.querySelector('[data-steward-remote-outcome="card-7"] button')).toBeNull()
+  })
+
   it('says when the other instance is globally paused, and says nothing when the pause has run out', async () => {
     vi.useFakeTimers({ now: new Date('2026-11-24T10:00:00Z') })
     const paused = (until: number | null): void => {

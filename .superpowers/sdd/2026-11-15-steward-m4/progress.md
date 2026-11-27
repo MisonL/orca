@@ -1807,3 +1807,25 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **提交**：`b8d284dbd8`（含台账与本更正段的前半），验证段随后续小提交；快进本地 `main`；未 push、不提 PR。
 
 **Codex 分流收尾**：#4/#5/#6 本批修复。剩余 #7（full-access 审批卡无按钮）属 §6.4 两条既有规则的冲突，等产品口径裁定。
+
+### 第三十四批（2026-11-27，Codex 复核收口：答题回调串源 + 已答卡滞留 + 测试强度）
+
+**起因**：批次 33 派 Codex worker（`ctx_b60be53fa20e`）只读复核 `8423c1d20f..4678bc5b31`，报 4 项；逐条核实（代码事实 + 独立追链，另用 Explore agent 交叉验证）：
+
+- **P1 成立（真缺陷）**：`StewardRemotePane.tsx` 的 `answer` 成功回调 `reload()` 捕获**点击时刻**的闭包。切源 A→B 后 A 的答案晚到 resolve → 调 A 闭包的 `reload` → A 闭包的 `load` 发 `remoteRead(env-A)`；它的 `++generation.current` 拿到的正是最新代，落地守卫放行 → 旧环境行经 `mergeRemoteRows`（保留缺席行）合进 B 的面板。批次 31 的 epoch 守卫比对的是共享 ref，挡不住「用旧闭包进来」这条路（commit message 当时已承认「generation only ever refuses a read beaten by a later read」，但漏了这条路径，两条切源测试调的都是新闭包的 reload）。
+- **P2 成立（批次 33 引入的回退，部分）**：未答卡 ≥ limit 时 prefer 配额占满窗口、已答卡全被挤出。答掉一张可见卡后，被答卡不再出现在任何后续读里，而 merge 保留缺席行、无法区分「被截断」与「真消失」→ 面板永远显示它待答（再点被「already been answered」拒）。改前基线按时间窗会带它回来（handled），但改前同时丢失更早的未答卡（批次 29 要修的正是那个）——本批的取舍让旧未答卡留在窗口里，代价是饱和时暴露幽灵待答行。
+- **E 不成立**：复核称「派发抛错后仍消费审批卡并报成功」。核对 `runner-human.ts:184-198`：`await input.submit(...)` 在前、`answerPending` 在后，派发异常时 `runTrigger` 的 catch → `recordFailure` → `failClaim` 写 `router-error` 卡并 **resolve**（`runner.ts:105-108/329`），既不 reject 也不抛 → 审批卡不被消费、失败有卡兜底。这条顺序本就是代码注释声明的不变量。
+- **F-a 成立（测试强度）**：`counts only answerable decisions in the window` 把无卡 wait 种在最后，增量读第一个候选是有卡行，「无卡行占住游标」只被 stateless 断言覆盖（`sinceAt:1` 对计数器游标等于不过滤）。stateless 断言本身是真探针。
+- **F-b 部分成立**：删末尾 `await held` 对断言零影响（成立）；夹具的 `await held` 是 `settled===false` 的唯一支点、不可删（不成立）；但「dispatch 真的被进入」无断言、只靠 5 个 microtask 轮次（成立）。
+
+**改动**
+
+- `use-remote-steward.ts`：渲染期同步的 `environmentIdRef`；读路径（`reload` 与新增的 `markAnswered`）**入口**各校验来源——旧闭包进来即作废，`load` 落地仍只查 `generation`（切源时 cleanup 会 +1，挡「已在飞的读」）。新增 `markAnswered(targetId)`：主机确认答案后把该行 `pending→handled`/`stage→applied` 就地写进快照（label 与投影的已答文案同源），后续读若仍返回 pending 会同 key 覆盖回去，不锁死。
+- `StewardRemotePane.tsx`：`answer` 的 `.then`/`.catch` 只在写 `setAnswerError`（面板本地状态，hook 看不见）处比对 `activeEnvironmentId`（渲染期同步 ref），旧环境的错误不再贴到新环境标题下；确认成功路径 `markAnswered(targetId)` + `reload()`。初版把来源守卫同时加在 `load` 落地与 pane 的 `.then` 顶层，实测两处守卫在同一 ok 路径上互相兜底（mW1/mW3 单删都不变红）——按「每层守一件事」重构为：hook 是读路径的唯一闸门，pane 只守自己的 `setAnswerError`。
+- 测试：pane 三条新用例（`ignores an answer that lands after the source switched…`（B 返回同 targetId 卡，一条用例钉 reload 与 markAnswered 两条守卫）、`does not show a refused answer from the old host under the new host`（钉 pane 的 setAnswerError 守卫）、`closes an answered card at once…`，共 19）；F-a 改种序为「无卡 wait 在前 + 在后」，增量断言改 `sinceAt:0` 并核对两轮的 decisionRef 一致；F-b 加 `entered` 门闩，用 `vi.waitFor(entered)` 替代数 microtask 轮次。
+
+**红-绿-变异**：pane 用例先红（`expected false to be true`：切源后出现 env-A 读；`expected 'pending' to be 'handled'`），重写/重构后 19/19。四条变异各只红对应用例：mW1 删 hook `reload` 入口守卫 → 只红 `ignores an answer…`（reads 断言）；mW2 删 pane 的 `markAnswered(targetId)` 调用 → 只红 `closes an answered card…`；mW3 删 pane 失败分支的来源守卫 → 只红 `does not show a refused answer…`；mW4 删 hook `markAnswered` 入口守卫 → 只红 `ignores an answer…`（且失败点是 bCard `data-state` 断言，与 mW1 的 reads 断言不同，两条守卫各有独立证据）。mV3 重验（去 EXISTS）在加强后的用例上红，且**单独禁用 stateless 断言后增量断言仍独立红**（F-a 修复有效）；entered 门闩变异（去 `entered = true`）只红挂起用例；mX2（删夹具 `await held`）红在 `settled` 断言——证明用例真的依赖「follow-up 在挂起」。sha 全部还原核对（`6a64e729…`/`d1ce4f7b…`；pane/hook 新基线 `2ed7c0fb…`/`5ec25223…`）。
+
+**验证（2026-11-27）**：回归三目录合跑（渲染层 `steward` + `main/steward/remote` + `main/steward/router`，单 worker）：**49 文件 / 616 例全绿**。node 侧与 web 侧 `tsc --noEmit` 均 exit 0、0 处 `error TS`（均重定向文件后 grep，不信管道退出码）；oxfmt `--check` 干净；oxlint 默认与 react-doctor 两套配置 exit 0。
+
+**提交**：见下条；快进本地 `main`，未 push、不提 PR。

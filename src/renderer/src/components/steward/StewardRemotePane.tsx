@@ -10,7 +10,7 @@
  * truncation never makes a row vanish. Reads follow the host's change feed when it has one and the
  * clock when it does not (see `use-remote-steward`).
  */
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type React from 'react'
 import { translate } from '@/i18n/i18n'
 import type { HumanAction } from '../../../../shared/steward-m3-types'
@@ -56,8 +56,12 @@ export function StewardRemotePane({
   environmentId,
   environmentName
 }: StewardRemotePaneProps): React.JSX.Element {
-  const { snapshot, failure, loaded, now, reload } = useRemoteSteward(environmentId)
+  const { snapshot, failure, loaded, now, reload, markAnswered } = useRemoteSteward(environmentId)
   const [answerError, setAnswerError] = useState<string | null>(null)
+  // Written during render: an answer's callbacks outlive a source switch and must judge themselves
+  // against the live source, not the one their render closed over.
+  const activeEnvironmentId = useRef(environmentId)
+  activeEnvironmentId.current = environmentId
   // One feedback field per card, exactly as the desktop keeps it: only a redo reads it.
   const [feedback, setFeedback] = useState<Readonly<Record<string, string>>>({})
 
@@ -78,32 +82,44 @@ export function StewardRemotePane({
         })
         .then((result) => {
           if (!result.ok) {
-            // Never written locally: the remote card's id means nothing on this machine.
-            setAnswerError(
-              result.delivered
-                ? translate(
-                    'auto.components.steward.steward.remote.answerRefused',
-                    'That instance refused the answer.'
-                  )
-                : translate(
-                    'auto.components.steward.steward.remote.answerUndelivered',
-                    'The answer did not arrive. It is not recorded here; try again.'
-                  )
-            )
+            // A message is this pane's own state, so it is this pane that has to keep the old
+            // host's failure off the new host's header. (`markAnswered` and `reload` refuse a stale
+            // source themselves — they are the read path's single gate.)
+            if (activeEnvironmentId.current === environmentId) {
+              // Never written locally: the remote card's id means nothing on this machine.
+              setAnswerError(
+                result.delivered
+                  ? translate(
+                      'auto.components.steward.steward.remote.answerRefused',
+                      'That instance refused the answer.'
+                    )
+                  : translate(
+                      'auto.components.steward.steward.remote.answerUndelivered',
+                      'The answer did not arrive. It is not recorded here; try again.'
+                    )
+              )
+            }
             return
           }
+          // The host confirmed this answer: record it on the row now. Waiting for a read is not
+          // enough — over the window's quota the projection puts unanswered cards first, so a card
+          // just answered is in none of the later reads, and the merge would keep its stale
+          // still-waiting row on screen forever.
+          markAnswered(targetId)
           reload()
         })
         .catch(() => {
-          setAnswerError(
-            translate(
-              'auto.components.steward.steward.remote.answerUndelivered',
-              'The answer did not arrive. It is not recorded here; try again.'
+          if (activeEnvironmentId.current === environmentId) {
+            setAnswerError(
+              translate(
+                'auto.components.steward.steward.remote.answerUndelivered',
+                'The answer did not arrive. It is not recorded here; try again.'
+              )
             )
-          )
+          }
         })
     },
-    [environmentId, reload]
+    [environmentId, reload, markAnswered]
   )
 
   return (

@@ -40,6 +40,13 @@ export type RemoteStewardSnapshot = {
 
 const EMPTY: RemoteStewardSnapshot = { summary: null, decisions: [], outcomes: [] }
 
+/**
+ * The label the projection gives a handled card (`remote-projection.ts`). A row marked answered
+ * here stands in for the row a read would have returned; it keeps the same wording, so the pane
+ * cannot say one thing about a card the host said another.
+ */
+const ANSWERED_LABEL = '已答卡片'
+
 export type RemoteStewardState = {
   snapshot: RemoteStewardSnapshot
   failure: StewardRemoteFailureReason | null
@@ -48,6 +55,8 @@ export type RemoteStewardState = {
   now: number
   /** Read again now (after an answer, a change frame, or the heartbeat). */
   reload: () => void
+  /** The host confirmed an answer for this card: show it answered without waiting for a read. */
+  markAnswered: (targetId: string) => void
 }
 
 export function useRemoteSteward(environmentId: string): RemoteStewardState {
@@ -59,6 +68,11 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
   const epoch = useRef(0)
   const loading = useRef(false)
   const again = useRef(false)
+  // Written during render on purpose: the closures below outlive a source switch (an answer's
+  // success callback, a change frame), and must compare against the source that is live *now* —
+  // not the one their render captured. Effects run too late to close that window.
+  const environmentIdRef = useRef(environmentId)
+  environmentIdRef.current = environmentId
 
   const load = useCallback(async (): Promise<void> => {
     const mine = ++generation.current
@@ -109,6 +123,13 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
   }, [environmentId])
 
   const reload = useCallback((): void => {
+    // A `reload` kept across a source switch (an answer's success callback, a change frame that
+    // arrives between the switch and the new subscription) must not read at all: its `load` closes
+    // over the old environment, and a read started after the switch owns the newest generation, so
+    // nothing downstream would refuse it.
+    if (environmentIdRef.current !== environmentId) {
+      return
+    }
     if (loading.current) {
       again.current = true
       return
@@ -130,7 +151,38 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
         reload()
       }
     })
-  }, [load])
+  }, [environmentId, load])
+
+  /**
+   * Record an answer the host confirmed, without waiting for a read to report it.
+   *
+   * The projection's window puts unanswered cards first, so past its quota a just-answered card is
+   * in none of the later reads — and the pane's merge keeps rows a read did not return, because a
+   * transient truncation must not delete rows. That combination would leave a card on screen marked
+   * still-waiting after the person answered it, with a button whose second click is refused. The
+   * confirmed answer is the pane's own knowledge; it writes the state it proved.
+   */
+  const markAnswered = useCallback(
+    (targetId: string): void => {
+      if (environmentIdRef.current !== environmentId) {
+        return
+      }
+      setSnapshot((previous) => ({
+        summary: previous.summary,
+        decisions: previous.decisions.map((row) =>
+          row.targetId === targetId && row.stage === 'pending'
+            ? { ...row, stage: 'applied' as const }
+            : row
+        ),
+        outcomes: previous.outcomes.map((row) =>
+          row.targetId === targetId && row.state === 'pending'
+            ? { ...row, state: 'handled' as const, label: ANSWERED_LABEL }
+            : row
+        )
+      }))
+    },
+    [environmentId]
+  )
 
   // A source switch invalidates whatever was in flight for the previous environment, and the next
   // read starts with clean coalescing state.
@@ -207,5 +259,5 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
     return () => clearInterval(timer)
   }, [pausedUntil])
 
-  return { snapshot, failure, loaded, now, reload }
+  return { snapshot, failure, loaded, now, reload, markAnswered }
 }

@@ -288,7 +288,15 @@ describe('the remote projections', () => {
     const ledger = store()
     seedProject(ledger)
     const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
-    // An older decision that produced a card, and a newer one that produced none (a `wait`).
+    // A cardless `wait` older than the answerable decision and one newer: whichever end of the
+    // window a cardless row sits at, it must not cost a person the answer they can actually give.
+    ledger.claimTrigger({
+      projectId: PROJECT_ID,
+      taskId: null,
+      runId: null,
+      triggerId: 'wait-old',
+      inputJson: '{}'
+    })
     const answerable = ledger.claimTrigger({
       projectId: PROJECT_ID,
       taskId: null,
@@ -306,16 +314,22 @@ describe('the remote projections', () => {
       projectId: PROJECT_ID,
       taskId: null,
       runId: null,
-      triggerId: 'wait-only',
+      triggerId: 'wait-new',
       inputJson: '{}'
     })
-    // Mutation: window first, drop cardless rows after → the newest row is the cardless one and the
-    // window projects to nothing; an incremental reader's cursor then never moves.
+    // Stateless read: the newest row is the cardless one.
+    // Mutation: window first, drop cardless rows after → the window holds only the wait and
+    // projects to nothing.
     const answer = remoteDecisions(db, { limit: 1 }, 10)
     expect(answer.rows).toHaveLength(1)
-    const second = remoteDecisions(db, { sinceAt: 1, limit: 1 }, 10)
-    expect(second.ledgerMaxUpdatedAt).toBeGreaterThan(1)
-    expect(second.rows.length).toBeGreaterThan(0)
+    const answerableRef = answer.rows[0]?.decisionRef
+    // Incremental read from before everything: the oldest row past the cursor is the other wait.
+    // Mutation: same order → the walk delivers nothing, its cursor stays at 0, and the answerable
+    // decision is unreachable forever.
+    const second = remoteDecisions(db, { sinceAt: 0, limit: 1 }, 10)
+    expect(second.rows).toHaveLength(1)
+    expect(second.rows[0]?.decisionRef).toBe(answerableRef)
+    expect(second.ledgerMaxUpdatedAt).toBeGreaterThan(0)
   })
 
   it('keeps an unanswered card when answered history would fill the window', () => {
