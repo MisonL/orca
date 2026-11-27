@@ -181,3 +181,14 @@ export type RemoteCardAction = StewardCardAction & { action: HumanAction }
 function isSendableAnswer(action: StewardCardAction): action is RemoteCardAction {
   return action.action !== 'mark-handled'
 }
+
+/**
+ * The deadline §8.2 gives a manual pause: the next local midnight (the same daily expiry the
+ * ledger's automatic pauses use). Computed in the viewer's local zone, because "until tomorrow" is
+ * the person's tomorrow, not the host's.
+ */
+export function nextLocalMidnight(now: number): number {
+  const next = new Date(now)
+  next.setHours(24, 0, 0, 0)
+  return next.getTime()
+}

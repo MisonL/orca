@@ -17,6 +17,7 @@ import type {
   StewardListTasksArgs,
   StewardListTasksResult,
   StewardRemoteAnswerResult,
+  StewardRemoteControlResult,
   StewardRemoteReadResult,
   StewardSetDecisionHandledArgs,
   StewardSetProjectPermissionArgs,
@@ -27,6 +28,7 @@ import type {
   StewardListSchedulesArgs,
   StewardListSchedulesResult
 } from '../../shared/steward-view-types'
+import type { StewardRemoteControlArg } from '../../shared/steward-remote-types'
 
 // The renderer's steward surface. The view shapes live in `shared/steward-view-types` so main,
 // preload and the renderer share one contract; nothing here imports main-process code.
@@ -103,6 +105,15 @@ export type StewardApi = {
   remoteAnswer: (
     args: StewardHumanActionArgs & { environmentId: string }
   ) => Promise<StewardRemoteAnswerResult>
+  /**
+   * Remote shape (§8.2): pause or resume that environment's steward. The action lands in that
+   * host's ledger; this machine's steward is untouched. `forbidden` means the pairing predates the
+   * `steward-admin` grant — pair it again to grant it.
+   */
+  remoteControl: (args: {
+    environmentId: string
+    arg: StewardRemoteControlArg
+  }) => Promise<StewardRemoteControlResult>
   /** Subscribe to ledger changes; the returned function unsubscribes. */
   onChanged: (callback: (payload: StewardChangedPayload) => void) => () => void
 }

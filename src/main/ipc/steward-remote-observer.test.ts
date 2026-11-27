@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLedgerMock, handleHandlers } from './steward-test-support'
 import {
   answerOnce,
+  controlOnce,
   installStewardDesktopRpcBridge,
   readOnce,
   registerStewardObserverHandlers,
@@ -135,5 +136,43 @@ describe('steward remote observer', () => {
       reason: 'unreachable'
     })
     expect(getLedgerMock).not.toHaveBeenCalled()
+  })
+
+  it('forwards a control action to the named environment', async () => {
+    const server = bridge({ id: '1', ok: true, result: {}, _meta: {} })
+    installStewardDesktopRpcBridge(server)
+    const answer = await controlOnce('env-2', { action: 'pause-global', until: 123 })
+    expect(answer).toEqual({ ok: true })
+    // Mutation: send the local control path instead of the RPC → the pause lands on this machine,
+    // on a steward that is not the one the pane names.
+    expect(server.call).toHaveBeenCalledWith('env-2', 'steward.control', {
+      action: 'pause-global',
+      until: 123
+    })
+    installStewardDesktopRpcBridge(null)
+  })
+
+  it('refuses a control action it does not know, before touching the socket', async () => {
+    const server = bridge({ id: '1', ok: true, result: {}, _meta: {} })
+    installStewardDesktopRpcBridge(server)
+    const handler = handleHandlers.get('steward:remote:control')
+    if (handler === undefined) {
+      throw new Error('steward:remote:control was not registered')
+    }
+    // Mutation: forward any action name → a typo (or a caller's mistake) reaches the host's switch.
+    expect(await handler({}, { environmentId: 'env-1', arg: { action: 'reboot-now' } })).toEqual({
+      ok: false,
+      code: 'invalid_argument',
+      delivered: false
+    })
+    expect(await handler({}, { arg: { action: 'resume-global' } })).toEqual({
+      ok: false,
+      code: 'steward_unknown_environment',
+      delivered: false,
+      reason: 'unknown-environment'
+    })
+    // Neither refusal reached the socket.
+    expect(server.call).not.toHaveBeenCalled()
+    installStewardDesktopRpcBridge(null)
   })
 })

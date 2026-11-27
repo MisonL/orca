@@ -5,10 +5,13 @@ import { assertServeProjectRoot, renderServePairingQr } from './serve-pairing-ou
 import type { ServeReadiness, ServeReadinessOutput } from './serve-readiness'
 
 /**
- * What a fresh pairing offer grants, by scope (M4 §6.4). A runtime client can read the steward and
- * answer its cards — without both scopes the desktop's remote view has nothing it may call. It is
- * not a privilege escalation: a runtime pairing already holds `workspace`. A phone has no steward
- * method in its allowlist, so its offer grants nothing rather than a permission with no consumer.
+ * What a fresh pairing offer grants, by scope (M4 §6.4). A runtime client can read the steward,
+ * answer its cards and pause/resume it (§8.2's `steward.control`) — without these scopes the
+ * desktop's remote view has nothing it may call, and a viewer that sees a stalled steward could not
+ * stop it. None of them is a privilege escalation: a runtime pairing already holds `workspace`,
+ * i.e. running commands as this host's user, which strictly dominates all three. A phone has no
+ * steward method in its allowlist, so its offer grants nothing rather than a permission with no
+ * consumer.
  */
 function pairingGrants(options: {
   mobilePairing?: boolean
@@ -20,7 +23,8 @@ function pairingGrants(options: {
   return [
     ...(options.grantDesktopControl ? (['desktop-control'] as const) : []),
     'steward-read',
-    'steward-answer'
+    'steward-answer',
+    'steward-admin'
   ]
 }
 

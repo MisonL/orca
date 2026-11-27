@@ -488,6 +488,7 @@ export function countPending(
 // The remote channels' shapes live in their own file; re-exported so existing imports keep working.
 export type {
   StewardRemoteAnswerResult,
+  StewardRemoteControlResult,
   StewardRemoteFailureReason,
   StewardRemoteReadResult
 } from './steward-remote-channel-types'

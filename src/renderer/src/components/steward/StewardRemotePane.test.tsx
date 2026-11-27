@@ -38,10 +38,15 @@ const summary = {
 function harness(answerFor: (method: string) => Answer) {
   const remoteRead = vi.fn(async ({ method }: { method: string }) => answerFor(method))
   const remoteAnswer = vi.fn(async () => ({ ok: true as const }))
+  const remoteControl = vi.fn(
+    async (_args: { environmentId: string; arg: { action: string; until?: number } }) => ({
+      ok: true as const
+    })
+  )
   ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
-    steward: { remoteRead, remoteAnswer }
+    steward: { remoteRead, remoteAnswer, remoteControl }
   }
-  return { remoteRead, remoteAnswer }
+  return { remoteRead, remoteAnswer, remoteControl }
 }
 
 /**
@@ -784,5 +789,87 @@ describe('the remote steward pane', () => {
       action: 'approve-dispatch-once',
       targetId: 'event:20'
     })
+  })
+
+  it('pauses the other instance until tomorrow, through its own environment', async () => {
+    const { remoteControl } = harness((method) => ({
+      reachable: true,
+      result: rows[method as keyof typeof rows]
+    }))
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-pause]')).not.toBeNull()
+    )
+    const before = Date.now()
+    await act(async () => {
+      ;(container.querySelector('[data-steward-remote-pause]') as HTMLButtonElement).click()
+    })
+    // Mutation: send the other branch's action → asking to pause resumes the instance.
+    expect(remoteControl).toHaveBeenCalledTimes(1)
+    const call = remoteControl.mock.calls[0]?.[0] as {
+      environmentId: string
+      arg: { action: string; until: number }
+    }
+    expect(call.environmentId).toBe('env-1')
+    expect(call.arg.action).toBe('pause-global')
+    // The deadline is the next local midnight — §8.2's daily expiry, not "now plus an hour" and
+    // not the moment of the click.
+    const until = new Date(call.arg.until)
+    expect(until.getHours()).toBe(0)
+    expect(until.getMinutes()).toBe(0)
+    expect(until.getSeconds()).toBe(0)
+    expect(call.arg.until).toBeGreaterThan(before)
+    expect(call.arg.until).toBeLessThanOrEqual(before + 24 * 60 * 60 * 1000 + 60_000)
+  })
+
+  it('offers resume when the instance reads as paused, and sends the resume action', async () => {
+    const paused = { ...summary, globalPausedUntil: Date.now() + 3_600_000 }
+    const { remoteControl } = harness((method) => ({
+      reachable: true,
+      result: method === 'steward.read.summary' ? paused : rows[method as keyof typeof rows]
+    }))
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-resume]')).not.toBeNull()
+    )
+    // Mutation: keep offering pause while paused → the only offered action is a no-op extension.
+    expect(container.querySelector('[data-steward-remote-pause]')).toBeNull()
+    await act(async () => {
+      ;(container.querySelector('[data-steward-remote-resume]') as HTMLButtonElement).click()
+    })
+    expect(remoteControl).toHaveBeenCalledWith({
+      environmentId: 'env-1',
+      arg: { action: 'resume-global' }
+    })
+  })
+
+  it('words a refused control action instead of pretending it landed', async () => {
+    const { remoteControl } = harness((method) => ({
+      reachable: true,
+      result: rows[method as keyof typeof rows]
+    }))
+    remoteControl.mockResolvedValue({
+      ok: false as never,
+      code: 'forbidden',
+      delivered: true,
+      reason: 'forbidden'
+    } as never)
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-pause]')).not.toBeNull()
+    )
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    await act(async () => {
+      ;(container.querySelector('[data-steward-remote-pause]') as HTMLButtonElement).click()
+    })
+    // Mutation: ignore result.ok → a pairing without the grant looks like a landed pause, and the
+    // instance keeps starting new work.
+    await waitFor(() => expect(container.querySelector('[role="alert"]')).not.toBeNull())
   })
 })

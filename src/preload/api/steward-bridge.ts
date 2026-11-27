@@ -71,6 +71,7 @@ export const stewardApi = {
     ipcRenderer.invoke('steward:createSchedule', args),
   remoteRead: (args) => ipcRenderer.invoke('steward:remote:read', args),
   remoteAnswer: (args) => ipcRenderer.invoke('steward:remote:answer', args),
+  remoteControl: (args) => ipcRenderer.invoke('steward:remote:control', args),
   onChanged: (callback: (payload: StewardChangedPayload) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: StewardChangedPayload) =>
       callback(payload)

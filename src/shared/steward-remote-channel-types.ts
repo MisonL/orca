@@ -24,3 +24,10 @@ export type StewardRemoteReadResult =
 export type StewardRemoteAnswerResult =
   | { ok: true }
   | { ok: false; code: string; delivered: boolean; reason?: StewardRemoteFailureReason }
+
+/**
+ * The forwarded control action (§8.2): the same delivery/refusal shape as an answer. A refusal is
+ * the host's own answer (`forbidden` for a pairing without `steward-admin`, `steward_unavailable`
+ * for a host with no steward); an undelivered call never reached the instance.
+ */
+export type StewardRemoteControlResult = StewardRemoteAnswerResult

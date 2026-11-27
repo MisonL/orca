@@ -35,10 +35,13 @@ describe('the pairing offer grants', () => {
     const server = rpc()
     await buildServePairingReadiness({}, server)
     const grants = grantsOf(server)
-    // Mutation: drop either steward scope from the runtime offer → the remote view is `forbidden`.
+    // Mutation: drop any steward scope from the runtime offer → that remote view is `forbidden`.
     expect(grants).toContain('steward-read')
     expect(grants).toContain('steward-answer')
-    // Desktop control stays opt-in: it is not a steward scope and must not ride along.
+    // §8.2's pause/resume is a steward scope like the other two: a runtime pairing already holds
+    // `workspace` (running commands as this host's user), so withholding it buys nothing.
+    expect(grants).toContain('steward-admin')
+    // Desktop control stays opt-in: it drives the physical machine, beyond this host's user.
     expect(grants).not.toContain('desktop-control')
   })
 

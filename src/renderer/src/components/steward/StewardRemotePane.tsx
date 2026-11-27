@@ -14,9 +14,10 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import type React from 'react'
 import { translate } from '@/i18n/i18n'
 import type { HumanAction } from '../../../../shared/steward-m3-types'
+import type { StewardRemoteControlArg } from '../../../../shared/steward-remote-types'
 import type { StewardRemoteFailureReason } from '../../../../shared/steward-view-types'
 import { formatLedgerTime } from './steward-ledger-model'
-import { remoteCardActions, remoteDecisionActions } from './steward-remote-model'
+import { nextLocalMidnight, remoteCardActions, remoteDecisionActions } from './steward-remote-model'
 import { useRemoteSteward } from './use-remote-steward'
 
 export { REMOTE_POLL_MS } from './use-remote-steward'
@@ -74,6 +75,11 @@ export function StewardRemotePane({
   // belongs to a decision the router already applied, and the list shows no row for it — delegating
   // anyway would leave the question with no buttons anywhere (Codex #7).
   const listed = useMemo(() => new Set(pending.map((row) => row.targetId)), [pending])
+  // §8.2's pause line and the control that clears it are judged against the same clock.
+  const pausedNow =
+    snapshot.summary !== null &&
+    snapshot.summary.globalPausedUntil !== null &&
+    snapshot.summary.globalPausedUntil > now
 
   const answer = useCallback(
     (action: HumanAction, targetId: string, reason?: string): void => {
@@ -125,6 +131,43 @@ export function StewardRemotePane({
         })
     },
     [environmentId, reload, markAnswered]
+  )
+
+  // §8.2's pause/resume, sent to that instance's steward. The guard is the same as the answer's:
+  // a panel-local message is written only while the source it was asked for is still the one shown.
+  const control = useCallback(
+    (arg: StewardRemoteControlArg): void => {
+      setAnswerError(null)
+      void window.api.steward
+        .remoteControl({ environmentId, arg })
+        .then((result) => {
+          if (!result.ok) {
+            if (activeEnvironmentId.current === environmentId) {
+              setAnswerError(
+                result.reason !== undefined
+                  ? reasonText(result.reason)
+                  : translate(
+                      'auto.components.steward.steward.remote.controlFailed',
+                      'The control action did not arrive. Try again.'
+                    )
+              )
+            }
+            return
+          }
+          reload()
+        })
+        .catch(() => {
+          if (activeEnvironmentId.current === environmentId) {
+            setAnswerError(
+              translate(
+                'auto.components.steward.steward.remote.controlFailed',
+                'The control action did not arrive. Try again.'
+              )
+            )
+          }
+        })
+    },
+    [environmentId, reload]
   )
 
   return (
@@ -216,6 +259,34 @@ export function StewardRemotePane({
               )}
             </p>
           ) : null}
+          {/* §8.2 C-M4-23: the same one-click control the local steward's briefing offers. A
+              pairing without `steward-admin` refuses it, and that refusal is worded, not hidden. */}
+          <p className="mt-2 text-xs">
+            {pausedNow ? (
+              <button
+                type="button"
+                data-steward-remote-resume=""
+                className="underline"
+                onClick={() => control({ action: 'resume-global' })}
+              >
+                {translate('auto.components.steward.steward.remote.resumeNow', 'Resume it now')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-steward-remote-pause=""
+                className="underline"
+                onClick={() =>
+                  control({ action: 'pause-global', until: nextLocalMidnight(Date.now()) })
+                }
+              >
+                {translate(
+                  'auto.components.steward.steward.remote.pauseUntilTomorrow',
+                  'Pause it until tomorrow'
+                )}
+              </button>
+            )}
+          </p>
           {snapshot.summary.budgetBasis === 'run-count' ? (
             <p
               data-steward-budget-basis="run-count"

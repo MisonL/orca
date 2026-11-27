@@ -19558,7 +19558,10 @@
             "projects": "Projects",
             "openRuns": "Sessions open",
             "pendingCards": "Cards waiting",
-            "pausedUntil": "That instance is paused until {{value0}}."
+            "pausedUntil": "That instance is paused until {{value0}}.",
+            "controlFailed": "The control action did not arrive. Try again.",
+            "resumeNow": "Resume it now",
+            "pauseUntilTomorrow": "Pause it until tomorrow"
           }
         },
         "StewardPermissionSelect": {

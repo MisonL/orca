@@ -17,7 +17,11 @@
  */
 import { ipcMain } from 'electron'
 import type { RpcResponse } from '../runtime/rpc/core'
-import type { StewardRemoteProject, StewardRemoteReadArg } from '../../shared/steward-remote-types'
+import type {
+  StewardRemoteControlArg,
+  StewardRemoteProject,
+  StewardRemoteReadArg
+} from '../../shared/steward-remote-types'
 import { isRemoteRef } from '../steward/ledger/store-remote-refs'
 import type { StewardHumanActionArgs } from '../../shared/steward-view-types'
 
@@ -67,6 +71,50 @@ const READ_METHODS: ReadonlySet<string> = new Set([
   'steward.read.decisions',
   'steward.read.outcomes'
 ])
+
+/** The four control actions of §8.2 (C-M4-23); anything else is refused before the socket. */
+const CONTROL_ACTIONS: ReadonlySet<string> = new Set([
+  'pause-global',
+  'resume-global',
+  'pause-project',
+  'resume-project'
+])
+
+/**
+ * The control argument as the channel forwards it, or null for anything malformed. The host validates
+ * again; this only keeps a typo or a bad shape off the socket.
+ */
+function narrowControlArg(value: unknown): StewardRemoteControlArg | null {
+  if (typeof value !== 'object' || value === null || !('action' in value)) {
+    return null
+  }
+  const { action } = value as { action: unknown }
+  if (typeof action !== 'string' || !CONTROL_ACTIONS.has(action)) {
+    return null
+  }
+  const untilOf = (): number | null => {
+    const until = (value as { until?: unknown }).until
+    return typeof until === 'number' && Number.isFinite(until) ? until : null
+  }
+  if (action === 'pause-global') {
+    const until = untilOf()
+    return until === null ? null : { action, until }
+  }
+  if (action === 'resume-global') {
+    return { action }
+  }
+  const projectRef = (value as { projectRef?: unknown }).projectRef
+  if (typeof projectRef !== 'string' || projectRef === '') {
+    return null
+  }
+  if (action === 'pause-project') {
+    const until = untilOf()
+    return until === null ? null : { action, projectRef, until }
+  }
+  // The whitelist above leaves exactly one action here (`resume-project`); spelled literally so
+  // the union narrows instead of widening the string.
+  return { action: 'resume-project', projectRef }
+}
 
 /** RPC error codes that are not "unreachable": they answer with a reason the view can word. */
 function reasonOfErrorCode(code: string): StewardRemoteFailureReason {
@@ -125,6 +173,28 @@ export function registerStewardObserverHandlers(): void {
       })
     }
   )
+
+  ipcMain.handle(
+    'steward:remote:control',
+    async (
+      _event,
+      args?: { environmentId?: string; arg?: unknown }
+    ): Promise<StewardRemoteAnswerChannel> => {
+      const arg = narrowControlArg(args?.arg)
+      if (arg === null) {
+        return { ok: false, code: 'invalid_argument', delivered: false }
+      }
+      if (args?.environmentId === undefined || args.environmentId === '') {
+        return {
+          ok: false,
+          code: 'steward_unknown_environment',
+          delivered: false,
+          reason: 'unknown-environment'
+        }
+      }
+      return controlOnce(args.environmentId, arg)
+    }
+  )
 }
 
 /**
@@ -170,6 +240,31 @@ export async function answerOnce(
       targetId: args.targetId,
       ...(args.feedback === undefined ? {} : { feedback: args.feedback })
     })
+    return response.ok
+      ? { ok: true }
+      : {
+          ok: false,
+          code: response.error.code,
+          delivered: reasonOfErrorCode(response.error.code) !== 'unreachable'
+        }
+  } catch {
+    return { ok: false, code: 'steward_unreachable', delivered: false, reason: 'unreachable' }
+  }
+}
+
+/**
+ * Send one §8.2 control action to the named environment's steward. The pause/resume lands in that
+ * host's ledger — never in this machine's, whose steward keeps running on its own.
+ */
+export async function controlOnce(
+  environmentId: string,
+  arg: StewardRemoteControlArg
+): Promise<StewardRemoteAnswerChannel> {
+  if (bridge === null) {
+    return { ok: false, code: 'steward_unreachable', delivered: false, reason: 'unreachable' }
+  }
+  try {
+    const response = await bridge.call(environmentId, 'steward.control', arg)
     return response.ok
       ? { ok: true }
       : {
