@@ -1843,3 +1843,32 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证（2026-11-27）**：渲染层 `steward` 全目录 **28 文件 / 328 例全绿**。**一次假绿如实登记**：首跑（机器负载 564、另一会话 4-shard vitest 在跑）report 只跑了 14 文件 / 150 例却 exit 0——vitest 在高负载下会丢文件而不报错，**Test Files 数必须与目录实际测试文件数对账**（`ls *.test.* | wc -l` = 28），对不上就重跑。重跑取 28/328。web 侧 `tsc --noEmit` exit 0（本批未动 node 侧）；oxlint / oxfmt exit 0。
 
 **提交**：见下；快进本地 `main`，未 push、不提 PR。
+
+### 第三十六批（2026-11-27，用户裁定 `steward.control` 写侧桌面通道：暂停/恢复接通）
+
+**起因**：第二十二批登记「`steward.control` 写侧桌面通道仍未接：要 `steward-admin` grant，`pairingGrants()` 默认只发 read/answer，扩 grant 面属产品裁定」。用户报告进度后回复「同意」，并提供了两台测试机（Windows 172.16.84.251 / macOS 10.0.89.120，用于本台账 §6.3 的端到端升级验收预留）。本批按授权裁定并实施控制面；§6.3 真机验收另批。
+
+**Ruling**
+
+1. **`steward-admin` 进入 runtime 配对默认授予**（与 read/answer 并列；mobile 仍为 `[]`）。依据：`pairingGrants` 的既有注释——runtime 配对已持有 `workspace`（可作宿主机用户执行任意命令），暂停/恢复不构成越权；三个权限各自独立的意义在于**允许更窄的配对**，不在于默认拒绝。代价：已配对设备需重新配对才拿到新 scope（视图对 `forbidden` 有专门文案引导）。
+2. **控制 UI 只做全局暂停/恢复**（`pause-global`/`resume-global`）。理由：远端 pane 没有项目列表断面，逐项目控制需要新增 projects 渲染区与阅读通道——另立批次；IPC 通道仍按 RPC 契约接受四种动作（与 `remoteAnswer` 转发全部七种动作同构），`pause-project`/`resume-project` 待 UI 就位。
+3. **暂停截止取本机次日本地零点**（`nextLocalMidnight`）——与 §8.2「按日过期（次日 24:00）」同一口径，按**观看者**的本地时区计算（「明天」是人的明天）。
+
+**改动**
+
+- `serve-pairing-readiness.ts`：runtime 配对授予追加 `steward-admin`；`serve-pairing-readiness.test.ts` 补断言。
+- `steward-remote-channel-types.ts` / `steward-view-types.ts`：新增 `StewardRemoteControlResult`（与答案同形的投递/拒绝形状），经 view-types 再导出。
+- `ipc/steward-remote-observer.ts`：`controlOnce(environmentId, arg)` 转发 `steward.control`；新 IPC 通道 `steward:remote:control` 带 `narrowControlArg` 形状闸门（四种动作白名单、pause 必须带有限数字 `until`、项目动作必须带非空 `projectRef`），坏形状 `invalid_argument`、无环境 `unknown-environment`，均不触碰 socket。
+- `preload/api/steward-api.ts` + `steward-bridge.ts`：`remoteControl({environmentId, arg})`。
+- `StewardRemotePane.tsx`：摘要区新增控制行（`data-steward-remote-pause` / `data-steward-remote-resume`）；暂停中显示「恢复」，否则「暂停到明天」；失败按 `reasonText` 措辞（`forbidden` = 配对未授予，不再沉默）；来源守卫与答案路径同一 `activeEnvironmentId` 口径。
+- `steward-remote-model.ts`：`nextLocalMidnight(now)`。
+- `steward-test-support.ts` 的 `CHANNELS` 清单补新通道（`steward.test.ts` 的逐名断言因此先红后绿）。
+- i18n：3 个新键由 `verify-localization-catalog.mjs --fix` 入 `en.json`，复验 exit 0。
+
+**红-绿-变异**：六条新用例先红（配对授予、observer 转发、形拒两例、pane 暂停/恢复/拒绝）后绿。mC1（pause 分支发 `resume-global`）只红暂停用例；mC2（吞掉控制失败不写消息）只红拒绝措辞用例；mC3（配对授予去掉 `steward-admin`）只红配对用例；mC4a（删 `CONTROL_ACTIONS` 白名单、保留后续 projectRef 形状闸门）**保持绿**——未知动作在 projectRef 分支同样被拒，属冗余守卫（保留白名单是为了语义显式）；mC4b（handler 整体跳过 `narrowControlArg`）只红「未知动作不触 socket」用例。sha 全部还原核对（`94a0e2fd…` / `28f341f0…` / `234a5a20…`）。
+
+**验证（2026-11-27）**：定向主进程侧（`steward.test.ts` + `steward-m3` + `steward-schedules` + `steward-desktop-ledger-isolation` + `steward-remote-observer` + `src/main/server` 全目录）**7 文件 / 80 例全绿**；渲染层 `steward` 全目录 **28 文件 / 331 例全绿**。两侧 `tsc --noEmit` 均 exit 0（首跑各报一处真类型错误——`narrowControlArg` 的 fallthrough 返回宽化的 `string`、pane 测试的 `vi.fn` 无参导致 `mock.calls[0][0]` 越界——修复后清零，vitest 转译不查类型的老教训再次应验）。oxlint（默认 + react-doctor）exit 0；oxfmt 修 1 测试文件后 exit 0；本地化目录复验 exit 0。
+
+**范围说明（如实登记）**：首次回归把整个 `src/main/ipc` 目录拉进来跑，40+ 分钟未结束（高负载下 pty 套件反复起 watcher）被主动终止。其失败项只有两类：①`steward.test.ts` 的通道逐名断言（本批新通道未进清单——窗口期内已修，单跑绿）；②六个 pty 时序套件（`pty-hidden-at-spawn-mark`、`pty-launch-race-parity`、`pty-claude-agent-view-readiness`、`pty-runtime-hidden-at-spawn-mark`、`pty-attach-view-joins-main-start`、`pty-pane-materialization-race`）——**逐文件 grep 确认均不 import 本批任何改动模块**，属台账第五/七/九/十六批多次登记的负载型 flake。最终按「引用本批模块的测试 + 受影响目录」取定向回归取数。
+
+**提交**：见下；快进本地 `main`，未 push、不提 PR。
