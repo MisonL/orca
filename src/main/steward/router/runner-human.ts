@@ -35,20 +35,30 @@ export async function performHumanAction(input: HumanActionCall): Promise<void> 
 /** The answer itself; the announce is the caller's, so no path can write without one. */
 async function dispatchAnswer(input: HumanActionCall): Promise<FollowUp | undefined> {
   switch (input.action) {
-    case 'accept-output':
-      return acceptOutput(input)
+    case 'accept-output': {
+      acceptOutput(input)
+      return undefined
+    }
     case 'redo-output':
       return await redoOutput(input)
-    case 'acknowledge':
-      return acknowledge(input)
+    case 'acknowledge': {
+      acknowledge(input)
+      return undefined
+    }
     case 'retry-once':
       return await retryOnce(input)
-    case 'approve-dispatch-once':
-      return await approveDispatch(input)
-    case 'reject-dispatch':
-      return rejectDispatch(input)
-    case 'stop-run':
-      return await stopRun(input)
+    case 'approve-dispatch-once': {
+      await approveDispatch(input)
+      return undefined
+    }
+    case 'reject-dispatch': {
+      rejectDispatch(input)
+      return undefined
+    }
+    case 'stop-run': {
+      await stopRun(input)
+      return undefined
+    }
   }
 }
 

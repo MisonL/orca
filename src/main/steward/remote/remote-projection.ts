@@ -30,42 +30,7 @@ import type {
 import { remoteRefFor } from '../ledger/store-remote-refs'
 import { budgetBasisOfValue } from '../ledger/store-control-state'
 import { unpricedEndedOf, type UnpricedLedger } from '../budget/unpriced-ended'
-
-const DEFAULT_LIMIT = 200
-const MAX_LIMIT = 500
-
-/** Whether a row's cursor is inside the requested window. `null` cursors are pre-v9 and never move. */
-function rowsAfter<T extends { updatedAt?: unknown }>(
-  rows: readonly T[],
-  arg: StewardRemoteReadArg
-): T[] {
-  const since = arg.sinceAt ?? -1
-  const limit = Math.min(Math.max(1, arg.limit ?? DEFAULT_LIMIT), MAX_LIMIT)
-  const window = rows
-    .filter((row) => typeof row.updatedAt === 'number' && row.updatedAt > since)
-    .sort((a, b) => Number(a.updatedAt) - Number(b.updatedAt))
-  // Two read styles share this window. A stateless client (no cursor — the remote pane) asks what
-  // is here now, so an over-full window keeps the newest rows; taking the oldest instead would
-  // hide every card newer than the first `limit` on a busy project. A cursor client walks forward
-  // from where it stopped and keeps the oldest `limit` past it, so its cursor advances.
-  return arg.sinceAt === undefined ? window.slice(-limit) : window.slice(0, limit)
-}
-
-/**
- * The cursor a client passes back next time: the highest `updatedAt` among the rows actually handed
- * over. It must be read from the window, not the table: a `limit`-truncated answer whose cursor came
- * from a later row would skip every row between the cut and that stamp, and no later read would ever
- * return them.
- */
-function cursorOf(rows: readonly { updatedAt?: unknown }[], sinceAt: number): number {
-  let max = sinceAt
-  for (const row of rows) {
-    if (typeof row.updatedAt === 'number' && row.updatedAt > max) {
-      max = row.updatedAt
-    }
-  }
-  return max
-}
+import { cursorOf, rowsAfter, sharedCursor } from './remote-window'
 
 type ProjectRow = {
   id: string
@@ -180,8 +145,8 @@ export function remoteProjects(
     .map((row) => ({ ...row, updatedAt: Number(row.updatedAt) })) as ProjectRow[]
   const window = rowsAfter(rows, arg)
   return {
-    ledgerMaxUpdatedAt: cursorOf(window, arg.sinceAt ?? 0),
-    rows: window.map((row) => ({
+    ledgerMaxUpdatedAt: cursorOf(window.rows, arg.sinceAt ?? 0),
+    rows: window.rows.map((row) => ({
       projectRef: remoteRefFor(db, 'project', String(row.id), now),
       kind: String(row.kind) as StewardRemoteProject['kind'],
       permissionLevel: String(row.permissionLevel) as StewardRemoteProject['permissionLevel'],
@@ -201,16 +166,24 @@ export function remoteDecisions(
   arg: StewardRemoteReadArg,
   now: number
 ): StewardRemoteReadResult<StewardRemoteDecision> {
+  // The card link is decided in SQL, not after the window: a `wait` judgement writes no card and is
+  // not answerable, so a window that spent its rows on cardless decisions would project to nothing
+  // and leave an incremental reader's cursor stuck behind them.
   const rows = db
     .prepare(
-      `SELECT id, projectId, stage, rule, verdictKind, reason, triggerJson, updatedAt
-       FROM steward_decisions ORDER BY id`
+      `SELECT d.id, d.projectId, d.stage, d.rule, d.verdictKind, d.reason, d.triggerJson, d.updatedAt
+       FROM steward_decisions d
+       WHERE EXISTS (
+         SELECT 1 FROM steward_project_events e
+         WHERE e.dedupeKey = 'decision:' || d.id AND e.kind = 'decision-pending'
+       )
+       ORDER BY d.id`
     )
     .all() as DecisionRow[]
   const window = rowsAfter(rows, arg)
   const projected: StewardRemoteDecision[] = []
   const delivered: DecisionRow[] = []
-  for (const row of window) {
+  for (const row of window.rows) {
     const eventId = cardEventId(db, Number(row.id))
     if (eventId === null) {
       continue
@@ -284,9 +257,9 @@ export function remoteOutcomes(
     )
     .all()
   const taskWindow = rowsAfter(taskRows, arg)
-  const cardWindow = rowsAfter(cardRows, arg)
+  const cardWindow = rowsAfter(cardRows, arg, (row) => row.handledAt === null)
   const rows: StewardRemoteOutcome[] = [
-    ...taskWindow.map((row) => {
+    ...taskWindow.rows.map((row) => {
       const outcome = outcomeKindOf(row.outcome)
       const state = outcomeStateOf({
         outcome,
@@ -304,7 +277,7 @@ export function remoteOutcomes(
         at: Number(row.updatedAt ?? 0)
       }
     }),
-    ...cardWindow.flatMap((row) => {
+    ...cardWindow.rows.flatMap((row) => {
       // §6.4: a card crosses with what it takes to answer it — its kind (the desktop's own answer
       // table turns that into buttons), the handle the answer names, and whether it names a run.
       // The handle is the only internal id that crosses, on purpose: an answer is keyed on it.
@@ -331,7 +304,7 @@ export function remoteOutcomes(
   ]
   rows.sort((a, b) => a.at - b.at)
   return {
-    ledgerMaxUpdatedAt: cursorOf([...taskWindow, ...cardWindow], arg.sinceAt ?? 0),
+    ledgerMaxUpdatedAt: sharedCursor([taskWindow, cardWindow], arg.sinceAt ?? 0),
     rows
   }
 }

@@ -1776,6 +1776,28 @@ mD3 与 mD4 首版变异无效（mD3 类型转换仍是原语义；mD4 赋值 fa
 
 **验证**：`src/main/steward/router` 全目录 **21 文件 / 333 例全绿**；`src/main/steward/remote` + `steward-desktop-rpc-bridge` + `steward-m3` **9 文件 / 48 例**，其中 `steward-m3` 的掩码用例首跑 30s 超时（该用例实测约 20s，属负载型边界，与批次 28/31 记录同源），`--testTimeout=120000` 复跑 20/20 全绿；node 侧 `tsc --noEmit` exit 0（本批只改 `src/main/steward/router`，web 工程不含该文件）；oxlint/oxfmt exit 0。
 
+**更正（2026-11-27）**：上面那句「node 侧 tsc exit 0」不实——第三十三批发现该提交（`385147ca1d`）带着 5 处
+TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五个 void 分支未接住；新用例的 dispatch
+夹具返回残缺形状）。当时只跑了 vitest（转译不查类型），错误就是这么漏过去的。修复随第三十三批提交。
+
 **提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
 
 **Codex 分流剩余（本批未做）**：#4/#5/#6 同根的投影窗口缺陷（无游标最新窗口挤掉老未答卡、decisions 先截断后排除无卡行、outcomes 两类窗口共用游标）留作批次 33 的设计级修复；#7（full-access 审批卡无按钮）是 §6.4 两条既有规则的冲突，属产品口径裁定，已在第三十一批台账记录。
+
+### 第三十三批（2026-11-27，Codex #4/#5/#6：投影窗口的设计级修复）
+
+**起因**：Codex 评审（ctx_d058ba6a6bca）三项同根 finding，均为「窗口模型对混合行类型不设防」，是批次 29 修复的另一面与基线问题：
+
+- #4 无游标读按 `updatedAt` 取最新 `limit` 张卡，老未答卡被新已答历史挤出——人再也看不到（也答不了）那张还在等的卡。
+- #5 `remoteDecisions` 先截窗口、再在窗口内排除无卡决策：`limit=1` 时一张新 `wait`（无卡）挤掉旧的可投影决策，投影出空行且游标不动，增量读者被永久挡住。
+- #6 `remoteOutcomes` 的 task/card 两类各自截断后共用一个游标，取两类窗口的最大值：card=8 而 task 类停在 4 时，游标跳到 8，task 7 永不投递。
+
+**改动**
+
+- 抽出 `src/main/steward/remote/remote-window.ts`（`RowWindow` / `rowsAfter` / `cursorOf` / `sharedCursor`）：投影文件因规则增多超 `max-lines`（非注释 337 > 300），窗口与游标是一组独立职责，按 oxlint 的计法拆分后两文件都回到上限内。
+- `rowsAfter` 返回 `{ rows, truncated }`，stateless 读里 `prefer`（未答卡）改为**截断前**参与配额：优先行先全取、剩余名额给最新非优先行——旧实现只在已截断的 `kept` 内换位，救不出已被挤掉的旧卡；增量读不重排（游标读者在走时间线）。`spare <= 0` 显式处理（`slice(-0)` 返回全数组）。
+- `remoteDecisions` 的 SQL 加 `EXISTS`（`dedupeKey = 'decision:' || d.id AND kind='decision-pending'`）：可投影性下推到窗口之前。
+- `remoteOutcomes`：卡窗口 `prefer` 未答卡；共用游标改 `sharedCursor`——**被截断的类**各自窗口最大值取较小者（该类的账没清完，游标不能越过它欠的行），**未截断的类不参与约束**（否则每轮都重投递客户端已有的行）；全未截断时取全部交付行的最大值，游标照常前进。
+- 修批次 32 落下的类型错误（`runner-human.ts` 与 HEAD 零差异证实是提交时漏跑 tsc——vitest 只转译不查类型）：`dispatchAnswer` 五个返回 `void` 的分支改为显式 `return undefined`；测试里挂起 dispatch 的夹具返回残缺 `{ runId }`，补齐 `DispatchResult` 的 ok 形状；`release?.()` 改为显式守卫的 `heldRelease()`。
+
+**红-绿-变异**：三条新用例先红（`expected [] to have a length of 1`、`expected [] to include 'card-1'`、`expected 8 to be 4`），实现后 `remote-projection.test.ts` 13/13。变异全部在拆分后的文件上重做并核对 sha：mV1 去 prefer 配额（`remote-window.ts`，sha `dd88ca08…`）只红 #4用例；mV2 `sharedCursor` 退回全类最大（sha `977d7266…`）只红 #6 用例；mV3 去 EXISTS（`remote-projection.ts`，sha `905f6f6f…`）只红 #5 用例；各还原为 `d1ce4f7b…` / `6a64e729…`。

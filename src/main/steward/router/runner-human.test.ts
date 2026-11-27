@@ -534,12 +534,23 @@ describe('router runner: human answers', () => {
     // stands and was still written.
     let release: (() => void) | null = null
     const held = new Promise<void>((resolve) => {
-      release = resolve
+      release = () => resolve()
     })
+    const heldRelease = () => {
+      if (release === null) {
+        throw new Error('the held dispatch was never reached')
+      }
+      release()
+    }
     const r = makeRunner({
       dispatch: async () => {
         await held
-        return { runId: 'r-held' }
+        return {
+          ok: true,
+          runId: 'r-held',
+          ptyId: 'pty-9',
+          permission: { requested: 'standard', effective: 'default', enforced: false }
+        }
       }
     })
     runEnded('r1')
@@ -571,7 +582,7 @@ describe('router runner: human answers', () => {
       // Mutation: announce at the end of the whole action instead of at its commit → the frame only
       // arrives once the queue drains, and this assertion sees an empty `heard`.
       expect(heard).toContainEqual(['decision', 'p1'])
-      release?.()
+      heldRelease()
       await held
     } finally {
       stop()

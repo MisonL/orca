@@ -284,6 +284,114 @@ describe('the remote projections', () => {
     expect(second.rows[0]?.decisionRef).not.toBe(first.rows[0]?.decisionRef)
   })
 
+  it('counts only answerable decisions in the window', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    // An older decision that produced a card, and a newer one that produced none (a `wait`).
+    const answerable = ledger.claimTrigger({
+      projectId: PROJECT_ID,
+      taskId: null,
+      runId: null,
+      triggerId: 'has-card',
+      inputJson: '{}'
+    })
+    ledger.appendProjectEventOnce({
+      projectId: PROJECT_ID,
+      kind: 'decision-pending',
+      dedupeKey: `decision:${String(answerable.id)}`,
+      payload: '{}'
+    })
+    ledger.claimTrigger({
+      projectId: PROJECT_ID,
+      taskId: null,
+      runId: null,
+      triggerId: 'wait-only',
+      inputJson: '{}'
+    })
+    // Mutation: window first, drop cardless rows after → the newest row is the cardless one and the
+    // window projects to nothing; an incremental reader's cursor then never moves.
+    const answer = remoteDecisions(db, { limit: 1 }, 10)
+    expect(answer.rows).toHaveLength(1)
+    const second = remoteDecisions(db, { sinceAt: 1, limit: 1 }, 10)
+    expect(second.ledgerMaxUpdatedAt).toBeGreaterThan(1)
+    expect(second.rows.length).toBeGreaterThan(0)
+  })
+
+  it('keeps an unanswered card when answered history would fill the window', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    ledger.appendProjectEventOnce({
+      projectId: PROJECT_ID,
+      kind: 'interrupted',
+      dedupeKey: 'old-pending',
+      payload: '{}'
+    })
+    for (const index of [1, 2, 3, 4]) {
+      ledger.appendProjectEventOnce({
+        projectId: PROJECT_ID,
+        kind: 'interrupted',
+        dedupeKey: `answered-${String(index)}`,
+        payload: '{}'
+      })
+    }
+    const pending = ledger
+      .listProjectEvents(PROJECT_ID)
+      .find((event) => event.dedupeKey === 'old-pending')
+    for (const event of ledger.listProjectEvents(PROJECT_ID)) {
+      if (event.dedupeKey?.startsWith('answered-') === true) {
+        ledger.setProjectEventHandled(event.id, true)
+      }
+    }
+    // Mutation: newest-window over every card → the four answered cards fill it and a person can no
+    // longer see (or answer) the old card that still waits.
+    const answer = remoteOutcomes(db, { limit: 3 }, 10)
+    const pendingIds = answer.rows.filter((row) => row.kind === 'card' && row.state === 'pending')
+    expect(pendingIds.map((row) => row.ref)).toContain(`card-${String(pending?.id)}`)
+  })
+
+  it('does not leap past a truncated class when classes share a cursor', () => {
+    const ledger = store()
+    seedProject(ledger)
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    const seedTaskRun = (id: string, stamp: number): void => {
+      ledger.createTask({ id, projectId: PROJECT_ID, goal: `goal ${id}`, acceptance: 'a' })
+      const decisionId = ledger.claimTrigger({
+        projectId: PROJECT_ID,
+        taskId: id,
+        runId: null,
+        triggerId: `trig-${id}`,
+        inputJson: '{}'
+      }).id
+      ledger.beginAttemptRun({
+        decisionId,
+        taskId: id,
+        projectId: PROJECT_ID,
+        goal: `goal ${id}`,
+        cwd: SECRET_PATH
+      })
+      db.prepare('UPDATE steward_tasks SET updatedAt = ? WHERE id = ?').run(stamp, id)
+    }
+    seedTaskRun('t4', 4)
+    seedTaskRun('t7', 7)
+    ledger.appendProjectEventOnce({
+      projectId: PROJECT_ID,
+      kind: 'interrupted',
+      dedupeKey: 'card-at-8',
+      payload: '{}'
+    })
+    db.prepare('UPDATE steward_project_events SET updatedAt = 8 WHERE dedupeKey = ?').run(
+      'card-at-8'
+    )
+    const first = remoteOutcomes(db, { sinceAt: 0, limit: 1 }, 10)
+    // Mutation: cursor = max over both windows → it lands on the card's 8 and the second task,
+    // stamped 7, is never delivered by any later read.
+    expect(first.ledgerMaxUpdatedAt).toBe(4)
+    const second = remoteOutcomes(db, { sinceAt: first.ledgerMaxUpdatedAt, limit: 1 }, 10)
+    expect(second.rows.some((row) => row.ref === 'task-t7')).toBe(true)
+  })
+
   it('an outcome row shows a derived label with no worker text', () => {
     const ledger = store()
     seedProject(ledger)
