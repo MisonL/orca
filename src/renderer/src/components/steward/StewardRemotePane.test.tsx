@@ -5,9 +5,10 @@
  * is one, on the clock when there is not — words each refusal differently, and answers a card
  * through that environment only. Non-delivery is shown, never written locally.
  */
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REMOTE_POLL_MS, StewardRemotePane } from './StewardRemotePane'
+import { useRemoteSteward } from './use-remote-steward'
 
 type Answer =
   | { reachable: true; result: Record<string, unknown> }
@@ -304,6 +305,83 @@ describe('the remote steward pane', () => {
     })
     // Mutation: let the callbacks run after cleanup → the fallback timer keeps reading forever.
     expect(remoteRead.mock.calls.length).toBe(after)
+  })
+
+  it('never reads the old environment after a source switch', async () => {
+    // A pending read resolves in two halves: the result (guarded by `generation`) and the `finally`
+    // that releases coalescing and follows a queued `again` (not guarded). A change arriving for the
+    // new environment while the old read is in flight must not make the old read's `finally` start
+    // another read with the old closure — that read would overwrite the new environment's rows.
+    type Answer = { environmentId: string; method: string }
+    const answers: Answer[] = []
+    const gates: { resolve: (answer: unknown) => void }[] = []
+    const remoteRead = vi.fn(({ environmentId, method }: Answer): Promise<unknown> => {
+      answers.push({ environmentId, method })
+      return new Promise((resolve) => {
+        gates.push({ resolve })
+      })
+    })
+    ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
+      steward: { remoteRead, remoteAnswer: vi.fn() }
+    }
+    const { rerender, result } = renderHook(({ id }) => useRemoteSteward(id), {
+      initialProps: { id: 'env-A' }
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(answers).toHaveLength(3)
+    rerender({ id: 'env-B' })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    // B's three reads are in flight; a change frame for B arrives while A's reads are still pending.
+    act(() => result.current.reload())
+    expect(answers).toHaveLength(6)
+    await act(async () => {
+      for (const gate of gates.slice(0, 3)) {
+        gate.resolve(rows[gate === gates[0] ? 'steward.read.summary' : 'steward.read.decisions'])
+      }
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    // Mutation: let the old `finally` consume the queued `again` → a seventh read with environmentId
+    // env-A follows, and its result can overwrite the rows B just produced.
+    expect(answers.slice(6).every((answer) => answer.environmentId === 'env-B')).toBe(true)
+  })
+
+  it("starts a new environment from nothing instead of the old one's rows", async () => {
+    const remoteRead = vi.fn(
+      async ({ environmentId, method }: { environmentId: string; method: string }) => {
+        if (environmentId === 'env-A') {
+          return { reachable: true, result: rows[method as keyof typeof rows] }
+        }
+        return {
+          reachable: true,
+          result:
+            method === 'steward.read.summary'
+              ? summary
+              : { ledgerMaxUpdatedAt: summary.ledgerMaxUpdatedAt, rows: [] }
+        }
+      }
+    )
+    ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
+      steward: { remoteRead, remoteAnswer: vi.fn() }
+    }
+    const { container, rerender } = render(
+      <StewardRemotePane environmentId="env-A" environmentName="A" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-decision]')).not.toBeNull()
+    )
+    rerender(<StewardRemotePane environmentId="env-B" environmentName="B" />)
+    // The merge keeps rows a read did not return, on purpose — so a switch that does not start
+    // from nothing shows the old host's cards under the new host's name, with buttons that answer
+    // through the new environment. Mutation: drop the reset → A's decision card never leaves.
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-decision]')).toBeNull()
+    )
   })
 
   it('says when the other instance is globally paused, and says nothing when the pause has run out', async () => {

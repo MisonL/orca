@@ -56,6 +56,7 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
   const [loaded, setLoaded] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const generation = useRef(0)
+  const epoch = useRef(0)
   const loading = useRef(false)
   const again = useRef(false)
 
@@ -113,7 +114,16 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
       return
     }
     loading.current = true
+    // `generation` orders single reads; `epoch` names the environment. The in-flight read's
+    // `finally` runs even after a source switch, and then `load` has already refused to publish
+    // its result — but consuming the queued `again` here would start a new read with the stale
+    // environment's closure on top of the new one's rows, which the pane would then show. Only
+    // the live epoch may follow up.
+    const mine = epoch.current
     void load().finally(() => {
+      if (mine !== epoch.current) {
+        return
+      }
       loading.current = false
       if (again.current) {
         again.current = false
@@ -127,8 +137,14 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
   useEffect(() => {
     return () => {
       generation.current += 1
+      epoch.current += 1
       loading.current = false
       again.current = false
+      // The merge keeps rows a read did not return, so the previous host's rows would otherwise
+      // stay under the new host's name with buttons that answer through the new environment.
+      setSnapshot(EMPTY)
+      setLoaded(false)
+      setFailure(null)
     }
   }, [environmentId])
 

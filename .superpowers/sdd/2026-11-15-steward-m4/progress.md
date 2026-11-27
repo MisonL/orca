@@ -1739,3 +1739,29 @@ mD3 与 mD4 首版变异无效（mD3 类型转换仍是原语义；mD4 赋值 fa
 **提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
 
 **仍未消**：`steward.control` 写侧桌面通道（`steward-admin` grant 产品裁定）；旧 `StewardRemoteRead.tsx` 零引用未删；GitHub/IM 适配器；§6.3 两条端到端升级验收（真机）；`keepAlive:false` 运行时的长轮询误回落（传输层）；`gateway.dispose()` 全局卸载边界；网关复用 lease db / 旧进程 redo 待证。
+
+### 第三十一批（2026-11-26，Codex 评审第 1 项 P1：切换远端会串数据）
+
+**起因**：应要求用 Orca 编排派 Codex worker（dispatch ctx_d058ba6a6bca）只读评审 `a1a6c38c2f..8423c1d20f`。七项 finding 我逐条核对（见下「Codex 评审分流」），P1 一条被 React 组件探针实测复现，成立。
+
+**缺陷**（`use-remote-steward.ts`）：`generation` 只挡**结果落地**，不挡合并链——A 的在途读 `finally` 会消费切到 B 后由 feed 帧置起的 `again`，用 A 的闭包再发起一整轮读，B 刚拿到的行被 A 的数据覆盖。另一半：切源时 `snapshot` 不清空，`mergeRemoteRows` 的「保留缺席行」把 A 的卡片带到 B 的标题下，按钮经 B 的环境去答 A 的卡。
+
+**改动**
+
+- 新增 `epoch` ref（只在环境切换的 cleanup 里 +1，`generation` 继续排单次读的结果）；`reload` 捕获启动时 epoch，`finally` 里 epoch 不匹配就整段跳过（不释放 loading、不消费 again——新环境的 effect cleanup 已重置它们）。
+- 环境切换 cleanup 里 `setSnapshot(EMPTY)`、`setLoaded(false)`、`setFailure(null)`。
+
+**测试（TDD）**：两条新用例（`StewardRemotePane.test.tsx`，共 16）。①`never reads the old environment after a source switch`：挂起门控 Promise 的 remoteRead，A 三读在途时 rerender 到 B、B 三读在途时 reload 置 again，放行 A 的读，断言之后没有任何一轮读带 env-A。先红（`expected false to be true`）。中途一次自伤：第一版用 `generation` 当 epoch 用，而 `load()` 自己 `++generation`，finally 永远跳过、两个既有用例变红——改回独立 `epoch` 后 15/15。②`starts a new environment from nothing instead of the old one's rows`：A 有卡、B 空表，切换后断言 A 的决策卡消失。先红（旧卡留着），加重置后绿。
+
+**变异**：mL1 删 `finally` 的 epoch 守卫——只红用例①（首跑 perl 模式带了分号而实际文件无分号，sha 未变，假绿未采信，重跑用 Edit 精确删除）；mL2 删 snapshot 重置——只红用例②（首跑 no tests flake，重跑取完整输出）。还原后 sha `4c4b4d31…` 与备份一致。
+
+**Codex 评审分流（其余六项）**
+
+- **#3 redo/retry 公告迟到 — 成立，下批修**：`answerPending` 先提交、`submitAgain` 走可阻塞的判断链，卡片已 handled 而公告没来。
+- **#4 无游标最新窗口挤出老未答卡 / #5 decisions 先截断后排除无卡行 / #6 outcomes 两类窗口共用一个游标 —成立，属同一根因**（窗口模型对混合行类型不设防），是批次 29 修复的另一面与基线问题；需要一次设计级修（窗口选择按可投影/待答语义），单独批次。
+- **#7 full-access 审批卡无按钮 — 成立但基线设计冲突**：§6.4「按钮只由 decisions 列表给」与「无卡决策被排除」打架，需要口径裁定（属产品），记台账。
+- **#2 「订阅拒绝后 WebSocket 泄漏」— 夸大，判已知边界**：unsubscribe 由 hook 持有、cleanup 必调；真实残余只是瞬断后不再重订、一直轮询到重挂载，新鲜度由轮询保证，可接受。
+
+**验证**：web 侧 `tsc --noEmit` exit 0（本批未改 node 侧）；oxlint 两文件 exit 0。回归（渲染层 steward + `src/main/steward`）：首跑 **110 文件 / 1361 例全绿**，但其中三个测试文件（`StewardRemotePane`、`steward-ledger-pane`、`steward-message-composer`）的 worker 启动超时未实际执行，按纪律单独补跑 **3 文件 / 48 例全绿**；合计 **113 文件 / 1409 例**。
+
+**提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
