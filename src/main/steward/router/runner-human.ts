@@ -17,16 +17,23 @@ import { cardIdOf, outcomeOf, type CardKind, type HumanActionCall } from './runn
  * badge and every paired reader hear only `steward:changed`, and four answers — accept, acknowledge,
  * reject, stop — write no judgement afterwards whose own emit would cover them.
  */
+/** Work an answer queues but does not need done before it is recorded. */
+type FollowUp = () => Promise<void>
+
 export async function performHumanAction(input: HumanActionCall): Promise<void> {
-  await dispatchAnswer(input)
+  const followUp = await dispatchAnswer(input)
   const card = cardOf(input.deps.store, input.targetId)
   if (card !== null) {
+    // Announced at the answer's commit, not after its follow-up work: `submitAgain` waits on the
+    // router's serial queue, which any other judgement can hold, while the card is already
+    // answered the moment `answerPending` commits. A failing follow-up still rejects to the caller.
     emitStewardChanged('decision', card.projectId)
   }
+  await followUp?.()
 }
 
 /** The answer itself; the announce is the caller's, so no path can write without one. */
-async function dispatchAnswer(input: HumanActionCall): Promise<void> {
+async function dispatchAnswer(input: HumanActionCall): Promise<FollowUp | undefined> {
   switch (input.action) {
     case 'accept-output':
       return acceptOutput(input)
@@ -88,7 +95,7 @@ function requireAcceptableEvidence(store: LedgerStore, run: StewardRunSummary): 
  * have — it is recorded as a known gap rather than fixed by reordering, because the answer is what
  * writes the `decisionId` the trigger would have to name.
  */
-async function redoOutput(input: HumanActionCall): Promise<void> {
+async function redoOutput(input: HumanActionCall): Promise<FollowUp> {
   // Only the evidence-passed card asks for a redo, and a redo reverses that run's conclusion: an
   // `interrupted` card is about a run that is still in flight, whose outcome must stay unset (§2.3)
   // so M1 can restore it, and a failure card's run is `failed` — neither may be rejected here.
@@ -106,7 +113,7 @@ async function redoOutput(input: HumanActionCall): Promise<void> {
       input.feedback ?? 'a person asked for the work to be redone'
     )
   })
-  await submitAgain(input, card, run, 'redo-output')
+  return () => submitAgain(input, card, run, 'redo-output')
 }
 
 /**
@@ -145,7 +152,7 @@ function acknowledge(input: HumanActionCall): void {
  * closes the card without ever asking for the attempt. Neither half can be merged into the other
  * (the trigger's id is the card's, and the card is consumed by the answer), so the gap stands.
  */
-async function retryOnce(input: HumanActionCall): Promise<void> {
+async function retryOnce(input: HumanActionCall): Promise<FollowUp> {
   const card = requireCardOfKinds(input, 'retry-once', ['router-error', 'interrupted'])
   const run = runOfCard(input, card)
   input.deps.store.answerPending({
@@ -153,7 +160,7 @@ async function retryOnce(input: HumanActionCall): Promise<void> {
     action: 'retry-once',
     ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId })
   })
-  await submitAgain(input, card, run, 'retry-once')
+  return () => submitAgain(input, card, run, 'retry-once')
 }
 
 /**

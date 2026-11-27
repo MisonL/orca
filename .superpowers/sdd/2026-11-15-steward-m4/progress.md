@@ -1765,3 +1765,17 @@ mD3 与 mD4 首版变异无效（mD3 类型转换仍是原语义；mD4 赋值 fa
 **验证**：web 侧 `tsc --noEmit` exit 0（本批未改 node 侧）；oxlint 两文件 exit 0。回归（渲染层 steward + `src/main/steward`）：首跑 **110 文件 / 1361 例全绿**，但其中三个测试文件（`StewardRemotePane`、`steward-ledger-pane`、`steward-message-composer`）的 worker 启动超时未实际执行，按纪律单独补跑 **3 文件 / 48 例全绿**；合计 **113 文件 / 1409 例**。
 
 **提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
+
+### 第三十二批（2026-11-26，Codex 评审第 3 项：排队答案的公告迟到）
+
+**起因**：Codex 评审（第三十一批分流）确认：`redo-output` / `retry-once` 先 `answerPending`提交，再 `await submitAgain` 走路由串行队列；批次 28 的公告放在整个动作末尾，于是卡片早已 answered、公告却要等队列里前一个判断跑完——徽标与配对桌面在这段窗口里仍显示旧状态。真实账本 + 挂起 dispatch 的探针复现（监听者收到空帧）。
+
+**改动**（`runner-human.ts`）：`dispatchAnswer` 改为返回「答案提交后才该做的后续工作」（`FollowUp`），`performHumanAction` 在答案提交后立即公告，再 `await followUp`——公告绑提交时刻，不绑后续工作；follow-up 失败仍会 reject 给调用者（答题者知道派发没成）。`approve-dispatch-once` 无需改（`answerPending` 本就是最后一步）。
+
+**红-绿-变异**：新用例挂起 dispatch，断言「卡片 handled 且动作未 settle 时监听者已见 `('decision','p1')`」——先红（`expected [] to contain …`）；改后 29/29。mN1 把公告挪回 follow-up 之后：只红该用例。还原 sha `46ba7d40…` 与备份一致。
+
+**验证**：`src/main/steward/router` 全目录 **21 文件 / 333 例全绿**；`src/main/steward/remote` + `steward-desktop-rpc-bridge` + `steward-m3` **9 文件 / 48 例**，其中 `steward-m3` 的掩码用例首跑 30s 超时（该用例实测约 20s，属负载型边界，与批次 28/31 记录同源），`--testTimeout=120000` 复跑 20/20 全绿；node 侧 `tsc --noEmit` exit 0（本批只改 `src/main/steward/router`，web 工程不含该文件）；oxlint/oxfmt exit 0。
+
+**提交**：本批代码 + 本条台账，快进本地 `main`；未 push、不提 PR。
+
+**Codex 分流剩余（本批未做）**：#4/#5/#6 同根的投影窗口缺陷（无游标最新窗口挤掉老未答卡、decisions 先截断后排除无卡行、outcomes 两类窗口共用游标）留作批次 33 的设计级修复；#7（full-access 审批卡无按钮）是 §6.4 两条既有规则的冲突，属产品口径裁定，已在第三十一批台账记录。

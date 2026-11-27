@@ -526,6 +526,58 @@ describe('router runner: human answers', () => {
     expect(heard).toContainEqual(['decision', 'p1'])
   })
 
+  it('announces an answer that queues more work before that work runs', async () => {
+    // `redo-output` commits the answer and then submits the next attempt through the router's
+    // serial queue — which any other judgement can hold. The card is answered the moment
+    // `answerPending` commits, so that is the moment the feed must say so: a person watching the
+    // badge may wait for the whole queue otherwise, and if the follow-up fails the answer still
+    // stands and was still written.
+    let release: (() => void) | null = null
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const r = makeRunner({
+      dispatch: async () => {
+        await held
+        return { runId: 'r-held' }
+      }
+    })
+    runEnded('r1')
+    const card = seedCard({ runId: 'r1', kind: 'evidence-passed' })
+    const heard: [string, string | undefined][] = []
+    const stop = addStewardChangeListener((scope, projectId) => {
+      heard.push([scope, projectId])
+    })
+    let settled = false
+    try {
+      void r
+        .handleHumanAction({
+          action: 'redo-output',
+          targetId: `event:${String(card.eventId)}`,
+          decisionId: card.decisionId
+        })
+        .then(() => {
+          settled = true
+        })
+      // Let the answer's synchronous commit and the queued submit settle as far as they can.
+      for (let turn = 0; turn < 5; turn += 1) {
+        await Promise.resolve()
+      }
+      // The answer committed; the follow-up dispatch is still queued behind the held promise.
+      expect(
+        s.state.store.listProjectEvents('p1').find((e) => e.id === card.eventId)?.handled
+      ).toBe(true)
+      expect(settled).toBe(false)
+      // Mutation: announce at the end of the whole action instead of at its commit → the frame only
+      // arrives once the queue drains, and this assertion sees an empty `heard`.
+      expect(heard).toContainEqual(['decision', 'p1'])
+      release?.()
+      await held
+    } finally {
+      stop()
+    }
+  })
+
   it('fences the person’s feedback so it cannot pose as a rule (C-M4-17)', async () => {
     const r = makeRunner()
     runEnded('r1')
