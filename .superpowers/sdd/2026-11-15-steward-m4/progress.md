@@ -1801,3 +1801,9 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 修批次 32 落下的类型错误（`runner-human.ts` 与 HEAD 零差异证实是提交时漏跑 tsc——vitest 只转译不查类型）：`dispatchAnswer` 五个返回 `void` 的分支改为显式 `return undefined`；测试里挂起 dispatch 的夹具返回残缺 `{ runId }`，补齐 `DispatchResult` 的 ok 形状；`release?.()` 改为显式守卫的 `heldRelease()`。
 
 **红-绿-变异**：三条新用例先红（`expected [] to have a length of 1`、`expected [] to include 'card-1'`、`expected 8 to be 4`），实现后 `remote-projection.test.ts` 13/13。变异全部在拆分后的文件上重做并核对 sha：mV1 去 prefer 配额（`remote-window.ts`，sha `dd88ca08…`）只红 #4用例；mV2 `sharedCursor` 退回全类最大（sha `977d7266…`）只红 #6 用例；mV3 去 EXISTS（`remote-projection.ts`，sha `905f6f6f…`）只红 #5 用例；各还原为 `d1ce4f7b…` / `6a64e729…`。
+
+**验证**：node 侧 `tsc --noEmit` exit 0（含批次 32 漏下的 6 处错误清零）；web 侧 exit 0；oxlint / oxfmt 干净。回归：`src/main/steward/remote` **7 文件 / 29 例**、`src/main/steward/router` **21 文件 / 333 例**（复核类型修复后的行为）、渲染层 `steward` **28 文件 / 324 例**、`steward-desktop-rpc-bridge` + `steward-m3` 与 remote 合跑 **9 文件 / 51 例**，全绿。
+
+**提交**：`b8d284dbd8`（含台账与本更正段的前半），验证段随后续小提交；快进本地 `main`；未 push、不提 PR。
+
+**Codex 分流收尾**：#4/#5/#6 本批修复。剩余 #7（full-access 审批卡无按钮）属 §6.4 两条既有规则的冲突，等产品口径裁定。
