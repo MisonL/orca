@@ -1829,3 +1829,17 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证（2026-11-27）**：回归三目录合跑（渲染层 `steward` + `main/steward/remote` + `main/steward/router`，单 worker）：**49 文件 / 616 例全绿**。node 侧与 web 侧 `tsc --noEmit` 均 exit 0、0 处 `error TS`（均重定向文件后 grep，不信管道退出码）；oxfmt `--check` 干净；oxlint 默认与 react-doctor 两套配置 exit 0。
 
 **提交**：`5dfb96e531`（五个代码/测试文件 + 台账本段，lint-staged 把台账一并带入）；快进本地 `main`，未 push、不提 PR。
+
+### 第三十五批（2026-11-27，Codex #7 收口：审批交班卡在远端面板无按钮）
+
+**起因**：批次 31 把 Codex #7（「full-access 审批卡无按钮」）分流为「§6.4 两条规则冲突，属产品口径裁定」并挂起。本轮按用户授权重新追链，机制查清后**不再需要产品面裁定**：这是渲染层偏离了桌面口径，不是两条规则的真冲突。
+
+**机制（代码事实）**：升级交班类 `decision-pending` 卡（full-access 项目被拦下、veto 的重试、验收判官答不了/无计划）由 `ctx.conclude` 落库，其 decision 的 `stage='applied'`（`runner-settlement.ts:182-186` 等三处；判官的结论就是「交班给人」，判断本身已完，只有**卡**在等人）。而 pane 的 decisions 列表只渲染 `stage==='pending'` 的行（`StewardRemotePane.tsx` 的 `pending` 过滤），outcomes 又对 `cardKind==='decision-pending'` **无条件**清空按钮（「委托给上面的列表」）——两张表里都不出按钮。答案侧没有这个前提：`approve-dispatch-once` 经 `requireCardOfKind(input, …, 'decision-pending')`（`runner-human.ts:185`）只认卡、不要求 decision 仍 pending，**答案本来就能过**；桌面端也是按卡给按钮（`decisionIdOf` 注释：窗口外取不到 decisionId 也「approval still works」）。
+
+**改动**（`StewardRemotePane.tsx`）：委托条件改为「decisions 列表确有这张卡的 pending 行」（`listed` 集合，由 `pending` 派生）——有则维持委托（同一问题不问两遍、且带上规则理由）；没有则卡用自己的按钮（`remoteCardActions`，与桌面同表）。
+
+**红-绿-变异**：新用例 `offers the card its own answers when no decision row carries it`（applied decision + pending 卡）先红（`expected undefined to be defined`：找不到 `Approve this one dispatch`），实现后 pane **20/20**。mX-a 退回无条件委托 → 只红新用例；mX-b 永不委托（always `remoteCardActions`）→ 只红 `leaves the decision card to the decision list…`（防双份按钮的正控）。还原 sha `5b025371…` 两轮核对一致。
+
+**验证（2026-11-27）**：渲染层 `steward` 全目录 **28 文件 / 328 例全绿**。**一次假绿如实登记**：首跑（机器负载 564、另一会话 4-shard vitest 在跑）report 只跑了 14 文件 / 150 例却 exit 0——vitest 在高负载下会丢文件而不报错，**Test Files 数必须与目录实际测试文件数对账**（`ls *.test.* | wc -l` = 28），对不上就重跑。重跑取 28/328。web 侧 `tsc --noEmit` exit 0（本批未动 node 侧）；oxlint / oxfmt exit 0。
+
+**提交**：见下；快进本地 `main`，未 push、不提 PR。
