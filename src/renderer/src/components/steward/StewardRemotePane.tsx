@@ -69,6 +69,11 @@ export function StewardRemotePane({
     () => snapshot.decisions.filter((row) => row.stage === 'pending'),
     [snapshot.decisions]
   )
+  // The cards the decision list above actually renders buttons for. A card is delegated there only
+  // when its decision is still pending: a hand-off card (a full-access project held for approval)
+  // belongs to a decision the router already applied, and the list shows no row for it — delegating
+  // anyway would leave the question with no buttons anywhere (Codex #7).
+  const listed = useMemo(() => new Set(pending.map((row) => row.targetId)), [pending])
 
   const answer = useCallback(
     (action: HumanAction, targetId: string, reason?: string): void => {
@@ -262,8 +267,13 @@ export function StewardRemotePane({
         <ul data-steward-remote-outcomes="" className="mt-4 space-y-2">
           {snapshot.outcomes.map((row) => {
             // A decision card is answered in the list above, where the rule's reason sits beside
-            // the buttons; the same two answers here would ask twice, once without the reason.
-            const actions = row.cardKind === 'decision-pending' ? [] : remoteCardActions(row)
+            // the buttons — but only while that list has a pending row for this very card. A
+            // hand-off card's decision is already applied, so with no row above, the card keeps
+            // its own answers or the approval could never be given.
+            const actions =
+              row.cardKind === 'decision-pending' && listed.has(row.targetId ?? '')
+                ? []
+                : remoteCardActions(row)
             return (
               <li
                 key={row.ref}

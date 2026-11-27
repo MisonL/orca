@@ -726,4 +726,63 @@ describe('the remote steward pane', () => {
     expect(container.querySelector('[data-steward-remote-outcome="card-12"] button')).toBeNull()
     expect(container.querySelector('[data-steward-remote-decision] button')).not.toBeNull()
   })
+
+  it('offers the card its own answers when no decision row carries it', async () => {
+    // A hand-off card (a full-access project held for approval): the judgement itself is already
+    // applied — the card is what still waits. The decisions list only shows *pending* decisions, so
+    // there is no row above to answer through; a card that also refuses its own buttons here would
+    // make the question unanswerable from this pane (Codex #7).
+    const answers = {
+      ...withCards({
+        ...evidenceCard,
+        ref: 'card-20',
+        targetId: 'event:20',
+        cardKind: 'decision-pending',
+        hasRun: false
+      }),
+      'steward.read.decisions': {
+        ledgerMaxUpdatedAt: 4,
+        rows: [
+          {
+            decisionRef: 'ref-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            projectRef: 'ref-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+            targetId: 'event:20',
+            stage: 'applied',
+            rule: 'escalate-ambiguous',
+            verdictKind: 'escalate',
+            reason: 'a full-access project is never dispatched automatically',
+            originRef: null,
+            at: 3
+          }
+        ]
+      }
+    }
+    const { remoteAnswer } = harness((method) => ({
+      reachable: true,
+      result: answers[method as keyof typeof rows]
+    }))
+    const { container } = render(
+      <StewardRemotePane environmentId="env-1" environmentName="Build box" />
+    )
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-outcome="card-20"]')).not.toBeNull()
+    )
+    // Mutation: keep delegating whenever the kind is decision-pending → the card shows nowhere's
+    // buttons (the row above renders only pending decisions, which excludes this card) and the
+    // approval can never be given.
+    const approve = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[data-steward-remote-outcome="card-20"] button'
+      )
+    ].find((button) => button.textContent === 'Approve this one dispatch')
+    expect(approve).toBeDefined()
+    await act(async () => {
+      approve?.click()
+    })
+    expect(remoteAnswer).toHaveBeenCalledWith({
+      environmentId: 'env-1',
+      action: 'approve-dispatch-once',
+      targetId: 'event:20'
+    })
+  })
 })
