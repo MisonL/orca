@@ -1828,4 +1828,4 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 
 **验证（2026-11-27）**：回归三目录合跑（渲染层 `steward` + `main/steward/remote` + `main/steward/router`，单 worker）：**49 文件 / 616 例全绿**。node 侧与 web 侧 `tsc --noEmit` 均 exit 0、0 处 `error TS`（均重定向文件后 grep，不信管道退出码）；oxfmt `--check` 干净；oxlint 默认与 react-doctor 两套配置 exit 0。
 
-**提交**：见下条；快进本地 `main`，未 push、不提 PR。
+**提交**：`5dfb96e531`（五个代码/测试文件 + 台账本段，lint-staged 把台账一并带入）；快进本地 `main`，未 push、不提 PR。
