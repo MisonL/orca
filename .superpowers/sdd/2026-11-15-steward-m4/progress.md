@@ -1872,3 +1872,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **范围说明（如实登记）**：首次回归把整个 `src/main/ipc` 目录拉进来跑，40+ 分钟未结束（高负载下 pty 套件反复起 watcher）被主动终止。其失败项只有两类：①`steward.test.ts` 的通道逐名断言（本批新通道未进清单——窗口期内已修，单跑绿）；②六个 pty 时序套件（`pty-hidden-at-spawn-mark`、`pty-launch-race-parity`、`pty-claude-agent-view-readiness`、`pty-runtime-hidden-at-spawn-mark`、`pty-attach-view-joins-main-start`、`pty-pane-materialization-race`）——**逐文件 grep 确认均不 import 本批任何改动模块**，属台账第五/七/九/十六批多次登记的负载型 flake。最终按「引用本批模块的测试 + 受影响目录」取定向回归取数。
 
 **提交**：见下；快进本地 `main`，未 push、不提 PR。
+
+### 第三十七批（2026-11-28，前置收尾：第五批登记的 9 条既有 CLI 类型错误清零）
+
+**起因**：批次 37（§6.3 真机升级验收）第一步 `pnpm run build:unpack` 被 `pnpm run typecheck` 挡住——台账第五批登记过这 9 条错（当时判「修不修是独立决定，未动」），现在它们直接挡着打包与 §6.3 验收，且每条都有明确正解，逐条收掉。
+
+**逐条（复现清单来自 `node node_modules/typescript/bin/tsc --noEmit -p config/tsconfig.tc.cli.json --composite false`，exit 1）**
+
+1. `steward-verify-rules.ts:16` 导入路径多一级：`'../../../shared/steward-m3-types'` → `'../../shared/steward-m3-types'`（同文件其余 import 都是两级）。
+2. 三处 `return { matched: false, reason: 'content-changed' }`（digest 不符 / 输入损坏 / draft 不符）缺 `recomputed`。**裁定**：把 `VerifyRulesResult` 非 match 分支的 `recomputed` 改为可选——「没有重判过就没有重判结果」是诚实形状，`formatVerifyReport` 早就按 `recomputed === undefined` 处理（不多打一行）；同时删掉 snapshot 解析失败分支里既有的 `recomputed: { rule: '', kind: '' }` 占位——它会让报告打出「rejudged rule  / 」空格占位行。
+3. `steward.ts:171`：`migrateCommand(ctx): void` 不满足 `CommandHandler = (ctx) => Promise<void>`。改 `async …: Promise<void>`（函数体不变，退出码仍走 `process.exitCode`）。
+4. `steward-decision-format.test.ts` 的 `decision()` 夹具缺 v9 三字段（`triggerJson`/`draftJson`/`draftDigest`，`...over` 的 Partial 展开只产出可选）：按「这份夹具代表 pre-v9 行」补 `null` 三项。
+5. `steward-verify-rules.test.ts` 三处 `produced: { taskId, retryAt: 1 }`：`retryAt` 不在 `ProducedJson`。**根因不是测试写错**——`recordDeferral` 把 `DeferralRecord`（`{taskId, retryAt, attemptOf?}`，runner-context.ts:127）写进同一个 `produced` 列，`rewriteHasEvidence` 与 `snapshot.ts:187` 都按顶层 `retryAt` 读。`ProducedJson` 是与该列对外的唯一类型，**补 `retryAt?: number | null` 与 `attemptOf?: string | null`**（后者遮罩白名单里早已有）。顺带把 `retryAt` 加进 `ALLOWED_PRODUCED_PATHS`（时间戳是事实不是记录文本，与 `consumedQueue`/`attemptOf` 同类；遮罩读此前会把它误标为敏感）。
+
+**验证（2026-11-28）**：`tsconfig.tc.cli.json` / `tsconfig.node.json` / `tsconfig.tc.web.json` 三者 `--noEmit --composite false` 均 exit 0、0 处 `error TS`（重定向文件后 grep）。受影响 CLI 测试 5 文件 **95/95 全绿**（`steward-decision-format` / `steward-verify-rules` / `steward-migrate` / `steward-verify` / `steward`，单 worker）。oxlint（本地 1.89.0）对 5 个改动文件 exit 0。
+
+**提交**：见下；快进本地 `main`，未 push、不提 PR。随后重跑 `pnpm run build:unpack` 进入 §6.3 验收。
