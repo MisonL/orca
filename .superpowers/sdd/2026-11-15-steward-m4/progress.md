@@ -1921,3 +1921,36 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - **裸 `claude` 命令在 daemon 的 PATH 里不存在，被 shell 拒掉**：`createOrAttach` 的 `command: 'claude …'` 原样交给交互 shell，而 daemon 继承的 PATH 只有系统目录；该会话的 shell 随即退出（`session-exited code 0`，进程表里看到的是 `command not found` 后的空壳），`launchAgent: 'claude'` 只影响识别。验收脚本因此用桩的绝对路径；这与 dispatcher 的行为一致（它把 launch 时的 PATH 记进 `agentEnv` 一起重放）。
 - 会话随 daemon 退出时 `code: 0`，不是被信号杀死的样子——正是这段「看起来干净」，当 app 与 daemon 一起退出时才没有信号可查。
 - 测试机 macOS 上关闭 app 的 ssh 会话会连带回收 `open -n` 拉起的 GUI app（同一终端会话的收尾），所以每段探测都用独立 ssh 调用，前后事实分开取。
+
+### 第三十九批（2026-11-28，复核第三十八批：第 4 条「未通过」是测试手法伪影，已更正；守护形态成立）
+
+**起因**：追查第 38 批第 4 条「SIGTERM 从哪来」时逐条核对代码，发现第 38 批自己写的两份 `stopped-pids.txt` 里**就包含 daemon pid**——`pids1` 的祖先遍历以 app 主进程起跳，daemon（Helper 子进程）本就在树里，而排除只按 `daemon_pid` 精确匹配（`grep -vx`）；失败那轮（`results/20261128-180249`）里 `app-tree-v1.txt` 同时含 98599（属于 180756 那次运行的旧 daemon，仍挂在 profile 上）和 98699（本次的 daemon，它在成树时还没成为 app 的子进程，所以 `head -1` 取到的是 98599），`pids1` 因此留下了 98699，而 `daemon.txt` 记的也是 98699 → 停的列表里就有本次 daemon。phase2 实际执行的是 `kill <app 进程> <daemon pid>`，第 4 条描述的「只停 app 自己的进程、不碰 daemon」从未发生。另：第 38 批「正常退出」的表态与手法不符——phase2 用的是 `kill`（SIGTERM 直发），不是产品的退出路径。
+
+**代码事实（本轮逐条读过）**：打包包 `isDev=false`，`installDevParentDisconnectQuit` / `installDevParentWatchdog` / `installDevParentSignalQuit` 全部 `if (!isDev) return`（`configure-process.ts:256,292,306` 三处 `requestDevParentShutdown()` 都只在 isDev 才装），所以 `main-process-quit.ts:266` 在打包包里恒走 `disconnectDaemon()`（`daemon-provider-state.ts`：`adapter.disconnectOnly()`，不碰 spawner）；`killAllPty()` 只停 in-process provider。daemon 由 `child_process.fork(detached: true)` 起（`@orca/process-host/fork-process.ts`，非 utilityProcess），Electron 退出不会连带终止。
+
+**重做（同一 ssh 会话内完成，避免上一轮跨会话的干扰）**
+
+- 单会话实验（profile `results/20261128-204125`…）：`kill <app main pid>` 后 10 秒，app 与 daemon 都报「存活」——但随后用特权 `sample` 看到 app 主线程卡在 Security 框架（`SecItemCopyMatching → SSH SHP 解密 → securityd`）；`security show-keychain-info` 在同一 shell 里报 `User interaction is not allowed`，`screencapture` 也失败（没有窗口服务器 / keychain 锁）。即**在那个 ssh 上下文里发动的 kill 没能结束 app**，「存活」是不可信的读数。
+- 解开测试机 login keychain（`security unlock-keychain -p …`，随后 `no-timeout`）并删掉 `orca Safe Storage` 项后，同法再测：v1 起来、worker 在 daemon 里跑；之后 app 卡 Security 框架的现象消失（view 应答正常）。
+- **正常退出实测**（`osascript` AppleEvent Quit，60 秒超时，脚本 `~/accept/run/quit2.sh`，结果 `results/20261128-210853`）：`quit-accepted`；25 秒后 `app=no daemon=yes worker=yes`；`proc-state` 报 worker 仍是同一 pid、ledger run 仍 `running`、pty 不变；daemon 日志**没有** `shutdown` 记录。
+- **端到端验收**（脚本 `~/accept/run/full-accept.sh`，结果 `results/20261128-223033`，即最终的装置，已并入本轮全部修正）：
+
+  1. 干净 profile（并先删 `orca Safe Storage`），v1（1.4.214，`open -n` 拉 GUI 域）起 daemon；
+  2. `launch-worker.mjs` 在 daemon 里起 worker（`createOrAttach`，`--permission-mode acceptEdits`，桩在 `projects/acceptance/bin/claude`）；`seed-run.mjs` 写的 run 行 ptyId = **daemon 的 sessionId**（`acceptance-<run>`，与 dispatcher 实际记录的形状一致——之前写的是 claude 子进程 pid，boot 恢复的探针按 pty id 问 daemon 找不到，`restart` 回落到 `spawn returned null`）；
+  3. 5 秒后 `osascript` 正常退出 v1 → app 进程结束，**daemon（pid 89285）与 worker（pid 89445）都在**，会话仍在该 daemon 上；
+  4. 起 v2（1.4.215，同一 profile）→ v2 报页可用；`daemonSamePid=yes`（v2 用的是 v1 的 daemon，未被 respawn），worker 仍是同一进程存活；`ledger-read` 在 v2 起来后：run 仍 `running`、事件只有 `started`（**没有** `recovery`/`failed`，boot 的 probeInventory 认定为 proven live 并跳过）。
+  5. `view-check.sh` 那轮（22:29:29 启动）：修复桩之后，v1 的 view 在页面起来后 30 秒内应答 `{"runs":[],"unpricedEndedRuns":0,"budgetBasis":"session"}`，不再出现 Headers 超时——桩对 `claude --version` 挂起是之前 view 卡住的诱因之一（app 探测 agent 时等它）；桩已改为对 `--version` 立即作答。
+- **无客户端保持（补测，`clientless.sh` `results/20261128-222522`）**：worker 的 launcher（充当 app 的 socket）被杀掉 10 秒后，daemon 仍 `listSessions` 报该会话 `isAlive: true`、worker 进程仍在。即守护形态下「升级期间 app 不在，只有一个空窗」时 worker 不被收。
+
+**结论更正（替代第 38 批第 4 条）**：守护形态在本测试环境（未签名包、本地 1.4.214→1.4.215、`osascript` 正常退出、同一 profile、桩 worker、daemon 协议起会话）下**「app 退出重启期间 worker 不掉、账本不出现孤立 run」成立**；`disconnectDaemon()` 的「保留 daemon 供暖重连」契约与 stale-but-preserved 的跨版本接管在 steward run 上均实测为真。第 38 批第 4 条的「未通过」判定**作废**，原因是测试装置把 daemon 也杀掉了（且上一轮 ssh 上下文里 kill 未必生效），不是产品行为。`update-continuity` 的闸门**仍维持**（见下），但理由只能落在**真实升级路径未覆盖**上，不能再引用「daemon 形态不成立」。
+
+**仍未覆盖（据此维持 `update-continuity` 缺失）**
+
+- 真实更新流程（`autoUpdater` / Squirrel / dmg 替身 + relaunch）未跑；本轮是「两版二进制 + AppleEvent 退出 + 手动起 v2」。
+- 签名包未跑（测试机是 `codesign -s -` 的广告签名；daemon 走了「fork from the app」回退、`Could not read CDHash` 属该回退的已知日志）。
+- 守护形态是否**由 `orca serve`/orcad 外壳**承载未测（本轮以桌面 app 代替；§6.3 原文默认形态是 orcad）。
+- v2 的 view 在本轮最后两次里对 CDP `Runtime.evaluate` 仍超时（v1 修桩后正常）；断点显示 v2 的 app 主线程卡在 Electron/Node 原生栈（非 Security 框架），**未查明**——不是 worker 存活结论的依赖，但作为「升级后 app 可用」的观察项留待下一轮。
+- 窗口常开形态（`killAllPty` + `--resume` + 「因升级重启，已续跑」标注）、跨版本 verify 证据（v8→v9 过渡 + marker + `evidence: written|missing`）、崩溃矩阵 `update` 场景均未做（与前批一致）。
+- 本轮用 root `eslogger signal` 追过 SIGTERM 来源（未逐条分析完成）；在找到 `stopped-pids.txt` 证据后已不需要它。真正要记的测试环境边界是「keychain 未解锁或存在未授权项时，app 主线程会卡在 Security 框架，导致 quit、CDP evaluate、`claude --version` 探测全部表现为超时」。
+
+**装置修正（本轮落在测试机上的）**：`~/accept/projects/acceptance/bin/claude` 对 `--version`/`-v` 立即回答（否则 app 探测 agent 时挂起、主线程卡 Security）；`full-accept.sh` 改用 AppleEvent 退出、per-pid 精确停/起、sessionId 作为 ptyId，并把每一步的事实写进 `results/<ts>/`；`quit2.sh` / `clientless.sh` / `view-check.sh` 各自可单独复跑。测试机上那轮 `eslogger`（sudo 起的）已停、临时 worker 与 app 已清理，未动仓库。
