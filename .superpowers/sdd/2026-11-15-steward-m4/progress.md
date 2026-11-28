@@ -1888,3 +1888,36 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证（2026-11-28）**：`tsconfig.tc.cli.json` / `tsconfig.node.json` / `tsconfig.tc.web.json` 三者 `--noEmit --composite false` 均 exit 0、0 处 `error TS`（重定向文件后 grep）。受影响 CLI 测试 5 文件 **95/95 全绿**（`steward-decision-format` / `steward-verify-rules` / `steward-migrate` / `steward-verify` / `steward`，单 worker）。oxlint（本地 1.89.0）对 5 个改动文件 exit 0。
 
 **提交**：见下；快进本地 `main`，未 push、不提 PR。随后重跑 `pnpm run build:unpack` 进入 §6.3 验收。
+
+### 第三十八批（2026-11-28，§6.3 真机升级验收：daemon 形态的实测结果与一条相反证据）
+
+**环境**：mac 测试机 10.0.89.120（macOS 15.7.9 x86_64，登录用户 qdm，GUI 会话在）。两个未签名包由同一源码树打出：`Orca-old.app` = 1.4.214，`Orca-new.app` = 1.4.215（bundle id 同为 com.stablyai.orca；骨架来自 `electron-builder --dir`，`out/{main,cli,shared,preload,renderer}` 装入 `app.asar.unpacked`，`codesign --force --deep --sign -`）。每轮用一个干净 profile（`--user-data-dir` 与 `ORCA_USER_DATA_PATH` 同指一个目录），两版先后以**同一 profile**启动。验收脚本 `~/accept/run/upgrade-acceptance.sh`（phase1/phase2/phase3），worker 经 `~/accept/cdp/launch-worker.mjs` 用 daemon 自己的 hello + `createOrAttach` 协议在 daemon 里起（`--app-version 1.4.214` 的 v55 daemon），run 行由 `~/accept/seed-run.mjs` 按 dispatcher 的形状写入（DDL 与表清单来自 app 自身 `schema.ts` 编译产物，seed 后逐表逐列自检）。
+
+**通过的步骤**
+
+1. daemon 形态成立：worker 的父进程是 daemon（`login -flpq` 会话首领 → zsh → claude 桩），`ps` 的 ppid 链直指 `daemon-entry.js` 进程；daemon `listSessions` 报该会话 `isAlive: true`。
+2. app 退出**方式**决定 daemon 去留：正常退出路径明确保留 daemon（`main-process-quit.ts:266` 注释「Normal quits preserve the detached daemon for warm reattach」，走 `disconnectDaemon()`），只有 dev-parent 关闭才 `shutdownDaemon()`。
+3. 跨版本**接管**成立：v1 的 daemon（1.4.214，pid 不变、`startedAtMs` 不变）在 v2（1.4.215）启动后被原样接管——pid 记录仍是旧 daemon、`listSessions` 仍列出旧 daemon 建的会话（`state: running, isAlive: true`），app-v2 日志无 stale/respawn，新 daemon 未被起出。说明 §6.3 依赖的「daemon 跨版本存活 + 陈旧但保留」机制在 worker 会话上真实成立。
+
+**未通过的一步（实测）**
+
+4. **app 正常退出时，daemon 被 SIGTERM 关停，连会话一起结束**。做法：只停 app 自己的进程（按 app 主进程的进程树逐个 kill，**不碰** daemon），5 秒后查：worker 不在、`listSessions` 不可达、daemon pid 文件被删；daemon 日志依次是 `{"event":"shutdown","reason":"SIGTERM"}` 与 `{"event":"session-exited",…,"code":0,"attached":false}`。三个对照都指向同一结论：
+   - 带窗口（`open -n` 拉起，GUI 会话）与不带窗口（ssh 里 `nohup … &` 直拉）都一样；
+   - worker 端加 `SIGHUP` 免疫（桩改成 `trap 'exit 0' TERM INT`、不忽略 HUP）与控制连接持续打开（launcher 改成常驻、按二进制帧 hello）之后，仍然随 app 退出被结束——但 `session-exited` 的时间点晚于 `shutdown` 记录，说明会话是随 daemon 退出而结束，不是被 HUP 单独打掉；
+   - 对 app 主进程 `kill -9`（不给它任何退出钩子）：daemon 存活（ppid 变 1），**但 5 秒后 `ps` 里 worker 的 zsh 与 claude 已不在**（daemon 仍挂着该会话的 login 子进程）。即 worker 还活着的唯一情形，daemon 里托管的 worker 进程也并没有活下来。
+
+**因此**：本轮环境里，「升级（app 退出重启）期间 worker 不掉」**不成立**。按 §6.3 自己的裁定——「若实测被 respawn 或被 kill，降级为『续跑』并在卡片上标注，**不声称不中断**」——本节结论为：**daemon 形态达不到「真不中断」的证据门槛**，不能因此把 `update-continuity` 从 `build-capabilities` 的缺失集里移除；触发器引擎的这一闸门维持现状。
+
+**未覆盖 / 待复现（如实列出）**
+
+- 未用真实自动更新流程（`performQuitAndInstall` / Squirrel）验证；未用签名包（本轮是 `codesign -s -` 的本地广告签名，`Could not read CDHash= from codesign`，daemon 走了「fork from the app」回退）。
+- 本机 macOS 上还有别的 Orca 宿主在跑（同一 bundle 路径），本轮的 pid 集合一律按**进程树**取（不用路径匹配），已排除它们；但测试机上容器/窗口服务器状态与用户日常机不同，未在用户生产 Orca 上重复。
+- UI 派发路径在本会话**不可用**：`createTerminal('id:<worktreeId>')` 的 selector 解析需要 renderer 侧的 workspace 行，而本测试窗口里 `repos.list()` 恒为空（`repos:add` 写入了仓库行但工作区会话未建立），每次派发都是 `selector_not_found` → `launch-unreleased` → `escalate-ambiguous`；worker 与 run 行因此改用 daemon 协议 + 按 dispatcher 形状 seed。这一限制影响「同一条真派发链路」，不影响本轮关于 daemon/升级结论本身。
+- 窗口常开形态（`killAllPty` + `--resume` 续跑 + 「因升级重启，已续跑」标注）未做：需要 UI 派发（同上不可用）与真实的 update 事件；
+- 跨版本 verify 证据（v8→v9 过渡模式 + marker + `evidence: written|missing`）与崩溃矩阵的 `update` 场景未做。
+
+**诊断中顺手确认的既有行为（不改码，登记备查）**
+
+- **裸 `claude` 命令在 daemon 的 PATH 里不存在，被 shell 拒掉**：`createOrAttach` 的 `command: 'claude …'` 原样交给交互 shell，而 daemon 继承的 PATH 只有系统目录；该会话的 shell 随即退出（`session-exited code 0`，进程表里看到的是 `command not found` 后的空壳），`launchAgent: 'claude'` 只影响识别。验收脚本因此用桩的绝对路径；这与 dispatcher 的行为一致（它把 launch 时的 PATH 记进 `agentEnv` 一起重放）。
+- 会话随 daemon 退出时 `code: 0`，不是被信号杀死的样子——正是这段「看起来干净」，当 app 与 daemon 一起退出时才没有信号可查。
+- 测试机 macOS 上关闭 app 的 ssh 会话会连带回收 `open -n` 拉起的 GUI app（同一终端会话的收尾），所以每段探测都用独立 ssh 调用，前后事实分开取。
