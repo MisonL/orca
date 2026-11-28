@@ -42,6 +42,10 @@ function decision(over: Partial<StewardDecision> = {}): StewardDecision {
     snapshotJson: SNAPSHOT,
     snapshotDigest: snapshotDigestOf(SNAPSHOT),
     ruleVersion: 1,
+    // This fixture stands in for a pre-v9 row; the formatter only reads what it prints.
+    triggerJson: null,
+    draftJson: null,
+    draftDigest: null,
     ...over
   }
 }

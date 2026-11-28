@@ -44,8 +44,9 @@ export const ALLOWED_PRODUCED_PATHS: readonly string[] = [
   // recorded facts visible while masking recorded text.
   'taskId',
   'consumedQueue',
-  // A queued attempt's predecessor: a run id, not recorded text.
-  'attemptOf'
+  // A queued attempt's predecessor and its next-eligible time: a run id and a timestamp, not text.
+  'attemptOf',
+  'retryAt'
 ]
 
 const ALLOWED_PRODUCED_PATH_SET: ReadonlySet<string> = new Set(ALLOWED_PRODUCED_PATHS)

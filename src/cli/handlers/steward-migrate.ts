@@ -31,7 +31,7 @@ export function migrateLedgerNow(ledgerPath: string, now: number = Date.now()): 
     : outcome
 }
 
-export function migrateCommand(ctx: HandlerContext): void {
+export async function migrateCommand(ctx: HandlerContext): Promise<void> {
   const ledgerPath = stewardLedgerPath()
   const result = migrateLedgerNow(ledgerPath)
   const exitCode = report(ctx.json, result, ledgerPath)

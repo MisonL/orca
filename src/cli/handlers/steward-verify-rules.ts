@@ -13,7 +13,7 @@
  * compared against the pre-rewrite answer, and the rewrite itself is checked against the two shapes
  * that exist; anything else is `rewrite-invalid` rather than a silent pass.
  */
-import type { StewardDecision } from '../../../shared/steward-m3-types'
+import type { StewardDecision } from '../../shared/steward-m3-types'
 import { verifySnapshot } from './steward-decision-format'
 import { draftIntact, readDecisionInputs } from '../../main/steward/router/decision-inputs'
 import { RULESET_VERSIONS, type RulesetVersion } from '../../main/steward/router/ruleset-versions'
@@ -38,7 +38,11 @@ export type VerifyRulesResult =
   | {
       matched: false
       reason: Exclude<VerifyRulesReason, 'legacy-unverifiable'>
-      recomputed: { rule: string; kind: string }
+      /**
+       * Absent when nothing was rejudged (a digest or input mismatch caught before the rule table
+       * ran): the report then prints no "rejudged rule" line, which is the honest answer.
+       */
+      recomputed?: { rule: string; kind: string }
     }
   | { matched: null; reason: 'legacy-unverifiable'; detail: string }
 
@@ -141,7 +145,7 @@ export function verifyRules(decision: StewardDecision): VerifyRulesResult {
   } catch {
     // An unparsable snapshot cannot be rejudged; the digest above already reported whether the bytes
     // were edited, so this is a real mismatch rather than a "cannot tell".
-    return { matched: false, reason: 'content-changed', recomputed: { rule: '', kind: '' } }
+    return { matched: false, reason: 'content-changed' }
   }
   const recomputed = ruleset.judge({ snapshot, trigger: inputs.trigger, draft: inputs.draft })
   const rewrite = decision.produced?.actionRewrite

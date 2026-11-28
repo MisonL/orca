@@ -261,6 +261,13 @@ export type ProducedJson = {
    */
   merged?: { originKey: string; taskId: string | null }
   /**
+   * When a deferral is next eligible (`DeferralRecord`), and the run the queued attempt replaces.
+   * The ledger stores both shapes in the same column, and `--verify` reads `retryAt` as the evidence
+   * a deferred rewrite really left a queue position.
+   */
+  retryAt?: number | null
+  attemptOf?: string | null
+  /**
    * What the rule table concluded **before** an action replaced it (M4 design C-M4-24). A deferred
    * dispatch is recorded as `admission-deferred`, a report nobody could judge as `escalate-ambiguous`;
    * `--verify` rejudges the rule and compares against this, not against the rewritten conclusion.
