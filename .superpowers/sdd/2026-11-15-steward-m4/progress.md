@@ -1880,7 +1880,7 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **逐条（复现清单来自 `node node_modules/typescript/bin/tsc --noEmit -p config/tsconfig.tc.cli.json --composite false`，exit 1）**
 
 1. `steward-verify-rules.ts:16` 导入路径多一级：`'../../../shared/steward-m3-types'` → `'../../shared/steward-m3-types'`（同文件其余 import 都是两级）。
-2. 三处 `return { matched: false, reason: 'content-changed' }`（digest 不符 / 输入损坏 / draft 不符）缺 `recomputed`。**裁定**：把 `VerifyRulesResult` 非 match 分支的 `recomputed` 改为可选——「没有重判过就没有重判结果」是诚实形状，`formatVerifyReport` 早就按 `recomputed === undefined` 处理（不多打一行）；同时删掉 snapshot 解析失败分支里既有的 `recomputed: { rule: '', kind: '' }` 占位——它会让报告打出「rejudged rule  / 」空格占位行。
+2. 三处 `return { matched: false, reason: 'content-changed' }`（digest 不符 / 输入损坏 / draft 不符）缺 `recomputed`。**裁定**：把 `VerifyRulesResult` 非 match 分支的 `recomputed` 改为可选——「没有重判过就没有重判结果」是诚实形状，`formatVerifyReport` 早就按 `recomputed === undefined` 处理（不多打一行）；同时删掉 snapshot 解析失败分支里既有的 `recomputed: { rule: '', kind: '' }` 占位——它会让报告打出「rejudged rule / 」空格占位行。
 3. `steward.ts:171`：`migrateCommand(ctx): void` 不满足 `CommandHandler = (ctx) => Promise<void>`。改 `async …: Promise<void>`（函数体不变，退出码仍走 `process.exitCode`）。
 4. `steward-decision-format.test.ts` 的 `decision()` 夹具缺 v9 三字段（`triggerJson`/`draftJson`/`draftDigest`，`...over` 的 Partial 展开只产出可选）：按「这份夹具代表 pre-v9 行」补 `null` 三项。
 5. `steward-verify-rules.test.ts` 三处 `produced: { taskId, retryAt: 1 }`：`retryAt` 不在 `ProducedJson`。**根因不是测试写错**——`recordDeferral` 把 `DeferralRecord`（`{taskId, retryAt, attemptOf?}`，runner-context.ts:127）写进同一个 `produced` 列，`rewriteHasEvidence` 与 `snapshot.ts:187` 都按顶层 `retryAt` 读。`ProducedJson` 是与该列对外的唯一类型，**补 `retryAt?: number | null` 与 `attemptOf?: string | null`**（后者遮罩白名单里早已有）。顺带把 `retryAt` 加进 `ALLOWED_PRODUCED_PATHS`（时间戳是事实不是记录文本，与 `consumedQueue`/`attemptOf` 同类；遮罩读此前会把它误标为敏感）。
@@ -1940,6 +1940,7 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
   3. 5 秒后 `osascript` 正常退出 v1 → app 进程结束，**daemon（pid 89285）与 worker（pid 89445）都在**，会话仍在该 daemon 上；
   4. 起 v2（1.4.215，同一 profile）→ v2 报页可用；`daemonSamePid=yes`（v2 用的是 v1 的 daemon，未被 respawn），worker 仍是同一进程存活；`ledger-read` 在 v2 起来后：run 仍 `running`、事件只有 `started`（**没有** `recovery`/`failed`，boot 的 probeInventory 认定为 proven live 并跳过）。
   5. `view-check.sh` 那轮（22:29:29 启动）：修复桩之后，v1 的 view 在页面起来后 30 秒内应答 `{"runs":[],"unpricedEndedRuns":0,"budgetBasis":"session"}`，不再出现 Headers 超时——桩对 `claude --version` 挂起是之前 view 卡住的诱因之一（app 探测 agent 时等它）；桩已改为对 `--version` 立即作答。
+
 - **无客户端保持（补测，`clientless.sh` `results/20261128-222522`）**：worker 的 launcher（充当 app 的 socket）被杀掉 10 秒后，daemon 仍 `listSessions` 报该会话 `isAlive: true`、worker 进程仍在。即守护形态下「升级期间 app 不在，只有一个空窗」时 worker 不被收。
 
 **结论更正（替代第 38 批第 4 条）**：守护形态在本测试环境（未签名包、本地 1.4.214→1.4.215、`osascript` 正常退出、同一 profile、桩 worker、daemon 协议起会话）下**「app 退出重启期间 worker 不掉、账本不出现孤立 run」成立**；`disconnectDaemon()` 的「保留 daemon 供暖重连」契约与 stale-but-preserved 的跨版本接管在 steward run 上均实测为真。第 38 批第 4 条的「未通过」判定**作废**，原因是测试装置把 daemon 也杀掉了（且上一轮 ssh 上下文里 kill 未必生效），不是产品行为。`update-continuity` 的闸门**仍维持**（见下），但理由只能落在**真实升级路径未覆盖**上，不能再引用「daemon 形态不成立」。
@@ -2058,3 +2059,35 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 7. 顺带确认 verify 的拒绝语义：run 已终态时 rc 2（拒绝，不是证据失败），与「exit 1 只表示命令自己失败」的设计一致。
 
 **结论**：§6.3 的跨版本 verify 证据（①②③④）在模块层与真 CLI 进程层都已补齐并可复跑。`update-continuity` 闸门**仍维持**——只剩两条不可在本机验证的：① 窗口形态的 **pre-quit 标注**（需要 pending update，而本机 feed 指向真上游 1.4.281，装它等于把测试包换成上游构建）；② 真实 ShipIt/签名包替换链。崩溃矩阵 `update` 场景不在本仓（此前台账提到的 harness 未入库），改由本批的进程级 E2E 覆盖其「升级窗口内写入」的实质。
+
+### 第四十四批（2026-11-29，§6.3 标注半边打通 → `update-continuity` 闸门打开 → 触发器真机冒烟）
+
+**A. 标注端到端（真机，`~/accept/live/Orca.app`，profile-label4，端口 9463）**
+
+- `window.api.updater.check({ channel: 'stable', targetTag: 'v1.4.282' })` 从 app 自己的 feed 拿到真 pending update：日志 `[updater] pinned to stable build v1.4.282 → https://github.com/stablyai/orca/releases/download/v1.4.282`、`[autoUpdater] Found version 1.4.282`；状态 `{"state":"available","version":"1.4.282","changelog":null}`（pinned 走 `isPinnedBuildCheck`，按设计跳过 changelog）。
+- renderer `window.api.updater.quitAndInstall()` → 主进程真实链路：`quit_and_install_started {"version":"1.4.282","macInstallerReady":false}` → `[steward] update to 1.4.282 interrupts 1 run(s); each is marked and will resume with --resume` → `quit_and_install_invoking_native`。
+- 账本 `steward_project_events` 恰 1 条 `interrupted`：payload `{"detail":"interrupted-by-upgrade","runId":"label-20261129-193749","version":"1.4.282","resume":true}`，dedupeKey `upgrade-interrupted:label-20261129-193749:1.4.282`；run 仍 `running`、worker 同进程存活、daemon 未动。
+- app 未退出：没有已下载的 zip，`MacUpdater.quitAndInstall` 只挂 `update-downloaded` 监听，这正是选它做标注验收的原因——真实 updater 链跑通，但不替换测试包。
+- app 自己的 IPC `window.api.steward.listProjectEvents` 返回该事件（`kind:'interrupted'`），产品读路径可见；`interrupted-by-upgrade` 的卡片文案在既有单测里钉住。
+
+**装置坑（新，第 4 条同族）**：label-accept4 首次运行「300 秒卡 checking」是**假读数**——`runexpr` 把 drive.mjs 输出重定向回上一轮的结果文件，drive.mjs 被超时 kill 后旧内容仍在，轮询一直读到陈旧 `status.json`。修正为「输出写 `.tmp`、JSON.parse 成功才 mv 到正式文件」后一次读出 `available`；入仓版已按此改写。
+
+**B. 闸门打开（`update-continuity`）**
+
+- 依据：§6.3 续跑协议 5 的两条端到端验收均通过——① 守护形态同路径真换包后 worker 不丢（第 40 批 + 第 42 批 serve 形态）；② 窗口形态 `--resume` 恰一次续跑（第 42 批）且被 pre-quit 钩子在真实更新链上标注（本批 A）。设计要求的就是这两条；签名 ShipIt 替换本身、orcad 外壳、Win/Linux 不改变 steward 的保证，列发布检查单。
+- `build-capabilities.ts`：`IN_PLACE = new Set(ADMISSION_PREREQUISITES)`，docstring 写入依据与未覆盖边界。行为影响：到点的 schedule / 外部事件**现在真派发**；之前是记录 + 出卡拒绝。
+- TDD：新增 `build-capabilities.test.ts` 先红（缺 `update-continuity`），改后绿；变异（加回 filter）只红该用例，sha 还原 `4e86a5394e16b5f2`。`src/main/steward/triggers` 6 文件 55 例、`src/main/steward/router` 21 文件 333 例全绿；node `tsc --noEmit` 0 错。提交 `d05eef0941`，本地 `main` 已快进。
+
+**C. 触发器真机冒烟（`tests/acceptance/steward-upgrade/run/smoke-git.sh`）**
+
+装置：测试机 `~/accept/smoke/Orca.app` = live 包的副本，`helpers/asar-open-gate.mjs` 把 `out/main/index.js` 里唯一的 ``e=>e!==`update-continuity` `` 比较改为等长、永不匹配的字面量（asar 头与偏移不变，重签名后启动正常），专门用来在不开重建的情况下验证闸门打开后的派发链。
+
+- 一条 `FREQ=HOURLY;BYMINUTE=43` 的 schedule（`window.api.steward.createSchedule`，project = git workspace `<repoId>::/Users/qdm/accept/projects/acceptance`）到点后：trigger 行 `state=accepted`（闸门放行）→ decision `stage=applied`、`rule=external-task`、`verdictKind=dispatch`、reason「an external event arrived for an object no task is working on」→ run `73eb2d61-…` `state=running`，`pty_id=<worktreeId>@@eb704a88`（daemon 会话）。
+- 派发真落到了 per-task git worktree（`…/acceptance.steward/worktrees/9ea2b8d1-…`），`agent_command` 是 `'claude' '--permission-mode' 'acceptEdits' <目标 + 验收标准 prompt>`；桩 `claude` 的 `claude.log` 记下了这次 argv，证明 judge（`-p`）拿到了草案、dispatcher 组了 argv、daemon 真起了 worker。app 视图 `window.api.steward.listRuns({onlyOpen:true})` 列出该 run。
+- 边界：桩 worker 不会自己跑 `orca steward verify`，所以「verify → outcome」仍由第 43 批的进程级 E2E 覆盖；本冒烟只声称「到点 → 准入 → 判读 → 派发 → worker 起来」。
+
+**D. 冒烟发现的产品缺陷（未修，已裁定）**：**folder（非 git）workspace 的项目拿不到工作目录**。同一套冒烟在 `folder:<id>` 项目上先行跑过：trigger `accepted`，但 decision `escalate-ambiguous`（reason「the dispatch has no complete plan to run …」）并出 `router-error` 卡、没有 run——根因是 `projectWorkingDirectory`（`router-runtime.ts:100-107`）按最后一个 `::` 切 `worktreeId`，folder 的 `worktreeId` 没有 `::`，返回 null，`draftPlan` 因此拿不到 cwd。git 项目不受影响。修复需要由桌面/orcad 组合层注入 workspace → path 的解析器（运行时接口目前不暴露路径），属产品改动而非装置问题；本批只记录复现与结论，列入发布检查单第 5 项。
+
+**E. 装置入仓**：`tests/acceptance/steward-upgrade/`（README + `run/` 7 个验收脚本 + `cdp/` 4 个驱动 + `helpers/` 7 个 seed/asar 工具），脚本改为 `ACCEPT_ROOT` 可参数化、去掉测试机绝对路径；`RELEASE-CHECKLIST.md` 记 5 项发布前必须真机验证的事（签名 ShipIt、orcad 外壳、Win/Linux、feed 可达性、folder 缺口）。
+
+**F. 环境事实**：本机 `/Volumes/Work` 是 2TB 机械盘（`disk5s1`，SMART Verified），当日 IO 退化到 ~4.6 MB/s——`git status` 6.5 分钟、`ls` 4 秒；期间一次 `git status` 卡在不可中断 IO，留下的 `index.lock` 是本会话自己的进程（确认后终止并删除）。`electron-vite` 只构建 main 目标时在末尾 `plain-node-entry-guard`（要求 daemon-entry 在 15s 内退出）超时失败，判为慢盘环境 flake（该产物未被使用；冒烟走 asar 字节补丁）。测试机侧「解 asar 成 `Resources/app` 目录布局」的替代方案**不可行**：forked child / plugin host / pty spawn 等消费者硬编码 `Resources/app.asar.unpacked`，目录布局下 app 起不来（`[profile-state] Orca could not start profile persistence`）。
