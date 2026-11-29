@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Why: this file pins the whole runtime wiring (boot, tick, exit fan-out, dispatch placement for both git and folder projects) against the real runner and dispatch; splitting it would break the shared fixture and its process-wide singletons. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import type { StewardDispatchRuntime } from '../dispatch/dispatch-task'
@@ -965,5 +966,67 @@ describe('run costs (M4 §9)', () => {
     expect(lookup).not.toHaveBeenCalled()
     expect(store.getRunCost(runId)).toBeNull()
     expect(store.getRun(runId)?.state).toBe('running')
+  })
+})
+
+describe('startRouterRuntime places a folder project (M4 §7)', () => {
+  it('dispatches into the directory the host resolves, not the workspace id', async () => {
+    const folderPath = s.temporaryDirectory('steward-folder-')
+    const store = s.makeStore()
+    s.state.store = store
+    vi.spyOn(ledgerSingleton, 'getLedger').mockReturnValue(store)
+    store.upsertProject({
+      id: 'p-folder',
+      worktreeId: 'folder:abc',
+      kind: 'folder',
+      permissionLevel: 'standard'
+    })
+    wires.push(
+      startRouterRuntime({
+        store,
+        runtime: makeRuntime(),
+        folderPathOf: (id: string) => (id === 'abc' ? folderPath : null)
+      } as Parameters<typeof startRouterRuntime>[0] & {
+        folderPathOf: (id: string) => string | null
+      })
+    )
+    const actions = getRouterActions()
+    expect(actions).not.toBeNull()
+    await actions?.submit({
+      kind: 'message',
+      id: 'm-folder',
+      projectId: 'p-folder',
+      text: 'fix the build'
+    })
+    await settle()
+
+    const runs = store.listRuns()
+    // Mutation: keep the drafter on `projectWorkingDirectory` while the dispatcher resolves → the
+    // plan is refused (`draftPlan` null) and no run reaches the folder.
+    expect(runs).toHaveLength(1)
+    expect(runs[0]?.worktreeId).toBe('folder:abc')
+    expect(runs[0]?.cwd.startsWith(`${folderPath}/.orca/steward/runs/`)).toBe(true)
+  })
+
+  it('refuses to place a folder project whose host cannot resolve it, instead of inventing a path', async () => {
+    const store = s.makeStore()
+    s.state.store = store
+    vi.spyOn(ledgerSingleton, 'getLedger').mockReturnValue(store)
+    store.upsertProject({
+      id: 'p-folder',
+      worktreeId: 'folder:abc',
+      kind: 'folder',
+      permissionLevel: 'standard'
+    })
+    wire(store)
+    await getRouterActions()?.submit({
+      kind: 'message',
+      id: 'm-folder',
+      projectId: 'p-folder',
+      text: 'fix the build'
+    })
+    await settle()
+    // Mutation: let the runner fall back to the raw id → `folder:abc/.orca/...` lands beside the app.
+    expect(store.listRuns()).toEqual([])
   })
 })

@@ -72,6 +72,13 @@ export type RouterDeps = {
   budget?: (now: number) => BudgetPlan | null
   /** The runtime's stop channel; only ever called for a run that is still in flight. */
   stopRun(runId: string): Promise<'stopped' | 'already-ended' | 'failed'>
+  /**
+   * How the host places a worktree id (M4 §7). A folder workspace id, `folder:<id>`, carries no
+   * path; with an answer the dispatcher creates the per-task workspace under it, and a null answer
+   * refuses the dispatch instead of making a directory named after the id. Absent keeps the
+   * id-splitting fallback that git-only hosts and the tests have always used.
+   */
+  projectDirectory?(worktreeId: string): string | null
 }
 
 /** A person's answer to a card, as the view sends it (design §2.4). */

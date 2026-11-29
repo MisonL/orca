@@ -9,6 +9,7 @@ import type { LedgerStore } from '../steward/ledger/store'
 import { acquireStewardLease, type StewardLeaseOwner } from '../steward/lease/lease-owner'
 import { LEASE_RETRY_MS } from '../steward/lease/steward-lease'
 import { startRouterRuntime } from '../steward/router/router-runtime'
+import type { FolderPathLookup } from '../steward/router/project-directory'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 
 /**
@@ -64,11 +65,17 @@ type RouterLease = { store: LedgerStore; owner: StewardLeaseOwner; connection: S
 
 let routerLease: RouterLease | null = null
 
-/** The boot wiring a takeover reuses: the runtime thunk and §9's budget/usage readers. */
+/** The boot wiring a takeover reuses: the runtime thunk, §9's budget/usage readers, and folder paths. */
 type RouterInputs = {
   runtime: () => StewardDispatchRuntime | null
   budgetSettings?: () => StewardBudgetSettings | null | undefined
   runUsage?: RunUsageLookup
+  /**
+   * How a `folder:<id>` workspace is placed (M4 §7). Read on every dispatch, like the runtime, so a
+   * folder renamed, moved or removed between attempts is seen as it is then; null refuses that
+   * dispatch rather than creating a workspace under a path made of the id.
+   */
+  folderPathOf?: FolderPathLookup
 }
 
 /** What a viewer keeps so it can take the ledger over: the store and the wiring to judge with. */
@@ -117,7 +124,8 @@ export async function bootStewardLedgerAndRouter(
   providerReady: Promise<unknown>,
   runtime: () => StewardDispatchRuntime | null,
   budgetSettings?: () => StewardBudgetSettings | null | undefined,
-  runUsage?: RunUsageLookup
+  runUsage?: RunUsageLookup,
+  folderPathOf?: FolderPathLookup
 ): Promise<void> {
   const store = await bootStewardLedgerAfterProviderReady(providerReady)
   // Any earlier boot's mode — judging, or watching with a retry timer — ends here: this call is the
@@ -127,7 +135,15 @@ export async function bootStewardLedgerAndRouter(
   if (store === null) {
     return
   }
-  const context: ViewerContext = { store, inputs: { runtime, budgetSettings, runUsage } }
+  const context: ViewerContext = {
+    store,
+    inputs: {
+      runtime,
+      ...(budgetSettings === undefined ? {} : { budgetSettings }),
+      ...(runUsage === undefined ? {} : { runUsage }),
+      ...(folderPathOf === undefined ? {} : { folderPathOf })
+    }
+  }
   try {
     const dispatchRuntime = context.inputs.runtime()
     if (dispatchRuntime === null) {
@@ -180,7 +196,8 @@ async function becomeOwner(
     store,
     runtime: dispatchRuntime,
     ...(inputs.budgetSettings === undefined ? {} : { budgetSettings: inputs.budgetSettings }),
-    ...(inputs.runUsage === undefined ? {} : { runUsage: inputs.runUsage })
+    ...(inputs.runUsage === undefined ? {} : { runUsage: inputs.runUsage }),
+    ...(inputs.folderPathOf === undefined ? {} : { folderPathOf: inputs.folderPathOf })
   }).dispose
   return true
 }

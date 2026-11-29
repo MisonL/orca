@@ -232,7 +232,15 @@ function workspaceOf(
   }
   const projectId = ctx.trigger.projectId
   const projectWorktreeId = ctx.deps.store.getProject(projectId)?.worktreeId ?? projectId
-  const projectPath = pathOf(projectWorktreeId)
+  const projectPath =
+    ctx.deps.projectDirectory === undefined
+      ? pathOf(projectWorktreeId)
+      : ctx.deps.projectDirectory(projectWorktreeId)
+  // A project nobody can place is not a place to run in: refusing beats creating a workspace under
+  // a path made of the id itself.
+  if (projectPath === null) {
+    return null
+  }
   // A retry with no previous run is a task the ledger holds but has never started here; its own
   // workspace is still the right one, and `taskId` names it.
   const made = ensureTaskWorkspace({ projectPath, taskId }, (cwd, args) => {
@@ -253,9 +261,17 @@ function workspaceOf(
   return null
 }
 
-/** The directory half of Orca's `<repoId>::<path>` workspace id, or the id itself when it has none. */
-const pathOf = (worktreeId: string): string =>
-  worktreeId.slice(worktreeId.lastIndexOf('::') === -1 ? 0 : worktreeId.lastIndexOf('::') + 2)
+/**
+ * The directory half of Orca's `<repoId>::<path>` workspace id, or the id itself when it has none.
+ * A folder id is refused: it carries no path, and its host is the only one who can answer.
+ */
+const pathOf = (worktreeId: string): string | null => {
+  if (worktreeId.startsWith('folder:')) {
+    return null
+  }
+  const separator = worktreeId.indexOf('::')
+  return worktreeId.slice(separator === -1 ? 0 : separator + 2)
+}
 
 /** `git rev-parse HEAD` in the workspace, or null when it cannot be read: an absent fact, not a guess. */
 function baseShaOf(cwd: string): string | null {

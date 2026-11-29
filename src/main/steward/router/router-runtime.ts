@@ -14,6 +14,7 @@ import { notifyPreToolUse } from './pre-tool-use-wiring'
 import { reconcileUnjudgedRuns, reportStalledClaims } from './reconcile-unjudged'
 import { clearRouterActions, setRouterActions } from './router-actions'
 import { createRouterRunner, type RouterRunner } from './runner'
+import { projectCwdOf, projectDirectoryOf, type FolderPathLookup } from './project-directory'
 import { recordRunCostAtEnd } from './run-end-cost'
 import { createRouterSession } from './router-session'
 import { buildSnapshot } from './snapshot'
@@ -64,6 +65,13 @@ export type RouterRuntimeInput = {
    * process-wide clock; a test injects its own.
    */
   awakeClock?: Pick<AwakeClock, 'awakeSince' | 'settled'>
+  /**
+   * How a host places a folder workspace, whose ledger id is `folder:<workspace id>` and carries no
+   * path (§7's folder projects). The desktop reads its profile; a host without an answer leaves the
+   * lookup out, and folder projects then refuse instead of running in a path made of the id. Git
+   * worktree ids never need this: their own `<repoId>::<path>` carries the directory.
+   */
+  folderPathOf?: FolderPathLookup
 }
 
 /** What a stop asks of the runtime: the pane's handle, and the close that takes it back. */
@@ -92,18 +100,11 @@ function handleLookupOf(
 const STALL_SCAN_INTERVAL_MS = 60_000
 
 /**
- * The directory a project's work happens in: the path half of Orca's workspace id
- * (`<repoId>::<path>`), which is the same split `runner-dispatch`'s `workspaceOf` makes for the
- * project's own runs. An id without the separator names no path, and a guess here would point the
- * router's own session at whatever the id happens to look like.
+ * The directory a project's work happens in: `project-directory` reads both workspace shapes, and a
+ * host with no folder lookup leaves a folder project unplaced rather than guessing a path from its id.
  */
 export function projectWorkingDirectory(store: LedgerStore, projectId: string): string | null {
-  const worktreeId = store.getProject(projectId)?.worktreeId
-  if (worktreeId === undefined) {
-    return null
-  }
-  const separator = worktreeId.lastIndexOf('::')
-  return separator === -1 ? null : worktreeId.slice(separator + 2)
+  return projectCwdOf(store, projectId)
 }
 
 /**
@@ -212,8 +213,12 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
   // Before anything is wired: a runtime that cannot answer the lookup can never stop a run, and
   // discovering that on the person's first stop is worse than the boot logging it now.
   const handleLookup = handleLookupOf(runtime)
+  const folderPathOf = input.folderPathOf
   const session = createRouterSession({
-    cwdForProject: (projectId) => projectWorkingDirectory(store, projectId),
+    cwdForProject: (projectId) =>
+      folderPathOf === undefined
+        ? projectWorkingDirectory(store, projectId)
+        : projectCwdOf(store, projectId, folderPathOf),
     // A run names no project; its task does, and a task or run the ledger no longer holds is no
     // directory at all.
     projectOfRun: (runId) => {
@@ -234,7 +239,13 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     draftPlan: session.draftPlan,
     acceptance: session.acceptance,
     // The input already names the workspace and cwd: the runner read them off the project and run
-    // rows, so all this adds is where to start the process.
+    // rows, so all this adds is where to start the process. A folder id carries no path, so the
+    // same host lookup the drafter uses is what places its per-task workspaces.
+    ...(folderPathOf === undefined
+      ? {}
+      : {
+          projectDirectory: (worktreeId: string) => projectDirectoryOf(worktreeId, folderPathOf)
+        }),
     dispatch: (task) => dispatchTask({ ...task, runtime }),
     stopRun: createStopRun(store, stopRuntime),
     // §9's $ caps, read per dispatch so a settings change lands on the next judgement. Absent

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -831,6 +831,44 @@ describe('router runner', () => {
 
     expect(outcome).toMatchObject({ handled: false, reason: 'already-settled' })
     expect(s.state.store.getRun(runId)?.state).toBe('failed')
+    expect(s.state.dispatched).toHaveLength(0)
+  })
+
+  it('refuses a folder project nobody can place instead of making a directory named after its id', async () => {
+    // A folder workspace id is `folder:<id>` and carries no path. A host that supplies no resolver
+    // (or answers null) must not have one invented for it: the pre-fix dispatcher read the id itself
+    // as the path and created `folder:abc/…` beside the app's own cwd.
+    const folderInCwd = join(process.cwd(), 'folder:abc')
+    try {
+      const r = makeRunner()
+      s.state.store.upsertProject({
+        id: 'p1',
+        worktreeId: 'folder:abc',
+        kind: 'folder',
+        permissionLevel: 'standard'
+      })
+      await r.submit(msg('m-folder'))
+      expect(existsSync(folderInCwd)).toBe(false)
+      expect(s.state.dispatched).toHaveLength(0)
+      expect(s.state.store.listProjectEvents('p1').some((e) => e.kind === 'router-error')).toBe(
+        true
+      )
+    } finally {
+      rmSync(folderInCwd, { recursive: true, force: true })
+    }
+
+    // Mutation: fall back to the id when the resolver answers null → the dispatch succeeds against a
+    // path that does not exist; a promise rejection fails this half too. The resolver answers null,
+    // so a fallback's per-task directory would land beside the app's own cwd.
+    const placed = makeRunner({ projectDirectory: () => null })
+    s.state.store.upsertProject({
+      id: 'p1',
+      worktreeId: 'folder:abc',
+      kind: 'folder',
+      permissionLevel: 'standard'
+    })
+    await placed.submit(msg('m-folder-2'))
+    expect(existsSync(folderInCwd)).toBe(false)
     expect(s.state.dispatched).toHaveLength(0)
   })
 

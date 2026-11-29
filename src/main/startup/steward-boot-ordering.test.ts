@@ -224,6 +224,20 @@ describe('bootStewardLedgerAndRouter', () => {
     expect(startRouterRuntime).toHaveBeenCalledWith({ store, runtime, budgetSettings })
   })
 
+  it('hands the router the folder lookup, so a folder project is placed rather than refused', async () => {
+    // Mutation: drop the fifth argument → every folder dispatch is refused on a host that could
+    // place it, the gap the C-M4-21 smoke found.
+    const folderPathOf = (id: string): string | null => (id === 'abc' ? '/Users/me/folder' : null)
+    await bootStewardLedgerAndRouter(
+      Promise.resolve(),
+      () => runtime,
+      undefined,
+      undefined,
+      folderPathOf
+    )
+    expect(startRouterRuntime).toHaveBeenCalledWith({ store, runtime, folderPathOf })
+  })
+
   it('starts no router without a runtime, and does not throw for it', async () => {
     await expect(bootStewardLedgerAndRouter(Promise.resolve(), () => null)).resolves.toBeUndefined()
     expect(startRouterRuntime).not.toHaveBeenCalled()

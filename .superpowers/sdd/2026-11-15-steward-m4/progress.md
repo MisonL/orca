@@ -2091,3 +2091,30 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **E. 装置入仓**：`tests/acceptance/steward-upgrade/`（README + `run/` 7 个验收脚本 + `cdp/` 4 个驱动 + `helpers/` 7 个 seed/asar 工具），脚本改为 `ACCEPT_ROOT` 可参数化、去掉测试机绝对路径；`RELEASE-CHECKLIST.md` 记 5 项发布前必须真机验证的事（签名 ShipIt、orcad 外壳、Win/Linux、feed 可达性、folder 缺口）。
 
 **F. 环境事实**：本机 `/Volumes/Work` 是 2TB 机械盘（`disk5s1`，SMART Verified），当日 IO 退化到 ~4.6 MB/s——`git status` 6.5 分钟、`ls` 4 秒；期间一次 `git status` 卡在不可中断 IO，留下的 `index.lock` 是本会话自己的进程（确认后终止并删除）。`electron-vite` 只构建 main 目标时在末尾 `plain-node-entry-guard`（要求 daemon-entry 在 15s 内退出）超时失败，判为慢盘环境 flake（该产物未被使用；冒烟走 asar 字节补丁）。测试机侧「解 asar 成 `Resources/app` 目录布局」的替代方案**不可行**：forked child / plugin host / pty spawn 等消费者硬编码 `Resources/app.asar.unpacked`，目录布局下 app 起不来（`[profile-state] Orca could not start profile persistence`）。
+
+### 第四十五批（2026-11-30，folder 项目工作目录缺口修复：第 44 批 D 项）
+
+**缺口**：第 44 批 C 的冒烟暴露——`folder:<id>` 项目的 `worktreeId` 没有 `::`，`projectWorkingDirectory` 按最后一个 `::` 切分得 null，`draftPlan` 拿不到 cwd，到点 schedule 的决策落到 `escalate-ambiguous` + `router-error` 卡、不派发。同时 `runner-dispatch.ts` 的 `pathOf` 对无 `::` 的 id 回落为 id 本身——即使强行派发也会造出 `folder:abc/.orca/steward/runs/<task>` 这样的目录。修复前先以变异证实了后者：把 `pathOf` 退回旧写法后，新用例里一个 `folder:abc` 目录确实建在进程 cwd 下（现实现已拦截，故绿跑不建）。
+
+**改动**：
+
+- 新模块 `src/main/steward/router/project-directory.ts`：`projectDirectoryOf(worktreeId, folderPathOf?)` 是两种 id 形状的**唯一**读入口（git 取**第一个** `::` 之后的路径——repo id 是 uuid 不含 `::`、路径可能含；folder 只问宿主、空 id/无 resolver/null 答案一律 null；**并且只接受绝对路径**——resolver 返回相对路径会落在进程 cwd 下，这正是变异 m2 造出垃圾目录的形态）。`projectCwdOf(store, projectId, folderPathOf?)` 读项目行再委托。
+- `RouterDeps` 增可选 `projectDirectory?(worktreeId): string | null`；`runner-dispatch.ts` 的 `workspaceOf` 优先用它（null 即拒绝派发），回退 `pathOf` 则改为「`folder:` 前缀 → null」，不再把 id 当路径。
+- `RouterRuntimeInput.folderPathOf?`；session 的 `cwdForProject` 用 `projectCwdOf(..., folderPathOf)`、runner deps 注入 `projectDirectory`；未提供 resolver 时行为与之前一致（git 项目全走原路径）。
+- 桌面组合：`bootStewardLedgerAndRouter` 增第 5 个可选参数 `folderPathOf`、`RouterInputs` 增字段并透传到 `startRouterRuntime`；`main-process-ready.ts` 用 `state.store.getFolderWorkspaces()` 构造 resolver——**每次派发现读**（改名/移走/删除即时生效），`connectionId != null`（远端宿主上的 folder）与非绝对路径答 null。
+
+**TDD 与变异（全部实测）**：
+
+- 新用例先红：`router-runtime.test.ts` 的「places a folder project」用例在接线前 1 failed / 38 passed（runs 0≠1）。`project-directory.test.ts` 5 例；`runner.test.ts` 加 folder 拒绝用例（无 resolver 与 resolver 答 null 两半，断言不建目录、不派发、有 `router-error`）；`steward-boot-ordering.test.ts` 加「透传 folder lookup」用例。
+- 变异 m45-boot：删透传 → 只红 boot-ordering 新用例（sha 变 `87a169af…`，还原 `7afe2eec…`）。
+- 变异 m1：`pathOf` 不拒 `folder:` → 只红 folder 拒绝用例，且确实建出 cwd 下的 `folder:abc`（已确认清理，仓库内无残留）。
+- 变异 m2：`pathOf` 退回旧写法 → 同一用例变红（拦在「建目录」断言），跑后全盘搜索无 `folder:abc` 残留。
+- 变异 m3：去掉绝对路径守卫 → 只红「拒绝相对答案」新用例（sha 变后还原 `b61d2ac3…`）。
+
+**结果**：`src/main/steward/router` + `steward-boot-ordering.test.ts` 23 文件 374 例全绿；node `tsc --noEmit` 0 错；oxlint/oxfmt 干净（`router-runtime.test.ts` 超 800 行，按仓库惯例加文件级 `eslint-disable max-lines -- Why: …`）。
+
+**裁定与边界**：
+
+- **orcad 外壳不提供 resolver**（`StewardOrcadHostInput` 无 workspace 存储）：folder 项目在 orcad 下会被**拒绝派发并出 `router-error` 卡**（而非造路径）——这是保守方向，列为发布检查单的一部分，待 orcad 侧补 workspace 读；
+- **真机复测需重建包**：第 44 批 C 的冒烟用的是 live 包 + asar 字节补丁，不含本修复；发布检查单第 5 项（folder 缺口）**保持未勾**，复跑冒烟的 folder 版（`tests/acceptance/steward-upgrade/run/smoke-accept.sh`）要以含本提交的构建包为底；
+- `runner-runtime.test.ts` 用例通过 `as Parameters<typeof startRouterRuntime>[0] & { folderPathOf }` 绕过当时的类型缺口，类型已就位后该断言仍成立（可选字段），未改。
