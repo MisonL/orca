@@ -39,9 +39,11 @@ ACL, and a real ShipIt swap replaces the very bundle the harness patches.
       and that a rate-limited or unreachable feed leaves the app running with an `error` status
       (never a half-quit).
 
-## 5. Follow-up product gap (not a release blocker for git projects)
+## 5. Folder (non-git) projects
 
-- [ ] Folder (non-git) workspaces: `projectWorkingDirectory` cannot resolve `folder:<id>`, so
-      schedules and external events for a folder project escalate as `router-error`. Fix by
-      injecting a workspace-path resolver from the desktop/orcad composition and add a test with
-      a folder-shaped `worktreeId`. See `README.md` "Known gap".
+- [ ] Re-smoke folder projects from a build that contains the `project-directory.ts` fix
+      (batch 45): schedules and external events for a folder project must dispatch into
+      `<folderPath>/.orca/steward/runs/<taskId>` instead of escalating as `router-error`. A
+      folder with no local absolute path (a remote host's folder, or orcad, which passes no
+      lookup) is expected to be **refused** with an error card. Run `run/smoke-accept.sh`. See
+      `README.md` "Gap found by the smoke".

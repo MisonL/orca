@@ -88,13 +88,21 @@ product change. A rebuild through `build:unpack` is the supported path when time
 (`Resources/app`) does **not** boot: several consumers hardcode `Resources/app.asar.unpacked`
 (forked children, plugin host, pty spawn), which a plain directory cannot satisfy.
 
-## Known gap found by the smoke
+## Gap found by the smoke (fixed in code, not yet re-smoked)
 
-A **folder** workspace's `worktreeId` is `folder:<id>` (no `::`), and
-`projectWorkingDirectory` (`src/main/steward/router/router-runtime.ts`) splits on the last `::`.
-The router therefore has no directory for a folder project: `draftPlan` returns null and the
-decision escalates as `router-error` ("the dispatch has no complete plan to run"). Git
-workspaces are unaffected. Reproduction: create a folder workspace, seed the project row, create
-a due schedule — the ledger shows trigger `accepted` + decision `escalate-ambiguous` and no run.
-Fixing it needs a workspace-path resolver injected by the desktop/orcad composition, not a
-string split; it is tracked as a follow-up rather than patched inside the acceptance harness.
+A **folder** workspace's `worktreeId` is `folder:<id>` (no `::`), and the router used to split
+worktree ids on `::` for the project's cwd. For a folder project that produced no directory:
+`draftPlan` returned null and the decision escalated as `router-error` ("the dispatch has no
+complete plan to run"), while the dispatcher's fallback would have created a directory named
+after the id. Git workspaces were unaffected.
+
+Both shapes now go through `src/main/steward/router/project-directory.ts`; the desktop passes a
+lookup built from the profile's folder workspaces (`bootStewardLedgerAndRouter`'s last argument),
+and a folder with no absolute, local path is **refused** (an error card, no run) instead of being
+placed under an invented path. The orcad shell still passes no lookup, so folder projects are
+refused there.
+
+Re-smoking the folder flavour (`run/smoke-accept.sh`) needs a build that contains this change —
+the byte-patched copy of a shipped bundle does not. Expected after the fix: trigger `accepted`,
+decision `dispatch`, a run whose cwd is `<folderPath>/.orca/steward/runs/<taskId>`, and a daemon
+PTY.
