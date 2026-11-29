@@ -2006,3 +2006,29 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 真实更新退出链上，daemon 形态（桌面用 daemon / orcad）不再产生「因升级中断、将以 --resume 续跑」的卡片；窗口形态（in-process 或 degraded fallback）行为不变（仍是逐条 note）。
 - `onBeforeUpdateQuit` 的装配（`main-window-core-services.ts:157-166`）不变，钩子仍不抛、失败只记日志。
 - 仍未覆盖：真实 ShipIt/签名包更新链没跑过，所以本修复只在单测层面被验证；`update-continuity` 闸门维持。
+
+### 第四十二批（2026-11-29，§6.3 补齐两角：默认形态 orcad/serve 的重启实测 + 被打断 run 的 `--resume` 续跑端到端）
+
+**A. 默认形态（`orca serve`）实测（`results/20261129-122355-serve`）**
+
+- 从 ssh 直接跑 bundle 的 serve 模式可以起来：`Orca --serve --serve-port=7801 --serve-no-pairing --user-data-dir=…`，输出 `Orca server ready`、`Bound endpoint ws://0.0.0.0:7801`；daemon 由它拉起（token/pid/sock 都在 profile 里）。它自己声明 keychain 不可用并把 secrets 落成明文（`[secrets] … stored unencrypted`）——serve 形态对无 GUI 的钥匙串问题是**优雅降级**，不像桌面 app 会卡住。
+- 在该 daemon 里起 worker、seed run（pty 用会话 id）后 `SIGTERM` serve（`serve-signal-handlers` 的 `SIGTERM → quitApplication`，即 supervisor 重启路径）：`serve=no daemon=yes worker=yes`；再起 serve：**daemon pid 不变**、worker 同一进程、账本 run 仍 `running`、事件只有 `started`。
+- serve 日志：`[steward] this host has no terminal to recover into; leaving 1 run(s) untouched`——headless 宿主按设计不替 run 做恢复，run 原地继续。**默认形态的「升级重启不中断」在 serve 上成立**。
+
+**B. 续跑（窗口形态的「续跑」半边）端到端（`results/20261129-125347-resume`）**
+
+装置补两块：
+
+1. 通过 renderer API 造一个**真实 folder workspace**：`projectGroups.create({name,parentPath})` → `folderWorkspaces.create({projectGroupId,name,folderPath})`，worktreeId 即 `folder:<id>`。没有它，recovery 的 `createTerminal('id:'+worktreeId)` 必然 `selector_not_found`（前两轮的「续跑失败」全是这个装置缺口）。
+2. `seed-run2.mjs` 按 dispatcher 的记录形状写 recipe：`agent_command` 记**完整命令行**（桩的绝对路径 + `--permission-mode acceptEdits`）、`agent_args`、`agent_env`（`ORCA_STEWARD_RUN/ORCA_STEWARD_TASK`）、`cwd`、`providerSessionId`。另修 seed 的 cwd 推导：`folder:<id>` 没有 `::`，旧逻辑切出 `older:…` → 首跑 `needs-human: cwd-missing`。
+
+实测：run `resume-20261129-125401`（pty `acceptance-…`，session `stub-session-123`，cwd=项目目录）→ **杀掉 daemon + launcher + worker**（PTY 真的没了）→ AppleEvent 退出、删 keychain 项、重启 app → boot 恢复：
+`started → recovery(recovery-claimed) → recovery(permission-replayed) → recovery(recovered)`，run 回到 `running`，ptyId 变成 `folder:<id>@@b0895156`；`recovered` 事件的 payload 记录 `kind:"resume"`、`argv:["…/bin/claude","--permission-mode","acceptEdits","--resume","stub-session-123"]`（**恰好一个 `--resume`**）、`env` 与 `workspace` 原样回放；app 视图 `listRuns({onlyOpen:true})` 列出该 run（running，新 pty）。
+桩日志同时留下两行：原 worker（`argv=--permission-mode acceptEdits`）与恢复后的 worker（`argv=--plugin-dir …/orca-agent-view --permission-mode acceptEdits --resume stub-session-123`）。
+
+**仍未验证（据此维持 `update-continuity`）**
+
+- **「标注」半边**没有实跑：`markStewardRunsForUpdateRestart` 只在 updater 的 `onBeforeUpdateQuit` 里跑，而触发它需要 pending update。本机 updater feed 指向真上游（`1.4.281`），装它等于把测试包换成上游构建，不能用来验收；该钩子的行为目前只有单测（第 41 批）与代码事实（写入 `upgrade-interrupted:` note）支撑。
+- 真实 ShipIt/签名包替换链、跨版本 verify 证据（§6.3 ①②③④：过渡模式 `appendCommandEvidence`、marker、`evidence: written|missing`）与崩溃矩阵 `update` 场景照旧未做。
+
+**装置落盘**：`serve-accept.sh`、`resume-accept.sh`、`seed-run2.mjs`、`setup-workspace.js`（测试机 `~/accept/` 下）。folder workspace 的 pty 记录形状是 `<worktreeId>@@<sessionId>`，后续 seed/断言都按这个形状核对。
