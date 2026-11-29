@@ -1954,3 +1954,33 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 本轮用 root `eslogger signal` 追过 SIGTERM 来源（未逐条分析完成）；在找到 `stopped-pids.txt` 证据后已不需要它。真正要记的测试环境边界是「keychain 未解锁或存在未授权项时，app 主线程会卡在 Security 框架，导致 quit、CDP evaluate、`claude --version` 探测全部表现为超时」。
 
 **装置修正（本轮落在测试机上的）**：`~/accept/projects/acceptance/bin/claude` 对 `--version`/`-v` 立即回答（否则 app 探测 agent 时挂起、主线程卡 Security）；`full-accept.sh` 改用 AppleEvent 退出、per-pid 精确停/起、sessionId 作为 ptyId，并把每一步的事实写进 `results/<ts>/`；`quit2.sh` / `clientless.sh` / `view-check.sh` 各自可单独复跑。测试机上那轮 `eslogger`（sudo 起的）已停、临时 worker 与 app 已清理，未动仓库。
+
+### 第四十批（2026-11-29，§6.3 守护形态：同路径换包端到端（含 app 视图）通过；窗口形态前提与现实现不符的实证）
+
+**起因**：第 39 批的守护形态证据是「两个不同路径的包」；真实更新是同**一个安装路径**上的 bundle 被 ShipIt 替换。本批把装置改成同路径换包，并把上一批缺的「app 自己的视图」补上。
+
+**新踩到的两个装置坑（都再次说明「看似产品失败」有多容易造出来）**
+
+1. **ad-hoc 签名导致 keychain 项在换二进制后失配**：v1 建的 `orca Safe Storage` 项 ACL 绑在它的 code identity（无稳定身份）上；同路径换成 v2 的二进制后，v2 首次访问卡在 Security 框架（`sample` 主线程栈 `SecItemCopyMatching → … → CSSM_DecryptDataFinal → mach_msg`），表现为 v2 的页面与 CDP 全部超时（`wait-page` 150 秒超时、`/json` 空），而 v1 一切正常。处置：**每次换构建后、起新二进制前** `security delete-generic-password -s "orca Safe Storage"`；删除后同一路径的 v2 在 25 秒内出页面、`steward-runs` 正常应答。真正签名的发布包凭 team ID 继承 ACL，不会遇到这条。
+2. **按 bundle 路径 pkill 会连 daemon 一起杀**：daemon 的 cmdline 是 `<Bundle>/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper --… daemon-entry.js`，`pkill -f "<Bundle>/Contents/"` 命中它。10:29 手动重启 v2 前就是这样杀掉 daemon 的，于是 v2 的 boot 恢复把 run 正确判成「pty 已死」→ restart → `needs-human`。与第 38 批同一类错误（那次是 `pids1` 含 daemon），再登记一次：**停 app 只按主进程 pid 或 `MacOS/Orca ` 精确后缀**。
+
+**同路径换包端到端（`~/accept/run/swap-accept.sh`，`results/20261129-104536`，全部实测）**
+
+- v1 = 1.4.214 装到固定路径 `~/accept/live/Orca.app`（`cp -R` + `codesign --force --deep -s -`），起 daemon 78739、worker 78915；run `swap-20261129-104617` 的 ptyId 记 daemon 会话 id（`acceptance-swap-…`）。
+- AppleEvent Quit → `app=no daemon=yes worker=yes`。
+- **同一路径**删掉 bundle、换入 1.4.215（asar sha `df4f89dd…` → `b3452b1d…`），删 keychain 项后拉起 v2。
+- v2 起来后：daemon pid 仍 78739（`samePid=yes`）；app 日志 `[daemon] Preserving daemon launched before the current app bundle was installed because it owns 1 live session`；worker 同一 pid；账本 run 仍 `running`、事件只有 `started`；**app 自己的视图** `window.api.steward.listRuns({onlyOpen:true})` 列出该 run（`id/state/projectId/worktreeId/ptyId/cwd` 齐全）。
+
+**代码核对：窗口形态的设计前提在现实现里不成立（新偏差）**
+
+- `src/main/ipc/pty/kill-all.ts:5`：`killAllPty()` 只在 `localProvider instanceof LocalPtyProvider` 时 `killAll()`；daemon 装进 registry 后它是适配器，**daemon 会话不受影响**。升级链上的 `releaseSessionsForInstaller()`（`updater/lifecycle/updater-installer-session-release.ts:5`）只调它 + 摘窗口 close 守卫；`update-install-exit-watchdog` 到点 `app.exit(0)`，也不碰 daemon。
+- 而桌面 app 用的是 daemon provider（`startDaemonPtyProvider`，本批的 daemon/会话即它起的）。所以 §6.3 表格「窗口常开形态：升级流程 `killAllPty` → worker 进程被杀」在**当前实现**不成立——桌面的 PTY 也在 daemon，升级同样不中断。
+- 连带影响（登记，暂不修码）：`updater/update-interrupt-hook.ts` 的窗口形态会在更新退出时给**每个 open run** 写 `upgrade-interrupted:` note（「将以 --resume 续跑」）。若 PTY 根本不会死，这就是把没被打断的 run 标成被打断。**裁定**：修复方向应是按「PTY 是否真的会丢」决定 mode（例如按 provider 是否为 `LocalPtyProvider`），但这条只能在真实更新退出链上验证；闸门未开、真实更新链未跑之前改它，等于把未验证的修复塞进更新退出链。列为下一步待办。
+
+**续跑路径为什么还没测（装置保真度边界）**
+
+让 pty 真的死掉后，v2 boot 恢复走 restart：一条以 `createTerminal('id:<worktreeId>')` 重建，本 profile 无 workspace 行 → `selector_not_found`；另一条按 run 记录的 argv（我们的 seed 写 `["claude"]`）重启 → PATH 无此命令 → `spawn returned null`；两者都落 `needs-human`。真实 dispatcher 会记录绝对命令与 `agentEnv`、且 worktree 行存在，所以这两条是**装置**问题，不是「产品不会续跑」的结论。测 `--resume` + 标注前，装置要先补真实 workspace/recipe。
+
+**结论**：守护形态（桌面 app、同路径换包、ad-hoc 包）端到端通过，含 app 视图。`update-continuity` 闸门**仍然维持**，理由只剩三条：① 默认形态 orcad（`orca serve`）未测；② 真实 ShipIt/签名包更新链未跑；③ 窗口形态的标注语义与现实现冲突、续跑路径未验证。
+
+**装置落盘**：`swap-accept.sh`（同路径换包，含换包前删 keychain 项、v2 起来后读 view）；沿用 `full-accept.sh`、`quit2.sh`、`clientless.sh`。测试机上本轮起的 app/daemon/launcher 已清理；仓库未改码。
