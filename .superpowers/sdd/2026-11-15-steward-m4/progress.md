@@ -1984,3 +1984,25 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **结论**：守护形态（桌面 app、同路径换包、ad-hoc 包）端到端通过，含 app 视图。`update-continuity` 闸门**仍然维持**，理由只剩三条：① 默认形态 orcad（`orca serve`）未测；② 真实 ShipIt/签名包更新链未跑；③ 窗口形态的标注语义与现实现冲突、续跑路径未验证。
 
 **装置落盘**：`swap-accept.sh`（同路径换包，含换包前删 keychain 项、v2 起来后读 view）；沿用 `full-accept.sh`、`quit2.sh`、`clientless.sh`。测试机上本轮起的 app/daemon/launcher 已清理；仓库未改码。
+
+### 第四十一批（2026-11-29，`update-interrupt` 的 mode 改由「终端在哪」决定：daemon 形态不再写「因升级中断」的假卡）
+
+**起因**：第 40 批记录的真实偏差——`killAllPty()` 只结束 in-process provider（`kill-all.ts:5`），桌面 app 的 PTY 在 daemon 里，升级根本不中断；但 `update-interrupt-hook.ts` 按「本进程有 router」就一律按窗口形态给每个 open run 写 `upgrade-interrupted:` note，等于把没被打断的 run 标成被打断。
+
+**改动（两个文件）**
+
+- `src/main/steward/updater/update-interrupt-hook.ts`：mode 由 `daemonOwnsFreshPersistentPtys()`（`daemon/daemon-provider-state.ts`）决定——daemon 真的拥有终端时按 `'daemon'`（不写卡），否则按 `'window'`（逐条写 note）。新增测试缝 `daemonOwnsPersistentPtys`，生产读真实 provider。文件头注释改为「mode 跟着终端的归属走，不跟着 shell 形态走」。
+- 为什么用 `daemonOwnsFreshPersistentPtys` 而不是 `killAllPty` 自己的 `instanceof LocalPtyProvider`：degraded provider（daemon 不可用时的 in-process fallback）会随进程消失但 `killAllPty` 不杀它——按它判会**漏标**；`daemonOwnsFreshPersistentPtys` 把 degraded 判为「daemon 不拥有」，与「quit 时真会丢」一致。
+
+**TDD / 变异（全部实测）**
+
+- 新用例 `does not mark when the daemon owns the terminals` 先红：`{mode:'window', marked:1}` vs 期望 `{mode:'daemon', marked:0}`，且无 `interrupted` 事件。
+- 实现后：`update-interrupt-hook.test.ts` + `update-interrupt.test.ts` **2 文件 / 8 例全绿**（单 worker、no-file-parallelism）。
+- m1（恒 `'window'`）→ 只红 daemon 用例；m2（恒 `'daemon'`）→ 只红 window 用例；两份变异都用 `cp` 落盘并核 sha（m1 `d5c5f6a8…`、m2 `e27eff41…`），还原后 sha `9d744a31aef112f8` 与改动前一致。
+- `node node_modules/typescript/bin/tsc --noEmit -p config/tsconfig.node.json --composite false`：exit 0、`error TS` 0 处（重定向后 grep）。本改动只在 main，未跑 web/cli。
+
+**影响与边界**
+
+- 真实更新退出链上，daemon 形态（桌面用 daemon / orcad）不再产生「因升级中断、将以 --resume 续跑」的卡片；窗口形态（in-process 或 degraded fallback）行为不变（仍是逐条 note）。
+- `onBeforeUpdateQuit` 的装配（`main-window-core-services.ts:157-166`）不变，钩子仍不抛、失败只记日志。
+- 仍未覆盖：真实 ShipIt/签名包更新链没跑过，所以本修复只在单测层面被验证；`update-continuity` 闸门维持。

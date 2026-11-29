@@ -53,7 +53,7 @@ afterEach(() => {
 })
 
 describe('markStewardRunsForUpdateRestart', () => {
-  it('marks when this process owns the router', () => {
+  it('marks when this process owns the router and its terminals die with it', () => {
     const store = storeWithOpenRun()
     setRouterActions({
       submit: async () => ({ handled: false, decisionId: 0, reason: 'nothing-to-do' }),
@@ -61,11 +61,35 @@ describe('markStewardRunsForUpdateRestart', () => {
     })
     // Mutation: skip the router check's inverse (mark when there is NO router) → the viewer case below
     // writes into orcad's ledger.
-    expect(markStewardRunsForUpdateRestart('2.0.0', { store, now: 5 })).toMatchObject({
+    expect(
+      markStewardRunsForUpdateRestart('2.0.0', {
+        store,
+        now: 5,
+        daemonOwnsPersistentPtys: () => false
+      })
+    ).toMatchObject({
       mode: 'window',
       openRuns: 1,
       marked: 1
     })
+  })
+
+  it('does not mark when the daemon owns the terminals, because nothing is interrupted', () => {
+    const store = storeWithOpenRun()
+    setRouterActions({
+      submit: async () => ({ handled: false, decisionId: 0, reason: 'nothing-to-do' }),
+      handleHumanAction: async () => undefined
+    })
+    // Mutation: ignore who owns the terminals and always use the window mode → this run gets a card
+    // saying an upgrade interrupted it while its PTY keeps running in the daemon.
+    expect(
+      markStewardRunsForUpdateRestart('2.0.0', {
+        store,
+        now: 5,
+        daemonOwnsPersistentPtys: () => true
+      })
+    ).toMatchObject({ mode: 'daemon', openRuns: 1, marked: 0 })
+    expect(store.listProjectEvents('p1').filter((e) => e.kind === 'interrupted')).toEqual([])
   })
 
   it('does not touch the ledger when another process owns the router', () => {
