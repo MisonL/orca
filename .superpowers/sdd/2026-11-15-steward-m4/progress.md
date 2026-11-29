@@ -2032,3 +2032,29 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 真实 ShipIt/签名包替换链、跨版本 verify 证据（§6.3 ①②③④：过渡模式 `appendCommandEvidence`、marker、`evidence: written|missing`）与崩溃矩阵 `update` 场景照旧未做。
 
 **装置落盘**：`serve-accept.sh`、`resume-accept.sh`、`seed-run2.mjs`、`setup-workspace.js`（测试机 `~/accept/` 下）。folder workspace 的 pty 记录形状是 `<worktreeId>@@<sessionId>`，后续 seed/断言都按这个形状核对。
+
+### 第四十三批（2026-11-29，§6.3 跨版本 verify 证据补齐：模块级集成测试 + 真 CLI 进程级 E2E）
+
+**A. 新测试 `src/main/steward/ledger/upgrade-mid-flight-verify.test.ts`（3 例，全绿）**
+
+用真实 v8 fixture（`store-schema-v8-fixture.test-support`）跑「verify 跨过升级尝试」的三种时序：
+
+1. run 还在飞 → `runLedgerMigration` 报 `not-drained`、marker 被清、库仍 8；随后迟到的 `appendCommandEvidence` **写在 v8 上**（只多一行 `command` 事件，v8 各表逐行不变，且 `steward_lease` 不存在）。
+2. run 结束（drain）→ 迁移 `8→11`；v8 各表逐行不变（**按迁移前列清单比对**）、`steward_lease` 出现、`migration-done` 恰一条、升级后 append 仍成功。
+3. marker 抬起时 append 报 `migration-in-progress` 并**不写**。
+
+第一版断言用 `SELECT *` 比对，被 v9 追加列（`steward_projects.autoPausedUntil/autoPausedReason/updatedAt`）打红——这本身是「v9 纯追加」的实证；改成按迁移前 `PRAGMA table_info` 列清单比对后全绿。变异提示写在文件头：让 `appendCommandEvidence` 走 owner 的 `openLedger`（要求 v9）会把第 1 种时序变成抛错、证据丢失。
+
+**B. 进程级 E2E（测试机 bundle 自带 CLI，`~/accept/verify-e2e`，`/tmp/verify-e2e.sh`）**
+
+`node <bundle>/out/cli/index.js steward verify` 可脱离 Electron 独立跑。用 `seed-v8.mjs`（从 repo fixture 现取的真实 v8 DDL）造带 in-flight run 的 v8 账本：
+
+1. `steward verify --run run1 -- sleep 1` → `evidence: written`、rc 0、库仍 8、多一条 `command` 事件；
+2. `steward verify --run run1 -- sh -c 'exit 3'` → **rc 3 且 `evidence: written`**（§6.3 ④ 的「退出码不与证据共用通道」实测）；
+3. marker 抬起 → `steward verify: evidence not recorded (migration-in-progress)` + `evidence: missing`，rc=命令自己的 0，**没有写**；
+4. run 在飞时 `steward migrate` → rc 3、`drained: false (1 run(s) still in flight: run1)`、库未动；
+5. run 结束后 `steward migrate` → `migrated: 8->11`、rc 0；
+6. 迁移后新插一个 in-flight run2 再 `verify` → `evidence: written`（v11 上正常）；`SELECT` 确认 v8 的 run 行（id/state/cwd）不变、`migration-done` 1 条、`steward_lease` 存在；
+7. 顺带确认 verify 的拒绝语义：run 已终态时 rc 2（拒绝，不是证据失败），与「exit 1 只表示命令自己失败」的设计一致。
+
+**结论**：§6.3 的跨版本 verify 证据（①②③④）在模块层与真 CLI 进程层都已补齐并可复跑。`update-continuity` 闸门**仍维持**——只剩两条不可在本机验证的：① 窗口形态的 **pre-quit 标注**（需要 pending update，而本机 feed 指向真上游 1.4.281，装它等于把测试包换成上游构建）；② 真实 ShipIt/签名包替换链。崩溃矩阵 `update` 场景不在本仓（此前台账提到的 harness 未入库），改由本批的进程级 E2E 覆盖其「升级窗口内写入」的实质。
