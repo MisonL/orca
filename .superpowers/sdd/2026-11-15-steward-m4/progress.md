@@ -2118,3 +2118,20 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - **orcad 外壳不提供 resolver**（`StewardOrcadHostInput` 无 workspace 存储）：folder 项目在 orcad 下会被**拒绝派发并出 `router-error` 卡**（而非造路径）——这是保守方向，列为发布检查单的一部分，待 orcad 侧补 workspace 读；
 - **真机复测需重建包**：第 44 批 C 的冒烟用的是 live 包 + asar 字节补丁，不含本修复；发布检查单第 5 项（folder 缺口）**保持未勾**，复跑冒烟的 folder 版（`tests/acceptance/steward-upgrade/run/smoke-accept.sh`）要以含本提交的构建包为底；
 - `runner-runtime.test.ts` 用例通过 `as Parameters<typeof startRouterRuntime>[0] & { folderPathOf }` 绕过当时的类型缺口，类型已就位后该断言仍成立（可选字段），未改。
+
+### 第四十六批（2026-11-30，folder 项目真机复测通过：第 45 批修复的端到端验证）
+
+**结果（真机，`~/accept/dist-staging/Orca.app` = 含 `8294dc3456` 的 dist 构建，ad-hoc 重签名）**
+
+- 到点 schedule → trigger `state=accepted`（闸门放行）→ decision `rule=external-task`、`verdictKind=dispatch`、reason「an external event arrived for an object no task is working on」→ run `da6d056e…` `state=running`，`pty_id=folder:<id>@@cc3401b6`（daemon 会话），`cwd=<folderPath>.steward/worktrees/<taskId>`（该 folder 指向的目录本身是 git 仓库，per-task 工作区按 git worktree 形态创建——resolver 只负责「项目在哪」，工作区形态由项目目录内容决定）。
+- app 自己的视图 `window.api.steward.listRuns({onlyOpen:true})` 列出该 run；`claude.log` 有草拟（`-p`）与派发两次调用。修复前同一装置：`escalate-ambiguous` + `router-error` 卡、无 run。
+
+**根因更正（重要）**：前三轮复测失败（11:03、11:39、11:41 都 escalate）**不是**产品缺陷——桩 `claude` 所在目录 `~/accept/projects/acceptance/bin` 已不在登录 shell 的 PATH 上（第 44 批冒烟时临时加过、之后 `.zprofile` 被还原）。router 的 `runProcess` 走登录 shell 找不到 `claude`，异常被吞，`draftPlan` 返回 null，决策退化为「no complete plan」。判据：`~/accept/claude.log` 不存在（草拟没发生）。把 `export PATH="$PATH:$HOME/accept/projects/acceptance/bin"` 加回 `~/.zprofile`（备份 `.zprofile.bak-20261130-*`）后一次通过。此坑已写入装置 README（stub 必须上登录 PATH，否则 escalate 与产品 bug 不可区分）。
+
+**装置增补（入仓）**
+
+- `helpers/asar-remap-main.mjs`：把发布包 asar 头里的 `out/main/index.js` 与「入口的传递 require 闭包」chunk 条目标成 `unpacked` 并写入磁盘文件的 integrity（Electron 对 unpacked 条目校验哈希），其余条目与所有打包字节不动、头槽位原地重写。用于「只重建 main 目标 → 换进现有包」而不必整包重打。
+- `helpers/asar-open-gate.mjs` 重写：同时支持闭闸形态（`e=>e!==`update-continuity``）与开闸形态（列表即全集），并支持 asar 内或 unpacked 的 `out/main/index.js` 两种目标。本批 dist 构建已是开闸（`IN_PLACE = new Set(ADMISSION_PREREQUISITES)` 编译为单列表 + `filter(t=>!e.has(t))`），无需补丁。
+- `run/smoke-folder.sh` 增加 `SMOKE_APP` 覆盖；README 新增「Rebuilding just out/main into an existing bundle」小节与 PATH 坑。
+- 过程坑：`electron-builder --dir` 的 afterPack `verify-skills-cli-runtime` 会因 `out/cli/handlers/steward.js` 需要 `../../main/steward/...` 的 unpacked 源文件而失败（本 fork 的 out/main 是打包单文件）；但失败前的 asar 产物本身完整可用（asar 内 main 即新代码），冒烟直接以该 dist 为包。真机上传走 `tar`（212MB 压缩包），HDD 打包约 7 分钟。
+- 新包必须带 `.app` 后缀：`open -a` 对无后缀目录报「executable is missing」。

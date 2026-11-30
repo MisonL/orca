@@ -46,6 +46,12 @@ edit the two path constants for a different host. Inside the shell scripts, `$H`
   hangs in `SecItemCopyMatching` — quit timeouts and CDP `Runtime.evaluate` timeouts follow.
 - The stub `projects/acceptance/bin/claude` must answer `--version` immediately, or the agent
   probe blocks the main thread. It answers the router's `-p` judgement too (see its header).
+- **The stub's directory must be on the app's login-shell PATH** (e.g. one line in
+  `~/.zprofile`). The router drafts with `runProcess` under a login shell; a missing `claude`
+  makes the draft silently return null, and the decision degrades to `escalate-ambiguous`
+  ("the dispatch has no complete plan") with **no `claude.log` written** — indistinguishable
+  from a product bug unless you check for that file. This was the folder smoke's real blocker
+  on 2026-11-30, not the folder resolver.
 - Stop apps only by the main-process pid or the `MacOS/Orca ` suffix. `pkill -f
   "<Bundle>/Contents/"` also matches `<Bundle>/Contents/Frameworks/Orca Helper.app/…/daemon-entry.js`
   and kills the daemon whose survival is the thing under test.
@@ -107,3 +113,30 @@ Re-smoking the folder flavour (`run/smoke-folder.sh`) needs a build that contain
 the byte-patched copy of a shipped bundle does not. Expected after the fix: trigger `accepted`,
 decision `dispatch`, a run whose cwd is `<folderPath>/.orca/steward/runs/<taskId>`, and a daemon
 PTY.
+
+## Rebuilding just `out/main` into an existing bundle
+
+A release bundle packs `out/main/index.js` (and its chunks) inside `app.asar`, so copying a
+rebuilt `out/main` into `app.asar.unpacked` alone changes nothing: Electron resolves the entry
+through the archive header, whose chunk entries carry the old hash names. Two helpers make the
+swap work without a full `build:unpack`:
+
+```sh
+# 1. Build only the main target (minutes, not a full package build).
+ORCA_ELECTRON_VITE_TARGET=main node config/scripts/run-electron-vite-build.mjs \
+  --config config/electron-vite-target.config.cts --ignoreConfigWarning
+
+# 2. Point the archive's out/main at the files on disk. The header is rewritten in place inside
+#    its existing slot; packed bytes, other entries and every offset stay untouched.
+node helpers/asar-remap-main.mjs "$ACCEPT_ROOT/live/Orca.app/Contents/Resources/app.asar" out/main
+
+# 3. Copy the rebuilt entry + chunks over the bundle's unpacked tree, then re-sign.
+tar -czf main.tgz -C out/main index.js chunks
+# (on the host) tar -xzf main.tgz -C "$ACCEPT_ROOT/live/Orca.app/Contents/Resources/app.asar.unpacked/out/main"
+codesign --force --deep --sign - "$ACCEPT_ROOT/live/Orca.app"
+```
+
+`helpers/asar-remap-main.mjs` writes integrity blocks from the files on disk (Electron faults on
+an unpacked entry whose hash does not match) and lists only the chunks the rebuilt entry actually
+requires, because the header slot is a fixed length. `helpers/asar-open-gate.mjs` now accepts
+either the archive or an unpacked `out/main/index.js` and both gate shapes.
