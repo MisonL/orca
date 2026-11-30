@@ -45,7 +45,9 @@ ACL, and a real ShipIt swap replaces the very bundle the harness patches.
       accepted, the `external-task` rule dispatched, and the run was live in the daemon PTY with
       cwd under the folder project (`<folderPath>.steward/worktrees/<taskId>` — the folder itself
       is a git checkout, so the workspace is a per-task worktree). A folder with no local
-      absolute path (a remote host's folder, or orcad, which passes no lookup) is expected to be
+      absolute path (a remote host's folder, or an id no profile row names) is expected to be
       **refused** with an error card — that half was not exercised on hardware; the unit cases
-      pin it. Gotcha found on the way: the stub `claude` must be on the app's login-shell PATH or
+      pin it. The daemon places folders too since batch 47 (`orcad-steward.ts` builds the same
+      lookup from its profile store); the orcad form itself is still unexercised on hardware.
+      Gotcha found on the way: the stub `claude` must be on the app's login-shell PATH or
       drafting silently degrades to `escalate-ambiguous` (see `README.md`).

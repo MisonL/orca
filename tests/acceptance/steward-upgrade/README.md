@@ -106,8 +106,10 @@ after the id. Git workspaces were unaffected.
 Both shapes now go through `src/main/steward/router/project-directory.ts`; the desktop passes a
 lookup built from the profile's folder workspaces (`bootStewardLedgerAndRouter`'s last argument),
 and a folder with no absolute, local path is **refused** (an error card, no run) instead of being
-placed under an invented path. The orcad shell still passes no lookup, so folder projects are
-refused there.
+placed under an invented path. Both hosts build that lookup from their own profile store (the
+window in `main-process-ready.ts`, the daemon in `orcad-steward.ts`, both through `folderLookupOf`),
+so a folder project is placed by whichever host holds the lease; a folder on another host, or an
+id no profile row names, is still refused.
 
 Re-smoking the folder flavour (`run/smoke-folder.sh`) needs a build that contains this change —
 the byte-patched copy of a shipped bundle does not. Expected after the fix: trigger `accepted`,
