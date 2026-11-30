@@ -5,7 +5,7 @@
  * the dispatcher's workspace read the id differently; these cases pin the single reader both use.
  */
 import { describe, expect, it } from 'vitest'
-import { projectCwdOf, projectDirectoryOf } from './project-directory'
+import { folderLookupOf, projectCwdOf, projectDirectoryOf } from './project-directory'
 import * as s from './runner.test-support'
 
 describe('projectDirectoryOf', () => {
@@ -43,6 +43,30 @@ describe('projectDirectoryOf', () => {
     // a `folder:abc/` directory beside the app instead of refusing.
     expect(projectDirectoryOf('folder:abc', () => 'folder:abc')).toBeNull()
     expect(projectDirectoryOf('folder:abc', () => '/abs/folder')).toBe('/abs/folder')
+  })
+})
+
+describe('folderLookupOf', () => {
+  it('answers a local folder by its path and refuses everything else', () => {
+    const rows = [
+      { id: 'abc', folderPath: '/Users/me/folder', connectionId: null },
+      { id: 'remote', folderPath: '/Users/me/remote', connectionId: 'ssh-1' }
+    ]
+    const lookup = folderLookupOf(() => rows)
+    expect(lookup('abc')).toBe('/Users/me/folder')
+    // A folder whose path lives on another host is not this machine's to place.
+    expect(lookup('remote')).toBeNull()
+    expect(lookup('missing')).toBeNull()
+  })
+
+  it('reads the rows on every call, so a moved folder is answered as it is now', () => {
+    let current = [{ id: 'abc', folderPath: '/Users/me/old' }]
+    const lookup = folderLookupOf(() => current)
+    expect(lookup('abc')).toBe('/Users/me/old')
+    // Mutation: snapshot the rows once → a folder moved since the last dispatch is dispatched into
+    // a directory that no longer holds it.
+    current = [{ id: 'abc', folderPath: '/Users/me/new' }]
+    expect(lookup('abc')).toBe('/Users/me/new')
   })
 })
 

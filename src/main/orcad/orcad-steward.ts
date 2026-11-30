@@ -20,6 +20,7 @@ import { ledgerDatabasePathOf } from '../steward/ledger/serialized-writer'
 import type { LedgerStore } from '../steward/ledger/store'
 import { readLease } from '../steward/lease/steward-lease'
 import type { StopRuntime } from '../steward/router/router-runtime'
+import { folderLookupOf, type FolderWorkspaceRow } from '../steward/router/project-directory'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import type { StewardSettings } from '../../shared/steward-settings-types'
 import {
@@ -131,12 +132,22 @@ export function stopStewardHostForOrcad(): void {
 export function startStewardHostForOrcad(
   runtime: () => StewardDispatchRuntime & StopRuntime,
   providerReady: Promise<unknown>,
-  settings?: { getSettings(): StewardSettings }
+  profile?: {
+    getSettings(): StewardSettings
+    getFolderWorkspaces?(): readonly FolderWorkspaceRow[]
+  }
 ): void {
   void startStewardInOrcad({
     runtime,
     providerReady,
-    ...(settings === undefined ? {} : { settings }),
+    ...(profile === undefined ? {} : { settings: profile }),
+    // M4 §7: the daemon reads the same profile as the window, so a folder project either host could
+    // place is placed by both; a profile without folder rows keeps the conservative refusal.
+    ...(profile?.getFolderWorkspaces === undefined
+      ? {}
+      : {
+          folderPathOf: folderLookupOf(() => profile.getFolderWorkspaces?.() ?? [])
+        }),
     onLeaseLost: (reason) => console.warn(`[steward] orcad router stopped judging: ${reason}`)
   }).then(
     (started) => {

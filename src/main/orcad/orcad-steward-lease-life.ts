@@ -14,6 +14,7 @@ import { createStewardRemoteGateway } from '../steward/remote/steward-remote-gat
 import { clearRouterActions, getRouterActions } from '../steward/router/router-actions'
 import type { RouterActions } from '../steward/router/router-actions'
 import { startRouterRuntime, type StopRuntime } from '../steward/router/router-runtime'
+import type { FolderPathLookup } from '../steward/router/project-directory'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import type { StewardSettings } from '../../shared/steward-settings-types'
 
@@ -45,6 +46,12 @@ export type StewardOrcadHostInput = {
    * then starts without the dollar gate.
    */
   settings?: { getSettings(): StewardSettings }
+  /**
+   * How a `folder:<id>` workspace is placed (M4 §7). The daemon reads the same profile the window
+   * does, so a folder project one host could dispatch is not refused by the other; absent keeps the
+   * conservative answer (refuse, with an error card, rather than invent a path).
+   */
+  folderPathOf?: FolderPathLookup
   /** Called after the lease is lost, so the host can log or schedule a restart. */
   onLeaseLost?: (reason: string) => void
   /**
@@ -182,7 +189,8 @@ export async function hostOverLedger(
       runtime: dispatchRuntime,
       ...(input.settings === undefined
         ? {}
-        : { budgetSettings: () => input.settings?.getSettings().stewardBudget })
+        : { budgetSettings: () => input.settings?.getSettings().stewardBudget }),
+      ...(input.folderPathOf === undefined ? {} : { folderPathOf: input.folderPathOf })
     })
     publishGateway(store, getRouterActions(), owner)
     return true

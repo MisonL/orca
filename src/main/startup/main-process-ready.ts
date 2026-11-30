@@ -1,5 +1,5 @@
-import { isAbsolute } from 'node:path'
 import { bootStewardLedgerAndRouter } from './steward-boot-ordering'
+import { folderLookupOf } from '../steward/router/project-directory'
 import { createRunUsageLookup } from '../steward/budget/run-usage-lookup'
 import { initializeMainProcessI18nAndMenu } from './main-process-i18n-menu'
 import { mainProcessState as state } from './main-process-state'
@@ -57,19 +57,8 @@ export async function initializeMainProcessReady(
         // session; a host without them records no cost row and settles at the reserved estimate.
         createRunUsageLookup(() => ({ claude: state.claudeUsage })),
         // M4 §7: a folder project's workspace id is `folder:<id>` and carries no path, so the profile
-        // is the only place that can place one. Read per dispatch, so a folder renamed, moved or
-        // removed since the last attempt is answered as it is now; a folder on another host is not
-        // this machine's to place, and so is a path that is not absolute.
-        (folderWorkspaceId) => {
-          const folder = state.store
-            ?.getFolderWorkspaces?.()
-            .find((workspace) => workspace.id === folderWorkspaceId)
-          return folder === undefined ||
-            folder.connectionId != null ||
-            !isAbsolute(folder.folderPath)
-            ? null
-            : folder.folderPath
-        }
+        // is the only place that can place one — the same lookup the daemon builds from its profile.
+        folderLookupOf(() => state.store?.getFolderWorkspaces?.() ?? [])
       )
     } catch (error) {
       console.error('[steward] ledger boot failed; startup continues without it:', error)

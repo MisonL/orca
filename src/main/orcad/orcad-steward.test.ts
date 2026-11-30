@@ -191,6 +191,29 @@ describe('startStewardInOrcad', () => {
     expect(second.mode).toBe('owner')
   })
 
+  it('hands the router the host folder lookup, so a folder project is placed not refused', async () => {
+    // The daemon knows every folder workspace (same profile store as the window). Without this the
+    // daemon refuses every folder dispatch while the window could place it — the batch-45 boundary.
+    const router = fakeRouterHandle()
+    const path = ledgerPath()
+    const host = await startStewardInOrcad({
+      runtime: usableRuntime,
+      providerReady: Promise.resolve(),
+      ledgerPath: path,
+      holder: 'orcad-folder',
+      pid: process.pid,
+      folderPathOf: (id) => (id === 'abc' ? '/Users/me/folder' : null),
+      boot: { recover: async () => [], probeLive: async () => ({ ids: new Set(), complete: true }) }
+    })
+    stops.push(() => host.stop())
+    expect(host.mode).toBe('owner')
+    const input = router.wired.mock.calls.at(-1)?.[0] as {
+      folderPathOf?: (id: string) => string | null
+    }
+    expect(input.folderPathOf?.('abc')).toBe('/Users/me/folder')
+    expect(input.folderPathOf?.('other')).toBeNull()
+  })
+
   it('releases the lease it took when wiring fails at boot, and retries until it can judge', async () => {
     // Boot's wiring failure must not leave a beating token with no router behind it: that locks the
     // other host out for a TTL and judges nothing. Mutation: keep the lease on the catch without

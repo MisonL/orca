@@ -2135,3 +2135,16 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - `run/smoke-folder.sh` 增加 `SMOKE_APP` 覆盖；README 新增「Rebuilding just out/main into an existing bundle」小节与 PATH 坑。
 - 过程坑：`electron-builder --dir` 的 afterPack `verify-skills-cli-runtime` 会因 `out/cli/handlers/steward.js` 需要 `../../main/steward/...` 的 unpacked 源文件而失败（本 fork 的 out/main 是打包单文件）；但失败前的 asar 产物本身完整可用（asar 内 main 即新代码），冒烟直接以该 dist 为包。真机上传走 `tar`（212MB 压缩包），HDD 打包约 7 分钟。
 - 新包必须带 `.app` 后缀：`open -a` 对无后缀目录报「executable is missing」。
+
+### 第四十七批（2026-11-30，orcad 侧补上 folder 路径查询：第 45 批的边界收口）
+
+**缺口**：第 45 批修好桌面窗口的 folder 派发，但 orcad 外壳没有 workspace 查询，folder 项目在守护进程形态下仍被拒绝（保守但功能缺失）。核实 `orcad-entry.ts:314` 传给 `startStewardHostForOrcad` 的就是 `profileStore`（与窗口同源的 `createProfileStateStoreForStartup` 产物，带 `getFolderWorkspaces`），所以缺的只是接线。
+
+**改动**
+
+- `router/project-directory.ts` 新增共享 `folderLookupOf(rows)`：每次调用现读行，`connectionId != null`（远端宿主）或找不到一律 null；绝对路径校验仍在 `projectDirectoryOf`。
+- `orcad-steward-lease-life.ts`：`StewardOrcadHostInput.folderPathOf?` 并透传到 `startRouterRuntime`。
+- `orcad-steward.ts`：`startStewardHostForOrcad` 的第三参数由 `{getSettings}` 扩为 `{getSettings; getFolderWorkspaces?}`，提供时构造 `folderLookupOf`；唯一调用点 `orcad-entry.ts` 无需改动。
+- `startup/main-process-ready.ts` 改用同一个 `folderLookupOf`，两条宿主路径不再各写一份。
+
+**TDD**：`orcad-steward.test.ts` 新增用例先红（router 被调时 `folderPathOf('abc')` 必须答出路径），接线后绿。`project-directory.test.ts` 新增 `folderLookupOf` 两例（远端/null/缺失；每调用现读）。orcad + project-directory + boot-ordering 50 例全绿；router+orcad 全量在慢盘上后台跑（orcad 的 `orcad-runtime-entry-artifacts`/`duplicate-pty-repair` 用例自带 120s/30s 级超时，属慢盘 flake 候选，结果以最终日志为准）。tsc noEmit 于提交前复核。

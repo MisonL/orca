@@ -42,3 +42,22 @@ export function projectCwdOf(
   const worktreeId = store.getProject(projectId)?.worktreeId
   return worktreeId === undefined ? null : projectDirectoryOf(worktreeId, folderPathOf)
 }
+
+/** The one row shape both hosts' profile stores expose for a folder workspace. */
+export type FolderWorkspaceRow = {
+  id: string
+  folderPath: string
+  connectionId?: string | null
+}
+
+/**
+ * A lookup over the profile's folder rows, read on every call so a folder renamed, moved or removed
+ * between dispatches is answered as it is now. A folder whose path lives on another host is not this
+ * machine's to place — the PTY would run here against a path only the remote machine has.
+ */
+export function folderLookupOf(rows: () => readonly FolderWorkspaceRow[]): FolderPathLookup {
+  return (folderWorkspaceId) => {
+    const folder = rows().find((candidate) => candidate.id === folderWorkspaceId)
+    return folder === undefined || folder.connectionId != null ? null : folder.folderPath
+  }
+}
