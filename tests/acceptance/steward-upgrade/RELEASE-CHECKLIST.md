@@ -45,5 +45,5 @@ ACL, and a real ShipIt swap replaces the very bundle the harness patches.
       (batch 45): schedules and external events for a folder project must dispatch into
       `<folderPath>/.orca/steward/runs/<taskId>` instead of escalating as `router-error`. A
       folder with no local absolute path (a remote host's folder, or orcad, which passes no
-      lookup) is expected to be **refused** with an error card. Run `run/smoke-accept.sh`. See
-      `README.md` "Gap found by the smoke".
+      lookup) is expected to be **refused** with an error card. Run `run/smoke-folder.sh`
+      (`SMOKE_APP` selects the bundle). See `README.md` "Gap found by the smoke".

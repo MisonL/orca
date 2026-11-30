@@ -62,6 +62,7 @@ edit the two path constants for a different host. Inside the shell scripts, `$H`
 | `run/resume-accept.sh`                   | window form: after a restart the boot recovery resumes the run with exactly one `--resume`, replaying workspace + env, and records `recovered`.                                                                                                                                      |
 | `run/label-accept4.sh`                   | label half: a real pending update from the app's feed → renderer `quitAndInstall()` → `pre_quit_cleanup` → one `interrupted` project event (`interrupted-by-upgrade`, version, `resume:true`). The app stays open because no zip was downloaded, so the test bundle is not replaced. |
 | `run/smoke-git.sh`                       | trigger engine with the admission gate open: a due `FREQ=HOURLY;BYMINUTE=…` schedule becomes an accepted trigger, the router drafts a plan through `claude -p`, dispatches into a per-task git worktree, and the worker runs in the daemon PTY.                                      |
+| `run/smoke-folder.sh`                    | the same chain for a folder (non-git) workspace: `folder:<id>` carries no path, so the host's lookup places the run in `<folderPath>/.orca/steward/runs/<taskId>`; point `SMOKE_APP` at a bundle whose `out/main` contains the `project-directory.ts` fix.                           |
 | `run/verify-e2e.sh`                      | cross-version `orca steward verify`: evidence written on a v8 file, `evidence: missing` inside the migration window, exit code always the sub-command's.                                                                                                                             |
 | `run/clientless.sh`, `run/view-check.sh` | zero-client survival and the app's own steward view answering.                                                                                                                                                                                                                       |
 
@@ -102,7 +103,7 @@ and a folder with no absolute, local path is **refused** (an error card, no run)
 placed under an invented path. The orcad shell still passes no lookup, so folder projects are
 refused there.
 
-Re-smoking the folder flavour (`run/smoke-accept.sh`) needs a build that contains this change —
+Re-smoking the folder flavour (`run/smoke-folder.sh`) needs a build that contains this change —
 the byte-patched copy of a shipped bundle does not. Expected after the fix: trigger `accepted`,
 decision `dispatch`, a run whose cwd is `<folderPath>/.orca/steward/runs/<taskId>`, and a daemon
 PTY.
