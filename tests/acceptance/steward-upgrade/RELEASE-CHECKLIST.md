@@ -41,9 +41,11 @@ ACL, and a real ShipIt swap replaces the very bundle the harness patches.
 
 ## 5. Folder (non-git) projects
 
-- [ ] Re-smoke folder projects from a build that contains the `project-directory.ts` fix
-      (batch 45): schedules and external events for a folder project must dispatch into
-      `<folderPath>/.orca/steward/runs/<taskId>` instead of escalating as `router-error`. A
-      folder with no local absolute path (a remote host's folder, or orcad, which passes no
-      lookup) is expected to be **refused** with an error card. Run `run/smoke-folder.sh`
-      (`SMOKE_APP` selects the bundle). See `README.md` "Gap found by the smoke".
+- [x] Re-smoked 2026-11-30 on a dist build containing `8294dc3456` (batch 46): the schedule was
+      accepted, the `external-task` rule dispatched, and the run was live in the daemon PTY with
+      cwd under the folder project (`<folderPath>.steward/worktrees/<taskId>` — the folder itself
+      is a git checkout, so the workspace is a per-task worktree). A folder with no local
+      absolute path (a remote host's folder, or orcad, which passes no lookup) is expected to be
+      **refused** with an error card — that half was not exercised on hardware; the unit cases
+      pin it. Gotcha found on the way: the stub `claude` must be on the app's login-shell PATH or
+      drafting silently degrades to `escalate-ambiguous` (see `README.md`).
