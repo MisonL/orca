@@ -1,6 +1,10 @@
 import { spawn } from 'node:child_process'
 import { isBuiltin } from 'node:module'
 import { join } from 'node:path'
+import {
+  PROFILE_STATE_CLI_ENTRY_NAMES,
+  STEWARD_CLI_ENTRY_NAMES
+} from './cli-main-extra-entry-names'
 import type { Plugin, Rollup } from 'vite'
 
 type NormalizedInputOptions = Rollup.NormalizedInputOptions
@@ -21,19 +25,11 @@ export const CLI_MAIN_ENTRY_NAMES = [
   'filesystem/macos-tree-clone',
   'orcad/orcad-stale-lock-reclaim',
   'plugins/plugin-authoring-checks',
-  ...[
-    'access',
-    'active-location',
-    'storage-classification',
-    'offline-settings',
-    'backup-path',
-    'database-recovery',
-    'domain-reader',
-    'recovery-command'
-  ].map((module) => `persistence/profile-state/profile-state-${module}`),
+  ...PROFILE_STATE_CLI_ENTRY_NAMES,
   'persistence/profile-state/legacy-json/profile-state-export-path',
   'persistence/profile-state/legacy-json/profile-state-recovery',
-  'startup/http1-compatibility-marker'
+  'startup/http1-compatibility-marker',
+  ...STEWARD_CLI_ENTRY_NAMES
 ] as const
 
 // Plain-Node processes and CLI modules cannot load Electron's API.

@@ -335,6 +335,8 @@ module.exports = {
     'out/main/orca-profiles/profile-index-store.js',
     'out/main/persistence/profile-state/**',
     'out/main/plugins/plugin-authoring-checks.js',
+    // `orca steward` handlers load their ledger/router main modules in Node mode.
+    'out/main/steward/**',
     // `orca plugin types` copies the author typings from here in Node mode.
     'resources/plugins/declarative/orca*.d.ts',
     // `orca plugin test` and `orca plugin check` load the runtime, kit and hooks in Node.
