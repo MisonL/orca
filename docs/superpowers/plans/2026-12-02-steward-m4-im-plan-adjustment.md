@@ -385,6 +385,8 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 
 ### 7F 钉钉 Stream（0.5–1 天）
 
+**状态（2026-12-02）**：适配器与 SDK gateway 已实现，94 例 IM 测试与 3 条变异通过；真实钉钉 Stream、发布前后身份、打包后 SDK 与 robot API 写回未做（7H）。
+
 **Files:**
 
 - Create `src/main/steward/triggers/im/dingtalk-adapter.ts`

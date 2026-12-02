@@ -2435,3 +2435,28 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 未覆盖：真实企业微信租户的长连接/被踢、24 小时回复窗口、30 条/分钟与 1000 条/小时写回限额、打包后 SDK 动态 import。限额与窗口在 7H 接入写回时补。
 
 **提交**：`9d96fec738`；快进本地 `main`；未 push、不提 PR。
+
+### 第五十六批（2026-12-02，7F 钉钉 Stream）
+
+**范围**：增量计划 7F 的 Stream 适配器与 SDK 隔离层；不接 7H、不做真实钉钉租户冒烟。
+
+**改动**
+
+- 依赖：`dingtalk-stream@2.1.6-beta.1`（open-dingtalk，MIT，beta 精确版本）加入 `package.json`/`pnpm-lock.yaml`；beta 风险仍按计划保留。
+- `dingtalk-adapter.ts`：`chatbotUserId` 必须等于连接配置的 appId，否则 `identity-missing`；群/单聊 chat=`conversationId`；`senderStaffId` 非空用 `dingtalk-staff-id`，否则 `senderId` 用 `dingtalk-sender-id`；文本走 `ImEvent`，非文本走 `unsupported-content`；`createAt` 直接作为毫秒。
+- reply target：`sessionWebhook` 非空且未过期 → `callback`（`reusable: true`，带 `expiresAt`）；过期 → `none`。
+- 写回：`callback` 走 `sendWebhook`（JSON text），`chat` 走 `sendChat`（生产 gateway 暂抛「robot API 7H」，计划中的过期后机器人 API 留给 7H）；失败调用 `onSendFailure` 并抛出。
+- `dingtalk-sdk-gateway.ts`：动态 import `DWClient`/`TOPIC_ROBOT`；`registerCallbackListener` 收 `/v1.0/im/bot/messages/get`；handler resolve 后 `socketCallBackResponse(messageId,'SUCCESS')`，handler 失败不 ack，让服务端约 60 秒后重投；`toDingtalkInbound` 解析 `data` JSON。
+
+**TDD 与变异**
+
+- 新增 10 例（适配器 8、SDK gateway 2）：先红（模块不存在）→ 实现后绿。
+- 变异 3 条实测变红并还原（cp + sha 一致）：去掉 chatbotUserId 校验 → 另一机器人用例红；senderId 冒充 staffId → 发布前身份用例红；删掉 webhook 过期判断 → 过期回退用例红。
+
+**验证**
+
+- `src/main/steward/triggers/im` 13 文件 94 例全绿；`src/main/steward` 全量 103 文件 1219 例全绿（单 worker）。
+- `pnpm tc:node` 19,848 文件 0 错；改动文件 oxlint 干净。
+- 未覆盖：真实钉钉 Stream 认证/重投、发布前后 `senderStaffId`、beta SDK 的打包与升级策略、sessionWebhook 真实有效期与机器人 API 写回。
+
+**提交**：待提交；快进本地 `main`；未 push、不提 PR。

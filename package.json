@@ -237,6 +237,7 @@
     "@xterm/addon-serialize": "0.15.0-beta.330",
     "@xterm/headless": "6.1.0-beta.334",
     "agent-browser": "~0.39.4",
+    "dingtalk-stream": "2.1.6-beta.1",
     "electron-updater": "^6.8.10",
     "fflate": "0.8.3",
     "i18next": "^26.5.11",
