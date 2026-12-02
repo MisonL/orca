@@ -2233,3 +2233,26 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **仍未核实（实现期真实租户冒烟）**：三家到站/写回/重连去重；企微加密 userid 在目标企业的实际形态与转换路径；钉钉发布前后 `senderStaffId` 的有无；飞书应用发布与可用范围对推送的影响。
 
 **下一步**：把本次设计改动交 Codex 评审（只读，核对与官方文档/设计自洽性），按评审结论修正后再落台账。
+
+### 收口（2026-12-02，Codex 只读评审）：IM 设计 block → 8 项全部核实并修正
+
+**评审**：worker `ctx_bace0435e147`（Codex，只读）。报告 2 blocking + 5 should-fix + 1 nit；逐条回设计稿与官方页核实，**全部成立，无驳回**。
+
+**修正（§5.3 / §14 / 文首）**：
+
+- **B1 写回通道**：企微 `response_url` 一次性、有效期 1 小时；长连接 `aibot_respond_msg` 仅限收到回调后 24 小时；`aibot_send_msg` 要求用户先在该会话发过消息；回复与主动推送共享每会话 30 条/分钟、1000 条/小时。引入 `ImReplyTarget` 的 `chat` / `callback` / `none`，schedule 无可持续通道时 `skipped: no-writeback-channel` 可见。
+- **B2 身份契约**：钉钉租户固定取连接配置绑定的 corpId（`chatbotCorpId`/`senderCorpId` 均可选，后者语义是发送者当前群的企业），`chatbotUserId` 校验机器人身份；`senderStaffId` 与 `senderId` 不互换；白名单改五元组精确匹配；缺字段 `identity-missing` / `not-authorized`；去重与限流共用同一份 `ImChat`。
+- **SF1 契约**：恢复 `ReceivingImAdapter | SendOnlyImAdapter` 判别联合，`canReceive: true` 才提供 `receive`。
+- **SF2 验收**：按实际 transport 分列；企微回调覆盖合法 GET/POST、错误签名/密钥/密文、`aibotid` 不一致、重复 `msgid`、非白名单、超频、`response_url` 过期。
+- **SF3 企微回调**：智能机器人 `ReceiveId`/`receiveid` 传空字符串；POST 5 秒/重试 3 次仅 90238 自建应用有官方说明，智能机器人列未核实。
+- **SF4 飞书时序**：长连接事件 3 秒内应答且不抛异常；先按 `externalId` 幂等持久化再应答，草拟/派发异步；增加成功应答后崩溃的恢复验收。
+- **SF5 飞书出站**：补齐同一用户 5 QPS、同群机器人共享 5 QPS、接口级 1000 次/分钟与 50 次/秒；新配置固定最小权限 `im:message:send_as_bot`。
+- **nit**：文首由「自建应用接收消息回调 / 智能机器人回调」改为「智能机器人：长连接优先，API 模式回调可选」。
+
+**本轮复核证据**：101138（`response_url` 一次/1 小时）；101463（24 小时回复窗口、30 条/分钟、1000 条/小时、`aibot_send_msg` 前置）；101033（`ReceiveId` 空串、GET 1 秒）；90238（自建应用 POST 5 秒/3 次）；飞书发送页（5 QPS/用户、群共享 5 QPS、1000 次/分钟、50 次/秒）；飞书长连接页（3 秒应答）；钉钉接收页（`chatbotCorpId`/`senderCorpId` 可选、`chatbotUserId` 必填）。
+
+**仍未核实**：钉钉 `msgId` 在重连重投时是否保持不变；飞书 `thread_id` 返回条件与 `contact:user.employee_id:readonly` 精确 scope 名；企微智能机器人回调 POST 时限；三家真实租户冒烟；Slack 按任务边界未重核。
+
+**验证**：仅文档变更，`git diff --stat` 1 file（+49/−19）；无代码改动，未跑代码测试。
+
+**提交**：见下；快进本地 `main`；未 push、不提 PR。
