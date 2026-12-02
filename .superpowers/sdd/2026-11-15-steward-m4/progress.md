@@ -2485,3 +2485,25 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - `src/main/steward/triggers` + `src/main/steward/router` + `src/main/steward/ledger` + orcad 两个 steward 套件 + desktop boot-ordering：84 文件 980 例全绿（单 worker）。
 - `pnpm tc:node` 19,860 文件 0 错；改动文件 oxlint / oxfmt 干净。
 - 未覆盖：真实租户到站/写回/重连去重、打包后四家 SDK 动态 import、企微 24h 与 30/1000 限额、钉钉 sessionWebhook 过期后的机器人 API 写回（gateway 仍明确抛「7H」）、企微 API 回调（后置）。
+
+### 第五十八批（2026-12-03，钉钉机器人 API 写回）
+
+**范围**：补 7F/7H 遗留的钉钉机器人 API 写回；端点与 id 形状仍未在真实租户验证。
+
+**改动**
+
+- `dingtalk-robot.ts`：`createDingtalkRobotSender`——`oauth2/accessToken`（appKey/appSecret）取 token，缓存到 `expireIn-60s`；`cid` 开头走 `robot/groupMessages/send`（`openConversationId`），否则走 `robot/oToMessages/batchSend`（`userIds:[chatId]`）；消息 `msgKey=sampleText`、`msgParam={content}`；失败只报 HTTP 状态，不含 secret。
+- `dingtalk-sdk-gateway.ts`：gateway 输入新增 `robotCode`；`sendChat` 委托 robot sender（替换原「7H」抛错）。
+- `im-runtime.ts`：钉钉连接用 `connection.appId` 作为 `robotCode`。
+- `im-types.ts`：`callback` 目标新增可选 `chat`；钉钉适配器把会话带进 callback。
+- `im-writeback.ts`：可复用 callback 过期后改用 `chat` 兜底（机器人 API）；无 `chat` 仍记 `expired`。
+
+**TDD 与变异**
+
+- 新增/改写：robot sender 4 例、过期 callback 兜底 1 例、钉钉适配器 callback 带 chat（既有断言更新）；先红后绿。
+- 变异 3 条实测变红并 cp+sha 还原：删过期兜底 → 兜底用例红；删 token 缓存 → 缓存用例红；分组判断恒 false → 分组端点用例红。
+
+**验证**
+
+- `src/main/steward/triggers` + `router`：48 文件 543 例全绿；`pnpm tc:node` 19,862 文件 0 错；oxlint/oxfmt 干净。
+- 未覆盖：真实钉钉租户上两个机器人端点的请求/响应形状、`cid` 与单聊 userid 的实际取值、发布前后身份、限频；冒烟仍是验收门。

@@ -97,7 +97,8 @@ describe('createDingtalkAdapter', () => {
         kind: 'callback',
         url: 'https://example.invalid/webhook',
         expiresAt: 1_700_000_100_000,
-        reusable: true
+        reusable: true,
+        chat: { tenant: 'corp-1', appId: 'bot-1', source: 'dingtalk', chatId: 'cid-1' }
       },
       messageAt: 1_700_000_000_000,
       receivedAt: 1_700_000_000_100

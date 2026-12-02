@@ -97,6 +97,29 @@ describe('writeBackImTarget', () => {
     expect(store.listProjectEvents('p1').filter((event) => event.kind === 'note')).toHaveLength(1)
   })
 
+  it('falls back to the conversation after a reusable callback expires', async () => {
+    const store = makeStore()
+    seeded(
+      store,
+      {
+        kind: 'callback',
+        url: 'https://example.invalid/hook',
+        expiresAt: NOW - 1,
+        reusable: true,
+        chat: CHAT.chat
+      },
+      NOW - 1
+    )
+    const { registry, send } = adapters()
+    expect(
+      await writeBackImTarget(
+        { store, adapters: registry, now: () => NOW },
+        { externalId: 'im:tenant-a:app-1:feishu:chat-1:day:msg-1', projectId: 'p1', text: 'late' }
+      )
+    ).toEqual({ outcome: 'sent' })
+    expect(send).toHaveBeenCalledWith(CHAT, 'late')
+  })
+
   it('records no-writeback-channel when the event never carried a target', async () => {
     const store = makeStore()
     const { registry, send } = adapters()

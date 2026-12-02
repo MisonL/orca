@@ -216,7 +216,8 @@ async function buildDefaultAdapter(
       }
       const gateway = await createDingtalkSdkGateway({
         clientId: entry.clientId,
-        clientSecret: entry.clientSecret
+        clientSecret: entry.clientSecret,
+        robotCode: connection.appId
       })
       return createDingtalkAdapter({ connection, gateway })
     }

@@ -7,6 +7,7 @@
  * callback unacknowledged and retryable. The per-message `sessionWebhook` is the write-back path.
  */
 import type { DingtalkGateway, DingtalkGatewayHandle, DingtalkInbound } from './dingtalk-adapter'
+import { createDingtalkRobotSender } from './dingtalk-robot'
 
 type DingtalkSdkDownstream = {
   headers: { messageId: string }
@@ -26,7 +27,12 @@ type DingtalkSdkModule = {
   TOPIC_ROBOT: string
 }
 
-export type DingtalkSdkGatewayInput = { clientId: string; clientSecret: string }
+export type DingtalkSdkGatewayInput = {
+  clientId: string
+  clientSecret: string
+  /** The Stream bot's `chatbotUserId`; the robot API's `robotCode`. */
+  robotCode: string
+}
 
 export async function createDingtalkSdkGateway(
   input: DingtalkSdkGatewayInput
@@ -34,6 +40,11 @@ export async function createDingtalkSdkGateway(
   const { DWClient, TOPIC_ROBOT } =
     (await import('dingtalk-stream')) as unknown as DingtalkSdkModule
   const client = new DWClient({ clientId: input.clientId, clientSecret: input.clientSecret })
+  const robot = createDingtalkRobotSender({
+    clientId: input.clientId,
+    clientSecret: input.clientSecret,
+    robotCode: input.robotCode
+  })
 
   return {
     async start(handler) {
@@ -64,8 +75,8 @@ export async function createDingtalkSdkGateway(
         throw new Error(`DingTalk webhook answered ${String(response.status)}`)
       }
     },
-    async sendChat() {
-      throw new Error('DingTalk chat write-back needs the robot API (7H)')
+    async sendChat(chatId, text) {
+      await robot.sendChat(chatId, text)
     }
   }
 }

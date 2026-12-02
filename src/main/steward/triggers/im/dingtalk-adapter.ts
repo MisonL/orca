@@ -94,7 +94,7 @@ function toIngressEvent(raw: DingtalkInbound, connection: StewardImConnection, r
   const webhook = nonEmpty(raw.sessionWebhook)
   const reply: ImReplyTarget =
     webhook !== null && Number.isFinite(expiresAt) && expiresAt > receivedAt
-      ? { kind: 'callback', url: webhook, expiresAt, reusable: true }
+      ? { kind: 'callback', url: webhook, expiresAt, reusable: true, chat }
       : { kind: 'none' }
   return makeImIngressEvent({
     messageId: raw.msgId,

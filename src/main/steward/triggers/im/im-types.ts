@@ -27,7 +27,17 @@ export type ImChat = {
 /** Where a write-back may go: a sustainable chat, a one-shot callback URL, or nowhere. */
 export type ImReplyTarget =
   | { kind: 'chat'; chat: ImChat }
-  | { kind: 'callback'; url: string; expiresAt: number; reusable: boolean }
+  | {
+      kind: 'callback'
+      url: string
+      expiresAt: number
+      reusable: boolean
+      /**
+       * The conversation the callback came from, when the platform also has a sustainable channel
+       * there: DingTalk's robot API after the session webhook expires (§5.3 7H).
+       */
+      chat?: ImChat
+    }
   | { kind: 'none' }
 
 export type ImEvent = {

@@ -48,6 +48,18 @@ export async function writeBackImTarget(
   }
   const now = context.now()
   if (reply.expiresAt !== null && reply.expiresAt <= now) {
+    // A reusable callback names the conversation it came from (DingTalk's session webhook): after it
+    // expires the robot API still reaches that chat, which is the one sustainable channel left.
+    if (target.kind === 'callback' && target.chat !== undefined) {
+      return await sendThrough(
+        context,
+        target.chat.source,
+        { kind: 'chat', chat: target.chat },
+        input.text,
+        input.projectId,
+        { dedupeKey: `im-writeback:${input.externalId}` }
+      )
+    }
     return skip(context, input.projectId, `im-writeback:${input.externalId}`, 'expired')
   }
   // A one-time callback is spent before the send: two answers racing must not both reach the URL.
