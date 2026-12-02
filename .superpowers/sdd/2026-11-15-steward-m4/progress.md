@@ -2217,3 +2217,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **未变**：白名单、频率闸门、受限档、UNTRUSTED 围栏一条不减；`ImEvent.from` 仍必须来自平台验证身份（企微靠回调签名 + `FromUserName`）。**未核实**：自建应用回调是否覆盖群聊 @ 消息与 `ChatId` 字段（不覆盖则走智能机器人回调，契约不变），实现期用真实回调核实。
 
 **与同日另一裁定的关系**：设计层四家入站均为支持能力；本轮仍**不搭 IM 验证装置**（前一条裁定），实现与真实验收的时间另行决定。
+
+### 核对（2026-12-02，用户）：IM 三家官方文档逐页核对，设计同步更新
+
+**用户指令**：「飞书、企微、钉钉都要查清楚官方文档说明确认好对接逻辑哦，确保没问题，最后让 codex 评审一下」
+
+**核对结论（官方文档，逐页抓取）**：
+
+- **飞书**：自建应用 + 机器人能力 + 发布版本 + 订阅 `im.message.receive_v1`；事件订阅选**长连接**（SDK 建 WS，服务器需能出网，无需公网端口；建连鉴权后事件为明文）。进群 @ 权限 `im:message.group_at_msg:readonly`（仅用户）/ `im:message.group_at_msg.include_bot:readonly`（含机器人），单聊 `im:message.p2p_msg:readonly`。字段：`header.tenant_key`、`header.app_id`、`sender.sender_id.open_id`、`sender_type`、`message.message_id`、`chat_id`、`chat_type`、`thread_id`、`mentions`。**官方明确：幂等去重用 `message_id`，不要用 `event_id`**。发送 `POST /open-apis/im/v1/messages?receive_id_type=chat_id`，权限 `im:message:send_as_bot`，机器人须在群内且有发言权限，同群 5 QPS。
+- **企微（重要更正）**：入站不必依赖公网回调——官方提供**智能机器人长连接**（`wss://openws.work.weixin.qq.com`，BotID + Secret 订阅）；公网回调只是 API 模式的备选（URL + Token + EncodingAESKey；GET 1 秒验 `echostr`，POST 5 秒超时重试 3 次，加密 + `msg_signature` 验签）。可收群里 @ 机器人或单聊的文本/图文混排/引用，单聊的图片/语音/文件/视频。字段：`msgid`（排重）、`aibotid`、`chatid`（仅群）、`chattype`、`from.userid`、`response_url`；**`from.userid` 在机器人创建者非超级管理员时是加密 userid**（可用自建应用与智能机器人对接转换）。payload 不直接携带 corpid，`tenant` 段取配置的 corpId。
+- **钉钉**：Stream 模式（SDK 建 WS，需出网、无需公网服务器），企业内部应用 `ClientID/ClientSecret` 鉴权，机器人消息接收模式选 Stream，topic `/v1.0/im/bot/messages/get`；字段 `msgId`（排重）、`conversationId`/`conversationType`、`senderStaffId`（**机器人发布上线后**才返回）、`senderId`（加密）、`chatbotCorpId`/`senderCorpId`、`chatbotUserId`、`isInAtList`、`atUsers`、`sessionWebhook`（回复，带过期）、`createAt`；群聊不支持接收语音/文件/视频。
+
+**设计同步（§5.3 + §14）**：按上述事实重写三家入站路径、字段、去重键与白名单形态；`externalId` 末段改用各平台官方排重键（飞书 `message_id`、企微 `msgid`、钉钉 `msgId`、Slack `ts`）；企微改为「长连接优先、回调可选」。来源链接全部写入 §14。
+
+**仍未核实（实现期真实租户冒烟）**：三家到站/写回/重连去重；企微加密 userid 在目标企业的实际形态与转换路径；钉钉发布前后 `senderStaffId` 的有无；飞书应用发布与可用范围对推送的影响。
+
+**下一步**：把本次设计改动交 Codex 评审（只读，核对与官方文档/设计自洽性），按评审结论修正后再落台账。
