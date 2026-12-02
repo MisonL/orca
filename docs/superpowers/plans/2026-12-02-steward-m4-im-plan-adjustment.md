@@ -358,6 +358,8 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 
 ### 7E 企微长连接（1–1.5 天）
 
+**状态（2026-12-02）**：适配器与 SDK gateway 已实现，84 例 IM 测试与 3 条变异通过；真实企业微信租户、24h/30/1000 写回限额与打包后 SDK 验证未做（7H）。
+
 **Files:**
 
 - Create `src/main/steward/triggers/im/wecom-adapter.ts`

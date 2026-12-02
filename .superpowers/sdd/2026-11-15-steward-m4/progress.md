@@ -2411,3 +2411,27 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 未覆盖：真实 Slack workspace 的 Socket Mode、3 秒 ack 实测、打包后 SDK 动态 import、`chat.postMessage` 真实限流与 `app_mention`/`message.im` 订阅权限。
 
 **提交**：`27bd00ebcd`；快进本地 `main`；未 push、不提 PR。
+
+### 第五十五批（2026-12-02，7E 企微长连接）
+
+**范围**：增量计划 7E 的智能机器人长连接适配器与 SDK 隔离层；不接 7H、不做真实租户冒烟。
+
+**改动**
+
+- 依赖：`@wecom/aibot-node-sdk@1.0.7`（WecomTeam，MIT，精确版本）加入 `package.json`/`pnpm-lock.yaml`。
+- `wecom-adapter.ts`：`aibotid` 必须等于连接配置的 BotID，否则 `identity-missing`；群聊 chat=`chatid`，单聊 chat=`from.userid`；文本走 `ImEvent`，非文本走 `unsupported-content`；`create_time` 按秒归一成毫秒。
+- 写回：只接受 WeCom `chat` target，`aibot_send_msg`（markdown）；失败调用 `onSendFailure` 并抛出。
+- `wecom-sdk-gateway.ts`：动态 import SDK；`WSClient.connect()` 等待 `authenticated`（15 秒超时）后返回 handle；`message` 事件映射到 `WecomInbound`；`sendText` 用 `sendMessage`。SDK 没有独立 ack 帧，handler 失败只记录日志，持久性由 `delivery-pending` + 启动恢复兜底。
+
+**TDD 与变异**
+
+- 新增 10 例（适配器 8、SDK gateway 2）：先红（模块不存在）→ 实现后绿。
+- 变异 3 条实测变红并还原（cp + sha 一致）：去掉 aibotid 校验 → 另一机器人用例红；去掉秒→毫秒归一 → 群文本映射用例红；单聊改用 chatid → 单聊 userid 用例红。
+
+**验证**
+
+- `src/main/steward/triggers/im` 11 文件 84 例全绿；`src/main/steward` 全量 101 文件 1209 例全绿（单 worker）。
+- `pnpm tc:node` 19,844 文件 0 错；改动文件 oxlint 干净。
+- 未覆盖：真实企业微信租户的长连接/被踢、24 小时回复窗口、30 条/分钟与 1000 条/小时写回限额、打包后 SDK 动态 import。限额与窗口在 7H 接入写回时补。
+
+**提交**：待提交；快进本地 `main`；未 push、不提 PR。
