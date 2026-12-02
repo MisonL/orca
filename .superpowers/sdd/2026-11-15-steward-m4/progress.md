@@ -2358,4 +2358,4 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 变异 4 条实测变红并还原（sha 一致）：日桶改用 `receivedAt` → 跨午夜用例红；落账直写 `accepted` → pending 恢复用例红；`stopLive` 吞错 → stop 汇总/重试用例红；恢复不 mark → 恢复用例红。
 - oxfmt 已格式化；改动文件 oxlint 干净。`pnpm lint` 全量在本机跑了 40 分钟仍停在仓库级 i18n/全量 changed-quality 步骤（与本次改动无关），已停止；以改动文件 oxlint + import-boundaries + 两个 typecheck 为准。
 
-**提交**：待提交；快进本地 `main`；未 push、不提 PR。
+**提交**：`4874762415`；快进本地 `main`；未 push、不提 PR。
