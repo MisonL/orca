@@ -12,7 +12,8 @@ import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import { buildRunEndedTrigger, setRunExitNotifier } from '../run-lifecycle'
 import { notifyPreToolUse } from './pre-tool-use-wiring'
 import { reconcileUnjudgedRuns, reportStalledClaims } from './reconcile-unjudged'
-import { clearRouterActions, setRouterActions } from './router-actions'
+import { clearRouterActions, setRouterActions, stopImHost } from './router-actions'
+import type { ImWriteBackHost } from './router-actions'
 import { createRouterRunner, type RouterRunner } from './runner'
 import { projectCwdOf, projectDirectoryOf, type FolderPathLookup } from './project-directory'
 import { recordRunCostAtEnd } from './run-end-cost'
@@ -79,6 +80,8 @@ export type RouterRuntimeInput = {
    * that answers "no block" is the normal off switch, read on every pass.
    */
   github?: GithubPollHost
+  /** M4 §5.3 7H: the IM write-back half the host started; absent means this host has no IM. */
+  im?: ImWriteBackHost
 }
 
 /** What a stop asks of the runtime: the pane's handle, and the close that takes it back. */
@@ -259,7 +262,8 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     // (tests, a host with no settings) means no dollar gate: the run counts remain the only limit.
     ...(input.budgetSettings === undefined
       ? {}
-      : { budget: (now: number) => budgetPlanOf(input.budgetSettings?.(), now) })
+      : { budget: (now: number) => budgetPlanOf(input.budgetSettings?.(), now) }),
+    ...(input.im === undefined ? {} : { writeBackAnswer: input.im.writeBackAnswer })
   })
 
   // Every step below is a subscription, and each one is undone by `teardown`. A wiring that throws
@@ -267,6 +271,9 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
   // the timers or clear the notifier, and a second boot would stack a second set on top.
   const undo: (() => void)[] = []
   const teardown = (): void => {
+    // The host started ingress; stopping the router is the moment the process stops judging, so it
+    // must also stop sending.
+    stopImHost(input.im)
     for (const step of undo.toReversed()) {
       try {
         step()
@@ -316,7 +323,8 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         store,
         submit: (trigger) => runner.submit(trigger),
         settled: () => awakeClock.settled(WAKE_SETTLE_MS),
-        ...(input.github === undefined ? {} : { github: input.github })
+        ...(input.github === undefined ? {} : { github: input.github }),
+        ...(input.im === undefined ? {} : { notifyScheduleFired: input.im.notifyScheduleFired })
       })
     )
     const stallTimer = setInterval(() => {

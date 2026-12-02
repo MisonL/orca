@@ -1,4 +1,4 @@
-import { SerializedTriggerWriter } from './store-triggers'
+import { SerializedImReplyWriter } from './store-im-replies'
 
 /**
  * Materialised schedule occurrences (M4 §5.4): a schedule's future is written down as concrete
@@ -53,7 +53,7 @@ export type StewardOccurrenceStore = {
 
 const OCCURRENCE_COLUMNS = 'id, scheduleId, projectId, at, state'
 
-export abstract class SerializedOccurrenceWriter extends SerializedTriggerWriter {
+export abstract class SerializedOccurrenceWriter extends SerializedImReplyWriter {
   /**
    * Write one schedule's 30-day window. A repeat of an instant already stored is skipped, so a
    * restart re-rolls harmlessly; the first write wins over later ones for the same minute.

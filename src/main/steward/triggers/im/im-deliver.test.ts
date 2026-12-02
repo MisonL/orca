@@ -92,6 +92,28 @@ describe('deliverImEvent', () => {
     })
   })
 
+  it('keeps the accepted event’s reply target for write-back', async () => {
+    const context = input()
+    const message = event({
+      reply: {
+        kind: 'callback',
+        url: 'https://example.invalid/hook',
+        expiresAt: NOW + 1_000,
+        reusable: false
+      }
+    })
+    await deliverImEvent(context, message)
+    expect(context.store.getImReply(message.externalId)).toMatchObject({
+      projectId: 'p1',
+      source: 'feishu',
+      expiresAt: NOW + 1_000,
+      consumedAt: null
+    })
+    expect(
+      JSON.parse(context.store.getImReply(message.externalId)?.targetJson ?? '{}')
+    ).toMatchObject({ kind: 'callback', url: 'https://example.invalid/hook', reusable: false })
+  })
+
   it('answers a replay as duplicate and does not submit twice', async () => {
     const context = input()
     const message = event()

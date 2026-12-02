@@ -1,5 +1,5 @@
 import SyncDatabase from '../sqlite/sync-database'
-import type { StewardBudgetSettings } from '../../shared/steward-settings-types'
+import type { StewardBudgetSettings, StewardImSettings } from '../../shared/steward-settings-types'
 import { openStewardLedger, recoverStewardRuns, type StewardBootOptions } from '../steward/boot'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import type { RunUsageLookup } from '../steward/budget/run-cost-from-usage'
@@ -8,7 +8,9 @@ import { ledgerDatabasePathOf } from '../steward/ledger/serialized-writer'
 import type { LedgerStore } from '../steward/ledger/store'
 import { acquireStewardLease, type StewardLeaseOwner } from '../steward/lease/lease-owner'
 import { LEASE_RETRY_MS } from '../steward/lease/steward-lease'
+import { getRouterActions } from '../steward/router/router-actions'
 import { startRouterRuntime } from '../steward/router/router-runtime'
+import { forwardImHandle, startStewardIm } from '../steward/triggers/im/im-boot'
 import type { FolderPathLookup } from '../steward/router/project-directory'
 import type { GithubPollHost } from '../steward/triggers/github-adapter'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
@@ -79,6 +81,8 @@ type RouterInputs = {
   folderPathOf?: FolderPathLookup
   /** The GitHub poll (M4 §5.2); absent means this host does not poll GitHub. */
   github?: GithubPollHost
+  /** The IM block (M4 §5.3); absent means this host runs no platform connection. */
+  im?: () => StewardImSettings | undefined
 }
 
 /** What a viewer keeps so it can take the ledger over: the store and the wiring to judge with. */
@@ -129,7 +133,8 @@ export async function bootStewardLedgerAndRouter(
   budgetSettings?: () => StewardBudgetSettings | null | undefined,
   runUsage?: RunUsageLookup,
   folderPathOf?: FolderPathLookup,
-  github?: GithubPollHost
+  github?: GithubPollHost,
+  im?: () => StewardImSettings | undefined
 ): Promise<void> {
   const store = await bootStewardLedgerAfterProviderReady(providerReady)
   // Any earlier boot's mode — judging, or watching with a retry timer — ends here: this call is the
@@ -146,7 +151,8 @@ export async function bootStewardLedgerAndRouter(
       ...(budgetSettings === undefined ? {} : { budgetSettings }),
       ...(runUsage === undefined ? {} : { runUsage }),
       ...(folderPathOf === undefined ? {} : { folderPathOf }),
-      ...(github === undefined ? {} : { github })
+      ...(github === undefined ? {} : { github }),
+      ...(im === undefined ? {} : { im })
     }
   }
   try {
@@ -197,14 +203,39 @@ async function becomeOwner(
   if (epoch !== ownershipEpoch) {
     return false
   }
+  const im = forwardImHandle()
   stopRouter = startRouterRuntime({
     store,
     runtime: dispatchRuntime,
     ...(inputs.budgetSettings === undefined ? {} : { budgetSettings: inputs.budgetSettings }),
     ...(inputs.runUsage === undefined ? {} : { runUsage: inputs.runUsage }),
     ...(inputs.folderPathOf === undefined ? {} : { folderPathOf: inputs.folderPathOf }),
-    ...(inputs.github === undefined ? {} : { github: inputs.github })
+    ...(inputs.github === undefined ? {} : { github: inputs.github }),
+    ...(inputs.im === undefined ? {} : { im: im.host })
   }).dispose
+  // IM starts after the router so an inbound message has a submit to reach. The forwarder lets the
+  // router's dispose stop it; a lease lost during the start keeps the new handle closed.
+  const imSettings = inputs.im
+  const ledgerPath = ledgerDatabasePathOf(store)
+  if (imSettings !== undefined && ledgerPath !== undefined) {
+    im.attach(
+      await startStewardIm({
+        settings: imSettings,
+        ledgerPath,
+        store,
+        submit: (trigger) => {
+          const actions = getRouterActions()
+          if (actions === null) {
+            throw new Error('the IM trigger arrived before the router registered')
+          }
+          return actions.submit(trigger)
+        }
+      })
+    )
+    if (epoch !== ownershipEpoch) {
+      await im.stop()
+    }
+  }
   return true
 }
 

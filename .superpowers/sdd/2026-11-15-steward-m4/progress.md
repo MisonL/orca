@@ -2460,3 +2460,28 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 未覆盖：真实钉钉 Stream 认证/重投、发布前后 `senderStaffId`、beta SDK 的打包与升级策略、sessionWebhook 真实有效期与机器人 API 写回。
 
 **提交**：`0b2db473f4`；快进本地 `main`；未 push、不提 PR。
+
+### 第五十七批（2026-12-03，7H 写回接入）
+
+**范围**：增量计划 7H 的写回主链路与两个宿主接入；不做真实租户冒烟，不启用企微 API 回调。
+
+**改动**
+
+- 账本 v12：新增 `steward_im_replies`（`externalId` 主键、`projectId`、`source`、`targetJson`、`createdAt`、`expiresAt`、`consumedAt`），`schema-v12-tables.ts` / `migrate-v11-to-v12.ts` / `store-im-replies.ts`；所有迁移路径与 `CREATED_LEDGER_SQL` 均含该表。
+- `deliverImEvent` 在准入为 accepted 后落 reply target（`none` 不落）；`messageAt` 已用于日桶。
+- `im-writeback.ts`：两个入口 `writeBackDecisionAnswer`（decision.triggerId → externalId 反查）与 `writeBackScheduleNotice`（只发可持续 `chat`）；`none`/无索引/无适配器/过期/已消费 → 记 `note`（`im-writeback:<id>` / `schedule-writeback:<id>`）并返回 `no-writeback-channel`/`expired`/`consumed`；一次性 callback 先消费再发送。
+- `im-runtime.ts`：按连接（source+tenant+appId）建适配器；回调无 chat 时按平台回退；未启用/无凭证时启动失败可见但宿主继续；`stop()` 清空适配器并停 ingress（kill switch），重复 stop 幂等。
+- `im-boot.ts`：凭证固定为 ledger 同目录 `im-credentials.json`；`onEvent/onRejected` 直连 `deliverImEvent/deliverImRejection`；`forwardImHandle` 让 router 先注册、IM 后启动且可被 router teardown 关闭。
+- 宿主：orcad `becomeOwner` 与桌面 `steward-boot-ordering.becomeOwner` 均在取得 lease 后启动 IM，并把 `im` 交给 `RouterRuntimeInput`；桌面 `main-process-ready` 传入 `stewardIm` 读取器。schedule 写回目标取该项目第一个绑定 chat（无则 `no-writeback-channel`）。
+- 人答卡：`RouterDeps.writeBackAnswer` 可选，`performHumanAction` 在答案提交后 best-effort 调用，失败只记日志，不回滚答案。
+
+**TDD 与变异**
+
+- 新增：store-im-replies 4 例、im-writeback 9 例、im-runtime 6 例、im-boot 3 例、callers 1 例、人答卡 2 例、schedule notice 2 例、router 镜像 1 例；均先红后绿。
+- 变异 5 条实测变红并 cp+sha 还原：不落 reply sidecar → 回链用例红；不消费 callback → 二次写回用例红；删 schedule notice → 通知用例红；删人答 hook → router 镜像用例红；在 worker 文件写入 `writeBackImTarget` 字样 → callers 约束用例红。
+
+**验证**
+
+- `src/main/steward/triggers` + `src/main/steward/router` + `src/main/steward/ledger` + orcad 两个 steward 套件 + desktop boot-ordering：84 文件 980 例全绿（单 worker）。
+- `pnpm tc:node` 19,860 文件 0 错；改动文件 oxlint / oxfmt 干净。
+- 未覆盖：真实租户到站/写回/重连去重、打包后四家 SDK 动态 import、企微 24h 与 30/1000 限额、钉钉 sessionWebhook 过期后的机器人 API 写回（gateway 仍明确抛「7H」）、企微 API 回调（后置）。

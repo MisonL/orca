@@ -102,6 +102,15 @@ export const LEDGER_TABLE_COLUMNS: Readonly<
     'skipReason',
     'at'
   ],
+  steward_im_replies: [
+    'externalId',
+    'projectId',
+    'source',
+    'targetJson',
+    'createdAt',
+    'expiresAt',
+    'consumedAt'
+  ],
   steward_schedule_occurrences: ['id', 'scheduleId', 'projectId', 'at', 'state'],
   steward_schedules: [
     'id',

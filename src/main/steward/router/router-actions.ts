@@ -1,3 +1,4 @@
+import type { HumanAction } from '../../../shared/steward-m3-types'
 import type { RouterRunner } from './runner'
 
 /**
@@ -29,4 +30,40 @@ export function clearRouterActions(actions?: RouterActions): void {
   if (actions === undefined || current === actions) {
     current = null
   }
+}
+
+/**
+ * The sending half of the IM runtime (M4 §5.3 7H). The host starts ingress itself — it owns the
+ * settings and credentials — so the router only needs the two entries a person's action can reach:
+ * a committed human answer, and a schedule coming due.
+ */
+export type ImWriteBackHost = {
+  writeBackAnswer(input: {
+    decisionId: number
+    action: HumanAction
+    projectId: string
+  }): Promise<void>
+  notifyScheduleFired(input: {
+    projectId: string
+    externalId: string
+    text: string
+    at: number
+  }): Promise<void>
+  /** Optional: the host may let the router's teardown close platform connections with it. */
+  stop?(): Promise<void>
+}
+
+/**
+ * Stop the IM runtime with the router. Never fatal: a platform close that fails leaves a log line,
+ * and the process is already leaving this ownership.
+ */
+export function stopImHost(im: ImWriteBackHost | undefined): void {
+  if (im?.stop === undefined) {
+    return
+  }
+  void Promise.resolve()
+    .then(() => im.stop?.())
+    .catch((error: unknown) => {
+      console.error('[steward] IM runtime stop failed:', error)
+    })
 }

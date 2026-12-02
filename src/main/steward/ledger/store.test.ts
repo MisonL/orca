@@ -16,6 +16,7 @@ const LEDGER_TABLE_NAMES = [
   'steward_cursor',
   'steward_decisions',
   'steward_events',
+  'steward_im_replies',
   'steward_lease',
   'steward_origin_claims',
   'steward_project_events',

@@ -99,6 +99,18 @@ export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Pro
   if (!recorded.recorded) {
     return 'duplicate'
   }
+  // The sidecar is written with the admission so a human answer can be routed back even after a
+  // restart; a target that cannot be written back is never stored.
+  if (event.reply.kind !== 'none') {
+    input.store.saveImReply({
+      externalId: event.externalId,
+      projectId,
+      source: event.source,
+      targetJson: JSON.stringify(event.reply),
+      createdAt: event.receivedAt,
+      expiresAt: event.reply.kind === 'callback' ? event.reply.expiresAt : null
+    })
+  }
   const row = input.store.getTrigger(event.externalId)
   return submitPending(input, row ?? pendingRow(event, projectId, summary))
 }

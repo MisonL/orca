@@ -4,7 +4,7 @@
  * Expectations about *times* are computed from the calendar, not from `materializeOccurrences`: a
  * test that asked the implementation what it was about to write would pass whatever it wrote.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { addStewardChangeListener } from '../ledger/change-notifier'
 import { makeStore, type Store } from '../ledger/store-router-fixtures.test-support'
 import { SCHEDULE_PARSER_VERSION } from './schedule-dialect'
@@ -38,7 +38,11 @@ const ALL_CAPABILITIES: AvailablePrerequisites = {
   ])
 }
 
-function harness(store: Store, capabilities: AvailablePrerequisites = ALL_CAPABILITIES) {
+function harness(
+  store: Store,
+  capabilities: AvailablePrerequisites = ALL_CAPABILITIES,
+  extra: Partial<Parameters<typeof runSchedulePass>[0]> = {}
+) {
   const submitted: RouterTrigger[] = []
   return {
     submitted,
@@ -48,7 +52,8 @@ function harness(store: Store, capabilities: AvailablePrerequisites = ALL_CAPABI
           store,
           capabilities: () => capabilities,
           submit: (trigger) => submitted.push(trigger),
-          now: () => now
+          now: () => now,
+          ...extra
         },
         now
       )
@@ -130,6 +135,33 @@ describe('firing what is due', () => {
     // Mutation: dispatch without recording the trigger row → "what did last night's timer do" has no
     // answer, which is the one thing C-M4-1 requires the table for.
     expect(store.listTriggersByOrigin('p1', `sched:${schedule.id}`)).toHaveLength(1)
+  })
+
+  it('offers each dispatched instant to the host notice hook', () => {
+    const store = makeStore()
+    const schedule = seedSchedule(store)
+    const at = new Date(2026, 10, 19, 9, 0, 0).getTime()
+    store.rollOccurrences('p1', [{ scheduleId: schedule.id, at }])
+    const notifyFired = vi.fn()
+    const { pass } = harness(store, ALL_CAPABILITIES, { notifyFired })
+    pass(at + 60_000)
+    expect(notifyFired).toHaveBeenCalledWith({
+      projectId: 'p1',
+      externalId: `sched:${schedule.id}:${String(at)}`,
+      text: '早报',
+      at
+    })
+  })
+
+  it('does not offer a refused instant as a notice', () => {
+    const store = makeStore()
+    const schedule = seedSchedule(store)
+    const at = new Date(2026, 10, 19, 9, 0, 0).getTime()
+    store.rollOccurrences('p1', [{ scheduleId: schedule.id, at }])
+    const notifyFired = vi.fn()
+    const { pass } = harness(store, { known: true, available: new Set() }, { notifyFired })
+    pass(at + 60_000)
+    expect(notifyFired).not.toHaveBeenCalled()
   })
 
   it('fires each instant once, however often the pass runs', () => {

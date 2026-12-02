@@ -430,6 +430,8 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 
 ### 7H 写回接入与灰度（0.5–1 天）
 
+**状态（2026-12-03）**：写回主链路已实现——v12 `steward_im_replies` sidecar、`im-writeback.ts` 两个入口（人答卡/ schedule）、`im-runtime.ts` + `im-boot.ts`、orcad 与桌面宿主接线、人答卡 hook 与 schedule notifyFired；84 文件 980 例全绿，5 条变异通过。未做：真实租户冒烟、打包后 SDK 验证、钉钉 sessionWebhook 过期后的机器人 API 写回、企微 API 回调（仍后置）、灰度开关的真实租户验证。
+
 **Files:**
 
 - Modify `src/main/steward/router/runner-human.ts`（人答卡后的写回入口，按现有写回路径接线）

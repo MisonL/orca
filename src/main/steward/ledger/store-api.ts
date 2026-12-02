@@ -18,6 +18,7 @@ import type { StewardBudgetStore } from './store-budget'
 import type { StewardRunCostStore } from './store-run-costs'
 import type { StewardScheduleStore } from './store-schedules'
 import type { StewardTriggerStore } from './store-triggers'
+import type { StewardImReplyStore } from './store-im-replies'
 import type { FinishRunResult, WatchdogSettleInput } from './store-run-writes'
 import type { BeginAttemptRunInput, TakeoverLaunchFacts } from './store-router-dispatch'
 import type { AnswerPendingInput, SettleDecisionInput } from './store-router-decisions'
@@ -64,7 +65,8 @@ export type ListRunsOptions = {
   limit?: number
 }
 
-export type LedgerStore = StewardTriggerStore &
+export type LedgerStore = StewardImReplyStore &
+  StewardTriggerStore &
   StewardOccurrenceStore &
   StewardScheduleStore &
   StewardBudgetStore &

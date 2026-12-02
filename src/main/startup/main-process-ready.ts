@@ -72,7 +72,10 @@ export async function initializeMainProcessReady(
           runGh: (args) => ghExecFileAsync([...args], { idempotent: true }),
           budgetDelayMs: stewardGithubBudgetDelayMs,
           notePollStart: noteStewardGithubPollStart
-        }
+        },
+        // M4 §5.3: the IM block from the same profile; a profile that never mentions `stewardIm`
+        // starts no platform connection. Credentials sit beside the ledger, not in the profile.
+        () => state.store?.getSettings().stewardIm
       )
     } catch (error) {
       console.error('[steward] ledger boot failed; startup continues without it:', error)

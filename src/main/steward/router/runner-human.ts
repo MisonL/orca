@@ -29,6 +29,24 @@ export async function performHumanAction(input: HumanActionCall): Promise<void> 
     // answered the moment `answerPending` commits. A failing follow-up still rejects to the caller.
     emitStewardChanged('decision', card.projectId)
   }
+  // The answer is already committed; mirroring it to the IM chat it came from is best-effort and
+  // must not hold the caller (a platform call can be slow) nor undo an answer on failure.
+  if (input.decisionId !== undefined && input.deps.writeBackAnswer !== undefined) {
+    try {
+      const outcome = input.deps.writeBackAnswer({
+        decisionId: input.decisionId,
+        action: input.action,
+        projectId: card?.projectId ?? ''
+      })
+      if (outcome !== undefined) {
+        void outcome.catch((error: unknown) => {
+          console.error('[steward] IM write-back after a human answer failed:', error)
+        })
+      }
+    } catch (error) {
+      console.error('[steward] IM write-back after a human answer failed:', error)
+    }
+  }
   await followUp?.()
 }
 

@@ -23,6 +23,13 @@ export type TriggerScanInput = {
   settled: () => boolean
   /** The host's GitHub poll (§5.2); absent means this host does not poll GitHub at all. */
   github?: GithubPollHost
+  /** M4 §5.3 7H: a fired schedule's IM notice, when the host runs IM. */
+  notifyScheduleFired?: (input: {
+    projectId: string
+    externalId: string
+    text: string
+    at: number
+  }) => Promise<void> | void
 }
 
 export function startTriggerScans(input: TriggerScanInput): () => void {
@@ -43,7 +50,8 @@ export function startTriggerScans(input: TriggerScanInput): () => void {
       // wake lasts seconds, and a run started inside one is frozen again before its first token.
       settled: input.settled,
       submit: submit('schedule'),
-      now: Date.now
+      now: Date.now,
+      ...(input.notifyScheduleFired === undefined ? {} : { notifyFired: input.notifyScheduleFired })
     })
   ]
   // The GitHub poll (M4 §5.2), only when the host passed one. Its gate and its awake gate are the

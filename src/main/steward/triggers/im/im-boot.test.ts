@@ -1,0 +1,116 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import type { StewardImSettings } from '../../../../shared/steward-settings-types'
+import { makeStore, NOW } from '../../router/runner.test-support'
+import { thisBuildPrerequisites } from '../build-capabilities'
+import { startStewardIm } from './im-boot'
+import { makeImEvent, type ImAck, type ImEvent, type ImIngressHandlers } from './im-types'
+
+const SETTINGS: StewardImSettings = {
+  enabled: true,
+  connections: [
+    {
+      id: 'conn-1',
+      source: 'feishu',
+      transport: 'feishu-long-connection',
+      tenant: 'tenant-a',
+      appId: 'app-1',
+      credentialRef: 'feishu-main',
+      projects: [
+        {
+          projectId: 'p1',
+          chats: ['chat-1'],
+          allowFrom: [{ kind: 'feishu-open-id', value: 'ou-1' }]
+        }
+      ]
+    }
+  ]
+}
+
+/** A ledger directory shaped like the real one: `<dir>/ledger.db` beside the credentials file. */
+function ledgerFixture(entries: Record<string, unknown>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'steward-im-boot-'))
+  writeFileSync(join(dir, 'im-credentials.json'), JSON.stringify({ version: 1, entries }), {
+    mode: 0o600
+  })
+  return join(dir, 'ledger.db')
+}
+
+const CREDENTIALS = { 'feishu-main': { source: 'feishu', appSecret: 'secret' } }
+
+function event(): ImEvent {
+  const made = makeImEvent({
+    messageId: 'om-1',
+    text: '@steward fix the build',
+    from: { kind: 'feishu-open-id', value: 'ou-1' },
+    chat: { tenant: 'tenant-a', appId: 'app-1', source: 'feishu', chatId: 'chat-1' },
+    reply: { kind: 'none' },
+    messageAt: NOW,
+    receivedAt: NOW
+  })
+  if (made === null) {
+    throw new Error('test event is invalid')
+  }
+  return made
+}
+
+describe('startStewardIm', () => {
+  it('does nothing at all while the master switch is off', async () => {
+    const buildAdapter = vi.fn()
+    const started = await startStewardIm({
+      settings: () => ({ enabled: false, connections: SETTINGS.connections }),
+      ledgerPath: ledgerFixture(CREDENTIALS),
+      store: makeStore(),
+      submit: vi.fn(),
+      buildAdapter
+    })
+    expect(started).toBeNull()
+    expect(buildAdapter).not.toHaveBeenCalled()
+  })
+
+  it('delivers an inbound platform message into the ledger and the router', async () => {
+    const store = makeStore()
+    store.upsertProject({ id: 'p1', worktreeId: 'r::/w', kind: 'git', permissionLevel: 'standard' })
+    const delivered: { onEvent: (incoming: ImEvent) => Promise<ImAck> }[] = []
+    const buildAdapter = vi.fn(async () => ({
+      canReceive: true as const,
+      start: async (handlers: ImIngressHandlers) => {
+        delivered.push({ onEvent: handlers.onEvent })
+        return { stop: async () => {} }
+      },
+      send: async () => {}
+    }))
+    const submitted = vi.fn()
+    const runtime = await startStewardIm({
+      settings: () => SETTINGS,
+      ledgerPath: ledgerFixture(CREDENTIALS),
+      store,
+      submit: submitted,
+      capabilities: () => thisBuildPrerequisites(),
+      now: () => NOW,
+      buildAdapter
+    })
+    const started = delivered[0]
+    if (runtime === null || started === undefined) {
+      throw new Error('the fake adapter was not started')
+    }
+    const message = event()
+    expect(await started.onEvent(message)).toBe('accepted')
+    expect(submitted).toHaveBeenCalledTimes(1)
+    expect(store.getTrigger(message.externalId)).toMatchObject({ state: 'accepted' })
+    await runtime.stop()
+  })
+
+  it('keeps the router alive when the credential file is unusable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'steward-im-boot-'))
+    const runtime = await startStewardIm({
+      settings: () => SETTINGS,
+      ledgerPath: join(dir, 'ledger.db'),
+      store: makeStore(),
+      submit: vi.fn()
+    })
+    expect(runtime).toBeNull()
+  })
+})

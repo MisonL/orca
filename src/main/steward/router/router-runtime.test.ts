@@ -6,7 +6,7 @@ import * as ledgerSingleton from '../ledger/ledger-singleton'
 import type { LedgerStore } from '../ledger/store'
 import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
-import { markDispatched } from './runner-runs.test-support'
+import { markDispatched, seedCard } from './runner-runs.test-support'
 import * as stallWatchdog from '../watchdog/stall-watchdog'
 import { SILENT_ALERT_MINUTES } from '../watchdog/watchdog-scan'
 import { SCHEDULE_PARSER_VERSION } from '../triggers/schedule-dialect'
@@ -188,6 +188,34 @@ describe('startRouterRuntime', () => {
 
     wiring.dispose()
     expect(getRouterActions()).toBeNull()
+  })
+
+  it('mirrors a committed human answer to the IM host, and stops it with the router', async () => {
+    const { store } = bootLedger()
+    const im = {
+      writeBackAnswer: vi.fn(async () => {}),
+      notifyScheduleFired: vi.fn(async () => {}),
+      stop: vi.fn(async () => {})
+    }
+    const wiring = startRouterRuntime({ store, runtime: makeRuntime(), im })
+    const actions = getRouterActions()
+    if (actions === null) {
+      throw new Error('the router did not register')
+    }
+    const card = seedCard({ runId: 'run-1', kind: 'router-error' })
+    await actions.handleHumanAction({
+      action: 'acknowledge',
+      targetId: `event:${String(card.eventId)}`,
+      decisionId: card.decisionId
+    })
+    expect(im.writeBackAnswer).toHaveBeenCalledWith({
+      decisionId: card.decisionId,
+      action: 'acknowledge',
+      projectId: 'p1'
+    })
+    wiring.dispose()
+    await settle()
+    expect(im.stop).toHaveBeenCalledTimes(1)
   })
 
   it('records that it judges by run count when the host cannot price runs (§9)', () => {

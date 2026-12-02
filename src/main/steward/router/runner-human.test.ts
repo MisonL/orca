@@ -25,6 +25,44 @@ function seedProgressStalledCard(): { eventId: number } {
 }
 
 describe('router runner: human answers', () => {
+  it('hands an answered card to the host write-back with its decision and project', async () => {
+    const writeBackAnswer = vi.fn(async () => {})
+    const r = makeRunner({ writeBackAnswer })
+    seedProject('full')
+    await r.submit(msg('m-wb'))
+    const decision = s.state.store.listDecisions({ projectId: 'p1' })[0]
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    await r.handleHumanAction({
+      action: 'approve-dispatch-once',
+      targetId: `event:${String(card?.id)}`,
+      decisionId: decision.id
+    })
+    expect(writeBackAnswer).toHaveBeenCalledWith({
+      decisionId: decision.id,
+      action: 'approve-dispatch-once',
+      projectId: 'p1'
+    })
+  })
+
+  it('keeps the answer committed when the write-back fails', async () => {
+    const writeBackAnswer = vi.fn(async () => {
+      throw new Error('platform is down')
+    })
+    const r = makeRunner({ writeBackAnswer })
+    seedProject('full')
+    await r.submit(msg('m-wb-fail'))
+    const decision = s.state.store.listDecisions({ projectId: 'p1' })[0]
+    const card = s.state.store.listProjectEvents('p1').find((e) => e.kind === 'decision-pending')
+    await expect(
+      r.handleHumanAction({
+        action: 'reject-dispatch',
+        targetId: `event:${String(card?.id)}`,
+        decisionId: decision.id
+      })
+    ).resolves.toBeUndefined()
+    expect(s.state.store.getProjectEvent(card?.id ?? 0)?.handled).toBe(true)
+  })
+
   it('refuses "approve this once" on a card already answered, before anything is dispatched', async () => {
     const r = makeRunner()
     seedProject('full')

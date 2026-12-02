@@ -24,6 +24,7 @@ import type { StewardSchedule } from '../ledger/store-schedules'
 import { scheduleExternalId, scheduleOriginKey } from './origin-keys'
 import { admitEvent } from './admission'
 import type { AvailablePrerequisites, ExternalEventState } from './trigger-model'
+import { notifyScheduleFired } from './schedule-notice'
 import {
   MATERIALIZE_DAYS,
   SCHEDULE_PARSER_VERSION,
@@ -74,6 +75,16 @@ export type ScheduleScanInput = {
    * parameter is how a test can carry a second reader and drive that path.
    */
   readers?: ScheduleReaderMap
+  /**
+   * M4 §5.3 7H: a due instant that actually dispatched may be announced to IM. Best-effort — the
+   * trigger is already recorded and submitted, and a failing notice must not stop the next instant.
+   */
+  notifyFired?: (input: {
+    projectId: string
+    externalId: string
+    text: string
+    at: number
+  }) => Promise<void> | void
 }
 
 /** What one pass did, for the caller's log and for the tests to assert on. */
@@ -318,6 +329,12 @@ function fireDue(
       rawRef: { source: 'schedule', externalId },
       plannedAt: due.at,
       originKey: scheduleOriginKey(schedule.id)
+    })
+    notifyScheduleFired(input.notifyFired, {
+      projectId: schedule.projectId,
+      externalId,
+      text: schedule.text,
+      at: due.at
     })
   }
 }

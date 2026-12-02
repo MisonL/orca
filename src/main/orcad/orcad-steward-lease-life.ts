@@ -14,6 +14,7 @@ import { createStewardRemoteGateway } from '../steward/remote/steward-remote-gat
 import { clearRouterActions, getRouterActions } from '../steward/router/router-actions'
 import type { RouterActions } from '../steward/router/router-actions'
 import { startRouterRuntime, type StopRuntime } from '../steward/router/router-runtime'
+import { forwardImHandle, startStewardIm } from '../steward/triggers/im/im-boot'
 import type { FolderPathLookup } from '../steward/router/project-directory'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import { ghExecFileAsync } from '../git/runner'
@@ -185,9 +186,11 @@ export async function hostOverLedger(
     if (dispatchRuntime === null) {
       throw new Error('the terminal runtime went away while the lease was being taken')
     }
+    const im = forwardImHandle()
     router = startRouterRuntime({
       store,
       runtime: dispatchRuntime,
+      im: im.host,
       ...(input.settings === undefined
         ? {}
         : {
@@ -203,6 +206,30 @@ export async function hostOverLedger(
       ...(input.folderPathOf === undefined ? {} : { folderPathOf: input.folderPathOf })
     })
     publishGateway(store, getRouterActions(), owner)
+    // IM starts after the router, so an inbound message already has a submit to reach; the forwarder
+    // lets the router's teardown stop it with the lease. A lost lease during the start keeps the new
+    // handle closed instead of leaving a bot running beside a viewer.
+    const ledgerPath = ledgerDatabasePathOf(store)
+    const settings = input.settings
+    if (ledgerPath !== undefined && settings !== undefined) {
+      im.attach(
+        await startStewardIm({
+          settings: () => settings.getSettings().stewardIm,
+          ledgerPath,
+          store,
+          submit: (trigger) => {
+            const actions = getRouterActions()
+            if (actions === null) {
+              throw new Error('the IM trigger arrived before the router registered')
+            }
+            return actions.submit(trigger)
+          }
+        })
+      )
+      if (epoch !== ownershipEpoch || stopped) {
+        await im.stop()
+      }
+    }
     return true
   }
 
