@@ -2385,4 +2385,4 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - `pnpm tc:node` 19,836 文件 0 错；改动文件 oxlint 干净。
 - 未覆盖：真实飞书租户的长连接、3 秒 ack 实测、打包后 SDK 动态 import/外部化、出站 QPS 全局限流（7H 与真机冒烟）。
 
-**提交**：待提交；快进本地 `main`；未 push、不提 PR。
+**提交**：`d90234575d`；快进本地 `main`；未 push、不提 PR。
