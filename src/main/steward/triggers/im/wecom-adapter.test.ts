@@ -159,6 +159,27 @@ describe('createWecomAdapter', () => {
     expect(gateway.sent).toEqual([{ chatId: 'chat-1', text: 'done' }])
   })
 
+  it('refuses the thirty-first write-back into one chat in a minute', async () => {
+    const gateway = new FakeGateway()
+    const onSendFailure = vi.fn()
+    const adapter = createWecomAdapter({
+      connection: CONNECTION,
+      gateway,
+      now: () => 1_700_000_000_000,
+      onSendFailure
+    })
+    const target = {
+      kind: 'chat' as const,
+      chat: { tenant: 'corp-1', appId: 'bot-1', source: 'wecom' as const, chatId: 'chat-1' }
+    }
+    for (let index = 0; index < 30; index += 1) {
+      await adapter.send(target, `m-${String(index)}`)
+    }
+    await expect(adapter.send(target, 'over')).rejects.toThrow(/30/)
+    expect(gateway.sent).toHaveLength(30)
+    expect(onSendFailure).toHaveBeenCalledOnce()
+  })
+
   it('surfaces a send failure', async () => {
     const gateway = new FakeGateway()
     gateway.send.mockRejectedValueOnce(new Error('send failed'))

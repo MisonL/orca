@@ -2507,3 +2507,22 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 
 - `src/main/steward/triggers` + `router`：48 文件 543 例全绿；`pnpm tc:node` 19,862 文件 0 错；oxlint/oxfmt 干净。
 - 未覆盖：真实钉钉租户上两个机器人端点的请求/响应形状、`cid` 与单聊 userid 的实际取值、发布前后身份、限频；冒烟仍是验收门。
+
+### 第五十九批（2026-12-03，企微写回限额闸门）
+
+**范围**：给企微写回加本机 30/分钟、1000/小时/会话闸门；平台侧真实限额仍未实测。
+
+**改动**
+
+- `wecom-send-gate.ts`：按 chat 维护滑动窗口，超限 `allow` 返回 false；按「尝试」计数，重启后遗忘，平台仍是权威。
+- `wecom-adapter.ts`：发送前过闸；超限走 `onSendFailure` 并抛「WeCom write-back limit reached…」，不再打到平台才失败。
+
+**TDD 与变异**
+
+- 新增 gate 3 例、适配器第 31 条拒绝 1 例；先红后绿。
+- 变异 3 条实测变红并 cp+sha 还原：适配器不查闸 → 适配器用例红；删分钟上限 → 分钟用例红；删小时上限 → 小时用例红。
+
+**验证**
+
+- `src/main/steward/triggers` + `router`：49 文件 547 例全绿；`pnpm tc:node` 19,864 文件 0 错；oxlint/oxfmt 干净。
+- 未覆盖：平台真实限额响应、24 小时 `aibot_respond_msg` 窗口（本实现只用主动推送）、用户先发过消息前置的本地追踪。
