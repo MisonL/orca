@@ -14,6 +14,12 @@ export type StewardSettings = {
    * never mentions it must not start calling GitHub on its own.
    */
   stewardGithub?: StewardGithubSettings
+  /**
+   * The IM bots the steward listens to and writes back through (M4 §5.3). Absent, or present without
+   * `enabled: true`, means no platform connection is opened. Secrets live in a separate 0600 file;
+   * a connection names its entry by `credentialRef`.
+   */
+  stewardIm?: StewardImSettings
 }
 
 /** The GitHub poll as a person configures it; no settings UI yet, so this is edited in the profile. */
@@ -37,6 +43,49 @@ export type StewardGithubWatch = {
   repo: string
   /** Whether failures on the default branch count as events. Defaults to true. */
   ci?: boolean
+}
+
+/** The platform's own account id shape; the kind is part of the identity, never inferred from value. */
+export type ImPrincipalKind =
+  | 'feishu-open-id'
+  | 'wecom-userid'
+  | 'dingtalk-staff-id'
+  | 'dingtalk-sender-id'
+  | 'slack-user-id'
+
+/** The IM listen/write-back configuration as a person edits the profile. */
+export type StewardImSettings = {
+  /** The master switch: only this value opens any platform connection. */
+  enabled?: boolean
+  connections?: StewardImConnection[]
+}
+
+export type StewardImConnection = {
+  /** Local, stable name for logs and cards; it is not a platform identity. */
+  id: string
+  source: 'feishu' | 'slack' | 'wecom' | 'dingtalk'
+  transport:
+    | 'feishu-long-connection'
+    | 'slack-socket-mode'
+    | 'wecom-long-connection'
+    | 'wecom-callback'
+    | 'dingtalk-stream'
+  /** The platform tenant: Feishu tenant_key, Slack team id, WeCom/DingTalk configured corpId. */
+  tenant: string
+  /** The app/bot id: Feishu app_id, Slack bot user id, WeCom BotID, DingTalk chatbotUserId. */
+  appId: string
+  /** Entry name in `im-credentials.json`; the settings file never holds a secret. */
+  credentialRef: string
+  projects: StewardImProjectBinding[]
+}
+
+export type StewardImProjectBinding = {
+  /** The steward project the events are work for; it must be a project the ledger holds. */
+  projectId: string
+  /** Exact chat ids this project accepts; a DM uses the other person's user id. Empty means none. */
+  chats: string[]
+  /** Platform accounts allowed to drive the steward, compared as exact kind + value pairs. */
+  allowFrom: { kind: ImPrincipalKind; value: string }[]
 }
 
 /**

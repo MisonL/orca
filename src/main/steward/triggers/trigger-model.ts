@@ -6,7 +6,7 @@
  * Nothing here dispatches. The adapters' job is to produce these; the trigger engine's is to record
  * one, apply the admission gate, and hand the verdict's own `external` trigger to the router.
  */
-import type { GithubOrigin, ImOrigin } from './origin-keys'
+import type { GithubOrigin } from './origin-keys'
 
 /** The six capabilities the gate checks before an external event may dispatch (C-M4-21, §13). */
 export type AdmissionPrerequisite =
@@ -63,6 +63,12 @@ export type SkipReason =
   | 'queue-full'
   /** Waited past the 24h queue horizon. */
   | 'expired'
+  /** The platform payload lacked a tenant, app, chat or principal segment; it was never keyed. */
+  | 'identity-missing'
+  /** No sustainable write-back channel exists (for example WeCom before the user has messaged). */
+  | 'no-writeback-channel'
+  /** The platform delivered a content type this version does not consume (image/voice/file/video). */
+  | 'unsupported-content'
 
 /**
  * The gate (C-M4-21): every prerequisite the build has, and which of them are not in place right
@@ -82,17 +88,4 @@ export type GithubEventInput = {
   distinct: string
   title: string
   body: string
-}
-
-/**
- * One IM message as an adapter reads it, **after** the platform verified its sender: `from` is the
- * platform's own account id (飞书 `open_id`, Slack `user`, 钉钉 `staffId`), never a name typed in
- * the message body.
- */
-export type ImMessageInput = {
-  origin: ImOrigin
-  messageId: string
-  /** The platform-verified sender id. */
-  from: string
-  text: string
 }
