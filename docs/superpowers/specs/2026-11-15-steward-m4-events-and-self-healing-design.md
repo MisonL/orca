@@ -234,7 +234,7 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 - **优先级（控制器裁定 C-M4-2）**：飞书 → Slack → 企业微信 → 钉钉。依据：飞书与 Slack 的长连接/Socket Mode 客户端成熟、文档完整；钉钉的机器人协议变动较频繁。
 - **入站路径的可兑现性（2026-12-02 逐家核对官方文档后重写）**：
   - **飞书**：自建应用开启「机器人」能力并发布版本，事件订阅选**长连接**（SDK 与开放平台建 WS；服务器需能出网，无需公网端口；建连时鉴权，之后事件为明文，无逐条解密/验签）。订阅 `im.message.receive_v1`；进群 @ 的权限是 `im:message.group_at_msg:readonly`（仅用户）或 `im:message.group_at_msg.include_bot:readonly`（含机器人），单聊是 `im:message.p2p_msg:readonly`。事件字段：`header.tenant_key` / `header.app_id` / `header.event_id`，`event.sender.sender_id.{open_id,union_id,user_id}`（`user_id` 需 `contact:user.employee_id:readonly`）、`sender_type`（user/bot），`message.message_id` / `chat_id` / `chat_type`（p2p/group）/ `thread_id` / `mentions`。**官方明确要求用 `message_id` 去重，不要依赖 `event_id`**（会重复推送）。发送：`POST /open-apis/im/v1/messages?receive_id_type=chat_id`，新配置固定申请最小权限 `im:message:send_as_bot`（既有授权若只有 `im:message` 才作兼容接受），机器人须在群内且有发言权限；出站限频为同一用户 5 QPS、同一群组内机器人共享 5 QPS，接口级 1000 次/分钟、50 次/秒，触发 230020 时延后并记可见失败——入站每分钟闸门不能替代出站 API 限流。**应答与持久化时序**：长连接要求事件在 3 秒内处理完成且不抛异常，否则平台重推；handler 必须先完成鉴权、字段校验与按 `externalId` 的幂等持久化，再向 SDK 返回成功，草拟与派发异步执行；重复消息命中已持久化记录时快速成功应答。
-  - **Slack**：Socket Mode（沿用设计前提，本轮未重核 Slack 官方文档）。
+  - **Slack（2026-12-02 已复核）**：Socket Mode（app-level `xapp-` token + `apps.connections.open`，无需公网 Request URL）；频道 @ 订阅 `app_mention`（scope `app_mentions:read`），单聊**不**走 `app_mention`，需订阅 `message.im`（scope `im:history`）；事件字段 `team_id` / `api_app_id` / `event.user` / `text` / `ts` / `channel` / `event_ts`，`thread_ts` 在消息事件中可选（`app_mention` 样例未给出，缺失时按当天日桶）；忽略 `bot_id` / `bot_message` 与编辑/删除等消息子类型；发送 `chat.postMessage`（scope `chat:write`），约 1 条/秒/频道，短突发允许但不保证送达。
   - **企业微信（2026-12-02 修订）**：群机器人只能出不能收；入站走**智能机器人**，官方提供两种模式——**长连接**（`wss://openws.work.weixin.qq.com`，用 `BotID + Secret` 订阅，无需公网回调，推荐）或 **API 模式回调**（URL + `Token` + `EncodingAESKey`；保存配置时 GET 需 **1 秒内**回显明文 `echostr`（先 URL decode、验签、解密）；**智能机器人加解密库的 `ReceiveId`/`receiveid` 传空字符串**，与自建应用按 corpId 解密不同；消息加密、`msg_signature` 验签）。POST 的 5 秒超时与重试 3 次目前只有自建应用接收消息（90238）的官方说明，智能机器人是否同契约**未核实**，列接入待确认。可收：群里 @ 机器人或单聊的文本/图文混排/引用，单聊的图片/语音/文件/视频。字段：`msgid`（官方要求按它排重）、`aibotid`、`chatid`（仅群聊）、`chattype`（single/group）、`from.userid`、`response_url`。**身份注意**：`from.userid` 只在机器人创建者为超级管理员时是明文，否则是**加密 userid**（可用「自建应用与智能机器人对接」转换）。**写回目标**：长连接回复 `aibot_respond_msg` 仅限收到消息回调后 **24 小时**内；主动推送 `aibot_send_msg` 可持续，但要求**该会话里用户先给机器人发过消息**；回复与主动推送共享每会话 **30 条/分钟、1000 条/小时**。回调模式只有 `response_url`：**每个 URL 只能调用一次、有效期 1 小时**。因此 `ImReplyTarget` 必须区分 `chat`（可持续，带上述前置）与 `callback`（一次性、带过期），过期不重试。
   - **钉钉**：Stream 模式（官方 SDK 建 WS，需出网、无需公网服务器），企业内部应用以 `ClientID/ClientSecret` 鉴权，机器人「消息接收模式」选 Stream，订阅 topic `/v1.0/im/bot/messages/get`；群内 @ 或单聊触发。字段：`msgId`（排重）、`conversationId` / `conversationType`（1 单聊 / 2 群聊）、`senderStaffId`（企业内部群 @ 人的 userid，**机器人发布上线后才返回**）、`senderId`（加密发送者 id）、`chatbotCorpId` / `senderCorpId`、`chatbotUserId`（加密机器人 id）、`isInAtList`、`atUsers`、`sessionWebhook`（回复用，带过期时间）、`createAt`。回复：`sessionWebhook`（带过期，属 `callback` 目标）或机器人 API。群聊 **不支持**接收语音/文件/视频。**身份契约**：`chatbotCorpId` / `senderCorpId` 均为可选，且 `senderCorpId` 语义是「发送者当前内部群的企业」，不能当机器人租户的等价物；租户固定取已认证连接配置绑定的 corpId，`chatbotUserId`（必填，加密机器人 id）用于校验机器人身份，`robotCode` 只作辅助匹配；`senderStaffId` 与 `senderId` 是两种 principal，不互换。`msgId` 是消息 ID，官方接收页未承诺重连重投时保持不变，以它排重但把重连去重列入真实租户验收。
 - **入站路径的验收（2026-12-02 修订，按实际 transport 分别列）**：
@@ -253,7 +253,7 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
   | 钉钉  | 连接配置绑定的 corpId（不用可选的 `senderCorpId` 替代） | `chatbotUserId`（必填；`robotCode` 辅助校验） | `conversationId`                | `senderStaffId`（发布后）或 `senderId`（发布前），kind 不同不互换 |
   | Slack | team id                                                 | bot user id                                   | channel id                      | user id                                                           |
 
-  缺 tenant/appId/chat/principal 任一段时不生成 `externalId`、不派发，记 `skipped: identity-missing`。`externalId = im:<tenant>:<appId>:<source>:<chat>:<platform message key>`（飞书 `message_id`、企微 `msgid`、钉钉 `msgId`、Slack `ts`）。`originKey = im:<tenant>:<appId>:<source>:<chat>:<thread>`；无 thread 时用「会话 + 固定时区（Asia/Shanghai）当天日桶」，时区写死为配置常量。**§5.1 的对象占有键也逐字相同**，否则同一 chat 会被当成两个对象、各自派一个任务。
+  缺 tenant/appId/chat/principal 任一段时不生成 `externalId`、不派发，记 `skipped: identity-missing`。`externalId = im:<tenant>:<appId>:<source>:<chat>:<thread>:<platform message key>`（即 `originKey` + 官方排重键；飞书 `message_id`、企微 `msgid`、钉钉 `msgId`、Slack `ts`；thread 可为当天日桶）。`originKey = im:<tenant>:<appId>:<source>:<chat>:<thread>`；无 thread 时用「会话 + 固定时区（Asia/Shanghai）当天日桶」，时区写死为配置常量。**§5.1 的对象占有键也逐字相同**，否则同一 chat 会被当成两个对象、各自派一个任务。
 
 - **@ 管家的语义**：`@steward <一句话>` → `external` trigger，`summary` 即这句话；管家按 §5.5 的方式为它起草计划，草拟不出验收标准就出 `decision-pending` 卡。
 - **信任边界（安全，M4 必须做到）**：群里任何人都能发消息，所以「@ 管家」**不等于授权**。M4 的规则：
@@ -747,7 +747,7 @@ codex 结论「不通过」，7 blocking / 7 should-fix / 2 nit，我逐条回�
 - **验收**：按实际 transport 分别列；企微回调覆盖验签、AES、`aibotid` 不一致、重复 `msgid`、非白名单、超频与 `response_url` 过期；未验过的模式不得标为已支持。
 - **飞书**：长连接事件 3 秒内应答且不抛异常，先按 `externalId` 幂等持久化再应答；出站补齐同一用户 5 QPS、同群共享 5 QPS、接口级 1000 次/分钟与 50 次/秒；新配置固定最小权限 `im:message:send_as_bot`。
 - **企微回调**：`ReceiveId`/`receiveid` 传空字符串；POST 5 秒/3 次重试只对自建应用 90238 有官方说明，智能机器人待确认。
-- **未核实边界**：钉钉 `msgId` 在重连重投时是否保持不变，官方接收页未明确承诺；飞书 `thread_id` 返回条件与 `contact:user.employee_id:readonly` 精确 scope 名未完整核实；三家真实租户的到站、写回、重连去重仍未实测；Slack 按任务边界未重核。
+- **未核实边界**：钉钉 `msgId` 在重连重投时是否保持不变，官方接收页未明确承诺；飞书 `thread_id` 返回条件与 `contact:user.employee_id:readonly` 精确 scope 名未完整核实；三家真实租户的到站、写回、重连去重仍未实测；Slack 已于 2026-12-02 复核（Socket Mode、`app_mention`/`message.im`、scope、`chat.postMessage` 限频），见 §5.3。
 
 **依据（官方文档，2026-12-02 逐页核对）**
 
@@ -762,6 +762,10 @@ codex 结论「不通过」，7 blocking / 7 should-fix / 2 nit，我逐条回�
 - 钉钉机器人接收消息（Stream/HTTP、字段、`senderStaffId` 发布后返回）：<https://open.dingtalk.com/document/dingstart/robot-receive-message>
 - 钉钉接收消息字段定义（`msgId`、`conversationId`、`sessionWebhook` 等）：<https://open.dingtalk.com/document/development/receive-message>
 - 钉钉 Stream 模式（无需公网、SDK 鉴权、topic）：<https://open.dingtalk.com/document/resourcedownload/introduction-to-stream-mode>
+- Slack Socket Mode（无公网 Request URL、app-level token、`apps.connections.open`）：<https://docs.slack.dev/apis/events-api/using-socket-mode>
+- Slack `app_mention`（`app_mentions:read`，不覆盖单聊）：<https://docs.slack.dev/reference/events/app_mention>
+- Slack `message.im`（`im:history`，单聊消息）：<https://docs.slack.dev/reference/events/message.im>
+- Slack `chat.postMessage` 与限频（`chat:write`，约 1 条/秒/频道）：<https://docs.slack.dev/reference/methods/chat.postMessage>、<https://docs.slack.dev/apis/web-api/rate-limits>
 
 **仍然成立的安全要求**
 

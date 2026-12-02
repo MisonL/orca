@@ -317,7 +317,7 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 
 **步骤：**
 
-1. **Step 0（开工前置）**：按官方文档复核 Socket Mode 事件、`app_mention`/`message` 订阅、scope、`bot_id` 过滤、`thread_ts`；把结论写进台账。复核不通过则本阶段暂停，不猜。
+1. **Step 0（已完成，2026-12-02）**：Socket Mode 用 app-level `xapp-` token + `apps.connections.open`，无公网 Request URL；频道 @ 订阅 `app_mention`（`app_mentions:read`），单聊订阅 `message.im`（`im:history`）；`thread_ts` 可选，缺失按当天日桶；忽略 `bot_id`/`bot_message` 与编辑/删除子类型；发送 `chat.postMessage`（`chat:write`，约 1 条/秒/频道）。结论已写入设计 §5.3/§14 与台账。
 2. 假 transport 测试：`app_mention` → `ImEvent`（team/user/channel/ts）；重复 `ts` → duplicate；子类型（编辑/删除）忽略。
 3. 实现 `start()`/`send()`；Socket Mode 重连退避；`chat.postMessage` 的 rate limit 退避。
 4. 测试绿。

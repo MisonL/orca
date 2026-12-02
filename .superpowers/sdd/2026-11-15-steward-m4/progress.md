@@ -2279,3 +2279,56 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：仅文档变更，无代码改动，未跑代码测试。
 
 **提交**：见下；快进本地 `main`；未 push、不提 PR。
+
+### 第五十一批（2026-12-02，7A/7B：IM 类型、凭证、入站管线）
+
+**范围**：只做增量计划 7A/7B，不接 router runtime，不实现任何平台适配器（7C–7H 后续）。
+
+**改动**
+
+- `src/shared/steward-settings-types.ts`：新增 `stewardIm`、`StewardImSettings` / `StewardImConnection` / `StewardImProjectBinding` 与 `ImPrincipalKind`（五元组白名单、connection 身份、project 的 chat 映射）。
+- `src/main/steward/triggers/im/im-types.ts`：`ImEvent` / `ImPrincipal` / `ImChat` / `ImReplyTarget` / `ImAck` / `ImIngressHandlers` / `ImAdapterHandle` / `ReceivingImAdapter | SendOnlyImAdapter`；`makeImEvent` 拒绝缺 tenant/app/chat/message/principal 的事件；无 thread 时用 `Asia/Shanghai` 当天日桶；key 复用 `imOriginKey`/`imExternalId`。
+- `src/main/steward/triggers/im/im-credentials.ts`：0600 检查（Windows 跳过 POSIX 位）、missing/unreadable/insecure-mode/malformed 四类结果、source 不匹配拒绝、错误不含 secret。
+- `src/main/steward/triggers/im/im-rate-gate.ts`：每 chat 滑动 60 秒、5 条/分钟、key 独立、可 reset。
+- `src/main/steward/triggers/im/im-deliver.ts`：connection → project chat 绑定 → ledger 项目存在 → 白名单五元组 → 频率闸门 → `admitEvent` → `recordTrigger` → `submit`；replay 在消耗配额前返回 duplicate；skipped 按 project+reason 出一次卡。
+- `src/main/steward/triggers/im/im-ingress.ts`：`enabled` 才启动、每个 `(source, tenant, appId)` 只起一个、跳过 `SendOnly`、启动失败回滚已启动连接、teardown 反序停止。
+- `trigger-model.ts`：`SkipReason` 增加 `identity-missing` / `no-writeback-channel` / `unsupported-content`；删除已无人引用的 `ImMessageInput`。
+- 设计 §5.3 修正 `externalId` 形状为 `originKey + 平台 message key`（含 thread 段），与现有 `imExternalId`、测试一致。
+
+**TDD 与变异**
+
+- 5 个测试文件 30 例：先红（模块不存在）→ 实现后全绿。
+- 变异 8 条全部实测变红、`cp` 备份还原后 sha 一致：
+  - mIM1 去掉 tenant 必填 → `im-types` 缺 tenant 用例红；
+  - mIM2 0600 检查失效 → `insecure-mode` 用例红；
+  - mIM3 频率闸门共用 key → chat 独立用例红；
+  - mIM4 白名单忽略 principal kind → 跨 kind 用例红；
+  - mIM5 不调用频率闸门 → 第 6 条用例红；
+  - mIM6 忽略 chat 绑定 → 未绑定 chat 用例红；
+  - mIM7 去掉 ingress 身份去重 → 同身份只起一个用例红；
+  - mIM8 启动失败不回滚 → 已启动连接 stop 用例红。
+
+**验证**
+
+- `src/main/steward` 全量 95 文件 / 1155 例全绿。
+- `pnpm tc:node` 19,832 文件 0 错；`pnpm tc:web` 16,028 文件 0 错。
+- oxlint 对改动文件干净；oxfmt 4 个文件已格式化并复检通过。
+- 未接 router runtime，IM 连接不会被生产启动；配 `stewardIm` 也暂不生效，符合 7A/7B 边界。
+
+**提交**：`6e61a85f82`；快进本地 `main`；未 push、不提 PR。
+
+### 复核（2026-12-02，Slack 官方文档）
+
+**结论（已写入设计 §5.3/§14 与增量计划 7D）**：
+
+- Socket Mode：app-level `xapp-` token + `apps.connections.open` 生成运行时 WebSocket URL，无需公网 Request URL；仅 granular permissions；Socket Mode 应用不能上 Marketplace。
+- 频道 @：`app_mention`，scope `app_mentions:read`；字段 `team_id` / `api_app_id` / `event.user` / `text` / `ts` / `channel` / `event_ts`；`thread_ts` 在消息事件中可选，`app_mention` 样例未给出，缺失按当天日桶。
+- 单聊：`app_mention` 不覆盖 DM，需订阅 `message.im`，scope `im:history`；`channel_type: "im"`。
+- 过滤：忽略 `bot_id` / `bot_message` 与编辑/删除等消息子类型，避免机器人自回环。
+- 发送：`chat.postMessage`，scope `chat:write`；约 1 条/秒/频道，短突发允许但不保证送达；Events API 每 workspace/app 每 60 分钟 30,000 次投递。
+
+**来源**：`https://docs.slack.dev/apis/events-api/using-socket-mode`、`https://docs.slack.dev/reference/events/app_mention`、`https://docs.slack.dev/reference/events/message.im`、`https://docs.slack.dev/reference/methods/chat.postMessage`、`https://docs.slack.dev/apis/web-api/rate-limits`。
+
+### 评审（2026-12-02，Codex 定向复审）
+
+**派发**：worker `ctx_267d1b9a52ea`（只读），审查上一轮 8 项是否闭合 + 7A/7B 代码正确性 + 设计/计划/代码一致性。报告未回前不宣称复审通过。
