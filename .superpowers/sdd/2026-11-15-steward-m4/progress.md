@@ -2256,3 +2256,26 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：仅文档变更，`git diff --stat` 1 file（+49/−19）；无代码改动，未跑代码测试。
 
 **提交**：见下；快进本地 `main`；未 push、不提 PR。
+
+### 方案（2026-12-02，用户）：按调研情况调整 IM 开发方案
+
+**用户指令**：「现在按照调研情况梳理开发方案调整优化」。
+
+**产出**：
+
+- 新增 `docs/superpowers/plans/2026-12-02-steward-m4-im-plan-adjustment.md`：IM 增量计划，含现状差异、配置/身份/凭证、类型契约、入站管线、7A–7H 分阶段任务、验收矩阵、排期、风险裁定。
+- 主计划 `2026-11-15-steward-m4-events-and-self-healing.md` 的 Task 7 改为「GitHub 已完成，IM 按增量计划执行」；删掉「企微是 `SendOnlyImAdapter`」旧口径；「已知不做 #5」改为「企微入站支持，但写回有前置，API 回调默认不做」。
+
+**关键调整**：
+
+- **长连接优先，公网回调默认不做**：飞书长连接、Slack Socket Mode、企微智能机器人长连接、钉钉 Stream；企微 API 回调列为可选 7G，需用户明确同意。
+- **契约升级**：`ImEvent` 带 `ImPrincipal` / `ImChat` / `ImReplyTarget`；`ReceivingImAdapter | SendOnlyImAdapter` 判别联合；五元组白名单；官方排重键（飞书 `message_id`、企微 `msgid`、钉钉 `msgId`、Slack `ts`）。
+- **写回分目标**：`chat` / `callback` / `none`；企微 schedule 不满足主动推送前置时 `skipped: no-writeback-channel`。
+- **应答时序**：平台成功应答必须晚于 `recordTrigger`；草拟/派发异步。
+- **分阶段**：7A 类型/设置/凭证 → 7B 入站管线 → 7C 飞书 → 7D Slack（先复核文档）→ 7E 企微长连接 → 7F 钉钉 Stream → 7G 企微回调（可选）→ 7H 写回/灰度/真租户冒烟。
+- **SDK 候选**：飞书 `@larksuiteoapi/node-sdk` 1.77.0、Slack `@slack/socket-mode` 3.2.0、企微 `@wecom/aibot-node-sdk` 1.0.7（需核实发布者/协议）、钉钉 `dingtalk-stream` 2.1.6-beta.1（beta 风险）；Phase 0 定版。
+- **门禁**：Slack 文档未复核不开工；每平台未完成真实租户冒烟不得启用 `canReceive`/派发；企微回调未获同意不做。
+
+**验证**：仅文档变更，无代码改动，未跑代码测试。
+
+**提交**：见下；快进本地 `main`；未 push、不提 PR。

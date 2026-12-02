@@ -222,8 +222,10 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
 ### 5.3 IM 适配器（四家全做，控制器定优先级）
 
 - **契约统一（codex SF-6 收口）**：`ImAdapter = ReceivingImAdapter | SendOnlyImAdapter`，配置工厂按配置是否完整返回其中一支：
-  - `ReceivingImAdapter = { canReceive: true; receive(): AsyncIterable<ImEvent>; send(target: ImReplyTarget, text: string): Promise<void> }`
-  - `SendOnlyImAdapter = { canReceive: false; send(target: ImReplyTarget, text: string): Promise<void> }`（无 `receive`，上层在编译期就不能把它当入站源）
+  - `ReceivingImAdapter = { canReceive: true; start(handlers: ImIngressHandlers): Promise<ImAdapterHandle>; send(target: ImReplyTarget, text: string): Promise<void> }`
+  - `SendOnlyImAdapter = { canReceive: false; send(target: ImReplyTarget, text: string): Promise<void> }`（无 `start`，上层在编译期就不能把它当入站源）
+  - `ImIngressHandlers = { onEvent(event: ImEvent): Promise<ImAck> }`；`ImAck = 'accepted' | 'duplicate' | 'blocked'`；`ImAdapterHandle = { stop(): Promise<void> }`
+  - **实现计划细化（2026-12-02）**：`start(handlers)` 取代早先的 `receive(): AsyncIterable<ImEvent>`——平台成功应答必须晚于 `onEvent` resolve（即账本写入），普通异步迭代器无法表达 ack 时机；入站语义不变（push 入站 + 判别联合）。
   - `ImEvent = { source, externalId, originKey, projectHint, text, from: ImPrincipal, chat: ImChat, reply: ImReplyTarget }`
   - `ImPrincipal = { kind: 'feishu-open-id' | 'wecom-userid' | 'dingtalk-staff-id' | 'dingtalk-sender-id' | 'slack-user-id'; value: string }`
   - `ImChat = { tenant, appId, source, chatId, threadId? }`
@@ -741,7 +743,7 @@ codex 结论「不通过」，7 blocking / 7 should-fix / 2 nit，我逐条回�
 
 - **写回通道（blocking）**：企微回调只有 `response_url`（一次性、1 小时），长连接回复窗口 24 小时，`aibot_send_msg` 要求用户先发过消息且每会话 30 条/分钟、1000 条/小时。§5.3 因此引入 `ImReplyTarget` 的 `chat` / `callback` / `none` 三类，schedule 只发往可持续 `chat`，不满足时 `skipped: no-writeback-channel` 可见，不假装已发送。
 - **身份契约（blocking）**：钉钉租户固定取连接配置绑定的 corpId，`chatbotUserId` 校验机器人身份，`senderStaffId` 与 `senderId` 不互换；企微 corpId + BotID 绑定并校验 `aibotid`；白名单改为五元组精确匹配，缺字段一律 `not-authorized`；去重与限流共用同一份 `ImChat`。
-- **适配器契约**：恢复 `ReceivingImAdapter | SendOnlyImAdapter` 判别联合（`canReceive: true` 才提供 `receive`），与 §11.4 SF-6 一致。
+- **适配器契约**：恢复 `ReceivingImAdapter | SendOnlyImAdapter` 判别联合（`canReceive: true` 才提供 `start(handlers)`），与 §11.4 SF-6 一致；`receive(): AsyncIterable` 由 `start(handlers)` 取代，以保证成功应答晚于 `onEvent` 落账。
 - **验收**：按实际 transport 分别列；企微回调覆盖验签、AES、`aibotid` 不一致、重复 `msgid`、非白名单、超频与 `response_url` 过期；未验过的模式不得标为已支持。
 - **飞书**：长连接事件 3 秒内应答且不抛异常，先按 `externalId` 幂等持久化再应答；出站补齐同一用户 5 QPS、同群共享 5 QPS、接口级 1000 次/分钟与 50 次/秒；新配置固定最小权限 `im:message:send_as_bot`。
 - **企微回调**：`ReceiveId`/`receiveid` 传空字符串；POST 5 秒/3 次重试只对自建应用 90238 有官方说明，智能机器人待确认。

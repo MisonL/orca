@@ -85,9 +85,9 @@ src/main/steward/router/runner-actions.ts                 # 暂停/过渡/预算
 
 src/main/steward/worktree/per-task-worktree.ts            # 每 task 一棵 worktree（Create，Task 6）
 
-src/shared/steward-m4-types.ts                            # ExternalTrigger / ImEvent / ScheduleOccurrence（Create，Task 7）
-src/main/steward/triggers/github-adapter.ts               # GitHub 轮询（Create，Task 7）
-src/main/steward/triggers/im/*.ts                         # 四家 IM（Create，Task 7）
+src/main/steward/triggers/trigger-model.ts                # ExternalTrigger / IM 输入（Modify，Task 7）
+src/main/steward/triggers/github-adapter.ts               # GitHub 轮询（已完成，第 48 批）
+src/main/steward/triggers/im/*.ts                         # 四家 IM（Create，Task 7；见增量计划）
 src/main/steward/triggers/schedule-adapter.ts             # 定时 + occurrence 物化（Create，Task 8）
 
 src/main/steward/budget/reservations.ts                   # 预算预占（Create，Task 9）
@@ -352,17 +352,20 @@ export function appendCommandEvidence(
 
 ## Task 7: Trigger 引擎（定时器 → GitHub → IM）
 
-**Files:** `src/shared/steward-m4-types.ts`、`triggers/github-adapter.ts`、`triggers/im/{feishu,slack,wecom,dingtalk}.ts`、`triggers/router-external-rule.ts`（第八条规则进 `RULESET_VERSIONS[2]`）。
+**2026-12-02 调整**：GitHub 部分已完成（第 48 批）；IM 部分按 **`2026-12-02-steward-m4-im-plan-adjustment.md`** 执行。本节以下旧口径（企微仅 `SendOnlyImAdapter`、无 `ImReplyTarget`、messageTs 去重）作废，以设计稿 §5.3/§14 与增量计划为准。
+
+**Files（IM 部分，实际路径）：** `src/main/steward/triggers/im/{im-types,im-credentials,im-deliver,im-rate-gate,im-ingress,im-writeback}.ts`、`src/main/steward/triggers/im/{feishu,slack,wecom,dingtalk}-adapter.ts`、`src/main/steward/triggers/im/wecom-callback.ts`（可选）、`src/shared/steward-settings-types.ts`（`stewardIm`）、`triggers/router-external-rule.ts`（第八条规则进 `RULESET_VERSIONS[2]`）。
+
 **契约要点**（逐条有验收）：
 
 - `RouterRule = 'external-task'`：三处同步（联合、读写校验、`--verify` 复算）。
 - 去重键：`gh:<host>:<repo>:<kind>:<number>`（事件级加时间）、`im:<tenant>:<appId>:<source>:<chat>:<thread>`、`sched:<id>`；`steward_origin_claims` CAS 占位，`changes===0` → `merged`。
 - 占位释放覆盖六终态（`not-verified` 必须释放、`needs-human` 保留、孤儿可回收）；`retry-once` 与创建 attempt 同事务重新 CAS，占不到就拒绝并出卡。
 - 外部正文进草拟器前套 UNTRUSTED 围栏；`draftPlanPrompt` 围栏前移；四条正文（GitHub issue/comment、IM 正文、历史摘要、`redo-output` feedback）统一契约。
-- IM 类型分支：`ReceivingImAdapter | SendOnlyImAdapter`；企微是 `SendOnlyImAdapter`；白名单账号；每 chat 限流；`ImEvent.from` 只用平台验证过的身份。
+- IM 类型分支：`ReceivingImAdapter | SendOnlyImAdapter`；`ImEvent` 带 `ImPrincipal`/`ImChat`/`ImReplyTarget`；白名单为五元组精确匹配；每 chat 限流；`ImEvent.from` 只用平台验证过的身份；入站成功应答必须晚于 `recordTrigger`。
 - GitHub 读写分权：写回需单独 fine-grained PAT，未配置则关闭评论并注明。
 - **准入闸门（C-M4-21）**：派发前检查 6 项前置能力，缺任一项只入表标 `skipped: prerequisite-missing`。
-  **验收**：同对象两事件只产生一个 task；非白名单账号只入表；围栏注入测试；`canReceive=false` 在编译期挡住入站；闸门缺项时不派发。
+  **验收**：同对象两事件只产生一个 task；非白名单账号只入表；围栏注入测试；`canReceive=false` 在编译期挡住入站；闸门缺项时不派发；IM 重投不重复入表且 ack 在落账之后。
 
 ---
 
@@ -402,5 +405,5 @@ export function appendCommandEvidence(
 2. **凭证对本机同用户进程可见**：被诱导的 worker 可以自读凭证文件直连平台；M4 只保证「管家不发」（B5）。
 3. **只读配对做不到**：`RUNTIME_PAIRED_STANDARD` 无条件放行 `workspace` 等；真正的只读设备需要改动所有既有配对客户端（B4）。
 4. **旧决策不能复算**：v8 及更早的行缺 `triggerJson`，`--verify` 返回 `legacy-unverifiable`（C-M4-24）。
-5. **企微只能写回**，不做入站（无公网前提下）。
+5. **企微入站支持，但写回有前置**：智能机器人走长连接；`aibot_send_msg` 要求用户先在该会话发过消息，schedule 不满足时 `skipped: no-writeback-channel`；API 回调默认不做。
 6. **依赖「机器上有可信 agent」这个信任模型不变**——M3 的边界，M4 不放宽。
