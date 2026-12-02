@@ -2459,4 +2459,4 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - `pnpm tc:node` 19,848 文件 0 错；改动文件 oxlint 干净。
 - 未覆盖：真实钉钉 Stream 认证/重投、发布前后 `senderStaffId`、beta SDK 的打包与升级策略、sessionWebhook 真实有效期与机器人 API 写回。
 
-**提交**：待提交；快进本地 `main`；未 push、不提 PR。
+**提交**：`0b2db473f4`；快进本地 `main`；未 push、不提 PR。
