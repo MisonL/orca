@@ -1,5 +1,10 @@
 import { bootStewardLedgerAndRouter } from './steward-boot-ordering'
 import { folderLookupOf } from '../steward/router/project-directory'
+import { ghExecFileAsync } from '../git/runner'
+import {
+  noteStewardGithubPollStart,
+  stewardGithubBudgetDelayMs
+} from '../github/pr-refresh-pacing-instance'
 import { createRunUsageLookup } from '../steward/budget/run-usage-lookup'
 import { initializeMainProcessI18nAndMenu } from './main-process-i18n-menu'
 import { mainProcessState as state } from './main-process-state'
@@ -58,7 +63,16 @@ export async function initializeMainProcessReady(
         createRunUsageLookup(() => ({ claude: state.claudeUsage })),
         // M4 §7: a folder project's workspace id is `folder:<id>` and carries no path, so the profile
         // is the only place that can place one — the same lookup the daemon builds from its profile.
-        folderLookupOf(() => state.store?.getFolderWorkspaces?.() ?? [])
+        folderLookupOf(() => state.store?.getFolderWorkspaces?.() ?? []),
+        // M4 §5.2: the GitHub poll reads its watch block from the same profile on every five-minute
+        // pass, and queues behind the app's own PR-refresh budget instead of adding a second clock
+        // to the same rate limit. A profile that never mentions `stewardGithub` polls nothing.
+        {
+          settings: () => state.store?.getSettings().stewardGithub,
+          runGh: (args) => ghExecFileAsync([...args], { idempotent: true }),
+          budgetDelayMs: stewardGithubBudgetDelayMs,
+          notePollStart: noteStewardGithubPollStart
+        }
       )
     } catch (error) {
       console.error('[steward] ledger boot failed; startup continues without it:', error)

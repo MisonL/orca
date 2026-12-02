@@ -16,6 +16,7 @@ import type { RouterActions } from '../steward/router/router-actions'
 import { startRouterRuntime, type StopRuntime } from '../steward/router/router-runtime'
 import type { FolderPathLookup } from '../steward/router/project-directory'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
+import { ghExecFileAsync } from '../git/runner'
 import type { StewardSettings } from '../../shared/steward-settings-types'
 
 export type StewardHostMode = 'owner' | 'viewer' | 'unavailable'
@@ -189,7 +190,16 @@ export async function hostOverLedger(
       runtime: dispatchRuntime,
       ...(input.settings === undefined
         ? {}
-        : { budgetSettings: () => input.settings?.getSettings().stewardBudget }),
+        : {
+            budgetSettings: () => input.settings?.getSettings().stewardBudget,
+            // M4 §5.2: the daemon polls GitHub from the same profile block the window does — the
+            // block, not a copy. It passes no PR-refresh budget here: that budget belongs to the
+            // window's PR traffic, and the daemon has none of its own to share it with.
+            github: {
+              settings: () => input.settings?.getSettings().stewardGithub,
+              runGh: (args: readonly string[]) => ghExecFileAsync([...args], { idempotent: true })
+            }
+          }),
       ...(input.folderPathOf === undefined ? {} : { folderPathOf: input.folderPathOf })
     })
     publishGateway(store, getRouterActions(), owner)

@@ -884,6 +884,42 @@ describe('startRouterRuntime hands the clock-driven half its awake gate (M4 §8.
   })
 })
 
+describe('startRouterRuntime and the GitHub poll (M4 §5.2)', () => {
+  it('polls through the host runner when one is given, and never without one', async () => {
+    const { store } = bootLedger()
+    const calls: string[][] = []
+    const runGh = async (args: readonly string[]) => {
+      calls.push([...args])
+      return { stdout: '[]' }
+    }
+    const polling = startRouterRuntime({
+      store,
+      runtime: makeRuntime(),
+      github: {
+        settings: () => ({
+          enabled: true,
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false }]
+        }),
+        runGh
+      }
+    })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await settle()
+    // Mutation: drop the `input.github` wiring → the host's runner is never reached.
+    expect(calls.length).toBeGreaterThan(0)
+    polling.dispose()
+
+    const before = calls.length
+    const quiet = startRouterRuntime({ store, runtime: makeRuntime() })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await settle()
+    // A host that passed no poll must not poll: reaching every host with a default runner would
+    // start calling GitHub for profiles that never asked for it.
+    expect(calls.length).toBe(before)
+    quiet.dispose()
+  })
+})
+
 describe('run costs (M4 §9)', () => {
   // The open reservation a dispatch would have made for this run.
   function reserveRun(store: LedgerStore, runId: string): void {

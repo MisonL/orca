@@ -17,7 +17,7 @@ import {
   PRRefreshEventPublisher,
   type PRRefreshOutcomeObserver
 } from './pr-refresh-event-publisher'
-import { PRRefreshPacing } from './pr-refresh-pacing'
+import { prRefreshPacing as pacing } from './pr-refresh-pacing-instance'
 import { PRRefreshQueue } from './pr-refresh-queue'
 import { PRRefreshQueueDrainer, type PRRefreshRegistrationCheck } from './pr-refresh-queue-drainer'
 import { prRefreshRateLimitPausedUntil } from './pr-refresh-rate-limit-gate'
@@ -27,7 +27,6 @@ import { blockedWslDistroForPath, wslDistroForPath } from '../wsl/filesystem/wsl
 
 const retry = new PRRefreshRetryState()
 const queue = new PRRefreshQueue((key) => retry.reset(key))
-const pacing = new PRRefreshPacing()
 const visibility = new PRRefreshVisibility()
 const events = new PRRefreshEventPublisher()
 const drainer = new PRRefreshQueueDrainer(queue, pacing, visibility, retry, events)

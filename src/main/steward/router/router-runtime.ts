@@ -22,8 +22,8 @@ import type { StopAdmission } from '../watchdog/stop-and-settle'
 import { startProgressScan } from '../watchdog/progress-watchdog'
 import { startWatchdogScan } from '../watchdog/stall-watchdog'
 import { startTick } from './tick'
-import { startScheduleScan } from '../triggers/schedule-adapter'
-import { thisBuildPrerequisites } from '../triggers/build-capabilities'
+import type { GithubPollHost } from '../triggers/github-adapter'
+import { startTriggerScans } from './router-runtime-trigger-scans'
 import { getSystemAwakeClock, WAKE_SETTLE_MS, type AwakeClock } from '../../power/awake-clock'
 
 /**
@@ -72,6 +72,12 @@ export type RouterRuntimeInput = {
    * worktree ids never need this: their own `<repoId>::<path>` carries the directory.
    */
   folderPathOf?: FolderPathLookup
+  /**
+   * The GitHub poll (M4 §5.2). Absent means no polling at all: a host that does not say where its
+   * settings are and how to reach `gh` must not start calling GitHub on its own. A settings reader
+   * that answers "no block" is the normal off switch, read on every pass.
+   */
+  github?: GithubPollHost
 }
 
 /** What a stop asks of the runtime: the pane's handle, and the close that takes it back. */
@@ -300,26 +306,16 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         settled: () => awakeClock.settled(WAKE_SETTLE_MS)
       })
     )
-    // The timer adapter (M4 §5.4) on the same minute: it rolls each schedule's 30-day window forward
-    // and turns due instants into external triggers, through the same runner so a schedule and a
-    // message cannot be judged at once. Its gate is this build's capability set (C-M4-21) — a due
-    // instant is recorded and refused with a card while any guarantee is missing, never dispatched.
+    // The clock-driven trigger sources (M4 §5.4 schedules, §5.2 GitHub) behind one teardown: both go
+    // through the same runner so a schedule and an external event cannot be judged at once, and both
+    // read this build's capability set (C-M4-21) — a missing guarantee records and refuses, never
+    // dispatches.
     undo.push(
-      startScheduleScan({
+      startTriggerScans({
         store,
-        capabilities: thisBuildPrerequisites,
-        // A person's due time, fired only when the machine is really awake (M4 §8.1 ruling): a dark
-        // wake lasts seconds, and a run started inside one is frozen again before it reaches its
-        // first token. The due instant stays in the ledger and the first settled pass fires it.
+        submit: (trigger) => runner.submit(trigger),
         settled: () => awakeClock.settled(WAKE_SETTLE_MS),
-        // A rejected judgement must not escape into the interval; the runner already serializes, and
-        // the next minute is the retry.
-        submit: (trigger) => {
-          void runner.submit(trigger).catch((error: unknown) => {
-            console.error('[steward] schedule trigger submission failed:', error)
-          })
-        },
-        now: Date.now
+        ...(input.github === undefined ? {} : { github: input.github })
       })
     )
     const stallTimer = setInterval(() => {

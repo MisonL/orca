@@ -10,6 +10,7 @@ import { acquireStewardLease, type StewardLeaseOwner } from '../steward/lease/le
 import { LEASE_RETRY_MS } from '../steward/lease/steward-lease'
 import { startRouterRuntime } from '../steward/router/router-runtime'
 import type { FolderPathLookup } from '../steward/router/project-directory'
+import type { GithubPollHost } from '../steward/triggers/github-adapter'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 
 /**
@@ -76,6 +77,8 @@ type RouterInputs = {
    * dispatch rather than creating a workspace under a path made of the id.
    */
   folderPathOf?: FolderPathLookup
+  /** The GitHub poll (M4 §5.2); absent means this host does not poll GitHub. */
+  github?: GithubPollHost
 }
 
 /** What a viewer keeps so it can take the ledger over: the store and the wiring to judge with. */
@@ -125,7 +128,8 @@ export async function bootStewardLedgerAndRouter(
   runtime: () => StewardDispatchRuntime | null,
   budgetSettings?: () => StewardBudgetSettings | null | undefined,
   runUsage?: RunUsageLookup,
-  folderPathOf?: FolderPathLookup
+  folderPathOf?: FolderPathLookup,
+  github?: GithubPollHost
 ): Promise<void> {
   const store = await bootStewardLedgerAfterProviderReady(providerReady)
   // Any earlier boot's mode — judging, or watching with a retry timer — ends here: this call is the
@@ -141,7 +145,8 @@ export async function bootStewardLedgerAndRouter(
       runtime,
       ...(budgetSettings === undefined ? {} : { budgetSettings }),
       ...(runUsage === undefined ? {} : { runUsage }),
-      ...(folderPathOf === undefined ? {} : { folderPathOf })
+      ...(folderPathOf === undefined ? {} : { folderPathOf }),
+      ...(github === undefined ? {} : { github })
     }
   }
   try {
@@ -197,7 +202,8 @@ async function becomeOwner(
     runtime: dispatchRuntime,
     ...(inputs.budgetSettings === undefined ? {} : { budgetSettings: inputs.budgetSettings }),
     ...(inputs.runUsage === undefined ? {} : { runUsage: inputs.runUsage }),
-    ...(inputs.folderPathOf === undefined ? {} : { folderPathOf: inputs.folderPathOf })
+    ...(inputs.folderPathOf === undefined ? {} : { folderPathOf: inputs.folderPathOf }),
+    ...(inputs.github === undefined ? {} : { github: inputs.github })
   }).dispose
   return true
 }

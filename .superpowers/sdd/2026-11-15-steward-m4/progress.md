@@ -2148,3 +2148,45 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - `startup/main-process-ready.ts` 改用同一个 `folderLookupOf`，两条宿主路径不再各写一份。
 
 **TDD**：`orcad-steward.test.ts` 新增用例先红（router 被调时 `folderPathOf('abc')` 必须答出路径），接线后绿。`project-directory.test.ts` 新增 `folderLookupOf` 两例（远端/null/缺失；每调用现读）。orcad + project-directory + boot-ordering 50 例全绿；router+orcad 全量在慢盘上后台跑（orcad 的 `orcad-runtime-entry-artifacts`/`duplicate-pty-repair` 用例自带 120s/30s 级超时，属慢盘 flake 候选，结果以最终日志为准）。tsc noEmit 于提交前复核。
+
+### 第四十八批（2026-12-02，Task 7 第二半起步：GitHub 适配器（只轮询入站））
+
+**起因**：设计 §13 的实现顺序是「定时器 → GitHub → IM」。定时器（第 8/9 批与调度器循环）已完成；IM 的入站按设计必须在真实租户上先验 `ImEvent.from` 的平台身份绑定（`tenant_key`/`open_id` 等），本会话没有租户凭证，**IM 整体推迟**。GitHub 一侧不需要平台租户：`gh` 的已登录身份就是「我」，设计 §5.2 的轮询契约可以落地。本批只做**入站**（读事件、去重、过准入闸门、交给 router），不做写回。
+
+**改动**
+
+- 设置（`shared/steward-settings-types.ts`）：新增 `stewardGithub?: { enabled?, pollMinutes?, watches?: [{ projectId, repo: '[host/]owner/repo', ci? }] }`。与 `stewardBudget` 同一形态：块不存在或未 `enabled: true` 就**不轮询**（不让没配过的 profile 自己去打 GitHub）。仓库身份保留 host 段（§5.1：企业 GitHub 与 github.com 同 slug 是不同仓库）。本版没有设置界面，改 profile JSON。
+- 解析（`triggers/github-adapter-parse.ts`）：`gh` 的 JSON 读取是防御式的——形状不对就是**零事件**，不抛。被指派 issue 与被 @ issue 两条列表都落在**同一个 issue 对象**上（`kind:'issue'` + `updated_at` 作为 distinct），所以两条列表互相去重；CI 失败落在**分支对象**上（`kind:'run'`，number=分支名），distinct = `runId:attempt`（重跑是新事件、同一 attempt 重轮询是同一投递）。
+- 投递（`triggers/github-adapter-deliver.ts`）：每条事件先 `admitEvent`（`projectKnown` 来自账本项目表；`senderAllowed: true`——平台查询本身已经回答了「这是不是给我的」，IM 的白名单规则不适用于 GitHub），再 `recordTrigger`（externalId 唯一即去重），`accepted` 且新写入才 `submit` 一个 `external` trigger；`skipped` 记一行并按 (project, reason) 出一次卡（`github-blocked:*`），配置写错按项目出一次卡（`github-config:*`）。同一仓库被两个项目监视时**只轮询一次**、事件归第一个（代码注释写明理由：一个事件不能同时属于两个项目，静默取后者会让结果依赖数组顺序）。
+- 轮询（`triggers/github-adapter.ts`）：每仓库三次查询——`gh issue list --assignee @me --state open`、`gh search issues --mentions @me`、默认分支 CI（`gh repo view --json defaultBranchRef` + `gh run list --status failure`）。每条查询独立 try：CI 查询失败不丢 issue 查询的结果。暗唤醒（§8.1）不轮询；5 分钟一轮（`pollMinutes`，最小 1 分钟），上一轮未完成时不叠第二轮。
+- 预算共享（§5.2）：`PRRefreshPacing` 实例从 coordinator 拆到 `github/pr-refresh-pacing-instance.ts`（coordinator 照旧用同一个实例），桌面宿主把 `stewardGithubBudgetDelayMs` / `noteStewardGithubPollStart` 交给轮询——与 PR 刷新共用「每 5 分钟 20 个后台起点 + 最小 10s 间距」的预算，撞限速由 `ghExecFileAsync` 现成的 breaker 拒绝本次调用，下一周期再试。**orcad 宿主不传预算**：orcad 没有自己的 PR 刷新流量，引 coordinator 又会把它的 Electron 面拖进 orcad；台账写明该形态只靠轮询自身的 5 分钟节奏（设计要求的「共用」在桌面形态已成立）。
+- 接线：`router-runtime-trigger-scans.ts` 把两个时钟触发源（schedule + github）装成**一个 teardown**（`RouterRuntimeInput.github?: GithubPollHost`，宿主没传就完全不轮询）；`steward-boot-ordering.ts` 增加第 6 个可选参数并随 lease 接管透传；桌面 `main-process-ready.ts` 与 orcad `orcad-steward-lease-life.ts` 各自从 profile 读 `stewardGithub` 并注入 `ghExecFileAsync`。
+
+**Ruling**
+
+1. **配置放 profile settings，不建表**：与 §9 的 budget 同型，避免迁移；缺点是「无 UI、按 profile 而非按项目独立持久化」。代价可撤销。
+2. **§5.2 的第三类（管家开的 PR 的新审查意见）本批不做**：M4 不自动开 PR（§7，`collect-outcome-facts.ts` 的 `prUrl` 恒为 null），账本里没有 PR 号可追。列为适配器边界的待办，等 PR 联动。
+3. **被 @ 评论用 issue 对象而不是 comment 对象**：两者都是「这个 issue 上发生的事」，用同一对象才能与「被指派」互去重；代价是 issue 的无关更新（如改 label）也会产生一个新 `updated_at` 投递——设计 §5.2 的键形状本来就以 `updated_at` 为 distinct，且 router 的对象占用会把在飞期间的后续投递并进同一任务。
+4. **GitHub 事件 `senderAllowed: true`**：白名单（§5.3 #1）是「群里任何人都能 @」的规则；GitHub 侧查询本身以「@me / assignee:@me」为条件，信任来自平台寻址。代价：若上游被注入「@ 我」的恶意 issue，它会被当成事件——正文仍按 C-M4-17 走 UNTRUSTED 围栏，但派发不会被白名单挡住；如需收紧，后续给 watch 增加 actors 白名单（不改契约）。
+
+**TDD 与变异（全部实测）**
+
+- 解析 7 例先红（模块不存在）后绿；适配器 12 例先红后绿（含"两列表互去重""新 updatedAt 是同一对象的新投递""未知项目 skip 不派发""前提缺失 skip 不派发""CI 失败=分支事件""CI 查询失败不影响 issue 结果""预算等待""暗唤醒不轮询""未启用不轮询""坏 repo 配置只出一张卡""同仓库只轮询一次""按周期而非每 tick"）；`router-runtime.test.ts` 增 1 例（宿主给了 runner 才轮询、没给绝不轮询）。
+- 变异（均实测变红、还原后 sha 一致）：mG1 去掉 `recorded` 去重置 → 只红"记录一次并交给 router"；mG2 mention 列表改 `kind:'comment'` → 红 5 例 issue 对象用例；mG3 去掉预算检查 → 只红预算等待；mG4 去掉配置卡 → 只红坏 repo；mG5 忽略轮询周期 → 只红周期用例；mG6 run distinct 改用 updatedAt → 只红分支事件；mG7 不记录 poll start → 红预算桥两例；mG8b（拆分后重做）不装 github 扫描 → 只红 runtime 接线用例；mG9 去掉同仓库去重 → 只红"同仓库只轮询一次"。
+- 拆分（oxlint max-lines 300）：`github-adapter.ts` 拆出 `github-adapter-deliver.ts`；`router-runtime.ts` 的两个扫描接线拆成 `router-runtime-trigger-scans.ts`。拆分后三条相关套件 58 例复跑全绿。
+
+**验证**
+
+- `src/main/steward` 全量（含新文件）**90 文件 / 1124 例全绿**；随后 `steward + orcad + boot-ordering + 预算桥` 全量 **169 文件通过 / 1779 例通过 / 10 文件 33 例 skip**，唯一失败 `orcad-forked-child-paths.test.ts`：断言 `/var/folders/…` 与 `/private/var/folders/…` 的 macOS 符号链接拼写，单跑同样复现，失败链只经过未修改的 `orcad-app-paths`，**判既有环境性失败**（本批未改其任何模块）。慢盘 flake 候选按第 45/47 批同一纪律处理。
+- `tc:node` 19,822 文件 0 错；`tc:web`（native）exit 0；`tsconfig.tc.cli.json`（native）exit 0。
+- oxlint / oxfmt 对全部改动文件干净。
+
+**未覆盖边界（下次接管必读）**
+
+- **没有用真实 `gh` 跑过端到端**：本会话没有可用的 GitHub 登录/仓库，查询参数形状（尤其 `gh search issues --mentions` 在 GHES 上的支持）只经单测夹具验证；真机验收需要一台 `gh auth` 已登录、且 `stewardGithub.watches` 指向真实仓库的机器。
+- §5.2 第三类（管家 PR 的新审查意见）未做，理由见 Ruling 2。
+- 写回（对 PR 评论）未做；按 §5.2，写权限未配置时该功能应关闭并在接班会注明——目前连入口都没有，接班会也没有槽位。
+- 桌面与 orcad 之外的宿主（移动端）没有轮询接线。
+- orcad 形态不共享 PR 刷新预算（Ruling 见上）。
+
+**提交**：见下；快进本地 `main`；未 push、不提 PR。
