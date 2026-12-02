@@ -38,6 +38,8 @@ export const ADMISSION_PREREQUISITES: readonly AdmissionPrerequisite[] = [
  */
 export type ExternalEventState =
   | { kind: 'accepted' }
+  /** The event is durably recorded but the router has not accepted the handoff yet. */
+  | { kind: 'delivery-pending' }
   | { kind: 'merged'; into: string }
   | { kind: 'skipped'; reason: SkipReason }
 

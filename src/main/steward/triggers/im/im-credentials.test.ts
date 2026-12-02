@@ -77,4 +77,31 @@ describe('loadImCredentials', () => {
     expect(credentialFor(loaded.credentials, 'cred-1', 'slack')).toBeNull()
     expect(credentialFor(loaded.credentials, 'missing', 'feishu')).toBeNull()
   })
+
+  it('keeps the DingTalk ClientID beside the chatbot identity', async () => {
+    const path = await credentialFile(
+      JSON.stringify({
+        version: 1,
+        entries: {
+          'cred-ding': { source: 'dingtalk', clientId: 'ding-client-id', clientSecret: 's' }
+        }
+      })
+    )
+    const loaded = await loadImCredentials(path)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(credentialFor(loaded.credentials, 'cred-ding', 'dingtalk')).toMatchObject({
+      clientId: 'ding-client-id',
+      clientSecret: 's'
+    })
+  })
+
+  it('refuses an empty secret value instead of treating it as present', async () => {
+    const path = await credentialFile(
+      JSON.stringify({ version: 1, entries: { 'cred-1': { source: 'feishu', appSecret: '  ' } } })
+    )
+    expect(await loadImCredentials(path)).toMatchObject({ ok: false, reason: 'malformed' })
+  })
 })

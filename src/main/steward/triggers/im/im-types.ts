@@ -39,6 +39,25 @@ export type ImEvent = {
   from: ImPrincipal
   chat: ImChat
   reply: ImReplyTarget
+  /** When the platform created the message; stable across redeliveries and used for the day bucket. */
+  messageAt: number
+  /** When this process received the delivery; used for the ledger clock and the rate gate. */
+  receivedAt: number
+}
+
+/** Why an adapter could not produce a complete event; recorded instead of silently dropped. */
+export type ImRejectionReason = 'identity-missing' | 'unsupported-content'
+
+export type ImRejection = {
+  kind: 'rejected'
+  reason: ImRejectionReason
+  source: ImSource
+  messageId: string | null
+  text: string
+  from: ImPrincipal | null
+  chat: ImChat
+  /** The platform's message creation time; used for the day bucket. */
+  messageAt: number
   receivedAt: number
 }
 
@@ -51,6 +70,8 @@ export type ImIngressHandlers = {
    * success response cannot lose the event.
    */
   onEvent: (event: ImEvent) => Promise<ImAck>
+  /** A delivery that cannot become an event is still recorded, then acknowledged. */
+  onRejected: (rejection: ImRejection) => Promise<ImAck>
 }
 
 export type ImAdapterHandle = { stop(): Promise<void> }
@@ -68,13 +89,19 @@ export type SendOnlyImAdapter = {
 
 export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 
+export type ImEventContent = 'text' | 'image' | 'voice' | 'file' | 'video' | 'mixed'
+
 export type ImEventInput = {
   messageId: string
   text: string
+  /** Defaults to `text`; any other content is rejected as `unsupported-content` in this version. */
+  contentKind?: ImEventContent
   from: ImPrincipal
   chat: ImChat
   reply: ImReplyTarget
   projectHint?: string | null
+  /** The platform's message creation time, not the local receipt time. */
+  messageAt: number
   receivedAt: number
 }
 
@@ -92,8 +119,11 @@ export function imDayBucket(at: number, timeZone = 'Asia/Shanghai'): string {
 }
 
 /**
- * Normalize one adapter delivery, or refuse it: an event missing tenant/app/bot/chat/principal
- * cannot be keyed without merging someone else's work, so it never reaches the ledger.
+ * Normalize one text delivery, or refuse it: an event missing tenant/app/bot/chat/principal cannot
+ * be keyed without merging someone else's work, so it never reaches the ledger.
+ *
+ * The day bucket uses `messageAt` (the platform's creation time), never `receivedAt`: the same
+ * message redelivered after local midnight must keep one key.
  */
 export function makeImEvent(input: ImEventInput): ImEvent | null {
   const tenant = nonEmpty(input.chat.tenant)
@@ -102,22 +132,24 @@ export function makeImEvent(input: ImEventInput): ImEvent | null {
   const messageId = nonEmpty(input.messageId)
   const principal = nonEmpty(input.from.value)
   if (
+    (input.contentKind ?? 'text') !== 'text' ||
     tenant === null ||
     appId === null ||
     chatId === null ||
     messageId === null ||
     principal === null ||
+    !Number.isFinite(input.messageAt) ||
     !Number.isFinite(input.receivedAt)
   ) {
     return null
   }
-  const thread = nonEmpty(input.chat.threadId ?? '') ?? imDayBucket(input.receivedAt)
+  const thread = nonEmpty(input.chat.threadId ?? '') ?? imDayBucket(input.messageAt)
   const chat: ImChat = {
     tenant,
     appId,
     source: input.chat.source,
     chatId,
-    ...(input.chat.threadId === undefined ? {} : { threadId: input.chat.threadId })
+    ...(nonEmpty(input.chat.threadId ?? '') === null ? {} : { threadId: input.chat.threadId })
   }
   const origin: ImOrigin = {
     tenant,
@@ -135,6 +167,48 @@ export function makeImEvent(input: ImEventInput): ImEvent | null {
     from: { kind: input.from.kind, value: principal },
     chat,
     reply: input.reply,
+    messageAt: input.messageAt,
+    receivedAt: input.receivedAt
+  }
+}
+
+/**
+ * The adapter-facing entry point: a complete text event, or a rejection that still carries enough
+ * identity to be recorded. Missing identity wins over unsupported content, because it cannot be
+ * keyed at all.
+ */
+export function makeImIngressEvent(input: ImEventInput): ImEvent | ImRejection {
+  const event = makeImEvent(input)
+  if (event !== null) {
+    return event
+  }
+  const identityComplete =
+    nonEmpty(input.chat.tenant) !== null &&
+    nonEmpty(input.chat.appId) !== null &&
+    nonEmpty(input.chat.chatId) !== null &&
+    nonEmpty(input.messageId) !== null &&
+    nonEmpty(input.from.value) !== null &&
+    Number.isFinite(input.messageAt)
+  const reason: ImRejectionReason =
+    identityComplete && (input.contentKind ?? 'text') !== 'text'
+      ? 'unsupported-content'
+      : 'identity-missing'
+  const principal = nonEmpty(input.from.value)
+  return {
+    kind: 'rejected',
+    reason,
+    source: input.chat.source,
+    messageId: nonEmpty(input.messageId),
+    text: input.text,
+    from: principal === null ? null : { kind: input.from.kind, value: principal },
+    chat: {
+      tenant: input.chat.tenant,
+      appId: input.chat.appId,
+      source: input.chat.source,
+      chatId: input.chat.chatId,
+      ...(input.chat.threadId === undefined ? {} : { threadId: input.chat.threadId })
+    },
+    messageAt: input.messageAt,
     receivedAt: input.receivedAt
   }
 }

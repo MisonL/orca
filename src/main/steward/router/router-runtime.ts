@@ -24,6 +24,7 @@ import { startWatchdogScan } from '../watchdog/stall-watchdog'
 import { startTick } from './tick'
 import type { GithubPollHost } from '../triggers/github-adapter'
 import { startTriggerScans } from './router-runtime-trigger-scans'
+import { recoverPendingImDeliveries } from '../triggers/im/im-deliver'
 import { getSystemAwakeClock, WAKE_SETTLE_MS, type AwakeClock } from '../../power/awake-clock'
 
 /**
@@ -430,6 +431,14 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
   } catch (error) {
     console.error('[steward] could not reclaim orphaned budget reservations:', error)
   }
+
+  // Resubmit IM deliveries recorded before the router took them: a stable trigger id makes the
+  // replay idempotent. Never fatal — what fails stays pending for the next boot.
+  void recoverPendingImDeliveries({ store, submit: (trigger) => runner.submit(trigger) }).catch(
+    (error: unknown) => {
+      console.error('[steward] IM trigger recovery failed:', error)
+    }
+  )
 
   void reconcileUnjudgedRuns({ store, router: runner }).then(
     (summary) => {

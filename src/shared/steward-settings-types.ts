@@ -82,7 +82,9 @@ export type StewardImConnection = {
 export type StewardImProjectBinding = {
   /** The steward project the events are work for; it must be a project the ledger holds. */
   projectId: string
-  /** Exact chat ids this project accepts; a DM uses the other person's user id. Empty means none. */
+  /** Exact platform conversation ids this project accepts; empty means none. Feishu `chat_id`
+   * (`oc-…`), Slack channel/conversation (`C…`, DM `D…`), DingTalk `conversationId`, and WeCom
+   * `chatid` (single chat: the other person's `userid`). Only WeCom keys a DM by the user. */
   chats: string[]
   /** Platform accounts allowed to drive the steward, compared as exact kind + value pairs. */
   allowFrom: { kind: ImPrincipalKind; value: string }[]

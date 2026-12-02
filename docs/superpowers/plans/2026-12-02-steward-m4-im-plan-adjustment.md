@@ -79,7 +79,8 @@ export type StewardImConnection = {
     | 'dingtalk-stream'
   /** 平台租户：飞书 tenant_key、Slack team id、企微/钉钉配置的 corpId。 */
   tenant: string
-  /** 平台应用/机器人 id：飞书 app_id、Slack bot user id、企微 BotID、钉钉 chatbotUserId。 */
+  /** 平台应用/机器人 id：飞书 app_id、Slack bot user id、企微 BotID、钉钉 chatbotUserId。
+   * 钉钉的 Stream 认证不走 appId，用凭证里的 clientId（AppKey）。 */
   appId: string
   /** 指向 im-credentials.json 里的一条凭证；设置文件不存 secret。 */
   credentialRef: string
@@ -88,7 +89,9 @@ export type StewardImConnection = {
 
 export type StewardImProjectBinding = {
   projectId: string
-  /** 精确匹配的会话 id；单聊用对方 userid。空数组表示该连接不接收任何会话。 */
+  /** 精确匹配的平台会话 id，空数组表示该连接不接收任何会话。飞书 `chat_id`（`oc-…`）、
+   * Slack channel/会话（`C…`，单聊 `D…`）、钉钉 `conversationId`、企微 `chatid`
+   * （单聊用对方 `userid`）。只有企微的单聊键是用户 id。 */
   chats: string[]
   /** 允许驱动管家的平台账号，按 kind + value 精确匹配。 */
   allowFrom: { kind: ImPrincipalKind; value: string }[]
@@ -118,7 +121,9 @@ type ImCredentialFile = {
       appToken?: string
       /** 企微智能机器人 Secret。 */
       botSecret?: string
-      /** 钉钉 ClientSecret。 */
+      /** 钉钉企业自建应用 ClientID（AppKey）。 */
+      clientId?: string
+      /** 钉钉 ClientSecret（AppSecret）。 */
       clientSecret?: string
     }
   >
@@ -138,8 +143,8 @@ type ImCredentialFile = {
 | 钉钉  | 连接配置的 corpId   | `chatbotUserId`，必须等于配置值 | `conversationId`                | 发布后 `senderStaffId`（`dingtalk-staff-id`）；发布前 `senderId`（`dingtalk-sender-id`） |
 | Slack | `team_id`           | 配置的 bot user id              | `channel`                       | `user`（`slack-user-id`）                                                                |
 
-- 缺任一段：`skipped: identity-missing`，不生成 `externalId`、不派发。
-- `originKey` 的 `thread`：飞书 `thread_id`、Slack `thread_ts`；企微/钉钉无 thread 时用 `Asia/Shanghai` 当天日桶，时区写死。
+- 缺任一段：记 `externalId = originKey = local:<uuid>` 的 `skipped: identity-missing` 诊断行，不派发；身份齐全但非文本记 `skipped: unsupported-content`。
+- `originKey` 的 `thread`：飞书 `thread_id`、Slack `thread_ts`；企微/钉钉无 thread 时用 `Asia/Shanghai` 当天日桶，时区写死。日桶取平台消息发生时间 `messageAt`，不取本地 `receivedAt`（跨午夜重投必须同键）。
 - `externalId` 末段：飞书 `message_id`、企微 `msgid`、钉钉 `msgId`、Slack `ts`。
 
 ---
@@ -180,6 +185,21 @@ export type ImEvent = {
   from: ImPrincipal
   chat: ImChat
   reply: ImReplyTarget
+  /** 平台消息发生时间；日桶与跨午夜重投的稳定性靠它。 */
+  messageAt: number
+  /** 本进程接收时间；账本时钟与限流用它。 */
+  receivedAt: number
+}
+
+export type ImRejection = {
+  kind: 'rejected'
+  reason: 'identity-missing' | 'unsupported-content'
+  source: ImSource
+  messageId: string | null
+  text: string
+  from: ImPrincipal | null
+  chat: ImChat
+  messageAt: number
   receivedAt: number
 }
 
@@ -188,6 +208,8 @@ export type ImAck = 'accepted' | 'duplicate' | 'blocked'
 export type ImIngressHandlers = {
   /** 必须在平台成功应答前 resolve；重复事件也要快速 resolve。 */
   onEvent: (event: ImEvent) => Promise<ImAck>
+  /** 缺身份/非文本也先落诊断行再应答，适配器不得静默丢弃。 */
+  onRejected: (rejection: ImRejection) => Promise<ImAck>
 }
 
 export type ImAdapterHandle = { stop(): Promise<void> }
@@ -216,16 +238,19 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 
 `deliverImEvent(input, adapterEvent)` 的固定顺序，任何一步失败都不派发：
 
-1. **归一化**：适配器已产出 `ImEvent`；`deliver` 不再信任平台原始 JSON。
-2. **连接解析**：按 `(source, tenant, appId)` 找 connection；找不到 → `project-unknown`。
-3. **项目映射**：在该 connection 的 `projects` 里按 `chat.chatId` 精确匹配；没有 → `project-unknown`。
-4. **白名单**：`allowFrom` 五元组精确匹配；不匹配 → `not-authorized`。
-5. **频率闸门**：内存滑动分钟，key=`tenant|appId|source|chatId`；超过 5 条/分钟 → `rate-limited`。
-6. **准入**：`admitEvent({ projectKnown, senderAllowed, chatEventsThisMinute, available, inFlightTaskId: null })`。
-7. **落账**：`recordTrigger`；`recorded === false` → 返回 `duplicate`，不 `submit`。
-8. **派发**：`submit({ kind: 'external', source: 'im', ... })`；返回 `accepted`。
-9. **跳过卡片**：非 accepted 且有项目时，`appendProjectEventOnce`，dedupeKey=`im-blocked:<projectId>:<reason>`；`identity-missing` 没有 projectId 时只写触发器表。
-10. **应答**：以上全部完成后才向 transport resolve；草拟/派发不阻塞应答。
+1. **归一化**：适配器产出 `ImEvent` 或 `ImRejection`（`makeImIngressEvent`）；`deliver` 不再信任平台原始 JSON。
+2. **排重快路径**：按 `externalId` 查触发器；已存在且非 `delivery-pending` → `duplicate`；仍是 `delivery-pending` → 重试派发（见 8），不重复落账。
+3. **连接解析**：按 `(source, tenant, appId)` 找 connection；找不到 → `project-unknown`。
+4. **项目映射**：在该 connection 的 `projects` 里按 `chat.chatId` 精确匹配；没有 → `project-unknown`。
+5. **白名单**：`allowFrom` 五元组精确匹配；不匹配 → `not-authorized`。
+6. **频率闸门**：内存滑动分钟，key=`tenant|appId|source|chatId`；超过 5 条/分钟 → `rate-limited`。
+7. **准入**：`admitEvent({ projectKnown, senderAllowed, chatEventsThisMinute, available, inFlightTaskId: null })`。
+8. **落账**：admitted → 先写 `state: delivery-pending`；跳过态直接写 `skipped`。`recorded === false` → `duplicate`。
+9. **派发**：`await submit({ kind: 'external', source: 'im', ... })`；成功后 `markTriggerDelivered(externalId)` 把行改成 `accepted`。`submit` 抛错（如 database is locked）时**行保持 pending**，仍向平台回 `accepted`，由启动恢复与下一次重投重试；同一稳定 `externalId` 再次提交由 router 排重。
+10. **跳过卡片**：非 accepted 且有项目时，`appendProjectEventOnce`，dedupeKey=`im-blocked:<projectId>:<reason>`；`identity-missing` 没有 projectId 时只写触发器表（`local:<uuid>` 键）。
+11. **诊断路径**：`deliverImRejection` 处理缺身份（`local:<uuid>`）与身份齐全的非文本（平台键，`unsupported-content`），同样先落账再应答。
+12. **启动恢复**：`recoverPendingImDeliveries({ store, submit })` 在 router 启动时重投所有 `delivery-pending`，成功后 mark；失败留待下次。
+13. **应答**：以上全部完成后才向 transport resolve；草拟/派发不阻塞应答。
 
 约束：
 
@@ -364,13 +389,14 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 
 1. **Phase 0**：确认 SDK 支持 topic `/v1.0/im/bot/messages/get`、ACK、重连；确认 beta 版本的升级策略。
 2. 假 transport 测试：群 @ → `ImEvent`（msgId/conversationId/conversationType/chatbotUserId/senderStaffId 或 senderId）；单聊 → chat=conversationId；缺 robot id → identity-missing。
-3. 实现 `start()`：ClientID/Secret 建 Stream；handler 完成 `onEvent` 后 ACK；重复 `msgId` 快速 ACK。
+3. 实现 `start()`：凭证里的 `clientId`（AppKey）/`clientSecret`（AppSecret）建 Stream；`appId`（chatbotUserId）只用于机器人事件身份，不参与认证；handler 完成 `onEvent` 后 ACK；重复 `msgId` 快速 ACK。
 4. 写回：`sessionWebhook` 作为 `callback` 目标（带过期）；过期改用机器人 API；`senderStaffId` 发布后才用于白名单。
 5. 测试绿。
 
 **验收/变异：**
 
 - 把 staffId 与 senderId 当同一 kind → 白名单用例红。
+- 用 chatbotUserId 当 ClientID → 认证字段用例红。
 - 删掉 sessionWebhook 过期判断 → 过期发送用例红。
 
 ### 7G 企微 API 回调（可选，1 天，默认关闭）
@@ -384,9 +410,9 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 
 **步骤：**
 
-1. GET：URL decode、验签、AES 解密、1 秒内原样回显明文 `echostr`；`ReceiveId` 传空字符串。
-2. POST：验签、解密、`aibotid` 校验、重复 `msgid` 快速 200；未授权/超频不派发；正文不落日志。
-3. POST 的 5 秒超时与重试次数在智能机器人文档未核实：实现按「尽快 200 + 异步处理」设计，不依赖重试次数；台账登记待真实租户确认。
+1. GET：URL decode、验签、AES 解密、1 秒内原样回显明文 `echostr`（已核实）；`ReceiveId` 传空字符串。
+2. POST：验签、解密、`aibotid` 校验，然后等 `onEvent` 持久化完成再回成功应答；草拟与派发异步，重复 `msgid` 快速 ACK；未授权/超频不派发；正文不落日志。
+3. GET 的 1 秒时限已核实；智能机器人 POST 的时限与重试次数未核实。实现不依赖重试次数，也不先回 200 再处理：成功应答只表示「已安全落账」。台账登记待真实租户确认。
 4. 安全测试：错误签名、错误密钥、畸形密文、跨机器人 `aibotid` 全部拒绝。
 
 **验收/变异：**
@@ -401,14 +427,17 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 - Modify `src/main/steward/router/runner-human.ts`（人答卡后的写回入口，按现有写回路径接线）
 - Modify `src/main/steward/triggers/schedule-adapter.ts`（schedule 启动通知的写回目标）
 - Create `src/main/steward/triggers/im/im-writeback.ts`
-- Test `im-writeback.test.ts`
+- Create `src/main/steward/ledger/store-im-replies.ts`（`externalId → ImReplyTarget` 的主进程索引）
+- Test `im-writeback.test.ts`、`store-im-replies.test.ts`
 
 **步骤：**
 
-1. 写回只从两个入口调用：`human-action` 成功、`schedule` 到点；worker/草拟器无调用路径。
-2. 按 `ImReplyTarget` 选择 `chat` / `callback`；`none` 或前置不满足 → 记 `skipped: no-writeback-channel` 并在接班会可见。
-3. 每个平台一个启用开关；未完成真实租户冒烟的平台保持关闭，连接可以只读/仅入表但不派发。
-4. 增加 kill switch：关闭 connection 立即停止接收与写回，不影响已有任务。
+1. **回复目标落账**：`deliverImEvent` 在接受事件时把 `ImReplyTarget` 写入 `steward_im_replies`（主键 `externalId`，列 `projectId`、`targetJson`、`createdAt`、`expiresAt`、`consumedAt`）。`RouterTrigger` 不带 target：卡片只按 `externalId` 回链，人回答时由 `triggerId`/`externalId` 反查。`chat` 目标长期有效，随触发器保留期清理；`callback` 目标用平台给的过期时间，且只允许消费一次（`consumedAt` 非空后拒绝再次发送）。
+2. **一次性与过期用例**：同一 callback 第二次写回被拒绝；过期 callback 被拒绝并记 `skipped: no-writeback-channel`；chat 目标重投不重复写回。
+3. 写回只从两个入口调用：`human-action` 成功、`schedule` 到点；worker/草拟器无调用路径。
+4. 按 `ImReplyTarget` 选择 `chat` / `callback`；`none`、已过期、已消费或前置不满足 → 记 `skipped: no-writeback-channel` 并在接班会可见。
+5. 每个平台一个启用开关；未完成真实租户冒烟的平台保持关闭，连接可以只读/仅入表但不派发。
+6. 增加 kill switch：关闭 connection 立即停止接收与写回，不影响已有任务。
 
 **验收/变异：**
 
@@ -430,6 +459,10 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 **变异清单（每条验收必须能变红）：**
 
 - 删掉「先落账后 ack」→ 崩溃恢复用例红。
+- 日桶改用 `receivedAt` → 跨上海午夜的重投排重用例红。
+- 落账直接写 `accepted` 而不是 `delivery-pending` → 锁失败/崩溃后的重投恢复用例红。
+- `stopAll` 吞掉 handle 错误 → stop 汇总与重试用例红。
+- 写回不落 `externalId → ImReplyTarget` 索引 → 人答卡回链用例红。
 - 去重键换成 `event_id`/时间戳 → 重投用例红。
 - `originKey` 去掉 appId/tenant → 跨租户/跨应用撞键用例红。
 - staffId 与 senderId 互换 → 白名单用例红。

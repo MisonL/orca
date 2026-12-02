@@ -3,7 +3,7 @@ import type {
   StewardImConnection,
   StewardImSettings
 } from '../../../../shared/steward-settings-types'
-import { startImIngress, type ImIngressInput } from './im-ingress'
+import { ImIngressStartError, startImIngress, type ImIngressInput } from './im-ingress'
 import type { ImAdapterHandle, ImEvent, ImIngressHandlers, ReceivingImAdapter } from './im-types'
 
 const CONNECTION: StewardImConnection = {
@@ -23,7 +23,7 @@ type Fake = {
   handlers: () => ImIngressHandlers | null
 }
 
-function fake(): Fake {
+function fake(onStop: () => Promise<void> = async () => {}): Fake {
   let handlers: ImIngressHandlers | null = null
   const state = { started: 0, stopped: 0 }
   const adapter: ReceivingImAdapter = {
@@ -34,6 +34,7 @@ function fake(): Fake {
       return {
         async stop() {
           state.stopped += 1
+          await onStop()
         }
       }
     },
@@ -66,6 +67,7 @@ const event: ImEvent = {
   from: { kind: 'feishu-open-id', value: 'u1' },
   chat: { tenant: 't', appId: 'a', source: 'feishu', chatId: 'c', threadId: 'th' },
   reply: { kind: 'none' },
+  messageAt: 1,
   receivedAt: 1
 }
 
@@ -74,6 +76,7 @@ function input(over: Partial<ImIngressInput> = {}): ImIngressInput {
     settings: () => settings(),
     adapterFor: () => fake().adapter,
     onEvent: async () => 'accepted',
+    onRejected: async () => 'blocked',
     ...over
   }
 }
@@ -161,5 +164,91 @@ describe('startImIngress', () => {
       )
     ).rejects.toThrow('connect failed')
     expect(first.stopped).toBe(1)
+  })
+
+  it('surfaces a cleanup failure while rolling back a failed start and lets the caller retry', async () => {
+    let attempts = 0
+    const first = fake(async () => {
+      attempts += 1
+      if (attempts === 1) {
+        throw new Error('close failed')
+      }
+    })
+    let calls = 0
+    const failure = await startImIngress(
+      input({
+        settings: () =>
+          settings({
+            connections: [CONNECTION, { ...CONNECTION, id: 'conn-2', appId: 'app-2' }]
+          }),
+        adapterFor: () => {
+          calls += 1
+          if (calls === 2) {
+            throw new Error('connect failed')
+          }
+          return first.adapter
+        }
+      })
+    ).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(ImIngressStartError)
+    expect((failure as ImIngressStartError).errors.map(String).join('|')).toContain(
+      'connect failed'
+    )
+    expect(first.stopped).toBe(1)
+    await (failure as ImIngressStartError).retryStop()
+    expect(first.stopped).toBe(2)
+  })
+
+  it('stops every connection, reports a failure, and retries only the one left behind', async () => {
+    let badAttempts = 0
+    const bad = fake(async () => {
+      badAttempts += 1
+      if (badAttempts === 1) {
+        throw new Error('close failed')
+      }
+    })
+    const good = fake()
+    const handle = await startImIngress(
+      input({
+        settings: () =>
+          settings({
+            connections: [CONNECTION, { ...CONNECTION, id: 'conn-2', appId: 'app-2' }]
+          }),
+        adapterFor: (connection) => (connection.appId === 'app-1' ? bad : good).adapter
+      })
+    )
+    await expect(handle.stop()).rejects.toBeInstanceOf(AggregateError)
+    expect(bad.stopped).toBe(1)
+    expect(good.stopped).toBe(1)
+    await handle.stop()
+    expect(bad.stopped).toBe(2)
+    expect(good.stopped).toBe(1)
+  })
+
+  it('stops forwarding new deliveries as soon as stopping begins', async () => {
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const slow = fake(() => gate)
+    const seen: ImEvent[] = []
+    const handle = await startImIngress(
+      input({
+        adapterFor: () => slow.adapter,
+        onEvent: async (next) => {
+          seen.push(next)
+          return 'accepted'
+        }
+      })
+    )
+    const handlers = slow.handlers()
+    if (handlers === null) {
+      throw new Error('adapter was not started')
+    }
+    const stopping = handle.stop()
+    await expect(handlers.onEvent(event)).resolves.toBe('blocked')
+    expect(seen).toHaveLength(0)
+    release()
+    await stopping
   })
 })

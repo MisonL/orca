@@ -17,7 +17,8 @@ export type ImCredentialEntry = {
   appToken?: string
   /** WeCom smart-robot secret. */
   botSecret?: string
-  /** DingTalk ClientSecret. */
+  /** DingTalk Self-Built App ClientID (AppKey) and ClientSecret (AppSecret): the Stream credentials. */
+  clientId?: string
   clientSecret?: string
 }
 
@@ -79,8 +80,9 @@ function isCredentialEntry(value: unknown): value is ImCredentialEntry {
   if (!isRecord(value) || !isSource(value.source)) {
     return false
   }
-  return ['appSecret', 'botToken', 'appToken', 'botSecret', 'clientSecret'].every(
-    (key) => value[key] === undefined || typeof value[key] === 'string'
+  return ['appSecret', 'botToken', 'appToken', 'botSecret', 'clientId', 'clientSecret'].every(
+    (key) =>
+      value[key] === undefined || (typeof value[key] === 'string' && value[key].trim() !== '')
   )
 }
 

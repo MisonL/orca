@@ -39,12 +39,15 @@ export type StewardTriggerStore = {
   /** The triggers of one origin, oldest first; and one event by its external id, or null. */
   listTriggersByOrigin(projectId: string, originKey: string): StewardTriggerRow[]
   getTrigger(externalId: string): StewardTriggerRow | null
-  /**
-   * Mark an admitted event as merged into an in-flight task (M4 §5.1): the event's own fate, kept
+  /** Mark an admitted event as merged into an in-flight task (M4 §5.1): the event's own fate, kept
    * where the ledger answers "what arrived last night and why did nothing run" (C-M4-1). Only an
    * `accepted` row moves — a skipped event keeps the reason it was skipped for.
    */
   markTriggerMerged(externalId: string): boolean
+  /** Turn a durably recorded `delivery-pending` row into `accepted` after the router took it. */
+  markTriggerDelivered(externalId: string): boolean
+  /** Rows recorded but not yet handed to the router, oldest first (boot/recovery sweep). */
+  listUndeliveredTriggers(source?: string): StewardTriggerRow[]
   /** Reclaim claims whose work died with the process (§5.1), older than `cutoff`. */
   reclaimOriginClaims(cutoff: number): number
   /**
@@ -148,6 +151,28 @@ export abstract class SerializedTriggerWriter extends SerializedRouterDecisionWr
         .run(externalId)
       return Number(changes) === 1
     })
+  }
+
+  markTriggerDelivered(externalId: string): boolean {
+    return this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare(
+          "UPDATE steward_triggers SET state = 'accepted' WHERE externalId = ? AND state = 'delivery-pending'"
+        )
+        .run(externalId)
+      return Number(changes) === 1
+    })
+  }
+
+  listUndeliveredTriggers(source?: string): StewardTriggerRow[] {
+    this.assertOpen()
+    const sql =
+      source === undefined
+        ? `SELECT ${TRIGGER_COLUMNS} FROM steward_triggers WHERE state = 'delivery-pending' ORDER BY at ASC, id ASC`
+        : `SELECT ${TRIGGER_COLUMNS} FROM steward_triggers WHERE state = 'delivery-pending' AND source = ? ORDER BY at ASC, id ASC`
+    const rows =
+      source === undefined ? this.db.prepare(sql).all() : this.db.prepare(sql).all(source)
+    return rows.map(toTriggerRow)
   }
 
   /** Reclaim the claims a dead process left behind (§5.1「崩溃后孤儿占位」). */

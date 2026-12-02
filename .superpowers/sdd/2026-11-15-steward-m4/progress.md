@@ -2218,6 +2218,8 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 
 **与同日另一裁定的关系**：设计层四家入站均为支持能力；本轮仍**不搭 IM 验证装置**（前一条裁定），实现与真实验收的时间另行决定。
 
+> **已被后续核对取代（2026-12-02）**：本节关于企微的接入方式（自建应用回调为主、兼容智能机器人）、身份键（`ToUserName`/`AgentID`）和 POST「5 秒超时、重试 3 次」的结论，均已由同日的官方文档核对与设计 §5.3/§14 取代——企微入站以**智能机器人**为主（长连接推荐，API 回调可选，`ReceiveId` 传空串），身份键用 `aibotid`/`chatid` 或 `from.userid`；POST 5 秒/3 次只对自建应用 90238 有官方依据，智能机器人时限未核实。以后续核对段与设计稿为准。
+
 ### 核对（2026-12-02，用户）：IM 三家官方文档逐页核对，设计同步更新
 
 **用户指令**：「飞书、企微、钉钉都要查清楚官方文档说明确认好对接逻辑哦，确保没问题，最后让 codex 评审一下」
@@ -2332,3 +2334,28 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 ### 评审（2026-12-02，Codex 定向复审）
 
 **派发**：worker `ctx_267d1b9a52ea`（只读），审查上一轮 8 项是否闭合 + 7A/7B 代码正确性 + 设计/计划/代码一致性。报告未回前不宣称复审通过。
+
+### 第五十二批（2026-12-02，定向复审 9 项收口）
+
+**复审结论**：`not closed`，2 blocking + 6 should-fix + 1 nit。逐条核实后全部成立并修复；复审判定与源码事实一致，无驳回项。
+
+**修复**
+
+1. **blocking 跨午夜重投换键**：`ImEvent` 增加平台消息发生时间 `messageAt`，日桶只用 `messageAt`，`receivedAt` 只用于账本时钟与限流；新增「同一 message 跨上海午夜重投同键」用例。7C–7F 适配器必须提供稳定消息时间。
+2. **blocking 落账与 router 交接窗口**：admitted 事件先写 `delivery-pending`，`submit` 改为可异步并等待；成功后 `markTriggerDelivered` 才转 `accepted`，失败保留 pending 并向平台回 accepted；新增 `recoverPendingImDeliveries`，router 启动时重投全部 pending；`store-triggers` 增加 `markTriggerDelivered` / `listUndeliveredTriggers`。锁失败与恢复用例覆盖。
+3. **reply target 交接**：7H 增加 `steward_im_replies`（`externalId → ImReplyTarget`）主进程索引，定义 chat 长期、callback 过期且一次性消费、人答卡按 externalId 反查；`RouterTrigger` 不携带 target。
+4. **ingress 停止吞错**：`stopLive` 逐个尝试、成功移除、失败保留并可重试，`stop()` 抛 `AggregateError`；启动回滚失败时抛 `ImIngressStartError`（同时带原错误、清理错误与 `retryStop()`），失败 handle 仍可取回重试；stopping 一起即停止事件/拒绝转发。三个生命周期用例。
+5. **钉钉 ClientID**：凭证增加 `clientId`（AppKey），`appId` 仍只作 chatbotUserId 事件身份；空字符串凭证值按 malformed 拒绝；7F 增加「用 chatbotUserId 当 ClientID 应变红」验收。
+6. **拒绝/诊断路径**：新增 `ImRejection`、`onRejected`、`deliverImRejection`；缺身份（含非法消息时间）写 `local:<uuid>` 的 `identity-missing` 行，身份齐全的非文本写平台键 `unsupported-content` 行，均先落账再应答。
+7. **单聊 ID 注释**：设置类型与计划改为逐平台会话 ID（飞书 chat_id、Slack channel/DM、钉钉 conversationId，仅企微单聊用 userid）。
+8. **企微回调时序**：设计与 7G 统一为 GET 1 秒；智能机器人 POST 时限/重试未核实；合法 POST 必须先验签、解密、校验机器人并完成 `onEvent` 持久化，之后才成功应答；删除「尽快 200 + 异步处理」的冲突写法。
+9. **旧台账替代标注**：企微自建应用回调段补「已被官方核对与设计 §5.3/§14 取代」。
+
+**验证**
+
+- `src/main/steward/triggers/im` 5 文件 44 例全绿；`src/main/steward` 全量 95 文件 1169 例全绿（单 worker）。
+- `pnpm tc:node` 19,832 文件 0 错；`tc:web` 用 `--compiler=native` 通过（`pnpm tc:web` 的 Bun 版本探测在 2 秒内超时，宿主繁忙；直接跑同一 web 配置 native 编译退出 0）；`pnpm check:import-boundaries` 通过。
+- 变异 4 条实测变红并还原（sha 一致）：日桶改用 `receivedAt` → 跨午夜用例红；落账直写 `accepted` → pending 恢复用例红；`stopLive` 吞错 → stop 汇总/重试用例红；恢复不 mark → 恢复用例红。
+- oxfmt 已格式化；改动文件 oxlint 干净。`pnpm lint` 全量在本机跑了 40 分钟仍停在仓库级 i18n/全量 changed-quality 步骤（与本次改动无关），已停止；以改动文件 oxlint + import-boundaries + 两个 typecheck 为准。
+
+**提交**：待提交；快进本地 `main`；未 push、不提 PR。

@@ -253,7 +253,7 @@ M3 的四类触发（用户消息、run 结束、人在卡片上作答、进程�
   | 钉钉  | 连接配置绑定的 corpId（不用可选的 `senderCorpId` 替代） | `chatbotUserId`（必填；`robotCode` 辅助校验） | `conversationId`                | `senderStaffId`（发布后）或 `senderId`（发布前），kind 不同不互换 |
   | Slack | team id                                                 | bot user id                                   | channel id                      | user id                                                           |
 
-  缺 tenant/appId/chat/principal 任一段时不生成 `externalId`、不派发，记 `skipped: identity-missing`。`externalId = im:<tenant>:<appId>:<source>:<chat>:<thread>:<platform message key>`（即 `originKey` + 官方排重键；飞书 `message_id`、企微 `msgid`、钉钉 `msgId`、Slack `ts`；thread 可为当天日桶）。`originKey = im:<tenant>:<appId>:<source>:<chat>:<thread>`；无 thread 时用「会话 + 固定时区（Asia/Shanghai）当天日桶」，时区写死为配置常量。**§5.1 的对象占有键也逐字相同**，否则同一 chat 会被当成两个对象、各自派一个任务。
+  缺 tenant/appId/chat/principal 任一段时无法生成平台键：记一条 `externalId = originKey = local:<uuid>` 的 `skipped: identity-missing` 诊断行（本地唯一，仅供排障），不派发；身份齐全但内容类型不支持的，键照常生成并记 `skipped: unsupported-content`。`externalId = im:<tenant>:<appId>:<source>:<chat>:<thread>:<platform message key>`（即 `originKey` + 官方排重键；飞书 `message_id`、企微 `msgid`、钉钉 `msgId`、Slack `ts`；thread 可为当天日桶）。`originKey = im:<tenant>:<appId>:<source>:<chat>:<thread>`；无 thread 时用「会话 + 固定时区（Asia/Shanghai）当天日桶」，时区写死为配置常量，日桶取**平台消息发生时间**（`messageAt`）而不是本地接收时间，否则同一消息跨午夜重投会换成另一个键。**§5.1 的对象占有键也逐字相同**，否则同一 chat 会被当成两个对象、各自派一个任务。
 
 - **@ 管家的语义**：`@steward <一句话>` → `external` trigger，`summary` 即这句话；管家按 §5.5 的方式为它起草计划，草拟不出验收标准就出 `decision-pending` 卡。
 - **信任边界（安全，M4 必须做到）**：群里任何人都能发消息，所以「@ 管家」**不等于授权**。M4 的规则：
@@ -771,7 +771,7 @@ codex 结论「不通过」，7 blocking / 7 should-fix / 2 nit，我逐条回�
 
 - 白名单、频率闸门、受限档执行、UNTRUSTED 围栏（§5.3 信任边界）一条不减：入站能力扩大不等于信任扩大。
 - `ImEvent.from` 必须来自平台验证过的身份：飞书由长连接鉴权 + 事件体的租户/应用段保证；企微由长连接 BotID/Secret 鉴权或回调签名（`Token` + `EncodingAESKey`）保证；钉钉由 Stream 鉴权 + 平台字段保证。消息体自称的字段一律不采信。
-- 回调端点（仅企微 API 模式）一旦暴露就是新的网络攻击面：只接受验签通过的请求、1 秒/5 秒时限内应答、正文不落日志（含加密原文）、校验应用/机器人身份一致。
+- 回调端点（仅企微 API 模式）一旦暴露就是新的网络攻击面：只接受验签通过的请求、GET 在 1 秒内回显（智能机器人 POST 时限未核实，成功应答必须在 `onEvent` 持久化之后）、正文不落日志（含加密原文）、校验应用/机器人身份一致。
 
 **未核实、实现期必须验的（不阻塞设计，但不得在实现里假装验过）**
 

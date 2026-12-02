@@ -1,11 +1,16 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { RouterTrigger } from '../../../../shared/steward-m3-types'
 import type { StewardImConnection } from '../../../../shared/steward-settings-types'
 import { makeStore, NOW } from '../../router/runner.test-support'
 import { thisBuildPrerequisites } from '../build-capabilities'
-import { deliverImEvent, type ImDeliverInput } from './im-deliver'
+import {
+  deliverImEvent,
+  deliverImRejection,
+  recoverPendingImDeliveries,
+  type ImDeliverInput
+} from './im-deliver'
 import { createImChatRateGate } from './im-rate-gate'
-import { makeImEvent, type ImEventInput } from './im-types'
+import { makeImEvent, makeImIngressEvent, type ImEvent, type ImEventInput } from './im-types'
 
 const CONNECTION: StewardImConnection = {
   id: 'conn-1',
@@ -35,10 +40,11 @@ const BASE: ImEventInput = {
     threadId: 'th-1'
   },
   reply: { kind: 'none' },
+  messageAt: NOW,
   receivedAt: NOW
 }
 
-function event(over: Partial<ImEventInput> = {}) {
+function event(over: Partial<ImEventInput> = {}): ImEvent {
   const made = makeImEvent({ ...BASE, ...over })
   if (made === null) {
     throw new Error('test event is invalid')
@@ -56,7 +62,9 @@ function input(
     store,
     connections: [CONNECTION],
     capabilities: thisBuildPrerequisites,
-    submit: (trigger) => submitted.push(trigger),
+    submit: (trigger) => {
+      submitted.push(trigger)
+    },
     rateGate: createImChatRateGate(),
     now: () => NOW,
     ...over,
@@ -65,10 +73,10 @@ function input(
 }
 
 describe('deliverImEvent', () => {
-  it('records an admitted event once and hands it to the router', () => {
+  it('records an admitted event once and hands it to the router', async () => {
     const context = input()
     const message = event()
-    expect(deliverImEvent(context, message)).toBe('accepted')
+    expect(await deliverImEvent(context, message)).toBe('accepted')
     expect(context.submitted).toHaveLength(1)
     expect(context.submitted[0]).toMatchObject({
       kind: 'external',
@@ -84,18 +92,38 @@ describe('deliverImEvent', () => {
     })
   })
 
-  it('answers a replay as duplicate and does not submit twice', () => {
+  it('answers a replay as duplicate and does not submit twice', async () => {
     const context = input()
     const message = event()
-    expect(deliverImEvent(context, message)).toBe('accepted')
-    expect(deliverImEvent(context, message)).toBe('duplicate')
+    expect(await deliverImEvent(context, message)).toBe('accepted')
+    expect(await deliverImEvent(context, message)).toBe('duplicate')
     expect(context.submitted).toHaveLength(1)
   })
 
-  it('records a non-allow-listed sender and never submits', () => {
+  it('keeps a failed handoff durably pending and delivers it on the replay', async () => {
+    const context = input()
+    let fail = true
+    const submit = vi.fn((trigger: RouterTrigger) => {
+      context.submitted.push(trigger)
+      if (fail) {
+        throw new Error('database is locked')
+      }
+    })
+    const message = event()
+    expect(await deliverImEvent({ ...context, submit }, message)).toBe('accepted')
+    expect(context.store.getTrigger(message.externalId)).toMatchObject({
+      state: 'delivery-pending'
+    })
+    fail = false
+    expect(await deliverImEvent({ ...context, submit }, message)).toBe('accepted')
+    expect(context.store.getTrigger(message.externalId)).toMatchObject({ state: 'accepted' })
+    expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it('records a non-allow-listed sender and never submits', async () => {
     const context = input()
     const message = event({ from: { kind: 'feishu-open-id', value: 'ou-2' } })
-    expect(deliverImEvent(context, message)).toBe('blocked')
+    expect(await deliverImEvent(context, message)).toBe('blocked')
     expect(context.submitted).toHaveLength(0)
     expect(context.store.getTrigger(message.externalId)).toMatchObject({
       state: 'skipped',
@@ -103,30 +131,31 @@ describe('deliverImEvent', () => {
     })
   })
 
-  it('does not let a different principal kind borrow an allow-list entry', () => {
+  it('does not let a different principal kind borrow an allow-list entry', async () => {
     const context = input()
     const message = event({ from: { kind: 'dingtalk-staff-id', value: 'ou-1' } })
-    expect(deliverImEvent(context, message)).toBe('blocked')
+    expect(await deliverImEvent(context, message)).toBe('blocked')
     expect(context.store.getTrigger(message.externalId)).toMatchObject({
       skipReason: 'not-authorized'
     })
   })
 
-  it('rate-limits the sixth message in one chat in one minute', () => {
+  it('rate-limits the sixth message in one chat in one minute', async () => {
     const context = input()
-    const results = Array.from({ length: 6 }, (_, index) =>
-      deliverImEvent(context, event({ messageId: `om-${index}` }))
-    )
+    const results: string[] = []
+    for (let index = 0; index < 6; index += 1) {
+      results.push(await deliverImEvent(context, event({ messageId: `om-${index}` })))
+    }
     expect(results).toEqual(['accepted', 'accepted', 'accepted', 'accepted', 'accepted', 'blocked'])
     expect(context.submitted).toHaveLength(5)
     const sixth = event({ messageId: 'om-5' })
     expect(context.store.getTrigger(sixth.externalId)).toMatchObject({ skipReason: 'rate-limited' })
   })
 
-  it('records a chat no project binds as project-unknown without a project row', () => {
+  it('records a chat no project binds as project-unknown without a project row', async () => {
     const context = input()
     const message = event({ chat: { ...BASE.chat, chatId: 'chat-2' } })
-    expect(deliverImEvent(context, message)).toBe('blocked')
+    expect(await deliverImEvent(context, message)).toBe('blocked')
     expect(context.submitted).toHaveLength(0)
     expect(context.store.getTrigger(message.externalId)).toMatchObject({
       projectId: '',
@@ -135,21 +164,114 @@ describe('deliverImEvent', () => {
     })
   })
 
-  it('records a tenant no connection owns as project-unknown', () => {
+  it('records a tenant no connection owns as project-unknown', async () => {
     const context = input()
     const message = event({ chat: { ...BASE.chat, tenant: 'tenant-b' } })
-    expect(deliverImEvent(context, message)).toBe('blocked')
+    expect(await deliverImEvent(context, message)).toBe('blocked')
     expect(context.store.getTrigger(message.externalId)).toMatchObject({
       skipReason: 'project-unknown'
     })
   })
 
-  it('refuses to dispatch when a prerequisite is missing', () => {
+  it('refuses to dispatch when a prerequisite is missing', async () => {
     const context = input({ capabilities: () => ({ known: true, available: new Set() }) })
     const message = event()
-    expect(deliverImEvent(context, message)).toBe('blocked')
+    expect(await deliverImEvent(context, message)).toBe('blocked')
     expect(context.store.getTrigger(message.externalId)).toMatchObject({
       skipReason: 'prerequisite-missing'
     })
+  })
+})
+
+describe('deliverImRejection', () => {
+  it('records an unsupported content delivery under its platform identity', async () => {
+    const context = input()
+    const rejected = makeImIngressEvent({ ...BASE, contentKind: 'image' })
+    if (!('kind' in rejected) || rejected.kind !== 'rejected') {
+      throw new Error('test delivery should be rejected')
+    }
+    expect(await deliverImRejection(context, rejected)).toBe('blocked')
+    expect(context.submitted).toHaveLength(0)
+    const rows = context.store.listTriggersByOrigin('p1', 'im:tenant-a:app-1:feishu:chat-1:th-1')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      state: 'skipped',
+      skipReason: 'unsupported-content',
+      projectId: 'p1'
+    })
+  })
+
+  it('records a missing identity under a local id instead of dropping it', async () => {
+    const store = makeStore()
+    const record = vi.spyOn(store, 'recordTrigger')
+    const context = input({
+      store,
+      connections: [{ ...CONNECTION, tenant: '' }]
+    })
+    const rejected = makeImIngressEvent({ ...BASE, chat: { ...BASE.chat, tenant: '' } })
+    if (!('kind' in rejected) || rejected.kind !== 'rejected') {
+      throw new Error('test delivery should be rejected')
+    }
+    expect(await deliverImRejection(context, rejected)).toBe('blocked')
+    const [recorded] = record.mock.calls[0]
+    expect(recorded.externalId).toMatch(/^local:/)
+    expect(recorded.originKey).toMatch(/^local:/)
+    expect(recorded.state).toEqual({ kind: 'skipped', reason: 'identity-missing' })
+  })
+})
+
+describe('recoverPendingImDeliveries', () => {
+  it('resubmits every pending IM trigger and marks it accepted', async () => {
+    const store = makeStore()
+    store.recordTrigger({
+      id: 'trigger-1',
+      projectId: 'p1',
+      source: 'im',
+      externalId: 'im:tenant-a:app-1:feishu:chat-1:th-1:om-recover',
+      originKey: 'im:tenant-a:app-1:feishu:chat-1:th-1',
+      summary: 'recover me',
+      state: { kind: 'delivery-pending' },
+      at: NOW
+    })
+    const submitted: RouterTrigger[] = []
+    const count = await recoverPendingImDeliveries({
+      store,
+      submit: (trigger) => {
+        submitted.push(trigger)
+      }
+    })
+    expect(count).toBe(1)
+    expect(submitted[0]).toMatchObject({
+      kind: 'external',
+      id: 'im:tenant-a:app-1:feishu:chat-1:th-1:om-recover',
+      source: 'im'
+    })
+    expect(store.getTrigger('im:tenant-a:app-1:feishu:chat-1:th-1:om-recover')?.state).toBe(
+      'accepted'
+    )
+  })
+
+  it('leaves a row pending when the resubmit still fails', async () => {
+    const store = makeStore()
+    store.recordTrigger({
+      id: 'trigger-1',
+      projectId: 'p1',
+      source: 'im',
+      externalId: 'im:tenant-a:app-1:feishu:chat-1:th-1:om-stuck',
+      originKey: 'im:tenant-a:app-1:feishu:chat-1:th-1',
+      summary: 'still stuck',
+      state: { kind: 'delivery-pending' },
+      at: NOW
+    })
+    const count = await recoverPendingImDeliveries({
+      store,
+      submit: () => {
+        throw new Error('still locked')
+      }
+    })
+    expect(count).toBe(0)
+    expect(store.getTrigger('im:tenant-a:app-1:feishu:chat-1:th-1:om-stuck')?.state).toBe(
+      'delivery-pending'
+    )
   })
 })

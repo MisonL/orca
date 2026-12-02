@@ -5,38 +5,49 @@
  *
  * This is the only place an IM event becomes a trigger. Adapters never call the router, and the
  * ledger write happens before the adapter acknowledges the platform.
+ *
+ * An accepted event is first recorded as `delivery-pending`; only a resolved `submit` turns it into
+ * `accepted`. A process that dies, or a router that rejects the handoff, leaves a row the recovery
+ * sweep can resubmit — an accepted row with no router decision would otherwise lose the event.
  */
 import { randomUUID } from 'node:crypto'
 import type { RouterTrigger } from '../../../../shared/steward-m3-types'
 import type { StewardImConnection } from '../../../../shared/steward-settings-types'
 import { emitStewardChanged } from '../../ledger/change-notifier'
 import type { LedgerStore } from '../../ledger/store'
+import type { StewardTriggerRow } from '../../ledger/store-triggers'
 import { admitEvent, IM_CHAT_EVENTS_PER_MINUTE } from '../admission'
+import { imExternalId, imOriginKey, type ImOrigin } from '../origin-keys'
 import type { AvailablePrerequisites, ExternalEventState } from '../trigger-model'
-import type { ImAck, ImEvent } from './im-types'
+import type { ImAck, ImEvent, ImRejection } from './im-types'
+import { imDayBucket } from './im-types'
 import type { ImChatRateGate } from './im-rate-gate'
 
 export type ImDeliverInput = {
   store: LedgerStore
   connections: StewardImConnection[]
   capabilities: () => AvailablePrerequisites
-  submit: (trigger: RouterTrigger) => void
+  submit: (trigger: RouterTrigger) => Promise<unknown> | void
   rateGate: ImChatRateGate
   now: () => number
 }
 
-export function deliverImEvent(input: ImDeliverInput, event: ImEvent): ImAck {
+export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Promise<ImAck> {
   // A replay is answered before it consumes the chat's share: the platform may redeliver after a
-  // reconnect, and a duplicate must not crowd out a new message.
-  if (input.store.getTrigger(event.externalId) !== null) {
-    return 'duplicate'
+  // reconnect, and a duplicate must not crowd out a new message. A row still pending delivery is
+  // retried, not called a duplicate: the earlier handoff never completed.
+  const existing = input.store.getTrigger(event.externalId)
+  if (existing !== null) {
+    return existing.state === 'delivery-pending'
+      ? await submitPending(input, existing)
+      : 'duplicate'
   }
-  const connection = connectionOf(input.connections, event)
-  const binding = connection?.projects.find((project) => project.chats.includes(event.chat.chatId))
-  const projectId = binding?.projectId ?? ''
-  const projectKnown = binding !== undefined && input.store.getProject(binding.projectId) !== null
+  const resolved = resolveBinding(input.connections, event.chat)
+  const projectId = resolved?.binding.projectId ?? ''
+  const projectKnown =
+    resolved !== undefined && input.store.getProject(resolved.binding.projectId) !== null
   const senderAllowed =
-    binding?.allowFrom.some(
+    resolved?.binding.allowFrom.some(
       (allowed) => allowed.kind === event.from.kind && allowed.value === event.from.value
     ) ?? false
 
@@ -56,7 +67,27 @@ export function deliverImEvent(input: ImDeliverInput, event: ImEvent): ImAck {
     // Merging is the router's decision; the delivery does not look up task ids.
     inFlightTaskId: null
   })
-  const summary = event.text.trim() === '' ? '(empty IM message)' : event.text.trim()
+  const summary = summaryOf(event.text)
+  if (admitted.state.kind !== 'accepted') {
+    const recorded = input.store.recordTrigger({
+      id: randomUUID(),
+      projectId,
+      source: 'im',
+      externalId: event.externalId,
+      originKey: event.originKey,
+      summary,
+      state: admitted.state,
+      at: event.receivedAt
+    })
+    if (!recorded.recorded) {
+      return 'duplicate'
+    }
+    if (projectKnown) {
+      reportBlocked(projectId, event.text, admitted.state, input)
+    }
+    return 'blocked'
+  }
+
   const recorded = input.store.recordTrigger({
     id: randomUUID(),
     projectId,
@@ -64,51 +95,172 @@ export function deliverImEvent(input: ImDeliverInput, event: ImEvent): ImAck {
     externalId: event.externalId,
     originKey: event.originKey,
     summary,
-    state: admitted.state,
+    state: { kind: 'delivery-pending' },
     at: event.receivedAt
   })
   if (!recorded.recorded) {
     return 'duplicate'
   }
-  if (admitted.state.kind !== 'accepted') {
-    if (projectKnown) {
-      reportBlocked(projectId, event, admitted.state, input)
-    }
-    return 'blocked'
-  }
-  input.submit({
-    kind: 'external',
-    id: event.externalId,
+  const row = input.store.getTrigger(event.externalId)
+  return await submitPending(input, row ?? pendingRow(event, projectId, summary))
+}
+
+/**
+ * A delivery with no complete identity is still recorded, not dropped: an operator needs to see the
+ * malformed or unsupported message. Complete identities use the platform keys (so a replay is a
+ * duplicate); incomplete ones get a local diagnostic id.
+ */
+export async function deliverImRejection(
+  input: ImDeliverInput,
+  rejection: ImRejection
+): Promise<ImAck> {
+  const identity = rejectionIdentity(rejection)
+  const projectId =
+    identity === null
+      ? ''
+      : (resolveBinding(input.connections, identity.chat)?.binding.projectId ?? '')
+  const projectKnown =
+    identity !== null && projectId !== '' && input.store.getProject(projectId) !== null
+  const state: ExternalEventState = { kind: 'skipped', reason: rejection.reason }
+  const localId = `local:${randomUUID()}`
+  const recorded = input.store.recordTrigger({
+    id: randomUUID(),
     projectId,
     source: 'im',
-    summary,
-    rawRef: { source: 'im', externalId: event.externalId },
-    plannedAt: null,
-    originKey: event.originKey
+    externalId: identity?.externalId ?? localId,
+    originKey: identity?.originKey ?? localId,
+    summary: summaryOf(rejection.text),
+    state,
+    at: rejection.receivedAt
   })
+  if (!recorded.recorded) {
+    return 'duplicate'
+  }
+  if (projectKnown) {
+    reportBlocked(projectId, rejection.text, state, input)
+  }
+  return 'blocked'
+}
+
+/** Re-submit every trigger that was recorded but never accepted by the router. */
+export async function recoverPendingImDeliveries(input: {
+  store: LedgerStore
+  submit: (trigger: RouterTrigger) => Promise<unknown> | void
+}): Promise<number> {
+  let delivered = 0
+  for (const row of input.store.listUndeliveredTriggers('im')) {
+    try {
+      await input.submit(triggerOfRow(row))
+      input.store.markTriggerDelivered(row.externalId)
+      delivered += 1
+    } catch (error) {
+      console.error('[steward] pending IM trigger delivery will be retried:', error)
+    }
+  }
+  if (delivered > 0) {
+    console.info(`[steward] delivered ${String(delivered)} pending IM trigger(s)`)
+  }
+  return delivered
+}
+
+async function submitPending(input: ImDeliverInput, row: StewardTriggerRow): Promise<ImAck> {
+  try {
+    await input.submit(triggerOfRow(row))
+    input.store.markTriggerDelivered(row.externalId)
+  } catch (error) {
+    // The row is durably pending; a failed handoff is retried by recovery, and the platform has
+    // already been (or is about to be) acknowledged. Never throw back into the adapter.
+    console.error('[steward] IM trigger recorded but router delivery failed:', error)
+  }
   return 'accepted'
 }
 
-function connectionOf(
+function triggerOfRow(row: StewardTriggerRow): RouterTrigger {
+  return {
+    kind: 'external',
+    id: row.externalId,
+    projectId: row.projectId,
+    source: 'im',
+    summary: row.summary,
+    rawRef: { source: 'im', externalId: row.externalId },
+    plannedAt: null,
+    originKey: row.originKey
+  }
+}
+
+function pendingRow(event: ImEvent, projectId: string, summary: string): StewardTriggerRow {
+  return {
+    id: event.externalId,
+    projectId,
+    source: 'im',
+    externalId: event.externalId,
+    originKey: event.originKey,
+    summary,
+    state: 'delivery-pending',
+    skipReason: null,
+    at: event.receivedAt
+  }
+}
+
+function resolveBinding(
   connections: StewardImConnection[],
-  event: ImEvent
-): StewardImConnection | undefined {
-  return connections.find(
-    (connection) =>
-      connection.source === event.source &&
-      connection.tenant === event.chat.tenant &&
-      connection.appId === event.chat.appId
+  chat: { tenant: string; appId: string; source: string; chatId: string }
+):
+  | { connection: StewardImConnection; binding: StewardImConnection['projects'][number] }
+  | undefined {
+  const connection = connections.find(
+    (candidate) =>
+      candidate.source === chat.source &&
+      candidate.tenant === chat.tenant &&
+      candidate.appId === chat.appId
   )
+  const binding = connection?.projects.find((project) => project.chats.includes(chat.chatId))
+  return connection !== undefined && binding !== undefined ? { connection, binding } : undefined
+}
+
+function rejectionIdentity(rejection: ImRejection): {
+  chat: { tenant: string; appId: string; source: string; chatId: string }
+  externalId: string
+  originKey: string
+} | null {
+  if (rejection.messageId === null || rejection.from === null) {
+    return null
+  }
+  if (!Number.isFinite(rejection.messageAt)) {
+    return null
+  }
+  const tenant = rejection.chat.tenant.trim()
+  const appId = rejection.chat.appId.trim()
+  const chatId = rejection.chat.chatId.trim()
+  if (tenant === '' || appId === '' || chatId === '') {
+    return null
+  }
+  const origin: ImOrigin = {
+    tenant,
+    appId,
+    source: rejection.source,
+    chat: chatId,
+    thread: rejection.chat.threadId?.trim() || imDayBucket(rejection.messageAt)
+  }
+  return {
+    chat: { tenant, appId, source: rejection.source, chatId },
+    externalId: imExternalId(origin, rejection.messageId),
+    originKey: imOriginKey(origin)
+  }
 }
 
 function rateKeyOf(event: ImEvent): string {
   return [event.chat.tenant, event.chat.appId, event.chat.source, event.chat.chatId].join('|')
 }
 
+function summaryOf(text: string): string {
+  return text.trim() === '' ? '(empty IM message)' : text.trim()
+}
+
 /** One card per project per reason: a misconfigured chat must not write a card per message. */
 function reportBlocked(
   projectId: string,
-  event: ImEvent,
+  text: string,
   state: ExternalEventState,
   input: ImDeliveryReporter
 ): void {
@@ -118,7 +270,7 @@ function reportBlocked(
     kind: 'decision-pending',
     dedupeKey: `im-blocked:${projectId}:${reason}`,
     payload: JSON.stringify({
-      detail: `IM 消息「${event.text.slice(0, 80)}」到了，但没有派发（原因：${reason}）。`
+      detail: `IM 消息「${text.slice(0, 80)}」到了，但没有派发（原因：${reason}）。`
     }),
     at: input.now()
   })
