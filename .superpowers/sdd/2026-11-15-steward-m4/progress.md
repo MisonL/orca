@@ -2410,4 +2410,4 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - `pnpm tc:node` 19,840 文件 0 错；改动文件 oxlint 干净。
 - 未覆盖：真实 Slack workspace 的 Socket Mode、3 秒 ack 实测、打包后 SDK 动态 import、`chat.postMessage` 真实限流与 `app_mention`/`message.im` 订阅权限。
 
-**提交**：待提交；快进本地 `main`；未 push、不提 PR。
+**提交**：`27bd00ebcd`；快进本地 `main`；未 push、不提 PR。
