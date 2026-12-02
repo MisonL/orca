@@ -336,6 +336,8 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 
 ### 7D Slack 适配器（0.5–1 天）
 
+**状态（2026-12-02）**：适配器与 SDK gateway 已实现，74 例 IM 测试与 4 条变异通过；真实 workspace 冒烟和打包后 Socket Mode 验证未做（7H）。
+
 **Files:**
 
 - Create `src/main/steward/triggers/im/slack-adapter.ts`

@@ -2386,3 +2386,28 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 未覆盖：真实飞书租户的长连接、3 秒 ack 实测、打包后 SDK 动态 import/外部化、出站 QPS 全局限流（7H 与真机冒烟）。
 
 **提交**：`d90234575d`；快进本地 `main`；未 push、不提 PR。
+
+### 第五十四批（2026-12-02，7D Slack 适配器）
+
+**范围**：增量计划 7D 的 Socket Mode 适配器与 SDK 隔离层；不接 7H、不做真实 workspace 冒烟。
+
+**改动**
+
+- 依赖：`@slack/socket-mode@3.2.0` + `@slack/web-api@8.5.0`（精确版本）加入 `package.json`/`pnpm-lock.yaml`。
+- `slack-adapter.ts`：`app_mention` / `message.im` 的文本 → `ImEvent`；`team_id`、bot user id（连接配置）、`user`、`channel`、`ts`、`thread_ts` 映射；`ts` 为排重键，`messageAt = round(ts*1000)`。
+- 过滤：`bot_id`（自身/其他机器人）与任何非空 `subtype`（编辑/删除/文件分享等）直接返回 `blocked`，不落诊断；空文本走 `unsupported-content`，缺 channel 走 `identity-missing`。
+- 写回：只接受 Slack `chat` target；`slack_webapi_rate_limited_error` 按 1s/2s/3s 退避重试 3 次；最终失败调用 `onSendFailure` 并抛出。
+- `slack-sdk-gateway.ts`：动态 import 两个 SDK；Socket Mode 监听 `app_mention` + `message`，handler resolve 后才 `ack()`（handler 抛错则不 ack，让 Slack 重投）；`WebClient.chat.postMessage` 写回；`toSlackInbound` 做字段映射。
+
+**TDD 与变异**
+
+- 新增 14 例（适配器 11、SDK gateway 3）：先红（模块不存在）→ 实现后绿。
+- 变异 4 条实测变红并还原（cp + sha 一致）：去掉 `bot_id` 过滤 → 机器人自回环用例红；去掉 subtype 过滤 → 编辑/删除用例红；rate-limit code 改错 → 退避用例红；丢弃 `thread_ts` → 映射与 originKey 用例红。
+
+**验证**
+
+- `src/main/steward/triggers/im` 9 文件 74 例全绿；`src/main/steward` 全量 99 文件 1199 例全绿（单 worker）。
+- `pnpm tc:node` 19,840 文件 0 错；改动文件 oxlint 干净。
+- 未覆盖：真实 Slack workspace 的 Socket Mode、3 秒 ack 实测、打包后 SDK 动态 import、`chat.postMessage` 真实限流与 `app_mention`/`message.im` 订阅权限。
+
+**提交**：待提交；快进本地 `main`；未 push、不提 PR。
