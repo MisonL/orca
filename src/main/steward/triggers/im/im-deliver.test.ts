@@ -120,6 +120,28 @@ describe('deliverImEvent', () => {
     expect(submit).toHaveBeenCalledTimes(2)
   })
 
+  it('answers the platform after the durable record without waiting for the router draft', async () => {
+    const context = input()
+    let release = (): void => {}
+    const draft = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const submit = vi.fn(() => draft)
+    const message = event()
+    const answer = await Promise.race([
+      deliverImEvent({ ...context, submit }, message),
+      Promise.resolve('still-waiting-on-router')
+    ])
+    expect(answer).toBe('accepted')
+    expect(context.store.getTrigger(message.externalId)).toMatchObject({
+      state: 'delivery-pending'
+    })
+    release()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(context.store.getTrigger(message.externalId)).toMatchObject({ state: 'accepted' })
+  })
+
   it('records a non-allow-listed sender and never submits', async () => {
     const context = input()
     const message = event({ from: { kind: 'feishu-open-id', value: 'ou-2' } })

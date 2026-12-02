@@ -246,7 +246,7 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 6. **频率闸门**：内存滑动分钟，key=`tenant|appId|source|chatId`；超过 5 条/分钟 → `rate-limited`。
 7. **准入**：`admitEvent({ projectKnown, senderAllowed, chatEventsThisMinute, available, inFlightTaskId: null })`。
 8. **落账**：admitted → 先写 `state: delivery-pending`；跳过态直接写 `skipped`。`recorded === false` → `duplicate`。
-9. **派发**：`await submit({ kind: 'external', source: 'im', ... })`；成功后 `markTriggerDelivered(externalId)` 把行改成 `accepted`。`submit` 抛错（如 database is locked）时**行保持 pending**，仍向平台回 `accepted`，由启动恢复与下一次重投重试；同一稳定 `externalId` 再次提交由 router 排重。
+9. **派发**：调用 `submit({ kind: 'external', source: 'im', ... })` 后**立即**向平台回 `accepted`（飞书只给 3 秒，不能等草拟）；`submit` resolve 后 `markTriggerDelivered(externalId)` 把行改成 `accepted`，抛错（如 database is locked）则**行保持 pending**，由启动恢复与下一次重投重试。pending 行本身就是持久交接点，同一稳定 `externalId` 再次提交由 router 排重。
 10. **跳过卡片**：非 accepted 且有项目时，`appendProjectEventOnce`，dedupeKey=`im-blocked:<projectId>:<reason>`；`identity-missing` 没有 projectId 时只写触发器表（`local:<uuid>` 键）。
 11. **诊断路径**：`deliverImRejection` 处理缺身份（`local:<uuid>`）与身份齐全的非文本（平台键，`unsupported-content`），同样先落账再应答。
 12. **启动恢复**：`recoverPendingImDeliveries({ store, submit })` 在 router 启动时重投所有 `delivery-pending`，成功后 mark；失败留待下次。
@@ -308,6 +308,8 @@ export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
 - 去掉 duplicate 分支 → 重投用例红。
 
 ### 7C 飞书适配器（1–1.5 天）
+
+**状态（2026-12-02）**：适配器与 SDK gateway 已实现，60 例 IM 测试与 4 条变异通过；真实租户冒烟和打包后 WSClient 验证未做（7H）。
 
 **Files:**
 

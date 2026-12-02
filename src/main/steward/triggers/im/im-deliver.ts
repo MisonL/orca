@@ -38,9 +38,7 @@ export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Pro
   // retried, not called a duplicate: the earlier handoff never completed.
   const existing = input.store.getTrigger(event.externalId)
   if (existing !== null) {
-    return existing.state === 'delivery-pending'
-      ? await submitPending(input, existing)
-      : 'duplicate'
+    return existing.state === 'delivery-pending' ? submitPending(input, existing) : 'duplicate'
   }
   const resolved = resolveBinding(input.connections, event.chat)
   const projectId = resolved?.binding.projectId ?? ''
@@ -102,7 +100,7 @@ export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Pro
     return 'duplicate'
   }
   const row = input.store.getTrigger(event.externalId)
-  return await submitPending(input, row ?? pendingRow(event, projectId, summary))
+  return submitPending(input, row ?? pendingRow(event, projectId, summary))
 }
 
 /**
@@ -163,14 +161,30 @@ export async function recoverPendingImDeliveries(input: {
   return delivered
 }
 
-async function submitPending(input: ImDeliverInput, row: StewardTriggerRow): Promise<ImAck> {
+function submitPending(input: ImDeliverInput, row: StewardTriggerRow): ImAck {
+  const trigger = triggerOfRow(row)
+  let outcome: Promise<unknown> | void
   try {
-    await input.submit(triggerOfRow(row))
-    input.store.markTriggerDelivered(row.externalId)
+    outcome = input.submit(trigger)
   } catch (error) {
-    // The row is durably pending; a failed handoff is retried by recovery, and the platform has
-    // already been (or is about to be) acknowledged. Never throw back into the adapter.
+    // The row is durably pending; recovery retries it, and the platform has already been (or is
+    // about to be) acknowledged. Never throw back into the adapter.
     console.error('[steward] IM trigger recorded but router delivery failed:', error)
+    return 'accepted'
+  }
+  if (outcome !== undefined) {
+    // The platform's ack must not wait for the router to draft: the pending row already makes the
+    // handoff durable, so mark it accepted when — and only when — the router takes it.
+    void outcome.then(
+      () => {
+        input.store.markTriggerDelivered(row.externalId)
+      },
+      (error: unknown) => {
+        console.error('[steward] IM trigger recorded but router delivery failed:', error)
+      }
+    )
+  } else {
+    input.store.markTriggerDelivered(row.externalId)
   }
   return 'accepted'
 }

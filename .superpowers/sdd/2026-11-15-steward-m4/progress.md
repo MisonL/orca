@@ -2359,3 +2359,30 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - oxfmt 已格式化；改动文件 oxlint 干净。`pnpm lint` 全量在本机跑了 40 分钟仍停在仓库级 i18n/全量 changed-quality 步骤（与本次改动无关），已停止；以改动文件 oxlint + import-boundaries + 两个 typecheck 为准。
 
 **提交**：`4874762415`；快进本地 `main`；未 push、不提 PR。
+
+### 第五十三批（2026-12-02，7C 飞书适配器）
+
+**范围**：增量计划 7C 的适配器与 SDK 隔离层；不做真实租户冒烟、不做打包验收、不接 7H 灰度。
+
+**改动**
+
+- 依赖：`@larksuiteoapi/node-sdk@1.77.0`（精确版本）加入 `package.json`/`pnpm-lock.yaml`；`pnpm-workspace.yaml` 的 `allowBuilds` 增加 `protobufjs: false`（SDK 传递依赖，其 postinstall 不需要运行），`pnpm install --frozen-lockfile` 通过。
+- `feishu-adapter.ts`：`FeishuInbound` → `ImEvent`/`ImRejection`；租户/应用 id 缺失时回退连接配置；文本 content 解析失败或 `message_type != text` 走 `unsupported-content`；缺 chat_id 走 `identity-missing`；`messageAt` 取平台 `create_time`；reply 为同一 chat。
+- `feishu-adapter.ts` 写回：只接受 Feishu `chat` target；230020 按 250/500/1000ms 退避重试 3 次；最终失败调用 `onSendFailure` 并抛出（不静默）。
+- `feishu-sdk-gateway.ts`：唯一静态依赖 SDK 的文件改为动态 `import()`；`toFeishuInbound` 做 SDK 字段映射；`feishuErrorCode` 同时读顶层 code 与 HTTP `response.data.code`；发送统一成 `FeishuSendError`。
+- **应答时序修正**：`deliverImEvent` 不再 `await` router 草拟；落 `delivery-pending` 后立即回平台 `accepted`，`submit` resolve 后 mark，失败保留 pending 由启动恢复。飞书 3 秒 ack 与 7B 的持久交接由此同时成立。第五十二批“等待交接”的表述由本批修正。
+- 计划 §4 第 9 步、§7C 状态同步；设计 §5.3 的“先持久化再 ack、草拟异步”不变。
+
+**TDD 与变异**
+
+- 新增 15 例（适配器 10、SDK gateway 5）：先红（模块不存在）→ 实现后绿。
+- 新增 1 例证明 `deliverImEvent` 不等草拟：先红（旧实现 await）→ 改 fire-and-forget 后绿。
+- 变异 4 条实测变红并还原（cp + sha 一致）：230020 退避条件失效 → 重试用例红；contentKind 恒为 text → unsupported-content 用例红；去重键拼 createTime → 映射用例红；SDK 映射不回退 appId → 回退用例红。
+
+**验证**
+
+- `src/main/steward/triggers/im` 7 文件 60 例全绿；`src/main/steward` 全量 97 文件 1185 例全绿（单 worker）。
+- `pnpm tc:node` 19,836 文件 0 错；改动文件 oxlint 干净。
+- 未覆盖：真实飞书租户的长连接、3 秒 ack 实测、打包后 SDK 动态 import/外部化、出站 QPS 全局限流（7H 与真机冒烟）。
+
+**提交**：待提交；快进本地 `main`；未 push、不提 PR。
