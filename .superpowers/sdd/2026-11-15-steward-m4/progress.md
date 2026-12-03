@@ -2655,7 +2655,7 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 
 **TDD 与变异**：M34 把直接路径退回纯窗口 → 仅 R1 用例红（9/10 通过），cp 备份 + sha 还原。
 
-**验证**：写回套件 10/10；全量 114 文件 1334 例全绿；`pnpm tc:node` 0 错；oxlint exit 0；oxfmt 已格式化。补充回归：渲染层 steward 33 个套件 + IPC steward 3 个套件（414 例）——高负载（load 19、swap 22.9G）下整批跑有 8 例 30s 超时，三文件单独复跑 59/59 全绿，确认为环境而非回归。
+**验证**：写回套件 11/11（新增 watchdog 卡 stop 的端到端回写用例：该卡无 writer 链接，只走 run 的 started 事件）；全量 114 文件 1335 例全绿；`pnpm tc:node` 0 错；oxlint exit 0；oxfmt 已格式化。补充回归：渲染层 steward 33 个套件 + IPC steward 3 个套件（414 例）——高负载（load 19、swap 22.9G）下整批跑有 8 例 30s 超时，三文件单独复跑 59/59 全绿，确认为环境而非回归；CLI steward 6 个套件 98 例全绿。
 
 **仍待 owner/真机**（不变）：企微前置与 24h、robotCode 租户确认、degraded note 限流、sidecar 保留期。
 

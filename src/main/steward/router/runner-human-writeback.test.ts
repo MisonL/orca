@@ -496,6 +496,46 @@ describe('router runner: human write-back', () => {
     })
   })
 
+  it('writes back a stop answered on a watchdog card of an IM-dispatched run', async () => {
+    const writeBackAnswer = vi.fn(async () => {})
+    const r = makeRunner({ writeBackAnswer })
+    seedProject()
+    const externalId = `${IM_ORIGIN}:m-stalled`
+    recordImRow(externalId)
+    await r.submit(imTrigger(externalId))
+    const decision = s.state.store
+      .listDecisions({ projectId: 'p1' })
+      .find((candidate) => candidate.triggerId === externalId)
+    if (decision === undefined) {
+      throw new Error('the dispatch decision was not written')
+    }
+    const runId = decision.produced?.dispatch?.runId
+    const taskId = runId === undefined ? null : s.state.store.getRun(runId)?.taskId
+    if (runId === undefined || taskId === undefined || taskId === null) {
+      throw new Error('the dispatch produced no run')
+    }
+    // The watchdog writes its alert directly: no escalation decision, no writer link on the card.
+    s.state.store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'stalled',
+      dedupeKey: `stall:${runId}`,
+      runId,
+      taskId,
+      payload: JSON.stringify({ detail: 'no progress for a while' })
+    })
+    const card = s.state.store
+      .listProjectEvents('p1')
+      .find((event) => event.dedupeKey === `stall:${runId}`)
+    if (card === undefined) {
+      throw new Error('the stall card was not written')
+    }
+    await r.handleHumanAction({ action: 'stop-run', targetId: `event:${String(card.id)}` })
+    expect(writeBackAnswer).toHaveBeenCalledWith({
+      decisionId: decision.id,
+      action: 'stop-run'
+    })
+  })
+
   it('follows a retry back to the IM decision of the run it replaced', async () => {
     const writeBackAnswer = vi.fn(async () => {})
     const r = makeRunner({ writeBackAnswer })
