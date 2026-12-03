@@ -62,6 +62,15 @@ export function imExternalId(origin: ImOrigin, messageId: string): string {
   return `${imOriginKey(origin)}:${segmentOf(messageId)}`
 }
 
+/**
+ * Whether a trigger id names an IM message — the one origin whose answers are written back to the
+ * conversation. The `im:` prefix is the key scheme above; both the write-back entry and the
+ * decision lookup read the question here so the two can never drift apart.
+ */
+export function isImTriggerId(triggerId: string): boolean {
+  return triggerId.startsWith('im:')
+}
+
 /** One schedule's own identity: the schedule is the object, and its runs are its occurrences. */
 export function scheduleOriginKey(scheduleId: string): string {
   return `sched:${segmentOf(scheduleId)}`

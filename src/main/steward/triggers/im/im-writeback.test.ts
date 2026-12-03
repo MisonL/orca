@@ -178,6 +178,24 @@ describe('writeBackImTarget', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  it('refuses a chat target whose thread id is not a string', async () => {
+    const store = makeStore()
+    seeded(store, {
+      kind: 'chat',
+      chat: { tenant: 'tenant-a', appId: 'app-1', source: 'feishu', chatId: 'chat-1', threadId: 42 }
+    } as unknown as ImReplyTarget)
+    const { registry, send } = adapters()
+    // Mutation: drop the threadId type check from `isChat` → this target reaches the adapter with a
+    // number where the platform SDK expects a thread string.
+    expect(
+      await writeBackImTarget(
+        { store, adapters: registry, now: () => NOW },
+        { externalId: 'im:tenant-a:app-1:feishu:chat-1:day:msg-1', projectId: 'p1', text: 'a' }
+      )
+    ).toEqual({ outcome: 'skipped', reason: 'no-writeback-channel' })
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('records no-writeback-channel when the event never carried a target', async () => {
     const store = makeStore()
     const { registry, send } = adapters()

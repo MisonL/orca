@@ -24,6 +24,9 @@ import {
 } from '../steward/router/router-actions'
 import { installStewardRemoteGateway, stewardRemoteGateway } from '../runtime/rpc/steward-read-rpc'
 import SyncDatabase from '../sqlite/sync-database'
+import type { StewardSettings } from '../../shared/steward-settings-types'
+import type * as ImBootModule from '../steward/triggers/im/im-boot'
+import { startStewardIm } from '../steward/triggers/im/im-boot'
 import {
   currentStewardLease,
   stewardHasOpenRuns,
@@ -38,6 +41,12 @@ const wiredRouter = vi.hoisted(() => vi.fn((_input: unknown) => ({ dispose: vi.f
 vi.mock('../steward/router/router-runtime', () => ({
   startRouterRuntime: (input: unknown) => wiredRouter(input)
 }))
+// The forwarder stays real (its contract has its own suite); only the platform start is controlled,
+// so a case can hold it pending across a lease loss.
+vi.mock('../steward/triggers/im/im-boot', async (importOriginal) => {
+  const actual = await importOriginal<typeof ImBootModule>()
+  return { ...actual, startStewardIm: vi.fn() }
+})
 
 const directories: string[] = []
 const stops: (() => void)[] = []
@@ -499,6 +508,57 @@ describe('startStewardInOrcad watching and taking over', () => {
     expect(host.mode).toBe('owner')
     expect(host.fencing).toBe(3)
     store.close()
+  })
+
+  it('closes an IM runtime that lands after the lease was lost during its start', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.mocked(startStewardIm).mockReset()
+    const path = ledgerPath()
+    const router = fakeRouterHandle()
+    let resolveStart: (handle: Awaited<ReturnType<typeof startStewardIm>>) => void = () => {}
+    const startPromise = new Promise<Awaited<ReturnType<typeof startStewardIm>>>((resolve) => {
+      resolveStart = resolve
+    })
+    vi.mocked(startStewardIm).mockReturnValue(startPromise)
+    const starting = startStewardInOrcad({
+      runtime: usableRuntime,
+      providerReady: Promise.resolve(),
+      ledgerPath: path,
+      holder: 'orcad-im',
+      pid: process.pid,
+      settings: {
+        getSettings: () =>
+          ({ stewardIm: { enabled: true, connections: [] } }) as unknown as StewardSettings
+      },
+      boot: {
+        recover: async () => [],
+        probeLive: async () => ({ ids: new Set<string>(), complete: true })
+      }
+    })
+    await flushMicrotasks()
+    expect(router.wired).toHaveBeenCalledTimes(1)
+    expect(startStewardIm).toHaveBeenCalledTimes(1)
+
+    // The desktop takes the row while the platform connection is still coming up.
+    const db = otherProcess(path)
+    db.prepare(
+      'UPDATE steward_lease SET holder = ?, pid = ?, fencing = fencing + 1, heartbeatAt = ? WHERE id = 1'
+    ).run('desktop-back', process.pid, Date.now())
+    vi.advanceTimersByTime(LEASE_HEARTBEAT_MS)
+    await flushMicrotasks()
+
+    // The start lands after this host stopped judging: the handle must be closed on arrival.
+    // Mutation: drop the epoch check after the start → the bot lives on beside the new owner.
+    const handle = {
+      stop: vi.fn(async () => {}),
+      writeBackAnswer: vi.fn(async () => {}),
+      notifyScheduleFired: vi.fn(async () => {})
+    }
+    resolveStart(handle)
+    const host = await starting
+    stops.push(() => host.stop())
+    expect(handle.stop).toHaveBeenCalled()
+    expect(host.mode).toBe('viewer')
   })
 
   it('abandons a takeover whose recovery landed after the lease went away again', async () => {

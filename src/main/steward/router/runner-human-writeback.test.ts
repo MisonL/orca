@@ -1,8 +1,58 @@
 import { describe, expect, it, vi } from 'vitest'
+import { recordDispatch } from './runner-dispatch-records'
 import * as s from './runner.test-support'
 import { seedCard, seedEndedRun } from './runner-runs.test-support'
 
 const { makeRunner, msg, NOW, seedProject, seedRunningRun } = s
+
+/**
+ * The `produced` JSON a dispatch decision really carries, written through `recordDispatch` so a
+ * shape change in the writer reds this suite instead of silently breaking the reader in production
+ * while a hand-built fixture keeps passing.
+ */
+function dispatchProduced(runId: string): string {
+  let produced: unknown
+  recordDispatch(
+    {
+      decisionId: 0,
+      // Not a human-action trigger, so `bypassedVeto` answers false without reading the snapshot.
+      trigger: { kind: 'message' },
+      conclude: (conclusion: { produced?: unknown }) => {
+        produced = conclusion.produced
+      }
+    } as unknown as Parameters<typeof recordDispatch>[0],
+    'dispatch-task',
+    'seeded',
+    {
+      input: {
+        projectId: 'p1',
+        taskId: 't1',
+        goal: 'g',
+        acceptance: { criteria: ['a'], readonly: false },
+        agent: 'claude',
+        permission: 'standard',
+        worktreeId: '/w',
+        cwd: '/w',
+        decisionId: 0
+      },
+      taskId: 't1',
+      goal: 'g',
+      acceptance: { criteria: ['a'], readonly: false },
+      worktreeId: '/w',
+      originKey: null
+    },
+    {
+      ok: true,
+      runId,
+      ptyId: 'pty-seeded',
+      permission: { requested: 'standard', effective: 'default', enforced: false }
+    }
+  )
+  if (produced === undefined) {
+    throw new Error('recordDispatch did not conclude a dispatch')
+  }
+  return JSON.stringify(produced)
+}
 
 describe('router runner: human write-back', () => {
   it('hands an answered card to the host write-back with its decision and project', async () => {
@@ -115,17 +165,7 @@ describe('router runner: human write-back', () => {
       rule: 'dispatch-task',
       verdictKind: 'dispatch',
       reason: 'ran it',
-      producedJson: JSON.stringify({
-        dispatch: {
-          runId: 'r-origin',
-          taskId: 't1',
-          goal: 'g',
-          readonly: false,
-          agent: 'claude',
-          worktreeId: '/w',
-          permission: { requested: 'standard', effective: 'default', enforced: false }
-        }
-      }),
+      producedJson: dispatchProduced('r-origin'),
       snapshotJson: '{}',
       snapshotDigest: 'seeded',
       ruleVersion: 1
@@ -219,17 +259,7 @@ describe('router runner: human write-back', () => {
       rule: 'dispatch-task',
       verdictKind: 'dispatch',
       reason: 'approved',
-      producedJson: JSON.stringify({
-        dispatch: {
-          runId: 'r-approved',
-          taskId: 't1',
-          goal: 'g',
-          readonly: false,
-          agent: 'claude',
-          worktreeId: '/w',
-          permission: { requested: 'standard', effective: 'default', enforced: false }
-        }
-      }),
+      producedJson: dispatchProduced('r-approved'),
       snapshotJson: '{}',
       snapshotDigest: 'seeded',
       ruleVersion: 1

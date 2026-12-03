@@ -2589,3 +2589,31 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：87 文件 1010 例全绿；`pnpm tc:node` 19,865 文件 0 错；oxlint/oxfmt 干净；变异 M22b（删 human 回链）/M23b（origin 改用 50 条窗口）均按预期变红并 sha 还原。
 
 **仍待 owner/真机**（不阻塞合并，启用前门项）：企微前置与 24h、robotCode 租户确认、degraded note 限流、sidecar 保留期、lease 期 IM 启动宿主测试、v12 专属迁移用例。
+
+### 第六十四批（2026-12-03，终审 nit 与宿主覆盖收口）
+
+**背景**：终审后把「上线前补」的两项本地缺口（lease 期 IM 启动的宿主测试、v12 专属迁移用例）与四条 nit（陈旧注释、`im:` 前缀判断重复、threadId 校验无直接用例、dispatch 夹手工构造）一并收口。至此第六十三批列出的本地可做项清零。
+
+**改动**
+
+- 新增 `store-schema-v12.test.ts`：v11 文件（当前 schema 去掉 sidecar 表、戳 11）打开即升级、行保留、升级后的表直接 `saveImReply`/`getImReply` 可用；列清单逐字钉死。夹具不依赖 router 测试支持（不为此拉整个 runner 依赖图）。
+- `im-boot.test.ts`：`forwardImHandle` 三个直接契约用例——停后迟到 attach 必须关闭句柄、attach 前写回静默 resolve/attach 后委托、两个 stop 入口都到达句柄。
+- 桌面与 orcad 宿主各一条集成用例：`startStewardIm` 挂起期间另一宿主夺走 lease，恢复的 handle 必须被关闭（桌面断言 fence 折回 null，orcad 断言 mode 回 viewer）。测试用 `importOriginal` 保留真实 forwarder，只替换平台启动。
+- `runner-human.ts`：`decisionOfCard` 注释改为当前语义（escalation 链接，或 run 的派发 decision，含 `human:<cardId>` 二次反查）；三处 `triggerId.startsWith('im:')` 收敛为 `origin-keys` 的 `isImTriggerId`。
+- `im-writeback.test.ts`：补 `threadId` 非字符串的目标拒绝用例。
+- `runner-human-writeback.test.ts`：dispatch 夹具改由真实 `recordDispatch` 生成 `producedJson`——writer 形状变化现在红在测试里，而不是悄悄断生产回链。
+
+**TDD 与变异**（实测，cp 备份 + sha 核对还原）
+
+- M24 删 v11→v12 迁移步骤 → v12 用例红（`steward_ledger_unreadable`，缺 `steward_im_replies`）。
+- M25 删 forwarder 迟到 attach 的关闭 → 迟到 attach 用例红。
+- M26 删桌面 IM 启动后的 epoch 停止 → 桌面新用例红。
+- M27 删 orcad IM 启动后的 epoch 停止 → orcad 新用例红。
+- M28 删 `isChat` 的 threadId 校验 → threadId 用例红。
+- M29 把 `recordDispatch` 的 `produced.dispatch` 改名 `launch` → 两条 run 回链用例红（改造前手工夹具不会红）。
+
+**验证**：`src/main/steward` + `steward-boot-ordering.test.ts` + `orcad-steward.test.ts` 共 114 文件 1330 例全绿；`pnpm tc:node` 19,866 文件 0 错；oxlint 改动文件 exit 0；oxfmt 已格式化。
+
+**修正记录**：首轮 tc:node 报 3 处类型错（`fakeHandle` 用 `ReturnType<typeof vi.fn>` 标丢了签名），改为 `satisfies ImRuntimeHandle` 后复跑通过。
+
+**仍待 owner/真机**（不变）：企微前置与 24h、robotCode 租户确认、degraded note 限流、sidecar 保留期。

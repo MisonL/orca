@@ -3,6 +3,7 @@ import { emitStewardChanged } from '../ledger/change-notifier'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardProjectEvent, StewardRunSummary } from '../ledger/types'
+import { isImTriggerId } from '../triggers/origin-keys'
 import { hasEnded } from './rules'
 import { cardIdOf, outcomeOf, type CardKind, type HumanActionCall } from './runner-context'
 
@@ -316,8 +317,11 @@ async function submitAgain(
 }
 
 /**
- * The decision that wrote a card: it records the card as `produced.escalation.projectEventId`.
- * Newest wins; a decision without that link (a dispatch, a deferral) is not the card's decision.
+ * The decision a card answers back to: the escalation that wrote the card
+ * (`produced.escalation.projectEventId`), or — for a card a run wrote, which carries no such link —
+ * the dispatch decision that started that run (`produced.dispatch.runId`). An approved or retried
+ * dispatch runs under `human:<cardId>:<action>`, so its IM identity is taken from the card it
+ * answered. Newest escalation wins.
  */
 function decisionOfCard(store: LedgerStore, card: StewardProjectEvent): number | undefined {
   // The page's window is enough for the card's own escalation record; the run's dispatch decision
@@ -335,7 +339,7 @@ function decisionOfCard(store: LedgerStore, card: StewardProjectEvent): number |
     if (decision.produced?.dispatch?.runId !== card.runId) {
       continue
     }
-    if (decision.triggerId.startsWith('im:')) {
+    if (isImTriggerId(decision.triggerId)) {
       origin = decision.id
       continue
     }
@@ -365,7 +369,7 @@ function imEscalationOf(
   for (const decision of decisions) {
     if (
       decision.produced?.escalation?.projectEventId === eventId &&
-      decision.triggerId.startsWith('im:')
+      isImTriggerId(decision.triggerId)
     ) {
       found = decision.id
     }

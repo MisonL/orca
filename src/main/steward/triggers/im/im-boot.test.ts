@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { StewardImSettings } from '../../../../shared/steward-settings-types'
 import { makeStore, NOW } from '../../router/runner.test-support'
 import { thisBuildPrerequisites } from '../build-capabilities'
-import { startStewardIm } from './im-boot'
+import { forwardImHandle, startStewardIm } from './im-boot'
+import type { ImRuntimeHandle } from './im-runtime'
 import { makeImEvent, type ImAck, type ImEvent, type ImIngressHandlers } from './im-types'
 
 const SETTINGS: StewardImSettings = {
@@ -157,5 +158,67 @@ describe('startStewardIm', () => {
       { kind: 'note', dedupeKey: 'schedule-writeback:sched:s1:9' }
     ])
     await runtime?.stop()
+  })
+})
+
+describe('forwardImHandle', () => {
+  function fakeHandle() {
+    return {
+      stop: vi.fn(async () => {}),
+      writeBackAnswer: vi.fn(async () => {}),
+      notifyScheduleFired: vi.fn(async () => {})
+    } satisfies ImRuntimeHandle
+  }
+
+  it('closes a runtime that arrives after the owner already stopped it', async () => {
+    const im = forwardImHandle()
+    await im.stop()
+    const handle = fakeHandle()
+    im.attach(handle)
+    // Mutation: attach stores the late handle without closing it → a bot keeps running beside the
+    // owner that took the lease away during its start.
+    expect(handle.stop).toHaveBeenCalledTimes(1)
+    im.attach(null)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+  it('answers write-backs with nothing until a runtime attaches, then delegates to it', async () => {
+    const im = forwardImHandle()
+    // Before the platform connection exists the entries resolve quietly: the schedule scan and an
+    // answer must not wait on, or fail from, an IM half that is still starting.
+    await im.host.writeBackAnswer({ decisionId: 1, action: 'accept-output' })
+    await im.host.notifyScheduleFired({
+      projectId: 'p1',
+      externalId: 'sched:s1:1',
+      text: 't',
+      at: NOW
+    })
+    const handle = fakeHandle()
+    im.attach(handle)
+    await im.host.writeBackAnswer({ decisionId: 2, action: 'stop-run' })
+    await im.host.notifyScheduleFired({
+      projectId: 'p1',
+      externalId: 'sched:s1:2',
+      text: 't2',
+      at: NOW
+    })
+    expect(handle.writeBackAnswer).toHaveBeenCalledWith({ decisionId: 2, action: 'stop-run' })
+    expect(handle.notifyScheduleFired).toHaveBeenCalledWith({
+      projectId: 'p1',
+      externalId: 'sched:s1:2',
+      text: 't2',
+      at: NOW
+    })
+  })
+
+  it('reaches the attached runtime through both stop entries', async () => {
+    const im = forwardImHandle()
+    const handle = fakeHandle()
+    im.attach(handle)
+    await im.stop()
+    await im.host.stop?.()
+    // The router teardown stops the host and the host's own epoch check may stop it again: both must
+    // land on the runtime, whose stop is the idempotent half.
+    expect(handle.stop).toHaveBeenCalledTimes(2)
   })
 })

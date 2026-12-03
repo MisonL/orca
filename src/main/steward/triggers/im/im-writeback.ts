@@ -10,6 +10,7 @@
  */
 import { emitStewardChanged } from '../../ledger/change-notifier'
 import type { LedgerStore } from '../../ledger/store'
+import { isImTriggerId } from '../origin-keys'
 import type { ImAdapter, ImChat, ImReplyTarget, ImSource } from './im-types'
 
 /**
@@ -90,7 +91,7 @@ export async function writeBackDecisionAnswer(
   input: { decisionId: number; text: string }
 ): Promise<ImWritebackResult> {
   const decision = context.store.getDecision(input.decisionId)
-  if (decision === null || !decision.triggerId.startsWith('im:')) {
+  if (decision === null || !isImTriggerId(decision.triggerId)) {
     // Not an IM-origin judgement (a schedule, a run ending, a desktop message): there is no IM
     // conversation to mirror to, and a note about it would only pollute the project's event stream.
     return { outcome: 'skipped', reason: 'no-writeback-channel' }

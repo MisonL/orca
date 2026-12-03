@@ -13,7 +13,14 @@ vi.mock('../steward/boot', () => ({
   openStewardLedger: vi.fn(async () => null),
   recoverStewardRuns: vi.fn(async () => {})
 }))
+// The forwarder stays real (its contract has its own suite); only the platform start is controlled,
+// so a case can hold it pending across a lease loss.
+vi.mock('../steward/triggers/im/im-boot', async (importOriginal) => {
+  const actual = await importOriginal<typeof ImBootModule>()
+  return { ...actual, startStewardIm: vi.fn() }
+})
 
+import type * as ImBootModule from '../steward/triggers/im/im-boot'
 import type { LedgerStore } from '../steward/ledger/store'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import SyncDatabase from '../sqlite/sync-database'
@@ -23,6 +30,7 @@ import { acquireLease, LEASE_HEARTBEAT_MS, LEASE_TTL_MS } from '../steward/lease
 import { startRouterRuntime } from '../steward/router/router-runtime'
 import { startRunLifecycleObserver } from '../steward/run-lifecycle'
 import { setStewardChangeNotifier } from '../steward/ledger/change-notifier'
+import { startStewardIm } from '../steward/triggers/im/im-boot'
 import {
   bootStewardLedgerAfterProviderReady,
   bootStewardLedgerAndRouter,
@@ -183,6 +191,7 @@ describe('bootStewardLedgerAndRouter', () => {
     vi.mocked(startRunLifecycleObserver).mockResolvedValue(undefined)
     vi.mocked(startRouterRuntime).mockReset()
     vi.mocked(startRouterRuntime).mockImplementation(() => ({ dispose }))
+    vi.mocked(startStewardIm).mockReset()
   })
 
   afterEach(() => {
@@ -315,6 +324,7 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     vi.mocked(startRunLifecycleObserver).mockResolvedValue(undefined)
     vi.mocked(startRouterRuntime).mockReset()
     vi.mocked(startRouterRuntime).mockImplementation(() => ({ dispose }))
+    vi.mocked(startStewardIm).mockReset()
   })
 
   afterEach(() => {
@@ -408,6 +418,46 @@ describe('bootStewardLedgerAndRouter under the ledger lease', () => {
     // Mutation: swallow `false` from the heartbeat → the router keeps ticking with a dead token and
     // every write it makes rolls back on the fence, one console line per tick.
     expect(dispose).toHaveBeenCalledTimes(1)
+    expect(fence).toHaveBeenLastCalledWith(null)
+  })
+
+  it('keeps an IM runtime closed when the lease is lost while it is still starting', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { store: leased, path, fence } = fileStore()
+    vi.mocked(openStewardLedger).mockResolvedValue(leased)
+    const starting = deferred<Awaited<ReturnType<typeof startStewardIm>>>()
+    vi.mocked(startStewardIm).mockReturnValue(starting.promise)
+    const booted = bootStewardLedgerAndRouter(
+      Promise.resolve(),
+      () => runtime,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => ({ enabled: true, connections: [] })
+    )
+    await flushMicrotasks()
+    expect(startStewardIm).toHaveBeenCalledTimes(1)
+
+    // Another host takes the lease away while the platform connection is still coming up.
+    const later = Date.now() + LEASE_TTL_MS + 1
+    expect(
+      acquireLease(otherProcess(path), 'orcad-2', process.pid, later, later - LEASE_TTL_MS, 1)
+    ).toMatchObject({ acquired: true, fencing: 2 })
+    vi.advanceTimersByTime(LEASE_HEARTBEAT_MS)
+    await flushMicrotasks()
+    expect(dispose).toHaveBeenCalledTimes(1)
+
+    // The start lands after this host stopped judging: the handle must be closed on arrival.
+    // Mutation: drop the epoch check after the start → the bot lives on beside the new owner.
+    const handle = {
+      stop: vi.fn(async () => {}),
+      writeBackAnswer: vi.fn(async () => {}),
+      notifyScheduleFired: vi.fn(async () => {})
+    }
+    starting.resolve(handle)
+    await booted
+    expect(handle.stop).toHaveBeenCalled()
     expect(fence).toHaveBeenLastCalledWith(null)
   })
 
