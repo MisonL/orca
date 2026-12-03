@@ -203,7 +203,7 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterAns
 
   /** Decisions oldest first, optionally for one project or one task; `limit` keeps the newest. */
   listDecisions(
-    opts: { projectId?: string; taskId?: string; limit?: number } = {}
+    opts: { projectId?: string; taskId?: string; runId?: string; limit?: number } = {}
   ): StewardDecision[] {
     this.assertOpen()
     const where: string[] = []
@@ -215,6 +215,10 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterAns
     if (opts.taskId !== undefined) {
       where.push('taskId = ?')
       params.push(opts.taskId)
+    }
+    if (opts.runId !== undefined) {
+      where.push('runId = ?')
+      params.push(opts.runId)
     }
     const limit = opts.limit === undefined ? '' : ' LIMIT ?'
     if (opts.limit !== undefined) {

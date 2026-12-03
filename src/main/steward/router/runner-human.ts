@@ -320,27 +320,57 @@ async function submitAgain(
  * Newest wins; a decision without that link (a dispatch, a deferral) is not the card's decision.
  */
 function decisionOfCard(store: LedgerStore, card: StewardProjectEvent): number | undefined {
-  let escalation: number | undefined
+  // The page's window is enough for the card's own escalation record; the run's dispatch decision
+  // gets a targeted query instead, because an active project can bury it past any fixed window.
+  const recent = store.listDecisions({ projectId: card.projectId, limit: 50 })
+  const escalation = imEscalationOf(recent, card.id)
+  if (card.runId === null) {
+    return escalation
+  }
   let origin: number | undefined
-  for (const decision of store.listDecisions({ projectId: card.projectId, limit: 50 })) {
-    if (
-      decision.produced?.escalation?.projectEventId === card.id &&
-      decision.triggerId.startsWith('im:')
-    ) {
-      escalation = decision.id
-    }
+  for (const decision of store.listDecisions({ projectId: card.projectId, runId: card.runId })) {
     // A card written by a run (evidence-passed, watchdog alerts) links to no escalation decision.
     // The dispatch decision that started the run is the durable link back to the IM message, and
     // it carries the run as `produced.dispatch.runId`.
-    if (
-      card.runId !== null &&
-      decision.produced?.dispatch?.runId === card.runId &&
-      decision.triggerId.startsWith('im:')
-    ) {
+    if (decision.produced?.dispatch?.runId !== card.runId) {
+      continue
+    }
+    if (decision.triggerId.startsWith('im:')) {
       origin = decision.id
+      continue
+    }
+    // An approved or retried dispatch runs under `human:<cardId>:<action>`; the IM identity lives
+    // on the escalation decision that wrote that card.
+    const humanCardId = /^human:(\d+):/.exec(decision.triggerId)?.[1]
+    if (humanCardId !== undefined) {
+      const fromCard = imEscalationOf(recent, Number(humanCardId))
+      if (fromCard !== undefined) {
+        origin = fromCard
+      }
     }
   }
   return escalation ?? origin
+}
+
+/** The newest escalation decision for one card whose trigger was the IM message. */
+function imEscalationOf(
+  decisions: readonly {
+    id: number
+    triggerId: string
+    produced: { escalation?: { projectEventId: number } } | null
+  }[],
+  eventId: number
+): number | undefined {
+  let found: number | undefined
+  for (const decision of decisions) {
+    if (
+      decision.produced?.escalation?.projectEventId === eventId &&
+      decision.triggerId.startsWith('im:')
+    ) {
+      found = decision.id
+    }
+  }
+  return found
 }
 
 /** The card an answer addresses: `event:<id>` (or a bare id); anything else names no card. */

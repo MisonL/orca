@@ -244,7 +244,12 @@ export type LedgerStore = StewardImReplyStore &
     /** One decision by id, or null when the ledger has none. */
     getDecision(id: number): StewardDecision | null
     /** Decisions oldest first, optionally for one project or one task; `limit` keeps the newest. */
-    listDecisions(opts?: { projectId?: string; taskId?: string; limit?: number }): StewardDecision[]
+    listDecisions(opts?: {
+      projectId?: string
+      taskId?: string
+      runId?: string
+      limit?: number
+    }): StewardDecision[]
     /** A run's business outcome, or null when nothing has concluded about it yet. */
     getOutcome(runId: string): StewardRunOutcome | null
     /** Whether any of the task's runs is `accepted` — the only meaning of "done". */

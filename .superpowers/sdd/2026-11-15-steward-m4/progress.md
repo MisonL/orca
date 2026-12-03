@@ -2577,3 +2577,15 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - **仍待 owner**：degraded runtime 的 skip note 是否需要按窗口合并；企微前置/24h；sidecar 保留期；robotCode 真机确认。
 
 **验证**：86 文件 1008 例全绿；`pnpm tc:node` 19,864 文件 0 错；oxlint/oxfmt 干净；变异 M20（反查移出 try）/M21（删 run 派发回链）均按预期变红并 sha 还原。
+
+### 第六十三批（2026-12-03，终审残余 should-fix 收口）
+
+**背景**：终审（`ctx_bec6af15abe9`）确认四项修复、无新增阻塞；残余两条 should-fix：审批/重试启动的 run 断链、origin 回链受 50 条窗口限制。
+
+- **审批/重试断链**：origin 查到 `produced.dispatch.runId` 的 decision 若 trigger 是 `human:<cardId>:<action>`，再按 cardId 反查该卡的 IM escalation decision 作为回链；ADM 发起→审批→run→accept 的链路恢复。
+- **窗口限制**：`listDecisions` 增加 `runId` 过滤；origin 回链改为按 runId 定向查询（不再受最近 50 条窗口影响），card escalation 仍用最近 50。
+- **测试整理**：写回相关 7 个用例拆到 `runner-human-writeback.test.ts`，避免 `runner-human.test.ts` 超 max-lines。
+
+**验证**：87 文件 1010 例全绿；`pnpm tc:node` 19,865 文件 0 错；oxlint/oxfmt 干净；变异 M22b（删 human 回链）/M23b（origin 改用 50 条窗口）均按预期变红并 sha 还原。
+
+**仍待 owner/真机**（不阻塞合并，启用前门项）：企微前置与 24h、robotCode 租户确认、degraded note 限流、sidecar 保留期、lease 期 IM 启动宿主测试、v12 专属迁移用例。
