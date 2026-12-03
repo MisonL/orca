@@ -2678,3 +2678,5 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：受影响 10 个主进程/测试文件 248 例 + 渲染层 3 文件 55 例全绿；`pnpm tc:node` 19,867 文件 0 错；`pnpm tc:web` 16,028 文件 0 错；oxfmt 对全部改动文件 `--check` 干净；定向审计 native 0、anti-slop 0、type-aware 0（含冻结文件豁免）。全量 `audit:code-quality:type-aware` 结果见下条补记。
 
 **未动（与 lint 核查同一裁决）**：anti-slop 的 `steward-test-support.ts` 模块 mock（需依赖注入改造）、native 的 runner-actions/runner-dispatch 循环（需抽公共模块）、`check:dead-classes` 死 UI、`check:runtime-electron-ratchet`、`check:main-sync-spawn-ratchet`、`check:max-lines-ratchet`、`lint:ast-grep-gates`/`check:code-quality:changed` 的 `ENOBUFS`/`E2BIG` 工具上限——均需授权或评审，不在机械清理范围。
+
+**全量复核补记（2026-12-04）**：`pnpm run audit:code-quality:type-aware`（`src config tests --deny-warnings`）完成 exit 0、无诊断——该闸门步骤（此前 786s 失败）已清零。anti-slop 与 native 只剩需授权的重构项（`steward-test-support.ts` 模块 mock、runner-actions/runner-dispatch 循环），其余失败步骤为死 UI 删除、端口化、异步化、测试拆分及 ENOBUFS/E2BIG 工具上限，均待单独立项。提交 `da8ed612f3`，已快进本地 `main`；未 push、未提 PR。
