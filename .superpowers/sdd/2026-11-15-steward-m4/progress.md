@@ -2658,3 +2658,5 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：写回套件 10/10；全量 114 文件 1334 例全绿；`pnpm tc:node` 0 错；oxlint exit 0；oxfmt 已格式化。补充回归：渲染层 steward 33 个套件 + IPC steward 3 个套件（414 例）——高负载（load 19、swap 22.9G）下整批跑有 8 例 30s 超时，三文件单独复跑 59/59 全绿，确认为环境而非回归。
 
 **仍待 owner/真机**（不变）：企微前置与 24h、robotCode 租户确认、degraded note 限流、sidecar 保留期。
+
+**打包门项静态核对（2026-12-03）**：四家 IM 的五个 SDK 包（`@larksuiteoapi/node-sdk`、`@slack/socket-mode`、`@slack/web-api`、`@wecom/aibot-node-sdk`、`dingtalk-stream`）均在 `dependencies`，未被 `BUNDLED_MAIN_DEPENDENCIES` 打包，主进程构建将其 externalize；在当前安装上用 Node 24 逐个 `await import()` 全部成功（模块形态与传递依赖完整）。`asarUnpack` 含 `out/main/steward/**`，SDK 包体在 app.asar 内——Electron 的 ESM/asar 解析与 electron-builder 的 pnpm 生产依赖收集仍需真机包（`--dir` 构建）确认。本机当时 load 19–20、swap 22.9G/24.5G，未做整包构建，留待低负载窗口或构建机执行。
