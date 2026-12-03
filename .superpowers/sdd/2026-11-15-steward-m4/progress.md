@@ -2642,3 +2642,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **修正记录**：抽取模块时 `StewardProjectEvent` 误从 shared 导入，tc 报 TS2305，改从 `../ledger/types` 后通过。
 
 **仍待 owner/真机**（不变）：企微前置与 24h、robotCode 租户确认、degraded note 限流、sidecar 保留期。真机冒烟仍是启用前门项。
+
+### 第六十六批（2026-12-03，R1 窗口残余收口）
+
+**背景**：`85584731c6` 复审确认 B1/S1/S2/S3/N1 全部关闭、无阻塞、无新增回归；唯一低优先 should-fix R1：`runId` 为空的卡片（审批卡）自身作答仍只扫最近 50 条 decision，新加的卡片 writer 链接没用在直接作答路径。
+
+**修复**
+
+- `decisionOfCard`：直接作答路径优先读卡片 payload 的 `decisionId`（写入者为 IM 触发器即回链），50 条窗口只作旧卡（无该字段）的回退；run 路径不变（writer 链接 → started 事件 → attemptOf）。
+- 新增用例「answers an old card through the decision that wrote it, past the window」：审批卡埋 55 条 filler 后直接 ack，仍回写 IM decision；先红后绿。
+- N-a：remote-answer 用例的 IM decision 改 `runId: null`，夹具与生产同形。
+
+**TDD 与变异**：M34 把直接路径退回纯窗口 → 仅 R1 用例红（9/10 通过），cp 备份 + sha 还原。
+
+**验证**：写回套件 10/10；全量 114 文件 1334 例全绿；`pnpm tc:node` 0 错；oxlint exit 0；oxfmt 已格式化。
+
+**仍待 owner/真机**（不变）：企微前置与 24h、robotCode 租户确认、degraded note 限流、sidecar 保留期。

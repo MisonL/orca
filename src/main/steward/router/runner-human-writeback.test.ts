@@ -203,7 +203,7 @@ describe('router runner: human write-back', () => {
     const claim = s.state.store.claimTrigger({
       projectId: 'p1',
       taskId: 't1',
-      runId: 'r-resolve',
+      runId: null,
       triggerId: 'im:t:a:feishu:c:thread:m-1',
       inputJson: '{}'
     })
@@ -429,6 +429,70 @@ describe('router runner: human write-back', () => {
     expect(writeBackAnswer).toHaveBeenCalledWith({
       decisionId: imDecision.id,
       action: 'accept-output'
+    })
+  })
+
+  it('answers an old card through the decision that wrote it, past the window', async () => {
+    const writeBackAnswer = vi.fn(async () => {})
+    const r = makeRunner({ writeBackAnswer })
+    seedProject()
+    // The card records its writer, so answering it does not depend on the message still being
+    // among the project's newest decisions.
+    const imDecision = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId: null,
+      runId: null,
+      triggerId: `${IM_ORIGIN}:m-old-card`,
+      inputJson: '{}'
+    })
+    s.state.store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'router-error',
+      dedupeKey: 'old-approval-card',
+      runId: null,
+      taskId: null,
+      payload: JSON.stringify({ detail: 'needs approval', decisionId: imDecision.id })
+    })
+    const approval = s.state.store
+      .listProjectEvents('p1')
+      .find((event) => event.dedupeKey === 'old-approval-card')
+    if (approval === undefined) {
+      throw new Error('the approval card was not written')
+    }
+    s.state.store.settleDecision(imDecision.id, {
+      rule: 'escalate-ambiguous',
+      verdictKind: 'escalate',
+      reason: 'needs approval',
+      producedJson: JSON.stringify({
+        escalation: { projectEventId: approval.id, kind: 'router-error' }
+      }),
+      snapshotJson: '{}',
+      snapshotDigest: 'seeded',
+      ruleVersion: 1
+    })
+    // The project moved on for more than the page's window before the card was answered.
+    for (let index = 0; index < 55; index += 1) {
+      const filler = s.state.store.claimTrigger({
+        projectId: 'p1',
+        taskId: null,
+        runId: null,
+        triggerId: `old-card-filler:${String(index)}`,
+        inputJson: '{}'
+      })
+      s.state.store.settleDecision(filler.id, {
+        rule: 'wait',
+        verdictKind: 'wait',
+        reason: 'nothing to do',
+        producedJson: null,
+        snapshotJson: '{}',
+        snapshotDigest: 'seeded',
+        ruleVersion: 1
+      })
+    }
+    await r.handleHumanAction({ action: 'acknowledge', targetId: `event:${String(approval.id)}` })
+    expect(writeBackAnswer).toHaveBeenCalledWith({
+      decisionId: imDecision.id,
+      action: 'acknowledge'
     })
   })
 

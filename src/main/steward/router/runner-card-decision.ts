@@ -17,9 +17,13 @@ import { isImTriggerId } from '../triggers/origin-keys'
  * card it answered and the attempt it replaced. Newest escalation wins.
  */
 export function decisionOfCard(store: LedgerStore, card: StewardProjectEvent): number | undefined {
-  // The page's window is enough for the card's own escalation record: it was written when the card was.
+  // The card records the decision that wrote it, so answering it does not depend on that decision
+  // still being among the project's newest; a card written before the link existed falls back to
+  // the page's window.
   const recent = store.listDecisions({ projectId: card.projectId, limit: 50 })
-  const escalation = imEscalationOf(recent, card.id)
+  const writer = writingDecisionOfCard(store, card)
+  const escalation =
+    writer !== null && isImTriggerId(writer.triggerId) ? writer.id : imEscalationOf(recent, card.id)
   if (card.runId === null) {
     return escalation
   }
