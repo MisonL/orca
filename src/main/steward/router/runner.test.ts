@@ -540,6 +540,26 @@ describe('router runner', () => {
     })
   })
 
+  it('records the deciding decision on the card it writes, so a later answer can trace it', async () => {
+    const r = makeRunner()
+    seedPlanlessRun(s.state.store, 'r1', 'standard')
+    s.state.store.setProjectPermission('p1', 'full')
+    await r.submit(runEnded('r1'))
+    const decision = s.state.store.listDecisions().at(-1)
+    const card = s.state.store
+      .listProjectEvents('p1')
+      .find((event) => event.kind === 'decision-pending')
+    if (card === undefined) {
+      throw new Error('the escalation card was not written')
+    }
+    // Mutation: drop decisionId from the card payload → a person's approval can only trace its IM
+    // message by scanning the project's newest decisions, which is the window this link avoids.
+    expect(JSON.parse(card.payload)).toMatchObject({
+      detail: expect.any(String),
+      decisionId: decision?.id
+    })
+  })
+
   it('escalates a judge failure without recording an outcome, and keeps the exception off the card', async () => {
     const r = makeRunner({
       acceptance: () => Promise.reject(new Error('judge exploded: SECRET=s3cr3t-token'))

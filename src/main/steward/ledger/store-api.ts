@@ -243,7 +243,7 @@ export type LedgerStore = StewardImReplyStore &
     releaseClaim(decisionId: number): boolean
     /** One decision by id, or null when the ledger has none. */
     getDecision(id: number): StewardDecision | null
-    /** Decisions oldest first, optionally for one project or one task; `limit` keeps the newest. */
+    /** Decisions oldest first, optionally for one project, task or run; `limit` keeps the newest. */
     listDecisions(opts?: {
       projectId?: string
       taskId?: string

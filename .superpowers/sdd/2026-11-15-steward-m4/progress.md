@@ -2617,3 +2617,28 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **修正记录**：首轮 tc:node 报 3 处类型错（`fakeHandle` 用 `ReturnType<typeof vi.fn>` 标丢了签名），改为 `satisfies ImRuntimeHandle` 后复跑通过。
 
 **仍待 owner/真机**（不变）：企微前置与 24h、robotCode 租户确认、degraded note 限流、sidecar 保留期。
+
+### 第六十五批（2026-12-03，收尾复审的阻塞回归修复）
+
+**背景**：收尾复审（Orca worker `ctx_7e2641fcfa4e`）发现 `ee4792762b` 的 origin 回链在生产形状下恒空——`decisionOfCard` 按 `steward_decisions.runId` 列过滤，而该列只有 run-ended 触发器写入，IM/human 派发 decision 恒为 NULL；测试手工 `claimTrigger({runId})` 的夹具掩盖了回归。复审同时确认 S1（human 链仍受 50 条窗口）、S2（重试常见路径断链）、S3（缺生产 claim 路径测试缝）与 N1（listDecisions 注释）。
+
+**修复**
+
+- 新增 `runner-card-decision.ts`（从 `runner-human.ts` 抽出，避免 max-lines）：
+  - `dispatchDecisionOfRun`：run 的 `started` 事件（`payload.decisionId`，`beginAttemptRun` 与 run 同事务写入）定向取派发 decision，并校验 `produced.dispatch.runId` 一致；不再依赖 decision 行的 runId 列或任何窗口，旧账本同样生效。
+  - `imOriginOfDecision`：IM 触发器直接回链；`human:<cardId>` 先读卡片 `payload.decisionId`（`writeCard` 新增记录写它的 decision）找写入者，写入者为 IM 触发器即回链；旧卡无该字段退回原 50 条窗口。
+  - `imOriginOfRun`：沿 `produced.dispatch.attemptOf` 上溯父 run（seen 防环），重试链回到首次 IM 派发。
+- `writeCard` payload 增加 `decisionId`（附加值，现有读者只取 detail/plan）。
+- 测试夹具改生产形状：`runner-human-writeback.test.ts` 用 `beginAttemptRun`（真 started 事件、decision.runId 为 NULL），新增真实 `r.submit(IM external trigger)` 端到端用例（S3）；`runner.test.ts` 新增「卡片记录写入它的 decision」writer 契约用例。
+- `listDecisions` 两处注释补 runId（N1）。
+
+**TDD 与变异**（实测，cp 备份 + sha 还原）
+
+- 先红：5 条生产形状用例全红（4 条既有通过）→ 实现后 9/9 绿。
+- M30 禁 started 查找 → 5 红；M31 禁卡片链接 → 1 红（窗口外审批用例）；M32 禁 attemptOf 上溯 → 1 红（重试链用例）；M33 `writeCard` 不记 decisionId → writer 用例红。
+
+**验证**：`src/main/steward` + 两个宿主测试 114 文件 1333 例全绿；`pnpm tc:node` 19,867 文件 0 错；oxlint 改动文件 exit 0；oxfmt 已格式化。
+
+**修正记录**：抽取模块时 `StewardProjectEvent` 误从 shared 导入，tc 报 TS2305，改从 `../ledger/types` 后通过。
+
+**仍待 owner/真机**（不变）：企微前置与 24h、robotCode 租户确认、degraded note 限流、sidecar 保留期。真机冒烟仍是启用前门项。

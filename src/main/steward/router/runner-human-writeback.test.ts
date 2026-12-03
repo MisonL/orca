@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import { recordDispatch } from './runner-dispatch-records'
 import * as s from './runner.test-support'
-import { seedCard, seedEndedRun } from './runner-runs.test-support'
+import { seedCard } from './runner-runs.test-support'
 
 const { makeRunner, msg, NOW, seedProject, seedRunningRun } = s
 
@@ -10,7 +11,7 @@ const { makeRunner, msg, NOW, seedProject, seedRunningRun } = s
  * shape change in the writer reds this suite instead of silently breaking the reader in production
  * while a hand-built fixture keeps passing.
  */
-function dispatchProduced(runId: string): string {
+function dispatchProduced(runId: string, attemptOf: string | null = null): string {
   let produced: unknown
   recordDispatch(
     {
@@ -21,7 +22,7 @@ function dispatchProduced(runId: string): string {
         produced = conclusion.produced
       }
     } as unknown as Parameters<typeof recordDispatch>[0],
-    'dispatch-task',
+    attemptOf === null ? 'dispatch-task' : 'retry-run',
     'seeded',
     {
       input: {
@@ -33,7 +34,8 @@ function dispatchProduced(runId: string): string {
         permission: 'standard',
         worktreeId: '/w',
         cwd: '/w',
-        decisionId: 0
+        decisionId: 0,
+        ...(attemptOf === null ? {} : { attemptOf })
       },
       taskId: 't1',
       goal: 'g',
@@ -55,6 +57,113 @@ function dispatchProduced(runId: string): string {
 }
 
 describe('router runner: human write-back', () => {
+  const IM_ORIGIN = 'im:t:a:feishu:c:thread'
+
+  /** The trigger row an IM adapter records before handing the event to the router. */
+  function recordImRow(externalId: string): void {
+    s.state.store.recordTrigger({
+      id: externalId,
+      projectId: 'p1',
+      source: 'im',
+      externalId,
+      originKey: IM_ORIGIN,
+      summary: 'fix the build',
+      state: { kind: 'accepted' },
+      at: NOW
+    })
+  }
+
+  function imTrigger(externalId: string): RouterTrigger {
+    return {
+      kind: 'external',
+      id: externalId,
+      projectId: 'p1',
+      source: 'im',
+      summary: 'fix the build',
+      rawRef: { source: 'im', externalId },
+      plannedAt: null,
+      originKey: IM_ORIGIN
+    }
+  }
+
+  /**
+   * A dispatch decision as the loop writes it: the decision's own `runId` column stays null (only a
+   * run-ended trigger fills it), and the run's `started` event names the decision instead. A fixture
+   * that fills the column itself hides exactly the production shape the lookup must handle.
+   */
+  function seedDispatched(triggerId: string, attemptOf: string | null = null) {
+    s.seedTask(s.state.store, 1)
+    const decision = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId: null,
+      runId: null,
+      triggerId,
+      inputJson: '{}'
+    })
+    const { runId } = s.state.store.beginAttemptRun({
+      decisionId: decision.id,
+      taskId: 't1',
+      projectId: 'p1',
+      goal: 'g',
+      acceptanceJson: '{}',
+      attemptOf,
+      worktreeId: '/w',
+      cwd: '/w',
+      agentArgs: '',
+      agentEnv: '{}',
+      launchCommand: 'claude'
+    })
+    s.state.store.settleDecision(decision.id, {
+      rule: attemptOf === null ? 'dispatch-task' : 'retry-run',
+      verdictKind: attemptOf === null ? 'dispatch' : 'retry',
+      reason: 'ran it',
+      producedJson: dispatchProduced(runId, attemptOf),
+      snapshotJson: '{}',
+      snapshotDigest: 'seeded',
+      ruleVersion: 1
+    })
+    return { decision, runId, taskId: 't1' }
+  }
+
+  /** The run's evidence-passed card, as settlement leaves it for a person to answer. */
+  function seedEvidenceCard(runId: string, taskId: string): number {
+    s.state.store.finishRun(runId, 'finished', NOW, { kind: 'finished', payload: '{}', at: NOW })
+    const acceptance = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId,
+      runId,
+      triggerId: `run-ended:${runId}`,
+      inputJson: '{}'
+    })
+    s.state.store.settleAcceptance({
+      decisionId: acceptance.id,
+      evidenceJson: '{}',
+      outcome: {
+        runId,
+        taskId,
+        outcome: 'evidence-passed',
+        evidenceJson: '{}',
+        decidedBy: 'auto',
+        at: NOW
+      }
+    })
+    s.state.store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'evidence-passed',
+      dedupeKey: `evidence:${runId}`,
+      runId,
+      taskId,
+      payload: '{}'
+    })
+    const card = s.state.store
+      .listProjectEvents('p1')
+      .find((event) => event.dedupeKey === `evidence:${runId}`)
+    if (card === undefined) {
+      throw new Error('the evidence card was not written')
+    }
+    return card.id
+  }
+
   it('hands an answered card to the host write-back with its decision and project', async () => {
     const writeBackAnswer = vi.fn(async () => {})
     const r = makeRunner({ writeBackAnswer })
@@ -150,62 +259,62 @@ describe('router runner: human write-back', () => {
     expect(writeBackAnswer).not.toHaveBeenCalled()
   })
 
-  it("falls back to the run's IM dispatch decision when the card has no escalation link", async () => {
+  it('writes back for a card on a run the loop dispatched from an IM message', async () => {
     const writeBackAnswer = vi.fn(async () => {})
     const r = makeRunner({ writeBackAnswer })
-    seedEndedRun('r-origin', 'exited')
-    const dispatchDecision = s.state.store.claimTrigger({
-      projectId: 'p1',
-      taskId: 't1',
-      runId: 'r-origin',
-      triggerId: 'im:t:a:feishu:c:thread:m-origin',
-      inputJson: '{}'
-    })
-    s.state.store.settleDecision(dispatchDecision.id, {
-      rule: 'dispatch-task',
-      verdictKind: 'dispatch',
-      reason: 'ran it',
-      producedJson: dispatchProduced('r-origin'),
-      snapshotJson: '{}',
-      snapshotDigest: 'seeded',
-      ruleVersion: 1
-    })
-    const acceptance = s.state.store.claimTrigger({
-      projectId: 'p1',
-      taskId: 't1',
-      runId: 'r-origin',
-      triggerId: 'run-ended:r-origin',
-      inputJson: '{}'
-    })
-    s.state.store.settleAcceptance({
-      decisionId: acceptance.id,
-      evidenceJson: '{}',
-      outcome: {
-        runId: 'r-origin',
-        taskId: 't1',
-        outcome: 'evidence-passed',
-        evidenceJson: '{}',
-        decidedBy: 'auto',
-        at: NOW
-      }
-    })
-    s.state.store.appendProjectEventOnce({
-      projectId: 'p1',
-      kind: 'evidence-passed',
-      dedupeKey: 'evidence:r-origin',
-      runId: 'r-origin',
-      taskId: 't1',
-      payload: '{}'
-    })
-    const card = s.state.store
-      .listProjectEvents('p1')
-      .find((event) => event.dedupeKey === 'evidence:r-origin')
-    if (card === undefined) {
-      throw new Error('the card was not written')
+    seedProject()
+    const externalId = `${IM_ORIGIN}:m-production`
+    recordImRow(externalId)
+    await r.submit(imTrigger(externalId))
+    const decision = s.state.store
+      .listDecisions({ projectId: 'p1' })
+      .find((candidate) => candidate.triggerId === externalId)
+    if (decision === undefined) {
+      throw new Error('the dispatch decision was not written')
     }
-    await r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(card.id)}` })
+    // The production shape a column filter misses: the run lives in `produced`, not in `runId`.
+    expect(decision.runId).toBeNull()
+    const runId = decision.produced?.dispatch?.runId
+    const taskId = runId === undefined ? null : s.state.store.getRun(runId)?.taskId
+    if (runId === undefined || taskId === undefined || taskId === null) {
+      throw new Error('the dispatch produced no run')
+    }
+    const cardId = seedEvidenceCard(runId, taskId)
+    await r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(cardId)}` })
     expect(writeBackAnswer).toHaveBeenCalledWith({
-      decisionId: dispatchDecision.id,
+      decisionId: decision.id,
+      action: 'accept-output'
+    })
+  })
+
+  it('finds the run’s dispatch decision outside the recent-decisions window', async () => {
+    const writeBackAnswer = vi.fn(async () => {})
+    const r = makeRunner({ writeBackAnswer })
+    seedProject()
+    const { decision, runId, taskId } = seedDispatched(`${IM_ORIGIN}:m-old`)
+    // Bury it: more than the page's 50-decision window, as an active project can.
+    for (let index = 0; index < 55; index += 1) {
+      const filler = s.state.store.claimTrigger({
+        projectId: 'p1',
+        taskId: null,
+        runId: null,
+        triggerId: `filler:${String(index)}`,
+        inputJson: '{}'
+      })
+      s.state.store.settleDecision(filler.id, {
+        rule: 'wait',
+        verdictKind: 'wait',
+        reason: 'nothing to do',
+        producedJson: null,
+        snapshotJson: '{}',
+        snapshotDigest: 'seeded',
+        ruleVersion: 1
+      })
+    }
+    const cardId = seedEvidenceCard(runId, taskId)
+    await r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(cardId)}` })
+    expect(writeBackAnswer).toHaveBeenCalledWith({
+      decisionId: decision.id,
       action: 'accept-output'
     })
   })
@@ -213,13 +322,13 @@ describe('router runner: human write-back', () => {
   it('follows an approval-started run back to the IM decision that raised its card', async () => {
     const writeBackAnswer = vi.fn(async () => {})
     const r = makeRunner({ writeBackAnswer })
-    seedEndedRun('r-approved', 'exited')
+    seedProject()
     // The IM message was deferred into an approval card: this decision carries the IM trigger.
     const imDecision = s.state.store.claimTrigger({
       projectId: 'p1',
-      taskId: 't1',
+      taskId: null,
       runId: null,
-      triggerId: 'im:t:a:feishu:c:thread:m-approval',
+      triggerId: `${IM_ORIGIN}:m-approval`,
       inputJson: '{}'
     })
     s.state.store.appendProjectEventOnce({
@@ -248,99 +357,60 @@ describe('router runner: human write-back', () => {
       ruleVersion: 1
     })
     // The person approved; the run was dispatched under a human trigger, not the IM one.
-    const humanDecision = s.state.store.claimTrigger({
-      projectId: 'p1',
-      taskId: 't1',
-      runId: 'r-approved',
-      triggerId: `human:${String(approval.id)}:approve-dispatch-once`,
-      inputJson: '{}'
-    })
-    s.state.store.settleDecision(humanDecision.id, {
-      rule: 'dispatch-task',
-      verdictKind: 'dispatch',
-      reason: 'approved',
-      producedJson: dispatchProduced('r-approved'),
-      snapshotJson: '{}',
-      snapshotDigest: 'seeded',
-      ruleVersion: 1
-    })
-    const acceptance = s.state.store.claimTrigger({
-      projectId: 'p1',
-      taskId: 't1',
-      runId: 'r-approved',
-      triggerId: 'run-ended:r-approved',
-      inputJson: '{}'
-    })
-    s.state.store.settleAcceptance({
-      decisionId: acceptance.id,
-      evidenceJson: '{}',
-      outcome: {
-        runId: 'r-approved',
-        taskId: 't1',
-        outcome: 'evidence-passed',
-        evidenceJson: '{}',
-        decidedBy: 'auto',
-        at: NOW
-      }
-    })
-    s.state.store.appendProjectEventOnce({
-      projectId: 'p1',
-      kind: 'evidence-passed',
-      dedupeKey: 'evidence:r-approved',
-      runId: 'r-approved',
-      taskId: 't1',
-      payload: '{}'
-    })
-    const card = s.state.store
-      .listProjectEvents('p1')
-      .find((event) => event.dedupeKey === 'evidence:r-approved')
-    if (card === undefined) {
-      throw new Error('the evidence card was not written')
-    }
-    await r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(card.id)}` })
+    const { runId, taskId } = seedDispatched(`human:${String(approval.id)}:approve-dispatch-once`)
+    const cardId = seedEvidenceCard(runId, taskId)
+    await r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(cardId)}` })
     expect(writeBackAnswer).toHaveBeenCalledWith({
       decisionId: imDecision.id,
       action: 'accept-output'
     })
   })
 
-  it('finds the run’s dispatch decision outside the recent-decisions window', async () => {
+  it('finds the IM decision through the card link past the recent-decisions window', async () => {
     const writeBackAnswer = vi.fn(async () => {})
     const r = makeRunner({ writeBackAnswer })
-    seedEndedRun('r-old', 'exited')
-    const dispatchDecision = s.state.store.claimTrigger({
+    seedProject()
+    // The IM decision wrote the approval card; the card records the decision that wrote it, so the
+    // answer does not depend on the message still being among the project's newest decisions.
+    const imDecision = s.state.store.claimTrigger({
       projectId: 'p1',
-      taskId: 't1',
-      runId: 'r-old',
-      triggerId: 'im:t:a:feishu:c:thread:m-old',
+      taskId: null,
+      runId: null,
+      triggerId: `${IM_ORIGIN}:m-buried-approval`,
       inputJson: '{}'
     })
-    s.state.store.settleDecision(dispatchDecision.id, {
-      rule: 'dispatch-task',
-      verdictKind: 'dispatch',
-      reason: 'ran it',
+    s.state.store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'router-error',
+      dedupeKey: 'buried-approval-card',
+      runId: null,
+      taskId: null,
+      payload: JSON.stringify({ detail: 'needs approval', decisionId: imDecision.id })
+    })
+    const approval = s.state.store
+      .listProjectEvents('p1')
+      .find((event) => event.dedupeKey === 'buried-approval-card')
+    if (approval === undefined) {
+      throw new Error('the approval card was not written')
+    }
+    s.state.store.settleDecision(imDecision.id, {
+      rule: 'escalate-ambiguous',
+      verdictKind: 'escalate',
+      reason: 'needs approval',
       producedJson: JSON.stringify({
-        dispatch: {
-          runId: 'r-old',
-          taskId: 't1',
-          goal: 'g',
-          readonly: false,
-          agent: 'claude',
-          worktreeId: '/w',
-          permission: { requested: 'standard', effective: 'default', enforced: false }
-        }
+        escalation: { projectEventId: approval.id, kind: 'router-error' }
       }),
       snapshotJson: '{}',
       snapshotDigest: 'seeded',
       ruleVersion: 1
     })
-    // Bury it: more than the page's 50-decision window, as an active project can.
+    // The approval answers after the project moved on for more than the page's window.
     for (let index = 0; index < 55; index += 1) {
       const filler = s.state.store.claimTrigger({
         projectId: 'p1',
         taskId: null,
         runId: null,
-        triggerId: `filler:${String(index)}`,
+        triggerId: `buried-filler:${String(index)}`,
         inputJson: '{}'
       })
       s.state.store.settleDecision(filler.id, {
@@ -353,42 +423,46 @@ describe('router runner: human write-back', () => {
         ruleVersion: 1
       })
     }
-    const acceptance = s.state.store.claimTrigger({
-      projectId: 'p1',
-      taskId: 't1',
-      runId: 'r-old',
-      triggerId: 'run-ended:r-old',
-      inputJson: '{}'
+    const { runId, taskId } = seedDispatched(`human:${String(approval.id)}:approve-dispatch-once`)
+    const cardId = seedEvidenceCard(runId, taskId)
+    await r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(cardId)}` })
+    expect(writeBackAnswer).toHaveBeenCalledWith({
+      decisionId: imDecision.id,
+      action: 'accept-output'
     })
-    s.state.store.settleAcceptance({
-      decisionId: acceptance.id,
-      evidenceJson: '{}',
-      outcome: {
-        runId: 'r-old',
-        taskId: 't1',
-        outcome: 'evidence-passed',
-        evidenceJson: '{}',
-        decidedBy: 'auto',
-        at: NOW
-      }
+  })
+
+  it('follows a retry back to the IM decision of the run it replaced', async () => {
+    const writeBackAnswer = vi.fn(async () => {})
+    const r = makeRunner({ writeBackAnswer })
+    seedProject()
+    const first = seedDispatched(`${IM_ORIGIN}:m-retried`)
+    // The first attempt failed; its card asks the person whether to retry.
+    s.state.store.finishRun(first.runId, 'failed', NOW, {
+      kind: 'finished',
+      payload: '{}',
+      at: NOW
     })
     s.state.store.appendProjectEventOnce({
       projectId: 'p1',
-      kind: 'evidence-passed',
-      dedupeKey: 'evidence:r-old',
-      runId: 'r-old',
-      taskId: 't1',
+      kind: 'router-error',
+      dedupeKey: `failure:${first.runId}`,
+      runId: first.runId,
+      taskId: first.taskId,
       payload: '{}'
     })
-    const card = s.state.store
+    const failure = s.state.store
       .listProjectEvents('p1')
-      .find((event) => event.dedupeKey === 'evidence:r-old')
-    if (card === undefined) {
-      throw new Error('the evidence card was not written')
+      .find((event) => event.dedupeKey === `failure:${first.runId}`)
+    if (failure === undefined) {
+      throw new Error('the failure card was not written')
     }
-    await r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(card.id)}` })
+    // The retry dispatches under a human trigger and replaces the IM-dispatched run.
+    const retry = seedDispatched(`human:${String(failure.id)}:retry-once`, first.runId)
+    const cardId = seedEvidenceCard(retry.runId, retry.taskId)
+    await r.handleHumanAction({ action: 'accept-output', targetId: `event:${String(cardId)}` })
     expect(writeBackAnswer).toHaveBeenCalledWith({
-      decisionId: dispatchDecision.id,
+      decisionId: first.decision.id,
       action: 'accept-output'
     })
   })

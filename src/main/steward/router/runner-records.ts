@@ -188,7 +188,13 @@ export function writeCard(claim: ClaimFacts, input: CardInput): number {
     projectId: trigger.projectId,
     kind: input.kind,
     dedupeKey: key,
-    payload: JSON.stringify({ detail: input.detail, ...(plan === null ? {} : { plan }) }),
+    payload: JSON.stringify({
+      detail: input.detail,
+      // The decision that wrote the card: the durable back-link a later answer needs to resolve
+      // which judgement it is answering (the IM write-back walks it back to the message).
+      decisionId,
+      ...(plan === null ? {} : { plan })
+    }),
     runId: input.runId,
     taskId
   })

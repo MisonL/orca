@@ -201,7 +201,7 @@ export abstract class SerializedRouterDecisionWriter extends SerializedRouterAns
     return row ? toStewardDecision(row) : null
   }
 
-  /** Decisions oldest first, optionally for one project or one task; `limit` keeps the newest. */
+  /** Decisions oldest first, optionally for one project, task or run; `limit` keeps the newest. */
   listDecisions(
     opts: { projectId?: string; taskId?: string; runId?: string; limit?: number } = {}
   ): StewardDecision[] {
