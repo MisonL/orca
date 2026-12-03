@@ -47,10 +47,12 @@ export async function writeBackImTarget(
     )
   }
   const now = context.now()
-  if (reply.expiresAt !== null && reply.expiresAt <= now) {
-    // A reusable callback names the conversation it came from (DingTalk's session webhook): after it
-    // expires the robot API still reaches that chat, which is the one sustainable channel left.
-    if (target.kind === 'callback' && target.chat !== undefined) {
+  // The target's own platform deadline is the authoritative one; the row's expiry mirrors it but a
+  // historical row may not carry it. A reusable callback names the conversation it came from
+  // (DingTalk's session webhook): after it expires the robot API still reaches that chat, which is
+  // the one sustainable channel left.
+  if (target.kind === 'callback' && target.expiresAt <= now) {
+    if (target.chat !== undefined) {
       return await sendThrough(
         context,
         target.chat.source,
@@ -62,9 +64,8 @@ export async function writeBackImTarget(
     }
     return skip(context, input.projectId, `im-writeback:${input.externalId}`, 'expired')
   }
-  if (target.kind === 'callback' && target.expiresAt <= now) {
-    // The row's own expiry can lag the target's platform deadline; a callback past its deadline is
-    // expired, not consumed — the distinction is what tells an operator whether a retry is possible.
+  if (reply.expiresAt !== null && reply.expiresAt <= now) {
+    // A row marked expired without a target-level deadline: nothing usable remains.
     return skip(context, input.projectId, `im-writeback:${input.externalId}`, 'expired')
   }
   // A one-time callback is spent before the send: two answers racing must not both reach the URL.
@@ -199,7 +200,8 @@ function isChat(value: unknown): value is ImChat {
     typeof chat.tenant === 'string' &&
     typeof chat.appId === 'string' &&
     isImSource(String(chat.source)) &&
-    typeof chat.chatId === 'string'
+    typeof chat.chatId === 'string' &&
+    (chat.threadId === undefined || typeof chat.threadId === 'string')
   )
 }
 

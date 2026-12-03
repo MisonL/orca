@@ -142,6 +142,29 @@ describe('writeBackImTarget', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  it('uses the target’s own expiry when the row carries none', async () => {
+    const store = makeStore()
+    seeded(
+      store,
+      {
+        kind: 'callback',
+        url: 'https://example.invalid/hook',
+        expiresAt: NOW - 1,
+        reusable: true,
+        chat: CHAT.chat
+      },
+      null
+    )
+    const { registry, send } = adapters()
+    expect(
+      await writeBackImTarget(
+        { store, adapters: registry, now: () => NOW },
+        { externalId: 'im:tenant-a:app-1:feishu:chat-1:day:msg-1', projectId: 'p1', text: 'late' }
+      )
+    ).toEqual({ outcome: 'sent' })
+    expect(send).toHaveBeenCalledWith(CHAT, 'late')
+  })
+
   it('refuses a malformed chat target before calling an adapter', async () => {
     const store = makeStore()
     seeded(store, { kind: 'chat', chat: {} } as unknown as ImReplyTarget)

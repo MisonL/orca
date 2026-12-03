@@ -2565,3 +2565,15 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：86 文件 1005 例全绿；`pnpm tc:node` 19,864 文件 0 错；oxlint/oxfmt 干净；变异 M17（不写 sidecar）/M18（不反查卡片 decision）/M19（用启动快照）均按预期变红并 sha 还原。
 
 **仍未覆盖/待裁定**：企微主动推送前置与 24h 窗口、`robotCode` 真实取值、lease 在 IM 启动期间丢失的宿主测试、v12 专属迁移用例、sidecar 保留期清理（仓内无触发器保留期）、总开关关闭时是否也要写 skip note（当前选择静默）。
+
+### 第六十二批（2026-12-03，复验收口）
+
+**背景**：Claude 修复复审（`ctx_d55e68f8a1a8`）无新增阻塞；1 条新 should-fix 与 2 条语义/产品项。
+
+- **新 should-fix**：`decisionOfCard` 的账本读取移到 best-effort try 内，且仅在 `writeBackAnswer` 存在时执行；账本关闭/坏行不再让已提交的作答向调用方报错。新增用例：`listDecisions` 抛错时 `handleHumanAction` 仍 resolve、卡已 handled、不写回。
+- **结果语义前推**：卡无 escalation 链接时（evidence-passed/watchdog 卡），按 `produced.dispatch.runId` 找到该 run 的 IM 派发 decision 回链；IM 发起的任务在 accept/redo 时也能回写。新增用例覆盖。
+- **N-b/N-f**：目标自身过期优先于行级过期（行无 expiry 也能走 chat 兜底）；`isChat` 校验可选 `threadId` 类型。
+- **台账更正**：第六十一批“覆盖全部七个答案”准确说法是“七个动作都会尝试”；由 IM 决策直接产出的卡与 IM 发起任务的 run 卡可回链，无 run/无 decision 的卡（部分 watchdog/预算提示）仍不会回写。
+- **仍待 owner**：degraded runtime 的 skip note 是否需要按窗口合并；企微前置/24h；sidecar 保留期；robotCode 真机确认。
+
+**验证**：86 文件 1008 例全绿；`pnpm tc:node` 19,864 文件 0 错；oxlint/oxfmt 干净；变异 M20（反查移出 try）/M21（删 run 派发回链）均按预期变红并 sha 还原。

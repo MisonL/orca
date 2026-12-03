@@ -31,20 +31,23 @@ export async function performHumanAction(input: HumanActionCall): Promise<void> 
   }
   // The answer is already committed; mirroring it to the IM chat it came from is best-effort and
   // must not hold the caller (a platform call can be slow) nor undo an answer on failure. A remote
-  // answer names no decision, so the card's own escalation record is what resolves it — the same
-  // link the desktop uses for `approve-dispatch-once`.
-  const decisionId =
-    input.decisionId ?? (card === null ? undefined : decisionOfCard(input.deps.store, card))
-  if (decisionId !== undefined && input.deps.writeBackAnswer !== undefined) {
+  // answer names no decision, so the card's own record is what resolves it — and the resolution
+  // itself reads the ledger, so it belongs inside this guard: an unreadable ledger must cost the
+  // mirror, never the answer.
+  if (input.deps.writeBackAnswer !== undefined) {
     try {
-      const outcome = input.deps.writeBackAnswer({
-        decisionId,
-        action: input.action
-      })
-      if (outcome !== undefined) {
-        void outcome.catch((error: unknown) => {
-          console.error('[steward] IM write-back after a human answer failed:', error)
+      const decisionId =
+        input.decisionId ?? (card === null ? undefined : decisionOfCard(input.deps.store, card))
+      if (decisionId !== undefined) {
+        const outcome = input.deps.writeBackAnswer({
+          decisionId,
+          action: input.action
         })
+        if (outcome !== undefined) {
+          void outcome.catch((error: unknown) => {
+            console.error('[steward] IM write-back after a human answer failed:', error)
+          })
+        }
       }
     } catch (error) {
       console.error('[steward] IM write-back after a human answer failed:', error)
@@ -317,13 +320,27 @@ async function submitAgain(
  * Newest wins; a decision without that link (a dispatch, a deferral) is not the card's decision.
  */
 function decisionOfCard(store: LedgerStore, card: StewardProjectEvent): number | undefined {
-  let found: number | undefined
+  let escalation: number | undefined
+  let origin: number | undefined
   for (const decision of store.listDecisions({ projectId: card.projectId, limit: 50 })) {
-    if (decision.produced?.escalation?.projectEventId === card.id) {
-      found = decision.id
+    if (
+      decision.produced?.escalation?.projectEventId === card.id &&
+      decision.triggerId.startsWith('im:')
+    ) {
+      escalation = decision.id
+    }
+    // A card written by a run (evidence-passed, watchdog alerts) links to no escalation decision.
+    // The dispatch decision that started the run is the durable link back to the IM message, and
+    // it carries the run as `produced.dispatch.runId`.
+    if (
+      card.runId !== null &&
+      decision.produced?.dispatch?.runId === card.runId &&
+      decision.triggerId.startsWith('im:')
+    ) {
+      origin = decision.id
     }
   }
-  return found
+  return escalation ?? origin
 }
 
 /** The card an answer addresses: `event:<id>` (or a bare id); anything else names no card. */
