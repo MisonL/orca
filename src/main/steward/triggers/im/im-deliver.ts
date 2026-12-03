@@ -38,6 +38,9 @@ export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Pro
   // retried, not called a duplicate: the earlier handoff never completed.
   const existing = input.store.getTrigger(event.externalId)
   if (existing !== null) {
+    // A crash between the trigger row and its sidecar leaves an accepted event with nowhere to
+    // answer. The platform's replay is the one chance to heal that without a second judgement.
+    saveReplyTarget(input.store, event, existing.projectId)
     return existing.state === 'delivery-pending' ? submitPending(input, existing) : 'duplicate'
   }
   const resolved = resolveBinding(input.connections, event.chat)
@@ -101,16 +104,7 @@ export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Pro
   }
   // The sidecar is written with the admission so a human answer can be routed back even after a
   // restart; a target that cannot be written back is never stored.
-  if (event.reply.kind !== 'none') {
-    input.store.saveImReply({
-      externalId: event.externalId,
-      projectId,
-      source: event.source,
-      targetJson: JSON.stringify(event.reply),
-      createdAt: event.receivedAt,
-      expiresAt: event.reply.kind === 'callback' ? event.reply.expiresAt : null
-    })
-  }
+  saveReplyTarget(input.store, event, projectId)
   const row = input.store.getTrigger(event.externalId)
   return submitPending(input, row ?? pendingRow(event, projectId, summary))
 }
@@ -171,6 +165,24 @@ export async function recoverPendingImDeliveries(input: {
     console.info(`[steward] delivered ${String(delivered)} pending IM trigger(s)`)
   }
   return delivered
+}
+
+/**
+ * Record where an answer may go, once. A replay keeps whatever was consumed: re-writing the target
+ * must not resurrect a one-time callback a person already used.
+ */
+function saveReplyTarget(store: LedgerStore, event: ImEvent, projectId: string): void {
+  if (event.reply.kind === 'none' || store.getImReply(event.externalId) !== null) {
+    return
+  }
+  store.saveImReply({
+    externalId: event.externalId,
+    projectId,
+    source: event.source,
+    targetJson: JSON.stringify(event.reply),
+    createdAt: event.receivedAt,
+    expiresAt: event.reply.kind === 'callback' ? event.reply.expiresAt : null
+  })
 }
 
 function submitPending(input: ImDeliverInput, row: StewardTriggerRow): ImAck {

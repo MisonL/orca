@@ -19,7 +19,7 @@ import { createDingtalkSdkGateway } from './dingtalk-sdk-gateway'
 import { createFeishuAdapter } from './feishu-adapter'
 import { createFeishuSdkGateway } from './feishu-sdk-gateway'
 import { credentialFor, loadImCredentials, type ImCredentialEntry } from './im-credentials'
-import { startImIngress } from './im-ingress'
+import { ImIngressStartError, startImIngress, type ImIngressHandle } from './im-ingress'
 import type { ImAdapter, ImIngressHandlers, ImReplyTarget, ImSource } from './im-types'
 import {
   writeBackDecisionAnswer,
@@ -103,22 +103,46 @@ export async function startImRuntime(input: ImRuntimeInput): Promise<ImRuntimeHa
   }
   let live = true
   const adapterFor: ImWritebackAdapters = (chat, source) => {
-    if (!live) {
+    // Read the switch per send, like every other settings reader: turning IM off in the profile
+    // stops outward messages without waiting for a restart.
+    const current = input.settings()
+    if (!live || current?.enabled !== true) {
       return null
     }
     if (chat !== null) {
-      return adapters.get(`${chat.source}|${chat.tenant}|${chat.appId}`) ?? null
+      const key = `${chat.source}|${chat.tenant}|${chat.appId}`
+      const configured = (current.connections ?? []).some(
+        (connection) => connectionKey(connection) === key
+      )
+      return configured ? (adapters.get(key) ?? null) : null
     }
     // A callback carries no chat: the URL itself is addressed, so the platform's first adapter sends.
     return bySource.get(source) ?? null
   }
   const context = { store: input.store, adapters: adapterFor, now }
-  const ingress = await startImIngress({
-    settings: () => settings,
-    adapterFor: (connection) => adapters.get(connectionKey(connection)) ?? null,
-    onEvent: input.onEvent,
-    onRejected: input.onRejected
-  })
+  let ingress: ImIngressHandle
+  try {
+    ingress = await startImIngress({
+      settings: () => settings,
+      adapterFor: (connection) => adapters.get(connectionKey(connection)) ?? null,
+      onEvent: input.onEvent,
+      onRejected: input.onRejected
+    })
+  } catch (error) {
+    // A start that failed halfway may have left handles its own cleanup could not close. Retry that
+    // cleanup once here, before the caller (which only logs) loses the retry function with the error.
+    live = false
+    adapters.clear()
+    bySource.clear()
+    if (error instanceof ImIngressStartError) {
+      try {
+        await error.retryStop()
+      } catch (retryError) {
+        console.error('[steward] IM start cleanup retry failed:', retryError)
+      }
+    }
+    throw error
+  }
   let stopping: Promise<void> | null = null
   return {
     async stop() {
@@ -130,7 +154,14 @@ export async function startImRuntime(input: ImRuntimeInput): Promise<ImRuntimeHa
         bySource.clear()
         await ingress.stop()
       })()
-      await stopping
+      try {
+        await stopping
+      } catch (error) {
+        // A failed close leaves handles the ingress kept retryable; a cached rejection would hide
+        // that second chance and leak the connection for the process's lifetime.
+        stopping = null
+        throw error
+      }
     },
     async writeBackAnswer(answer) {
       await writeBackDecisionAnswer(context, {

@@ -155,6 +155,121 @@ describe('startImRuntime', () => {
     await runtime.stop()
   })
 
+  it('lets a failed stop be retried instead of caching the rejection', async () => {
+    let attempts = 0
+    const stopped = vi.fn(async () => {})
+    const adapter: ImAdapter = {
+      canReceive: true,
+      start: async () => ({
+        stop: async () => {
+          attempts += 1
+          if (attempts === 1) {
+            throw new Error('socket close failed')
+          }
+          await stopped()
+        }
+      }),
+      send: async () => {}
+    }
+    const runtime = await startImRuntime({
+      settings: () => SETTINGS,
+      credentialsPath: CREDENTIALS,
+      store: makeStore(),
+      ...handlers,
+      buildAdapter: async () => adapter
+    })
+    await expect(runtime.stop()).rejects.toThrow(/could not be stopped/)
+    await runtime.stop()
+    expect(attempts).toBe(2)
+    expect(stopped).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops write-back once the master switch is turned off at runtime', async () => {
+    let live: StewardImSettings = SETTINGS
+    const store = makeStore()
+    store.saveImReply({
+      externalId: 'im:tenant-a:app-1:feishu:chat-1:day:msg-3',
+      projectId: 'p1',
+      source: 'feishu',
+      targetJson: JSON.stringify(CHAT),
+      createdAt: NOW,
+      expiresAt: null
+    })
+    const claim = store.claimTrigger({
+      projectId: 'p1',
+      taskId: null,
+      runId: null,
+      triggerId: 'im:tenant-a:app-1:feishu:chat-1:day:msg-3',
+      inputJson: '{}'
+    })
+    const send = vi.fn(async () => {})
+    const fake = fakeAdapter(send)
+    const runtime = await startImRuntime({
+      settings: () => live,
+      credentialsPath: CREDENTIALS,
+      store,
+      ...handlers,
+      now: () => NOW,
+      buildAdapter: async () => fake.adapter
+    })
+    live = { enabled: false, connections: SETTINGS.connections }
+    await runtime.writeBackAnswer({
+      decisionId: claim.id,
+      action: 'acknowledge',
+      projectId: 'p1'
+    })
+    expect(send).not.toHaveBeenCalled()
+    expect(
+      store
+        .listProjectEvents('p1')
+        .some(
+          (event) => event.dedupeKey === 'im-writeback:im:tenant-a:app-1:feishu:chat-1:day:msg-3'
+        )
+    ).toBe(true)
+    await runtime.stop()
+  })
+
+  it('retries the cleanup of a start that failed halfway', async () => {
+    let cleanupAttempts = 0
+    const first: ImAdapter = {
+      canReceive: true,
+      start: async () => ({
+        stop: async () => {
+          cleanupAttempts += 1
+          if (cleanupAttempts === 1) {
+            throw new Error('close failed once')
+          }
+        }
+      }),
+      send: async () => {}
+    }
+    const second: ImAdapter = {
+      canReceive: true,
+      start: async () => {
+        throw new Error('handshake failed')
+      },
+      send: async () => {}
+    }
+    const connections = [
+      ...(SETTINGS.connections ?? []),
+      {
+        ...(SETTINGS.connections?.[0] as NonNullable<StewardImSettings['connections']>[number]),
+        id: 'conn-2',
+        tenant: 'tenant-b'
+      }
+    ]
+    await expect(
+      startImRuntime({
+        settings: () => ({ enabled: true, connections }),
+        credentialsPath: CREDENTIALS,
+        store: makeStore(),
+        ...handlers,
+        buildAdapter: async (connection) => (connection.id === 'conn-1' ? first : second)
+      })
+    ).rejects.toThrow(/cleaning up the connections/)
+    expect(cleanupAttempts).toBe(2)
+  })
+
   it('fails before opening anything when the credential file is missing', async () => {
     const buildAdapter = vi.fn()
     await expect(

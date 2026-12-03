@@ -103,6 +103,39 @@ describe('startStewardIm', () => {
     await runtime.stop()
   })
 
+  it('refuses a delivery once the master switch is turned off at runtime', async () => {
+    let live: StewardImSettings = SETTINGS
+    const delivered: { onEvent: (incoming: ImEvent) => Promise<ImAck> }[] = []
+    const buildAdapter = vi.fn(async () => ({
+      canReceive: true as const,
+      start: async (handlers: ImIngressHandlers) => {
+        delivered.push({ onEvent: handlers.onEvent })
+        return { stop: async () => {} }
+      },
+      send: async () => {}
+    }))
+    const submitted = vi.fn()
+    const store = makeStore()
+    store.upsertProject({ id: 'p1', worktreeId: 'r::/w', kind: 'git', permissionLevel: 'standard' })
+    const runtime = await startStewardIm({
+      settings: () => live,
+      ledgerPath: ledgerFixture(CREDENTIALS),
+      store,
+      submit: submitted,
+      now: () => NOW,
+      buildAdapter
+    })
+    const started = delivered[0]
+    if (runtime === null || started === undefined) {
+      throw new Error('the fake adapter was not started')
+    }
+    live = { enabled: false, connections: SETTINGS.connections }
+    expect(await started.onEvent(event())).toBe('blocked')
+    expect(submitted).not.toHaveBeenCalled()
+    expect(store.listTriggersByOrigin('p1', 'im:tenant-a:app-1:feishu:chat-1:day')).toEqual([])
+    await runtime.stop()
+  })
+
   it('keeps the router alive when the credential file is unusable', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'steward-im-boot-'))
     const runtime = await startStewardIm({

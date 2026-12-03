@@ -2526,3 +2526,24 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 
 - `src/main/steward/triggers` + `router`：49 文件 547 例全绿；`pnpm tc:node` 19,864 文件 0 错；oxlint/oxfmt 干净。
 - 未覆盖：平台真实限额响应、24 小时 `aibot_respond_msg` 窗口（本实现只用主动推送）、用户先发过消息前置的本地追踪。
+
+### 第六十批（2026-12-03，Codex 复核中断后的自查修复）
+
+**背景**：Codex 只读复核 worker 因配额中断（`ctx_90989bb1e072`，未产出报告）；从其过程输出提取候选缺口后逐条核实，修掉四条可证问题。
+
+**修复**
+
+- `im-deliver.ts`：平台重投时若 accepted 行缺 sidecar（账本与 sidecar 两笔写之间崩溃），补落 reply target；已存在的 sidecar 不覆盖（不让一次性 callback 复活）。
+- `im-runtime.ts`：`stop()` 失败后清除缓存的拒绝，让 ingress 保留的可重试 handle 能再次 stop；启动中途失败且 ingress 自身清理失败时，runtime 调 `retryStop()` 再试一次再抛出。
+- `im-boot.ts`：`onEvent/onRejected` 每次读总开关，运行中关闭后不再派发、不写触发行。
+- `im-runtime.ts`：写回适配器每次按当前 settings 判断 `enabled` 与连接是否仍配置，关闭后写回记 `no-writeback-channel` 而不是继续发送。
+
+**TDD 与变异**
+
+- 新增 5 例（重投自愈、stop 重试、事件开关、写回开关、启动清理重试）；先红后绿。
+- 变异 5 条实测变红并 cp+sha 还原：删重投自愈 / 缓存 stop 拒绝 / 删事件开关 / 删写回开关 / 删清理重试。
+
+**验证**
+
+- `src/main/steward/triggers` + `router`：49 文件 552 例全绿；`pnpm tc:node` 19,864 文件 0 错；oxlint/oxfmt 干净。
+- 仍未覆盖：运行中关闭开关只阻止派发/写回，不主动关闭已连的 socket（要等宿主 stop 或 router teardown）；微信回调 ack 语义仍只能真机验证。

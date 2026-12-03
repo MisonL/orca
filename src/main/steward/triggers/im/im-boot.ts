@@ -52,32 +52,44 @@ export async function startStewardIm(input: StewardImBootInput): Promise<ImRunti
       settings: input.settings,
       credentialsPath: join(dirname(input.ledgerPath), 'im-credentials.json'),
       store: input.store,
-      onEvent: (event) =>
-        deliverImEvent(
+      onEvent: (event) => {
+        const current = input.settings()
+        // The master switch is read per event: turning IM off stops dispatch immediately, even
+        // though the platform connection's own close waits for the host (or the router teardown).
+        if (current?.enabled !== true) {
+          return Promise.resolve('blocked')
+        }
+        return deliverImEvent(
           {
             store: input.store,
-            // Read per event, like every other settings reader: a chat unbound in the profile stops
-            // being accepted on the next message, not on the next restart.
-            connections: input.settings()?.connections ?? [],
+            // A chat unbound in the profile stops being accepted on the next message, not on the
+            // next restart.
+            connections: current.connections ?? [],
             capabilities,
             submit: input.submit,
             rateGate,
             now
           },
           event
-        ),
-      onRejected: (rejection) =>
-        deliverImRejection(
+        )
+      },
+      onRejected: (rejection) => {
+        const current = input.settings()
+        if (current?.enabled !== true) {
+          return Promise.resolve('blocked')
+        }
+        return deliverImRejection(
           {
             store: input.store,
-            connections: input.settings()?.connections ?? [],
+            connections: current.connections ?? [],
             capabilities,
             submit: input.submit,
             rateGate,
             now
           },
           rejection
-        ),
+        )
+      },
       now,
       ...(input.buildAdapter === undefined ? {} : { buildAdapter: input.buildAdapter })
     })

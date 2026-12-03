@@ -114,6 +114,32 @@ describe('deliverImEvent', () => {
     ).toMatchObject({ kind: 'callback', url: 'https://example.invalid/hook', reusable: false })
   })
 
+  it('heals a missing reply sidecar when the platform replays the event', async () => {
+    const context = input()
+    const message = event({
+      reply: {
+        kind: 'callback',
+        url: 'https://example.invalid/hook',
+        expiresAt: NOW + 1_000,
+        reusable: true
+      }
+    })
+    // A crash between the trigger row and the sidecar write: the event is recorded, the target is not.
+    context.store.recordTrigger({
+      id: 'crashed',
+      projectId: 'p1',
+      source: 'im',
+      externalId: message.externalId,
+      originKey: message.originKey,
+      summary: 'recorded before the sidecar write',
+      state: { kind: 'accepted' },
+      at: NOW
+    })
+    expect(context.store.getImReply(message.externalId)).toBeNull()
+    expect(await deliverImEvent(context, message)).toBe('duplicate')
+    expect(context.store.getImReply(message.externalId)?.targetJson).toContain('callback')
+  })
+
   it('answers a replay as duplicate and does not submit twice', async () => {
     const context = input()
     const message = event()
