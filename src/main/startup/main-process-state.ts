@@ -1,4 +1,4 @@
-import { type BrowserWindow, type Tray, app } from 'electron'
+import type { BrowserWindow, Tray } from 'electron'
 import type { Store } from '../persistence/loading-store/store'
 import type { StatsCollector } from '../stats/collector'
 import type { ClaudeUsageStore } from '../claude-usage/store'
@@ -30,7 +30,7 @@ import type { KeybindingService } from '../keybindings/keybinding-service'
 import type { MobileRelayStatusDetail } from '../../shared/remote-runtime/relay/mobile-relay-status'
 import type { AgentBrowserBridge } from '../browser/agent-browser/agent-browser-bridge'
 import type { EmulatorBridge } from '../emulator/emulator-bridge'
-import type { GpuFallbackMarker, GpuFallbackEnvironment } from './gpu-fallback-marker'
+import type { GpuFallbackMarker } from './gpu-fallback-marker'
 import type { createCodexSessionMigrationScheduler } from '../codex/history/backfill/codex-session-migration-scheduler'
 import type { getDevInstanceIdentity } from './dev-instance-identity'
 import type { createServeDesktopActivationGate } from './serve-desktop-activation'
@@ -174,12 +174,4 @@ export const mainProcessState = {
   agentBrowserBridge: null as AgentBrowserBridge | null,
   emulatorBridge: null as EmulatorBridge | null,
   tray: null as Tray | null
-}
-
-export function gpuFallbackEnvironment(): GpuFallbackEnvironment {
-  return {
-    appVersion: app.getVersion(),
-    electronVersion: process.versions.electron ?? '',
-    platform: process.platform
-  }
 }

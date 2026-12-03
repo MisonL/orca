@@ -1,8 +1,7 @@
-import type { StewardRunOutcome } from '../../../shared/steward-m3-types'
-import type { DispatchIntent, DraftPlan, EscalationIntent, RouterVerdict } from './rules'
-import { budgetReached, hasEnded, planOf, queueRetryAt, reportOf } from './rules'
+import type { DraftPlan, EscalationIntent, RouterVerdict } from './rules'
+import { budgetReached, planOf } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
-import { outcomeOf } from './runner-context'
+import { queueRetry, rejectionOf } from './runner-queue-retry'
 import { startAttempt } from './runner-dispatch'
 import { concludeMerged } from './runner-dispatch-records'
 import { escalationOutcome, settleRun } from './runner-settlement'
@@ -58,50 +57,6 @@ export async function performVerdict(
  */
 function originOf(verdict: RouterVerdict): { source: string; externalId: string } | undefined {
   return verdict.kind === 'dispatch' && 'origin' in verdict ? verdict.origin : undefined
-}
-
-/**
- * A retry the budget cannot start yet: the replacement is queued for when it can, and the run it
- * replaces is recorded as rejected in the same conclusion — the same shape a refused report leaves
- * (design §2.3), so the two entrance points of the automatic retry cannot disagree.
- */
-export function queueRetry(
-  ctx: ActionContext,
-  retry: DispatchIntent,
-  reason: string
-): SubmitOutcome {
-  const taskId = retry.taskId
-  if (taskId === null) {
-    return ctx.fail(
-      'the retry names no task, so there is no queue position to keep it',
-      retry.attemptOf,
-      null
-    )
-  }
-  const retryAt = queueRetryAt(ctx.snapshot, pauseUntil(ctx.snapshot))
-  const rejection = rejectionOf(ctx)
-  ctx.silentDeferral({ taskId, retryAt, runId: retry.attemptOf })
-  ctx.conclude({
-    rule: 'retry-run',
-    verdictKind: 'retry',
-    reason: `${reason}; the retry waits in the queue until the budget allows it`,
-    produced: {
-      taskId,
-      retryAt,
-      attemptOf: retry.attemptOf,
-      ...(rejection === undefined ? {} : { outcome: rejection.outcome })
-    },
-    ...(rejection === undefined ? {} : { outcome: rejection })
-  })
-  return { handled: true, decisionId: ctx.decisionId, rule: 'retry-run', stage: 'applied' }
-}
-
-/**
- * The retry time a paused queue position is due at: the end of the global pause, so a held retry wakes
- * when the steward resumes rather than after the generic backoff while the pause is still on.
- */
-function pauseUntil(snapshot: ActionContext['snapshot']): number | null {
-  return snapshot.paused.global ? snapshot.paused.globalUntil : null
 }
 
 /**
@@ -226,20 +181,4 @@ function recordWait(ctx: ActionContext): SubmitOutcome {
 /** A conclusion this loop reached and recorded without asking anyone for anything. */
 function applied(ctx: ActionContext, rule: Extract<SubmitOutcome, { handled: true }>['rule']) {
   return { handled: true, decisionId: ctx.decisionId, rule, stage: 'applied' } as const
-}
-
-/**
- * The rejection a retry replaces (design §2.3): a run that ended with a provable exit and left no
- * report is `rejected`, and the new attempt is what follows that rejection. A person's retry does not
- * reject anything — their answer already recorded what it meant — and a run with an outcome keeps it.
- */
-function rejectionOf(ctx: ActionContext): StewardRunOutcome | undefined {
-  const run = ctx.snapshot.targetRun
-  if (ctx.trigger.kind !== 'run-ended' || run === null || !hasEnded(run)) {
-    return undefined
-  }
-  if (reportOf(ctx.snapshot) !== null || ctx.deps.store.getOutcome(run.id) !== null) {
-    return undefined
-  }
-  return outcomeOf(run, 'rejected', 'auto', 'the run ended and left no report to settle')
 }

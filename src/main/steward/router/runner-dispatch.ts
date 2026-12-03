@@ -5,7 +5,7 @@ import { ensureTaskWorkspace } from '../worktree/per-task-worktree'
 import { readGitText, readResultSha } from './git-evidence'
 import { planOf, type DispatchIntent } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
-import { queueRetry } from './runner-actions'
+import { queueRetry } from './runner-queue-retry'
 import { recordDispatch, type PlannedDispatch } from './runner-dispatch-records'
 import { fencedBlock } from './untrusted-fence'
 

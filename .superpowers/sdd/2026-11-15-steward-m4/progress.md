@@ -2680,3 +2680,16 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **未动（与 lint 核查同一裁决）**：anti-slop 的 `steward-test-support.ts` 模块 mock（需依赖注入改造）、native 的 runner-actions/runner-dispatch 循环（需抽公共模块）、`check:dead-classes` 死 UI、`check:runtime-electron-ratchet`、`check:main-sync-spawn-ratchet`、`check:max-lines-ratchet`、`lint:ast-grep-gates`/`check:code-quality:changed` 的 `ENOBUFS`/`E2BIG` 工具上限——均需授权或评审，不在机械清理范围。
 
 **全量复核补记（2026-12-04）**：`pnpm run audit:code-quality:type-aware`（`src config tests --deny-warnings`）完成 exit 0、无诊断——该闸门步骤（此前 786s 失败）已清零。anti-slop 与 native 只剩需授权的重构项（`steward-test-support.ts` 模块 mock、runner-actions/runner-dispatch 循环），其余失败步骤为死 UI 删除、端口化、异步化、测试拆分及 ENOBUFS/E2BIG 工具上限，均待单独立项。提交 `da8ed612f3`，已快进本地 `main`；未 push、未提 PR。
+
+### 第六十九批（2026-12-04，按使用场景清理两个门项）
+
+**取舍**：剩余 lint 门项按真实使用影响排序。做两项——(a) runner 的循环依赖（生产代码，维护性），(b) `main-process-state.ts` 的 Electron 运行时可达（orcad/CLI 必须能在纯 Node 下导入，属真故障面）。不做：`git-evidence.ts` 同步 spawn 改异步（`RouterDeps.snapshot` 是同步契约，`buildSnapshot` 38 处调用点，牵动整个判断链路；且有 30s 超时/16MB 上限的有意设计，正确姿势是评审签字的 baseline 行，不由我代签）；`steward-test-support.ts` 模块 mock（测试专用，改造要动生产注入缝）；`router-runtime.test.ts` 拆分（文件内 `vi.mock` 是文件级作用域，拆文件要复制整套 mock 夹具，内联 disable 的说明属实，需评审决定 baseline 或重构）；死 UI 删除（`StewardOutcomes*` 四个文件确属未挂载，但删除需明确同意）。
+
+**改动**
+
+- 循环依赖：`queueRetry` / `pauseUntil` / `rejectionOf` 从 `runner-actions.ts` 抽到新文件 `runner-queue-retry.ts`；`runner-actions` 与 `runner-dispatch` 都从新文件导入，`runner-dispatch → runner-actions` 的边消失。
+- Electron：`gpuFallbackEnvironment()` 从 `main-process-state.ts` 移到唯一使用方 `gpu-lifecycle.ts`（桌面专用），`main-process-state.ts` 的 `electron` 导入改为纯类型导入；仅有的 `app.getVersion()` 随函数迁走。
+
+**验证**：`check:runtime-electron-ratchet` exit 0（此前 1 模块可达）；`src/main/steward/router` 23 文件 358 例全绿；gpu-lifecycle 守卫测试 16/16；`pnpm tc:node` 19,868 文件 0 错；改动文件 oxlint native / oxfmt 干净；全量 `audit:code-quality:native` 结果见补记。
+
+**全量复核补记（2026-12-04）**：`pnpm run audit:code-quality:native`（`src config tests mobile --deny-warnings`）exit 0、无诊断——该闸门步骤（此前 539s 失败）已清零。至此 lint 闸门 41 步中，anti-slop、type-aware、native 三步的机械部分全部转绿；anti-slop 剩余 `steward-test-support.ts` 的模块 mock 未动（见取舍）。提交 `见下`，已快进本地 `main`；未 push、未提 PR。

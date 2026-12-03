@@ -37,8 +37,12 @@ import {
   writeGpuFallbackMarker,
   type GpuFallbackMarker
 } from './gpu-fallback-marker'
-import { handleGpuChildCrash, presentGpuFallbackRecoveredLaunchPrompt } from './gpu-lifecycle'
-import { gpuFallbackEnvironment, mainProcessState as state } from './main-process-state'
+import {
+  gpuFallbackEnvironment,
+  handleGpuChildCrash,
+  presentGpuFallbackRecoveredLaunchPrompt
+} from './gpu-lifecycle'
+import { mainProcessState as state } from './main-process-state'
 import { writeInstallDirAclPoisonMarker } from './windows-install-dir-acl-poison-marker'
 import {
   isInstallDirAclRepairPending,

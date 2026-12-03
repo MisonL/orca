@@ -6,6 +6,7 @@ import {
   clearGpuFallbackMarker,
   readActiveGpuFallbackMarker,
   writeGpuFallbackMarker,
+  type GpuFallbackEnvironment,
   type WindowsGpuFallbackEnvironment
 } from './gpu-fallback-marker'
 import {
@@ -23,8 +24,17 @@ import {
   isInstallDirAclSuspect,
   waitForInstallDirAclVerdict
 } from './windows-install-dir-acl-recovery'
-import { mainProcessState as state, gpuFallbackEnvironment } from './main-process-state'
+import { mainProcessState as state } from './main-process-state'
 import { createGpuAccelerationAboutPanelOptions } from '../menu/gpu-acceleration-about-panel'
+
+/** The desktop-only gpu fallback identity: the version the marker was written under, and the runtime. */
+export function gpuFallbackEnvironment(): GpuFallbackEnvironment {
+  return {
+    appVersion: app.getVersion(),
+    electronVersion: process.versions.electron ?? '',
+    platform: process.platform
+  }
+}
 
 export function createGpuCrashDiagnosticsRecorder(): GpuCrashDiagnosticsRecorder | null {
   if (process.platform !== 'win32') {
