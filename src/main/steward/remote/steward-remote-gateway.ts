@@ -16,19 +16,19 @@
  *    a ref nobody handed out is `steward_unknown_ref`, and a raw `projectId` (which contains a path)
  *    fails the ref format test before any lookup.
  */
-import type {
-  StewardRemoteCaller,
-  StewardRemoteGateway,
-  StewardRefusal
+import {
+  installStewardRemoteGateway,
+  STEWARD_RPC_ERROR_CODES,
+  type StewardRemoteCaller,
+  type StewardRemoteGateway,
+  type StewardRefusal
 } from '../../runtime/rpc/steward-read-rpc'
-import { STEWARD_RPC_ERROR_CODES } from '../../runtime/rpc/steward-read-rpc'
 import type { StewardLeaseOwner } from '../lease/lease-owner'
 import type { HumanAction } from '../../../shared/steward-m3-types'
 import type { RouterActions } from '../router/router-actions'
 import type { LedgerStore } from '../ledger/store'
 import { lookupRemoteRef, refKeyOf, unknownRefMessage } from '../ledger/store-remote-refs'
 import { addStewardChangeListener, emitStewardChanged } from '../ledger/change-notifier'
-import { installStewardRemoteGateway } from '../../runtime/rpc/steward-read-rpc'
 import {
   remoteDecisions,
   remoteOutcomes,
@@ -214,13 +214,6 @@ export function createStewardRemoteGateway(input: StewardGatewayInput): StewardR
           emitStewardChanged('project', projectId)
           return { ok: true }
         }
-        default:
-          // Unreachable through the RPC validator; kept explicit so a future action is a compile error.
-          return {
-            ok: false,
-            code: STEWARD_RPC_ERROR_CODES.refused,
-            message: 'unknown control action'
-          }
       }
     },
 

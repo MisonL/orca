@@ -418,7 +418,10 @@ export function scopeTaskIdOf(verdict: RouterVerdict): string | null {
       return verdict.retry.taskId
     case 'accept':
       return verdict.settlement.taskId
-    default:
+    case 'escalate':
+    case 'budget':
+    case 'defer':
+    case 'wait':
       return null
   }
 }

@@ -410,14 +410,19 @@ function cliLedgerList({ cliEntry, profileDir, open = false }) {
   try {
     parsed = JSON.parse(output)
   } catch {
-    throw new Error(`CLI did not print JSON for \`${args.join(' ')}\`: ${output.slice(0, 400)}`)
+    throw new Error(
+      `CLI did not print JSON for \`${args.join(' ')}\`: ${String(output).slice(0, 400)}`
+    )
   }
   if (parsed && parsed.ok === false) {
     throw new Error(
       `CLI reported ${parsed.error?.code ?? 'an error'}: ${parsed.error?.message ?? 'unknown'}`
     )
   }
-  assert(Array.isArray(parsed?.runs), `CLI output has no runs array: ${output.slice(0, 400)}`)
+  assert(
+    Array.isArray(parsed?.runs),
+    `CLI output has no runs array: ${String(output).slice(0, 400)}`
+  )
   return parsed.runs
 }
 

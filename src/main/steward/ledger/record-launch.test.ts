@@ -548,7 +548,7 @@ describe('recordLaunchFailure', () => {
             ? () => {
                 throw new Error('disk full')
               }
-            : Reflect.get(target, key, target)
+            : target[key as keyof typeof target]
       })
     )
 

@@ -2662,3 +2662,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **打包门项静态核对（2026-12-03）**：四家 IM 的五个 SDK 包（`@larksuiteoapi/node-sdk`、`@slack/socket-mode`、`@slack/web-api`、`@wecom/aibot-node-sdk`、`dingtalk-stream`）均在 `dependencies`，未被 `BUNDLED_MAIN_DEPENDENCIES` 打包，主进程构建将其 externalize；在当前安装上用 Node 24 逐个 `await import()` 全部成功（模块形态与传递依赖完整）。`asarUnpack` 含 `out/main/steward/**`，SDK 包体在 app.asar 内——Electron 的 ESM/asar 解析与 electron-builder 的 pnpm 生产依赖收集仍需真机包（`--dir` 构建）确认。本机当时 load 19–20、swap 22.9G/24.5G，未做整包构建，留待低负载窗口或构建机执行。
 
 **分支级 lint 闸门核查（2026-12-03）**：完整 `node config/scripts/run-lint.mjs` 跑完 41 步、9 步失败（5898s）。逐项核对：失败文件最后一次提交均早于本会话 IM 批次（`8294dc3456` 等 M4 历史提交），本会话提交未引入这些违规；`lint:ast-grep-gates` 与 `check:code-quality:changed` 是 `git diff` 过大导致 `ENOBUFS`/`E2BIG`（fork 相对基线的整支 diff，非代码问题）。其余为分支历史债：`audit:anti-slop`（测试里的 `Reflect.get`、`steward-test-support.ts` 模块 mock）、`audit:code-quality:type-aware`（`rules.ts` 等 switch 带 `default` 的风格告警、非行为缺口）、`check:main-sync-spawn-ratchet`（`git-evidence.ts` 同步 spawn）、`check:dead-classes`（`StewardOutcomes.tsx` 的类无 CSS 且 `StewardOutcomesPane` 只在自身测试中被引用，属未挂载死 UI）、`check:runtime-electron-ratchet`（`main-process-state.ts` 可达 electron）、`audit:code-quality:native`（runner-actions/runner-dispatch 循环、若干重复 import）、`check:max-lines-ratchet`（`router-runtime.test.ts` 1095 行，内联 disable 来自 `8294dc3456`）。本轮未改动这些文件；清理需单独立项（涉及删除死 UI、测试拆分、异步化改造与端口化，均需授权/评审）。IM 工作流自身门禁（定向/全量测试、tc:node、改动文件 oxlint）仍全绿。
+
+### 第六十八批（2026-12-04，分支机械 lint 债清理）
+
+**背景**：接上一条「分支级 lint 闸门核查」，只做机械项（重复导入、`Reflect.get`、switch 穷尽、模板字面量告警），不动架构、不删文件、不拆测试。冻结的 `ruleset-v1-*` 被 `ruleset-versions.test.ts` 用 sha256 钉死（改一个字节即红），因此那里的两条 switch 告警只能走配置豁免。
+
+**改动**
+
+- 重复导入 5 处合并：`steward-remote-gateway.ts`（`installStewardRemoteGateway` 与类型块本也是同一模块，一并并成一条）、`build-capabilities.ts`、`boot.ts`、`launch-worker.mjs`（删掉函数体中段的 `existsSync as exists` 别名导入，改用首次导入的 `existsSync`）、`steward-read-rpc.test.ts`。
+- `Reflect.get` 5 处改类型化属性访问（`target[key as keyof …]`）：`plan-recovery.test.ts`、`bind-pane-provider-session.test.ts`、`record-launch.test.ts`、`run-lifecycle.test.ts`（两处）。
+- switch 穷尽 5 处：`rules.ts` 的 `scopeTaskIdOf` 显式列出 `escalate/budget/defer/wait → null`；`steward-remote-gateway.ts` 的 `control` 删掉多余 default（四个 action 已穷尽，参数在 `controlParam` 校验层就被约束）；`steward-task-model.ts` 的 `runOutcomeNote` 补 `undefined`/`accepted → null` 并删 default；两个冻结的 `ruleset-v1-*` 只加配置豁免。
+- 告警 5 处：`router-session.test.ts` 的 `(string | 'hang')[]` 改 `string[]`；`crash-matrix.mjs` 两处 pid 数组模板改 `.join(', ')`；`crash-matrix-runtime.mjs` 两处 `output.slice()` 包 `String()`。
+- 配置豁免：`config/oxlint-code-quality-type-aware.json` 新增 override，仅对 `**/src/main/steward/router/ruleset-v1-{rules,predicates}.ts` 关闭 `typescript/switch-exhaustiveness-check`。第一次写成相对 `src/...` 无效——override 的 glob 相对配置文件所在目录解析，改成 `**/src/...` 前缀后实测生效。
+
+**验证**：受影响 10 个主进程/测试文件 248 例 + 渲染层 3 文件 55 例全绿；`pnpm tc:node` 19,867 文件 0 错；`pnpm tc:web` 16,028 文件 0 错；oxfmt 对全部改动文件 `--check` 干净；定向审计 native 0、anti-slop 0、type-aware 0（含冻结文件豁免）。全量 `audit:code-quality:type-aware` 结果见下条补记。
+
+**未动（与 lint 核查同一裁决）**：anti-slop 的 `steward-test-support.ts` 模块 mock（需依赖注入改造）、native 的 runner-actions/runner-dispatch 循环（需抽公共模块）、`check:dead-classes` 死 UI、`check:runtime-electron-ratchet`、`check:main-sync-spawn-ratchet`、`check:max-lines-ratchet`、`lint:ast-grep-gates`/`check:code-quality:changed` 的 `ENOBUFS`/`E2BIG` 工具上限——均需授权或评审，不在机械清理范围。

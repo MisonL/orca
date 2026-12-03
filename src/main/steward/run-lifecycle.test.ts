@@ -388,7 +388,7 @@ describe('closeRunsForExitedPty', () => {
               }
               return (target.finishRun as (...args: unknown[]) => void)(id, ...rest)
             }
-          : Reflect.get(target, key, target)
+          : target[key as keyof typeof target]
     })
 
     expect(closeRunsForExitedPty(failing, exit())).toEqual([second.id])
@@ -450,7 +450,7 @@ describe('observeRunExit', () => {
             ? () => {
                 throw new Error('ledger is closed')
               }
-            : Reflect.get(target, key, target)
+            : target[key as keyof typeof target]
       })
     )
 

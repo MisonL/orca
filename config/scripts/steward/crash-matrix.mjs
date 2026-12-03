@@ -190,7 +190,10 @@ async function runRound({ round, workRoot, cliEntry, seedBundle }) {
   })
   await sleep(3_000)
   const survivors1 = crash1.signalled.filter((entry) => isPidRunning(entry.pid))
-  assert(survivors1.length === 0, `pids survived kill -9: ${survivors1.map((e) => e.pid)}`)
+  assert(
+    survivors1.length === 0,
+    `pids survived kill -9: ${survivors1.map((e) => e.pid).join(', ')}`
+  )
   logStep(round, `kill -9 done: ${crash1.signalled.length} pid(s), none survived`)
 
   // 5. restart and watch for a run in the `recovering` window.
@@ -231,7 +234,7 @@ async function runRound({ round, workRoot, cliEntry, seedBundle }) {
     const survivors2 = crash2.signalled.filter((entry) => isPidRunning(entry.pid))
     assert(
       survivors2.length === 0,
-      `pids survived the second kill -9: ${survivors2.map((e) => e.pid)}`
+      `pids survived the second kill -9: ${survivors2.map((e) => e.pid).join(', ')}`
     )
     logStep(round, `second kill -9 done: ${crash2.signalled.length} pid(s), none survived`)
 

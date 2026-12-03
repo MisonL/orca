@@ -26,7 +26,7 @@ type HostSpec = {
 /** The double's call log and scripted replies; `runProcess` itself is installed below. */
 const host = vi.hoisted(() => ({
   spawned: [] as { spec: HostSpec; kills: string[]; done: (result: unknown) => void }[],
-  replies: [] as (string | 'hang')[],
+  replies: [] as string[],
   runProcess: vi.fn()
 }))
 

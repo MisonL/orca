@@ -36,8 +36,7 @@ const [profile, runId, projectDir, log, outDir] = process.argv.slice(2)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // Boot's liveness probe asks the daemon and needs a working control/stream pair: wait for the
 // daemon to publish its token before the first hello.
-import { existsSync as exists } from 'node:fs'
-for (let i = 0; i < 120 && !exists(join(profile, 'daemon', 'daemon-v55.token')); i += 1) {
+for (let i = 0; i < 120 && !existsSync(join(profile, 'daemon', 'daemon-v55.token')); i += 1) {
   await sleep(500)
 }
 const socketPath = join(profile, 'daemon', 'daemon-v55.sock')

@@ -21,8 +21,11 @@
  * and Windows/Linux — does not change those guarantees and lives on the release checklist instead of
  * inside this gate.
  */
-import { ADMISSION_PREREQUISITES, type AdmissionPrerequisite } from './trigger-model'
-import type { AvailablePrerequisites } from './trigger-model'
+import {
+  ADMISSION_PREREQUISITES,
+  type AdmissionPrerequisite,
+  type AvailablePrerequisites
+} from './trigger-model'
 
 /** The prerequisites this build has verified it can honour. */
 const IN_PLACE: ReadonlySet<AdmissionPrerequisite> = new Set(ADMISSION_PREREQUISITES)

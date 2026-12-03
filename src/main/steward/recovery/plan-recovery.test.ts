@@ -90,7 +90,7 @@ function storeWith(
 ): LedgerStore {
   return new Proxy(store, {
     get: (target, key) =>
-      key in patch ? patch[key as keyof LedgerStore] : Reflect.get(target, key, target)
+      key in patch ? patch[key as keyof LedgerStore] : target[key as keyof LedgerStore]
   })
 }
 

@@ -139,6 +139,10 @@ export function runOutcomeLabel(
  */
 export function runOutcomeNote(outcome: StewardRunOutcomeView | undefined): string | null {
   switch (outcome?.outcome) {
+    // A done row and a row with no outcome at all both add nothing to the state word.
+    case undefined:
+    case 'accepted':
+      return null
     case 'evidence-passed':
       return translate(
         'auto.components.steward.steward.ledger.model.outcomeEvidencePassed',
@@ -153,8 +157,6 @@ export function runOutcomeNote(outcome: StewardRunOutcomeView | undefined): stri
         'auto.components.steward.steward.ledger.model.outcomeNotVerified',
         'Not verified'
       )
-    default:
-      return null
   }
 }
 

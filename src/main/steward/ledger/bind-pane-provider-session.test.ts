@@ -189,7 +189,7 @@ describe('bindPaneProviderSession', () => {
             ? () => {
                 throw new Error('ledger is closed')
               }
-            : Reflect.get(target, key, target)
+            : target[key as keyof typeof target]
       })
     )
 

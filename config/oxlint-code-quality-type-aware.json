@@ -26,6 +26,15 @@
       "rules": {
         "typescript/await-thenable": "off"
       }
+    },
+    {
+      "files": [
+        "**/src/main/steward/router/ruleset-v1-rules.ts",
+        "**/src/main/steward/router/ruleset-v1-predicates.ts"
+      ],
+      "rules": {
+        "typescript/switch-exhaustiveness-check": "off"
+      }
     }
   ],
   "ignorePatterns": ["**/node_modules", "**/dist", "**/out"]

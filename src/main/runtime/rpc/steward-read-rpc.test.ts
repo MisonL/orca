@@ -21,9 +21,9 @@ import {
   installStewardRemoteGateway,
   STEWARD_REMOTE_METHODS,
   STEWARD_RPC_ERROR_CODES,
+  type StewardRemoteCaller,
   type StewardRemoteGateway
 } from './steward-read-rpc'
-import type { StewardRemoteCaller } from './steward-read-rpc'
 import type {
   StewardRemoteChange,
   StewardRemoteControlArg,

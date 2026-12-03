@@ -1,6 +1,9 @@
 import { setLedger } from './ledger/ledger-singleton'
-import { isMigrationInFlight } from './ledger/ledger-transition'
-import { openLedgerTransitioning, type TransitioningLedger } from './ledger/ledger-transition'
+import {
+  isMigrationInFlight,
+  openLedgerTransitioning,
+  type TransitioningLedger
+} from './ledger/ledger-transition'
 import { runLedgerMigration } from './ledger/run-migration'
 import { defaultLedgerPath, type LedgerStore } from './ledger/store'
 import { emitStewardChanged } from './ledger/change-notifier'
