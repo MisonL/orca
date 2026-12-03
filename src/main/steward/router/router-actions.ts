@@ -38,11 +38,7 @@ export function clearRouterActions(actions?: RouterActions): void {
  * a committed human answer, and a schedule coming due.
  */
 export type ImWriteBackHost = {
-  writeBackAnswer(input: {
-    decisionId: number
-    action: HumanAction
-    projectId: string
-  }): Promise<void>
+  writeBackAnswer(input: { decisionId: number; action: HumanAction }): Promise<void>
   notifyScheduleFired(input: {
     projectId: string
     externalId: string

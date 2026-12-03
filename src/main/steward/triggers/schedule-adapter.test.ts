@@ -153,6 +153,23 @@ describe('firing what is due', () => {
     })
   })
 
+  it('keeps firing when the notice hook throws or rejects', () => {
+    const store = makeStore()
+    const schedule = seedSchedule(store)
+    const at = new Date(2026, 10, 19, 9, 0, 0).getTime()
+    store.rollOccurrences('p1', [
+      { scheduleId: schedule.id, at },
+      { scheduleId: schedule.id, at: at + 60_000 }
+    ])
+    const notifyFired = vi.fn(() => {
+      throw new Error('notice hook failed')
+    })
+    const { pass, submitted } = harness(store, ALL_CAPABILITIES, { notifyFired })
+    pass(at + 120_000)
+    expect(submitted).toHaveLength(2)
+    expect(notifyFired).toHaveBeenCalledTimes(2)
+  })
+
   it('does not offer a refused instant as a notice', () => {
     const store = makeStore()
     const schedule = seedSchedule(store)

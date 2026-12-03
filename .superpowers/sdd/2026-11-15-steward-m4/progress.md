@@ -2547,3 +2547,21 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 
 - `src/main/steward/triggers` + `router`：49 文件 552 例全绿；`pnpm tc:node` 19,864 文件 0 错；oxlint/oxfmt 干净。
 - 仍未覆盖：运行中关闭开关只阻止派发/写回，不主动关闭已连的 socket（要等宿主 stop 或 router teardown）；微信回调 ack 语义仍只能真机验证。
+
+### 第六十一批（2026-12-03，双重复核收口）
+
+**背景**：Claude 只读复核（`ctx_d9319ccccdbd`）报告 2 阻塞 + 6 should-fix；Codex 恢复后（`ctx_90989bb1e072`，范围只到 6800c0b8ad）另报 sidecar 非原子。逐条核实后修复：
+
+- **B1 人答回写覆盖全部七个答案**：`performHumanAction` 在调用方未给 `decisionId` 时，从卡片反查 `produced.escalation.projectEventId` 对应的 decision（远端作答不再丢失）；`writeBackAnswer` 入参去掉未使用的 `projectId`（N6）。
+- **B2 钉钉 robotCode**：改为凭据 `clientId`（AppKey），不再用加密 `chatbotUserId`；注释同步。仍待真实租户定案。
+- **sidecar 原子性**：新增 `recordImTrigger`，trigger 行与 reply target 同一事务；`deliverImEvent` 改用；重投自愈只对 accepted/delivery-pending 生效（S5）。
+- **S1**：schedule 目标每次读当前 settings，不再启动快照。
+- **S2**：适配器发送失败写 `im-writeback-error:<key>` note 并抛出，不再只进 console；企微“用户先发过消息”前置仍无法本地追踪（重启遗忘），列入未覆盖。
+- **S3**：已启用但启动失败时返回 degraded runtime，写回照常记 `no-writeback-channel`；总开关关闭仍保持静默（产品选择）。
+- **S4**：非 IM trigger 的 decision 不写误导性 note。
+- **N1/N2/N3/N4**：过期回调报 expired 而非 consumed；`parseTarget` 校验 chat/url/expiry/reusable 类型；重复 `(source,tenant,appId)` 只建一个适配器；迟到 attach 的 stop 补 catch。
+- **S6 部分**：新增 schedule notify 抛错隔离、consume 过期返回 false 用例。
+
+**验证**：86 文件 1005 例全绿；`pnpm tc:node` 19,864 文件 0 错；oxlint/oxfmt 干净；变异 M17（不写 sidecar）/M18（不反查卡片 decision）/M19（用启动快照）均按预期变红并 sha 还原。
+
+**仍未覆盖/待裁定**：企微主动推送前置与 24h 窗口、`robotCode` 真实取值、lease 在 IM 启动期间丢失的宿主测试、v12 专属迁移用例、sidecar 保留期清理（仓内无触发器保留期）、总开关关闭时是否也要写 skip note（当前选择静默）。

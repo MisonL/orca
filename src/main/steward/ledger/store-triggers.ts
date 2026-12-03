@@ -81,7 +81,12 @@ export abstract class SerializedTriggerWriter extends SerializedRouterDecisionWr
    * there first.
    */
   recordTrigger(input: RecordTriggerInput): RecordTriggerResult {
-    return this.runSerializedWrite(() => {
+    return this.runSerializedWrite(() => this.insertTrigger(input))
+  }
+
+  /** The insert half, for composites that must add their own rows in the same transaction. */
+  protected insertTrigger(input: RecordTriggerInput): RecordTriggerResult {
+    {
       const state = input.state.kind
       const skipReason = input.state.kind === 'skipped' ? input.state.reason : null
       const { changes } = this.db
@@ -113,7 +118,7 @@ export abstract class SerializedTriggerWriter extends SerializedRouterDecisionWr
         throw new Error(`steward ledger holds no trigger ${input.externalId} after a conflict`)
       }
       return { recorded: false, id: row.id, state: row.state as ExternalEventState['kind'] }
-    })
+    }
   }
 
   /** The triggers of one origin, oldest first — what "is a task already working on this?" reads. */

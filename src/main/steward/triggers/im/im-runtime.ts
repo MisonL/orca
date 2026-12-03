@@ -48,11 +48,7 @@ export type ImRuntimeInput = {
 export type ImRuntimeHandle = {
   stop(): Promise<void>
   /** The "a person answered a card" write-back entry. */
-  writeBackAnswer(input: {
-    decisionId: number
-    action: HumanAction
-    projectId: string
-  }): Promise<void>
+  writeBackAnswer(input: { decisionId: number; action: HumanAction }): Promise<void>
   /** The "a schedule came due" write-back entry, sent to the project's first bound chat. */
   notifyScheduleFired(input: {
     projectId: string
@@ -85,7 +81,15 @@ export async function startImRuntime(input: ImRuntimeInput): Promise<ImRuntimeHa
   }
   const adapters = new Map<string, ImAdapter>()
   const bySource = new Map<ImSource, ImAdapter>()
+  const seen = new Set<string>()
   for (const connection of settings.connections ?? []) {
+    const key = connectionKey(connection)
+    // `startImIngress` starts only the first connection of one identity; building a second adapter
+    // for the same key would leave write-back holding one that never started.
+    if (seen.has(key)) {
+      continue
+    }
+    seen.add(key)
     const entry = credentialFor(loaded.credentials, connection.credentialRef, connection.source)
     if (entry === null) {
       console.warn(`[steward] IM connection ${connection.id} has no credential entry; skipped`)
@@ -96,7 +100,7 @@ export async function startImRuntime(input: ImRuntimeInput): Promise<ImRuntimeHa
       console.warn(`[steward] IM connection ${connection.id} cannot start; skipped`)
       continue
     }
-    adapters.set(connectionKey(connection), adapter)
+    adapters.set(key, adapter)
     if (!bySource.has(connection.source)) {
       bySource.set(connection.source, adapter)
     }
@@ -170,11 +174,14 @@ export async function startImRuntime(input: ImRuntimeInput): Promise<ImRuntimeHa
       })
     },
     async notifyScheduleFired(fired) {
+      // Read the binding now, not at start: a chat added or unbound while IM runs is what the next
+      // due instant must use.
+      const current = input.settings()
       await writeBackScheduleNotice(context, {
         projectId: fired.projectId,
         externalId: fired.externalId,
         text: fired.text,
-        target: scheduleTarget(settings, fired.projectId)
+        target: current?.enabled === true ? scheduleTarget(current, fired.projectId) : null
       })
     }
   }
@@ -248,13 +255,44 @@ async function buildDefaultAdapter(
       const gateway = await createDingtalkSdkGateway({
         clientId: entry.clientId,
         clientSecret: entry.clientSecret,
-        robotCode: connection.appId
+        // Design §5.3: chatbotUserId identifies the bot, but the OpenAPI robotCode is the app's
+        // AppKey (the credential's clientId). Using the (encrypted) chatbot id would fail every send.
+        robotCode: entry.clientId
       })
       return createDingtalkAdapter({ connection, gateway })
     }
     case 'wecom-callback':
       // API-mode callback is deferred (§5.3 revision): no public callback in this build.
       return null
+  }
+}
+
+/**
+ * A runtime whose platform connections could not start (bad credential file, handshake failure).
+ * It sends nothing and says so: the two write-back entries still record `no-writeback-channel`, so
+ * the brief shows what did not go out instead of the failure living only in a console line.
+ */
+export function createDegradedImRuntime(
+  store: LedgerStore,
+  now: () => number = Date.now
+): ImRuntimeHandle {
+  const context = { store, adapters: (): ImAdapter | null => null, now }
+  return {
+    async stop() {},
+    async writeBackAnswer(answer) {
+      await writeBackDecisionAnswer(context, {
+        decisionId: answer.decisionId,
+        text: `管家：${ANSWER_TEXT[answer.action]}`
+      })
+    },
+    async notifyScheduleFired(fired) {
+      await writeBackScheduleNotice(context, {
+        projectId: fired.projectId,
+        externalId: fired.externalId,
+        text: fired.text,
+        target: null
+      })
+    }
   }
 }
 

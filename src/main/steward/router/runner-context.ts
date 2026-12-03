@@ -77,11 +77,7 @@ export type RouterDeps = {
    * the trigger came from. Optional — builds without IM have no way to send — and best-effort: a
    * failure must never undo an answer the ledger already recorded.
    */
-  writeBackAnswer?(input: {
-    decisionId: number
-    action: HumanAction
-    projectId: string
-  }): Promise<void> | void
+  writeBackAnswer?(input: { decisionId: number; action: HumanAction }): Promise<void> | void
   /**
    * How the host places a worktree id (M4 §7). A folder workspace id, `folder:<id>`, carries no
    * path; with an answer the dispatcher creates the per-task workspace under it, and a null answer

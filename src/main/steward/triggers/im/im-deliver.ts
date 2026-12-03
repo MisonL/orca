@@ -39,8 +39,11 @@ export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Pro
   const existing = input.store.getTrigger(event.externalId)
   if (existing !== null) {
     // A crash between the trigger row and its sidecar leaves an accepted event with nowhere to
-    // answer. The platform's replay is the one chance to heal that without a second judgement.
-    saveReplyTarget(input.store, event, existing.projectId)
+    // answer. The platform's replay is the one chance to heal that without a second judgement —
+    // but a skipped or merged event never had a write-back path, so it must not gain one.
+    if (existing.state === 'accepted' || existing.state === 'delivery-pending') {
+      saveReplyTarget(input.store, event, existing.projectId)
+    }
     return existing.state === 'delivery-pending' ? submitPending(input, existing) : 'duplicate'
   }
   const resolved = resolveBinding(input.connections, event.chat)
@@ -89,22 +92,33 @@ export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Pro
     return 'blocked'
   }
 
-  const recorded = input.store.recordTrigger({
-    id: randomUUID(),
-    projectId,
-    source: 'im',
-    externalId: event.externalId,
-    originKey: event.originKey,
-    summary,
-    state: { kind: 'delivery-pending' },
-    at: event.receivedAt
-  })
+  // One transaction: an accepted event and the place its answer goes must not be separable by a
+  // crash, or the platform's replay would resubmit an event whose target is already lost.
+  const recorded = input.store.recordImTrigger(
+    {
+      id: randomUUID(),
+      projectId,
+      source: 'im',
+      externalId: event.externalId,
+      originKey: event.originKey,
+      summary,
+      state: { kind: 'delivery-pending' },
+      at: event.receivedAt
+    },
+    event.reply.kind === 'none'
+      ? null
+      : {
+          externalId: event.externalId,
+          projectId,
+          source: event.source,
+          targetJson: JSON.stringify(event.reply),
+          createdAt: event.receivedAt,
+          expiresAt: event.reply.kind === 'callback' ? event.reply.expiresAt : null
+        }
+  )
   if (!recorded.recorded) {
     return 'duplicate'
   }
-  // The sidecar is written with the admission so a human answer can be routed back even after a
-  // restart; a target that cannot be written back is never stored.
-  saveReplyTarget(input.store, event, projectId)
   const row = input.store.getTrigger(event.externalId)
   return submitPending(input, row ?? pendingRow(event, projectId, summary))
 }

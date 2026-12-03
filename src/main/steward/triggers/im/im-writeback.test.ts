@@ -120,6 +120,41 @@ describe('writeBackImTarget', () => {
     expect(send).toHaveBeenCalledWith(CHAT, 'late')
   })
 
+  it('names expiry rather than consumption when the callback itself has expired', async () => {
+    const store = makeStore()
+    seeded(
+      store,
+      {
+        kind: 'callback',
+        url: 'https://example.invalid/hook',
+        expiresAt: NOW - 1,
+        reusable: false
+      },
+      NOW + 60_000
+    )
+    const { registry, send } = adapters()
+    expect(
+      await writeBackImTarget(
+        { store, adapters: registry, now: () => NOW },
+        { externalId: 'im:tenant-a:app-1:feishu:chat-1:day:msg-1', projectId: 'p1', text: 'a' }
+      )
+    ).toEqual({ outcome: 'skipped', reason: 'expired' })
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('refuses a malformed chat target before calling an adapter', async () => {
+    const store = makeStore()
+    seeded(store, { kind: 'chat', chat: {} } as unknown as ImReplyTarget)
+    const { registry, send } = adapters()
+    expect(
+      await writeBackImTarget(
+        { store, adapters: registry, now: () => NOW },
+        { externalId: 'im:tenant-a:app-1:feishu:chat-1:day:msg-1', projectId: 'p1', text: 'a' }
+      )
+    ).toEqual({ outcome: 'skipped', reason: 'no-writeback-channel' })
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('records no-writeback-channel when the event never carried a target', async () => {
     const store = makeStore()
     const { registry, send } = adapters()
@@ -147,6 +182,28 @@ describe('writeBackImTarget', () => {
   })
 })
 
+describe('writeBackImTarget failures', () => {
+  it('records a send failure so the brief does not read it as delivered', async () => {
+    const store = makeStore()
+    seeded(store, CHAT)
+    const send = vi.fn(async () => {
+      throw new Error('platform answered 500')
+    })
+    await expect(
+      writeBackImTarget(
+        { store, adapters: () => ({ canReceive: false, send }), now: () => NOW },
+        { externalId: 'im:tenant-a:app-1:feishu:chat-1:day:msg-1', projectId: 'p1', text: 'a' }
+      )
+    ).rejects.toThrow('answered 500')
+    expect(store.listProjectEvents('p1')).toMatchObject([
+      {
+        kind: 'note',
+        dedupeKey: 'im-writeback-error:im-writeback:im:tenant-a:app-1:feishu:chat-1:day:msg-1'
+      }
+    ])
+  })
+})
+
 describe('writeBackDecisionAnswer', () => {
   it('resolves the answered decision back to its IM event', async () => {
     const store = makeStore()
@@ -167,6 +224,25 @@ describe('writeBackDecisionAnswer', () => {
       )
     ).toEqual({ outcome: 'sent' })
     expect(send).toHaveBeenCalledWith(CHAT, 'accepted')
+  })
+
+  it('does not write an IM note for a decision that was not an IM trigger', async () => {
+    const store = makeStore()
+    store.claimTrigger({
+      projectId: 'p1',
+      taskId: null,
+      runId: null,
+      triggerId: 'sched:s1:1',
+      inputJson: '{}'
+    })
+    const { registry } = adapters()
+    expect(
+      await writeBackDecisionAnswer(
+        { store, adapters: registry, now: () => NOW },
+        { decisionId: 1, text: 'accepted' }
+      )
+    ).toEqual({ outcome: 'skipped', reason: 'no-writeback-channel' })
+    expect(store.listProjectEvents('p1')).toEqual([])
   })
 
   it('refuses a decision no ledger row is recorded for', async () => {

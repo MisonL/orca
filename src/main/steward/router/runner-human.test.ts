@@ -39,8 +39,50 @@ describe('router runner: human answers', () => {
     })
     expect(writeBackAnswer).toHaveBeenCalledWith({
       decisionId: decision.id,
-      action: 'approve-dispatch-once',
-      projectId: 'p1'
+      action: 'approve-dispatch-once'
+    })
+  })
+
+  it('resolves the card’s decision for an answer that names none (remote answers)', async () => {
+    const writeBackAnswer = vi.fn(async () => {})
+    const r = makeRunner({ writeBackAnswer })
+    seedRunningRun(s.state.store, { runId: 'r-resolve', taskId: 't1', lastEventAt: NOW })
+    s.state.store.appendProjectEventOnce({
+      projectId: 'p1',
+      kind: 'router-error',
+      dedupeKey: 'failure:r-resolve',
+      runId: 'r-resolve',
+      taskId: 't1',
+      payload: '{}'
+    })
+    const card = s.state.store
+      .listProjectEvents('p1')
+      .find((event) => event.dedupeKey === 'failure:r-resolve')
+    if (card === undefined) {
+      throw new Error('the card was not written')
+    }
+    const claim = s.state.store.claimTrigger({
+      projectId: 'p1',
+      taskId: 't1',
+      runId: 'r-resolve',
+      triggerId: 'im:t:a:feishu:c:thread:m-1',
+      inputJson: '{}'
+    })
+    s.state.store.settleDecision(claim.id, {
+      rule: 'escalate-ambiguous',
+      verdictKind: 'escalate',
+      reason: 'a card',
+      producedJson: JSON.stringify({
+        escalation: { projectEventId: card.id, kind: 'router-error' }
+      }),
+      snapshotJson: '{}',
+      snapshotDigest: 'seeded',
+      ruleVersion: 1
+    })
+    await r.handleHumanAction({ action: 'acknowledge', targetId: `event:${String(card.id)}` })
+    expect(writeBackAnswer).toHaveBeenCalledWith({
+      decisionId: claim.id,
+      action: 'acknowledge'
     })
   })
 

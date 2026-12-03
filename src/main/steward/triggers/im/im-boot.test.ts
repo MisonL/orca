@@ -136,14 +136,26 @@ describe('startStewardIm', () => {
     await runtime.stop()
   })
 
-  it('keeps the router alive when the credential file is unusable', async () => {
+  it('keeps the router alive and makes missing write-back visible when credentials are unusable', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'steward-im-boot-'))
+    const store = makeStore()
     const runtime = await startStewardIm({
       settings: () => SETTINGS,
       ledgerPath: join(dir, 'ledger.db'),
-      store: makeStore(),
-      submit: vi.fn()
+      store,
+      submit: vi.fn(),
+      now: () => NOW
     })
-    expect(runtime).toBeNull()
+    expect(runtime).not.toBeNull()
+    await runtime?.notifyScheduleFired({
+      projectId: 'p1',
+      externalId: 'sched:s1:9',
+      text: '早报',
+      at: NOW
+    })
+    expect(store.listProjectEvents('p1')).toMatchObject([
+      { kind: 'note', dedupeKey: 'schedule-writeback:sched:s1:9' }
+    ])
+    await runtime?.stop()
   })
 })

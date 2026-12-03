@@ -62,6 +62,11 @@ export async function writeBackImTarget(
     }
     return skip(context, input.projectId, `im-writeback:${input.externalId}`, 'expired')
   }
+  if (target.kind === 'callback' && target.expiresAt <= now) {
+    // The row's own expiry can lag the target's platform deadline; a callback past its deadline is
+    // expired, not consumed — the distinction is what tells an operator whether a retry is possible.
+    return skip(context, input.projectId, `im-writeback:${input.externalId}`, 'expired')
+  }
   // A one-time callback is spent before the send: two answers racing must not both reach the URL.
   // A failed send then leaves nothing to retry, which is why the caller is told `sent` only after
   // the promise resolves.
@@ -84,7 +89,9 @@ export async function writeBackDecisionAnswer(
   input: { decisionId: number; text: string }
 ): Promise<ImWritebackResult> {
   const decision = context.store.getDecision(input.decisionId)
-  if (decision === null) {
+  if (decision === null || !decision.triggerId.startsWith('im:')) {
+    // Not an IM-origin judgement (a schedule, a run ending, a desktop message): there is no IM
+    // conversation to mirror to, and a note about it would only pollute the project's event stream.
     return { outcome: 'skipped', reason: 'no-writeback-channel' }
   }
   return await writeBackImTarget(context, {
@@ -129,7 +136,13 @@ async function sendThrough(
   if (adapter === null) {
     return skip(context, projectId, key.dedupeKey, 'no-writeback-channel')
   }
-  await adapter.send(target, text)
+  try {
+    await adapter.send(target, text)
+  } catch (error) {
+    // A platform failure must be as visible as a missing channel: console alone reads as delivered.
+    recordFailure(context, projectId, `im-writeback-error:${key.dedupeKey}`)
+    throw error
+  }
   return { outcome: 'sent' }
 }
 
@@ -139,20 +152,55 @@ function parseTarget(targetJson: string): ImReplyTarget | null {
     if (typeof parsed !== 'object' || parsed === null || !('kind' in parsed)) {
       return null
     }
-    const kind = (parsed as { kind: unknown }).kind
-    if (kind === 'chat' && 'chat' in parsed) {
-      return parsed as ImReplyTarget
+    const value = parsed as Record<string, unknown>
+    if (value.kind === 'chat' && isChat(value.chat)) {
+      return { kind: 'chat', chat: value.chat }
     }
-    if (kind === 'callback' && 'url' in parsed && 'expiresAt' in parsed && 'reusable' in parsed) {
-      return parsed as ImReplyTarget
+    if (
+      value.kind === 'callback' &&
+      typeof value.url === 'string' &&
+      typeof value.expiresAt === 'number' &&
+      typeof value.reusable === 'boolean' &&
+      (value.chat === undefined || isChat(value.chat))
+    ) {
+      return value as ImReplyTarget
     }
-    if (kind === 'none') {
-      return parsed as ImReplyTarget
+    if (value.kind === 'none') {
+      return { kind: 'none' }
     }
     return null
   } catch {
     return null
   }
+}
+
+/** A failed send, recorded once per target; the caller still sees the rejection. */
+function recordFailure(context: ImWritebackContext, projectId: string, dedupeKey: string): void {
+  const wrote = context.store.appendProjectEventOnce({
+    projectId,
+    kind: 'note',
+    dedupeKey,
+    payload: JSON.stringify({
+      detail: 'IM 写回发送失败（平台侧错误）。这条记录在接班会上可见，不会被当作已发送。'
+    }),
+    at: context.now()
+  })
+  if (wrote) {
+    emitStewardChanged('project', projectId)
+  }
+}
+
+function isChat(value: unknown): value is ImChat {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const chat = value as Record<string, unknown>
+  return (
+    typeof chat.tenant === 'string' &&
+    typeof chat.appId === 'string' &&
+    isImSource(String(chat.source)) &&
+    typeof chat.chatId === 'string'
+  )
 }
 
 function skip(

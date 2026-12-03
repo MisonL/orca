@@ -210,8 +210,7 @@ describe('startRouterRuntime', () => {
     })
     expect(im.writeBackAnswer).toHaveBeenCalledWith({
       decisionId: card.decisionId,
-      action: 'acknowledge',
-      projectId: 'p1'
+      action: 'acknowledge'
     })
     wiring.dispose()
     await settle()

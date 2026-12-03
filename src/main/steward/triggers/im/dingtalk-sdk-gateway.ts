@@ -30,7 +30,7 @@ type DingtalkSdkModule = {
 export type DingtalkSdkGatewayInput = {
   clientId: string
   clientSecret: string
-  /** The Stream bot's `chatbotUserId`; the robot API's `robotCode`. */
+  /** The robot API's `robotCode` — the app's AppKey (credential `clientId`), not the chatbot id. */
   robotCode: string
 }
 

@@ -18,7 +18,7 @@ import { thisBuildPrerequisites } from '../build-capabilities'
 import type { AvailablePrerequisites } from '../trigger-model'
 import { createImChatRateGate } from './im-rate-gate'
 import type { ImCredentialEntry } from './im-credentials'
-import { startImRuntime, type ImRuntimeHandle } from './im-runtime'
+import { createDegradedImRuntime, startImRuntime, type ImRuntimeHandle } from './im-runtime'
 import type { ImWriteBackHost } from '../../router/router-actions'
 import { deliverImEvent, deliverImRejection } from './im-deliver'
 import type { ImAdapter } from './im-types'
@@ -95,7 +95,9 @@ export async function startStewardIm(input: StewardImBootInput): Promise<ImRunti
     })
   } catch (error) {
     console.error('[steward] IM did not start; the router keeps judging without it:', error)
-    return null
+    // Enabled but broken is not "off": keep the write-back entries alive so every skipped send is
+    // recorded and visible in the brief rather than silently dropped.
+    return createDegradedImRuntime(input.store, now)
   }
 }
 
@@ -124,7 +126,9 @@ export function forwardImHandle(): {
     attach(next) {
       handle = next
       if (stopped) {
-        void next?.stop()
+        void next?.stop().catch((error: unknown) => {
+          console.error('[steward] IM runtime stop after a late attach failed:', error)
+        })
       }
     },
     stop: async () => {

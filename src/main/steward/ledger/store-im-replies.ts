@@ -6,7 +6,11 @@
  * with its platform window. Keeping the target here also keeps one-time URLs out of every trigger
  * read and RPC payload.
  */
-import { SerializedTriggerWriter } from './store-triggers'
+import {
+  SerializedTriggerWriter,
+  type RecordTriggerInput,
+  type RecordTriggerResult
+} from './store-triggers'
 
 export type StewardImReply = {
   externalId: string
@@ -31,6 +35,11 @@ export type SaveImReplyInput = {
 export type StewardImReplyStore = {
   /** Insert or replace one event's target; a replay keeps any earlier consumption. */
   saveImReply(input: SaveImReplyInput): void
+  /**
+   * The trigger row and its reply target in one transaction: an accepted event must never exist
+   * without the target it was accepted with, even if the process dies between the two.
+   */
+  recordImTrigger(input: RecordTriggerInput, reply: SaveImReplyInput | null): RecordTriggerResult
   getImReply(externalId: string): StewardImReply | null
   /** Mark a one-time target used; false when it was already used or has expired. */
   consumeImReply(externalId: string, now: number): boolean
@@ -40,7 +49,21 @@ const REPLY_COLUMNS = 'externalId, projectId, source, targetJson, createdAt, exp
 
 export abstract class SerializedImReplyWriter extends SerializedTriggerWriter {
   saveImReply(input: SaveImReplyInput): void {
-    this.runSerializedWrite(() => {
+    this.runSerializedWrite(() => this.upsertImReply(input))
+  }
+
+  recordImTrigger(input: RecordTriggerInput, reply: SaveImReplyInput | null): RecordTriggerResult {
+    return this.runSerializedWrite(() => {
+      const result = this.insertTrigger(input)
+      if (result.recorded && reply !== null) {
+        this.upsertImReply(reply)
+      }
+      return result
+    })
+  }
+
+  protected upsertImReply(input: SaveImReplyInput): void {
+    {
       this.db
         .prepare(
           `INSERT INTO steward_im_replies (${REPLY_COLUMNS})
@@ -60,7 +83,7 @@ export abstract class SerializedImReplyWriter extends SerializedTriggerWriter {
           input.createdAt,
           input.expiresAt
         )
-    })
+    }
   }
 
   getImReply(externalId: string): StewardImReply | null {

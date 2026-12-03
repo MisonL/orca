@@ -140,6 +140,30 @@ describe('deliverImEvent', () => {
     expect(context.store.getImReply(message.externalId)?.targetJson).toContain('callback')
   })
 
+  it('does not give a skipped event a reply target when the platform replays it', async () => {
+    const context = input()
+    const message = event({
+      reply: {
+        kind: 'callback',
+        url: 'https://example.invalid/hook',
+        expiresAt: NOW + 1_000,
+        reusable: true
+      }
+    })
+    context.store.recordTrigger({
+      id: 'skipped',
+      projectId: 'p1',
+      source: 'im',
+      externalId: message.externalId,
+      originKey: message.originKey,
+      summary: 'refused earlier',
+      state: { kind: 'skipped', reason: 'rate-limited' },
+      at: NOW
+    })
+    expect(await deliverImEvent(context, message)).toBe('duplicate')
+    expect(context.store.getImReply(message.externalId)).toBeNull()
+  })
+
   it('answers a replay as duplicate and does not submit twice', async () => {
     const context = input()
     const message = event()

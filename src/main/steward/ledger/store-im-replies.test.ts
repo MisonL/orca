@@ -24,6 +24,37 @@ describe('steward im replies', () => {
     })
   })
 
+  it('writes the trigger and its target in one call, and a duplicate keeps the first target', () => {
+    const store = makeStore()
+    const trigger = {
+      id: 't-1',
+      projectId: 'p1',
+      source: 'im',
+      externalId: 'im:t:a:feishu:c:d:msg-atomic',
+      originKey: 'im:t:a:feishu:c:d',
+      summary: 'atomic',
+      state: { kind: 'delivery-pending' as const },
+      at: NOW
+    }
+    const reply = {
+      externalId: trigger.externalId,
+      projectId: 'p1',
+      source: 'feishu',
+      targetJson: JSON.stringify({ kind: 'none' }),
+      createdAt: NOW,
+      expiresAt: null
+    }
+    expect(store.recordImTrigger(trigger, reply)).toMatchObject({ recorded: true })
+    expect(store.getTrigger(trigger.externalId)?.state).toBe('delivery-pending')
+    expect(store.getImReply(trigger.externalId)?.targetJson).toBe('{"kind":"none"}')
+    const second = store.recordImTrigger(trigger, {
+      ...reply,
+      targetJson: JSON.stringify({ kind: 'none', second: true })
+    })
+    expect(second.recorded).toBe(false)
+    expect(store.getImReply(trigger.externalId)?.targetJson).toBe('{"kind":"none"}')
+  })
+
   it('consumes a one-time callback target exactly once', () => {
     const store = makeStore()
     store.saveImReply({
@@ -56,6 +87,20 @@ describe('steward im replies', () => {
       expiresAt: NOW - 1
     })
     expect(store.getImReply('expired')?.expiresAt).toBe(NOW - 1)
+  })
+
+  it('refuses to consume a row past its expiry, leaving it unconsumed', () => {
+    const store = makeStore()
+    store.saveImReply({
+      externalId: 'expired-consume',
+      projectId: 'p1',
+      source: 'wecom',
+      targetJson: JSON.stringify({ kind: 'none' }),
+      createdAt: NOW,
+      expiresAt: NOW - 1
+    })
+    expect(store.consumeImReply('expired-consume', NOW)).toBe(false)
+    expect(store.getImReply('expired-consume')?.consumedAt).toBeNull()
   })
 
   it('replaces the target when the same event is recorded again', () => {

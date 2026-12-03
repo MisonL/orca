@@ -19,7 +19,7 @@ const TOKEN_SKEW_MS = 60_000
 export type DingtalkRobotInput = {
   clientId: string
   clientSecret: string
-  /** The Stream bot's `chatbotUserId`, which the robot API calls `robotCode`. */
+  /** The app's AppKey (credential `clientId`), which the robot OpenAPI calls `robotCode`. */
   robotCode: string
   fetchImpl?: typeof fetch
   now?: () => number

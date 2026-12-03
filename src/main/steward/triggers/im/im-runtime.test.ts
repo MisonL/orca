@@ -103,8 +103,7 @@ describe('startImRuntime', () => {
     expect(fake.started).toHaveBeenCalledTimes(1)
     await runtime.writeBackAnswer({
       decisionId: claim.id,
-      action: 'approve-dispatch-once',
-      projectId: 'p1'
+      action: 'approve-dispatch-once'
     })
     expect(send).toHaveBeenCalledWith(CHAT, expect.stringContaining('批准'))
     await runtime.stop()
@@ -132,6 +131,47 @@ describe('startImRuntime', () => {
     await runtime.stop()
   })
 
+  it('reads the schedule’s chat binding from the current settings, not the startup snapshot', async () => {
+    let live: StewardImSettings = SETTINGS
+    const send = vi.fn(async () => {})
+    const fake = fakeAdapter(send)
+    const runtime = await startImRuntime({
+      settings: () => live,
+      credentialsPath: CREDENTIALS,
+      store: makeStore(),
+      ...handlers,
+      now: () => NOW,
+      buildAdapter: async () => fake.adapter
+    })
+    const first = SETTINGS.connections?.[0]
+    if (first === undefined) {
+      throw new Error('the fixture has no connection')
+    }
+    live = {
+      enabled: true,
+      connections: [
+        {
+          ...first,
+          projects: [{ ...first.projects[0], chats: ['chat-2'] }]
+        }
+      ]
+    }
+    await runtime.notifyScheduleFired({
+      projectId: 'p1',
+      externalId: 'sched:s1:2',
+      text: '早报',
+      at: NOW
+    })
+    expect(send).toHaveBeenCalledWith(
+      {
+        kind: 'chat',
+        chat: { tenant: 'tenant-a', appId: 'app-1', source: 'feishu', chatId: 'chat-2' }
+      },
+      '早报'
+    )
+    await runtime.stop()
+  })
+
   it('records no-writeback-channel when a schedule’s project has no bound chat', async () => {
     const store = makeStore()
     const fake = fakeAdapter(vi.fn(async () => {}))
@@ -152,6 +192,23 @@ describe('startImRuntime', () => {
     expect(store.listProjectEvents('other-project')).toMatchObject([
       { kind: 'note', dedupeKey: 'schedule-writeback:sched:s2:1' }
     ])
+    await runtime.stop()
+  })
+
+  it('builds one adapter for a duplicated (source, tenant, appId) identity', async () => {
+    const first = SETTINGS.connections?.[0]
+    if (first === undefined) {
+      throw new Error('the fixture has no connection')
+    }
+    const buildAdapter = vi.fn(async () => fakeAdapter(vi.fn(async () => {})).adapter)
+    const runtime = await startImRuntime({
+      settings: () => ({ enabled: true, connections: [first, { ...first, id: 'dup' }] }),
+      credentialsPath: CREDENTIALS,
+      store: makeStore(),
+      ...handlers,
+      buildAdapter
+    })
+    expect(buildAdapter).toHaveBeenCalledTimes(1)
     await runtime.stop()
   })
 
@@ -215,8 +272,7 @@ describe('startImRuntime', () => {
     live = { enabled: false, connections: SETTINGS.connections }
     await runtime.writeBackAnswer({
       decisionId: claim.id,
-      action: 'acknowledge',
-      projectId: 'p1'
+      action: 'acknowledge'
     })
     expect(send).not.toHaveBeenCalled()
     expect(
@@ -314,8 +370,7 @@ describe('startImRuntime', () => {
     await runtime.stop()
     await runtime.writeBackAnswer({
       decisionId: claim.id,
-      action: 'accept-output',
-      projectId: 'p1'
+      action: 'accept-output'
     })
     expect(send).not.toHaveBeenCalled()
     expect(
