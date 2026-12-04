@@ -2733,3 +2733,17 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 样式：`StewardOutcomes.tsx` 的 `steward-outcomes*`/`steward-outcome-*` 十个孤儿类名换成与兄弟面板一致的 token 类（`space-y-3`、`text-xs font-semibold uppercase tracking-wide text-muted-foreground`、行 `flex flex-wrap items-baseline gap-x-2 rounded-md bg-muted/40 px-3 py-1.5 text-xs` 等），`data-state` 保留；测试选择器 `ul.steward-outcomes-list` 改 `ul`。
 
 **验证**：两测试套件 41/41；`StewardOutcomes` 两套件 11/11；**`check:dead-classes` exit 0**（全 renderer 扫描）；**`check:max-lines-ratchet` exit 0**（「4 grandfathered entries」，无新增豁免）；5 个改动文件 oxlint 默认/anti-slop rc=0、oxfmt 干净；pre-commit（lint-staged：oxlint×3 + ast-grep + react-doctor + oxfmt）全过。提交 `04e68ab1c1`，已快进本地 `main`；未 push、未提 PR。**至此 41 步闸门此前 9 步红全部收口**：anti-slop/type-aware/native/runtime-electron/main-sync-spawn/dead-classes/max-lines 七步以真实 gate 命令验证转绿；ast-grep-gates 与 changed-quality 两步的崩溃（ENOBUFS/E2BIG）已修、小范围 0 findings，但本 fork 22k 文件 diff 下全量跑仍不实用——这是基线口径问题，留待评审。
+
+### 第七十三批（2026-12-04，全量 41 步闸门首跑 + 两步真红修复）
+
+**背景**：批次 72 后首次把 41 步闸门完整跑完——`ORCA_CODE_QUALITY_BASE=ddc17ff6ff node config/scripts/run-lint.mjs --timings`（ddc17ff6ff 即本 lint 栈起点，diff 50 文件；不绑 base 时默认 origin/main = 全 fork 8002 提交/22k 文件 diff，这正是此前两步「慢」的根因——AGENTS.md 本来就写明 `ORCA_CODE_QUALITY_BASE` 是栈式开发的法定 knob）。结果 39/41 绿，2 步真红，且都落在本栈改过的文件上。
+
+**发现与修复**
+
+- `audit:anti-slop`：新拆的 `router-runtime.test-support.ts` 里两条 `vi.mock` 未被豁免。根因是拼写——override 名单是 `**/*-test-support.{ts,tsx}`（连字符），而该文件名是 `.test-support`（点号）；`steward-test-support.ts` 一直是连字符所以能豁免。修法：`git mv` 改为 `router-runtime-test-support.ts`（与兄弟文件约定一致），**不动门禁配置**。
+- tsc 补漏：`router-runtime-rulings.test.ts` 用了 `LedgerStore` 类型但没导入——vitest 不做类型检查所以批次 72 未暴露，`pnpm tc:node` 首跑报 TS2304 ×3。补 `import type { LedgerStore } from '../ledger/store'`。
+- `lint:ast-grep-gates`（flaky ratchet，这 5 个文件基线允许 0）：`router-session.test.ts` 4 处 5ms 真实等待 → `await vi.waitFor(() => expect(host.spawned).toHaveLength(1))`（规则自己推荐的条件等待）；`steward-read-rpc.test.ts` 3 处暂停夹具 `Date.now()±60s` → 固定远未来/远过去常数 `ACTIVE_PAUSE_UNTIL=4_102_444_800_000` / `EXPIRED_PAUSE_UNTIL=1_000_000_000_000`；`record-launch.test.ts`、`run-lifecycle.test.ts` 各 1 处无时序含义的 `Date.now()` → 固定纪元 `1_700_000_000_000`；`router-runtime.test.ts` 4 处（3 个预算 dayKey + 1 个静默窗口 `at`）是真实时钟依赖——dayKey 必须等于运行时自己按真实时钟算出的当天——按规则注明的方式加 `// ast-grep-ignore: test-no-wall-clock -- <理由>`，不把整套件改成 fake Date（那会改变 41 个用例的时间模型，风险大于收益）。
+
+**验证**：6 个受影响套件 **174/174**；`ORCA_CODE_QUALITY_BASE=ddc17ff6ff pnpm run lint:ast-grep-gates` **exit 0**（「flaky-test-pattern ratchet OK — 3045 grandfathered」）；`pnpm run audit:anti-slop` **exit 0**；`ORCA_CODE_QUALITY_BASE=ddc17ff6ff pnpm run check:code-quality:changed` **exit 0**（47 文件，React Doctor/design system/ast-grep/casting SAFETY 四路 0 findings——这是本批唯一输入真正变化的另一步）；`pnpm tc:node` 19,870 文件 **0 错**；修复前对 5 个文件复扫 flaky 规则 0 命中、改名后 anti-slop 单文件 rc=0。提交 `34b69d0769`，已快进本地 `main`；未 push、未提 PR。
+
+**闸门终态**：首跑全量 39/41 → 修复后按各自原命令复跑 2 个红步 + changed-quality + tc:node，最终树全绿。其余 38 步在首跑中为绿，本批之后仅新增测试等待方式/固定时间戳/注释/纯类型导入，无涉及其输入的语义变化，故未再整体重跑（2.2 小时、load≈160，增量信息近零）。
