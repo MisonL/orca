@@ -2722,3 +2722,14 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 测试：`buildSnapshot`/`collectEvidence`/`collectChangedFiles`/`collectOutcomeTaskFacts`/`ensureTaskWorkspace` 等调用加 await 并转 async；git reader 桩改 async；修了 `runner-external.test.ts` 里 `...buildSnapshot(...)` 展开 Promise 的问题（改 `...(await buildSnapshot(...))`）——这是全量跑出来的唯一行为型失败（竞态用例拿到空快照）。
 
 **验证**：`pnpm tc:node` 19,868 文件 0 错；`router` + `worktree` + `outcomes` 25 文件 382 例全绿；IPC steward 4 文件 66 例——整批 30s 超时是负载型（load≈20），单文件 `--testTimeout=120000` 复跑全绿；改动 18 文件的 oxlint/oxfmt/anti-slop/native/type-aware 全部 0。`check:main-sync-spawn-ratchet` **exit 0**（55 处遗留、42 个 legacy 文件，`git-evidence.ts` 已移出名单）；steward 全量 112 文件 1289 例 + 宿主两测试 46 例全绿。
+
+### 第七十二批（2026-12-04，拆测试清 max-lines + 成果面板换设计 token 清 dead-classes）
+
+**背景**：41 步闸门只剩两步红，且互不相关——(a) `router-runtime.test.ts` 1095 行且内联 `max-lines` 禁用不在 baseline；棘轮只许收缩、禁止新增豁免，正解是拆文件。(b) `dead-classes` 唯一命中是 `StewardOutcomes.tsx` 的 10 个无 CSS 类名。**此前面板「未挂载、可删」的结论经核实有误**：`StewardPage.tsx:451` 实际挂载 `<StewardOutcomesPane>`，这是在用 UI 带着孤儿类名渲染；正确修法是补上真实样式，不是删除。
+
+**改动**
+
+- 拆分三文件：`router-runtime.test-support.ts`（167 行）收全部 hoisted `vi.mock` 夹具（router-session、pane key-state 的 Map 建在 hoisted session 里，mock 工厂直接引用，绕开「Cannot export hoisted variable」）、`makeRuntime`/`stopRuntime`/`wire`/`settle`/`stalledCard`/`bootLedger` 与 beforeEach/afterEach；`router-runtime.test.ts` 留 567 行（startup、$ 预算、boot reconciliation）；新增 `router-runtime-rulings.test.ts`（408 行：订阅失败恢复、睡眠/暗唤醒、时钟门、GitHub 轮询、运行成本、folder 项目放置）。41 例全保留，两个套件均从 support 首行导入以先行注册 mock。
+- 样式：`StewardOutcomes.tsx` 的 `steward-outcomes*`/`steward-outcome-*` 十个孤儿类名换成与兄弟面板一致的 token 类（`space-y-3`、`text-xs font-semibold uppercase tracking-wide text-muted-foreground`、行 `flex flex-wrap items-baseline gap-x-2 rounded-md bg-muted/40 px-3 py-1.5 text-xs` 等），`data-state` 保留；测试选择器 `ul.steward-outcomes-list` 改 `ul`。
+
+**验证**：两测试套件 41/41；`StewardOutcomes` 两套件 11/11；**`check:dead-classes` exit 0**（全 renderer 扫描）；**`check:max-lines-ratchet` exit 0**（「4 grandfathered entries」，无新增豁免）；5 个改动文件 oxlint 默认/anti-slop rc=0、oxfmt 干净；pre-commit（lint-staged：oxlint×3 + ast-grep + react-doctor + oxfmt）全过。提交 `04e68ab1c1`，已快进本地 `main`；未 push、未提 PR。**至此 41 步闸门此前 9 步红全部收口**：anti-slop/type-aware/native/runtime-electron/main-sync-spawn/dead-classes/max-lines 七步以真实 gate 命令验证转绿；ast-grep-gates 与 changed-quality 两步的崩溃（ENOBUFS/E2BIG）已修、小范围 0 findings，但本 fork 22k 文件 diff 下全量跑仍不实用——这是基线口径问题，留待评审。
