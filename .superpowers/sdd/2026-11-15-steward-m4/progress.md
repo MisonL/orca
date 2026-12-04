@@ -2747,3 +2747,17 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：6 个受影响套件 **174/174**；`ORCA_CODE_QUALITY_BASE=ddc17ff6ff pnpm run lint:ast-grep-gates` **exit 0**（「flaky-test-pattern ratchet OK — 3045 grandfathered」）；`pnpm run audit:anti-slop` **exit 0**；`ORCA_CODE_QUALITY_BASE=ddc17ff6ff pnpm run check:code-quality:changed` **exit 0**（47 文件，React Doctor/design system/ast-grep/casting SAFETY 四路 0 findings——这是本批唯一输入真正变化的另一步）；`pnpm tc:node` 19,870 文件 **0 错**；修复前对 5 个文件复扫 flaky 规则 0 命中、改名后 anti-slop 单文件 rc=0。提交 `34b69d0769`，已快进本地 `main`；未 push、未提 PR。
 
 **闸门终态**：首跑全量 39/41 → 修复后按各自原命令复跑 2 个红步 + changed-quality + tc:node，最终树全绿。其余 38 步在首跑中为绿，本批之后仅新增测试等待方式/固定时间戳/注释/纯类型导入，无涉及其输入的语义变化，故未再整体重跑（2.2 小时、load≈160，增量信息近零）。
+
+### 第七十四批（2026-12-05，打包验证打通两处真缺口：Slack SDK 进 orcad bundle 撞 node:sqlite 门 + 桌面打包漏发 IM SDK）
+
+**背景**：继续 M4 台账最后一个本机项「`--dir` 打包真机验证」。按 CI adhoc-mac-build 序列逐步复现，过程中定位并修复两处真实打包缺口（都属本 fork 引入、都会让 CI 打包必挂）。
+
+**过程**（按发现顺序）：
+
+1. 环境限制：本机仓库在外置慢盘 /Volumes/Work，`placeRuntime` 每次重拷 125MB 固定 Node 二进制 → 冷读实测 2:39（CPU 仅 2.6s，全是 I/O），build-orcad 的 30s 固定预算冒烟必超时。试过 `out/` 软链到内置盘——构建能过，但 skills CLI 守卫按 realpath 拒绝仓外产物（`verify-skills-cli-runtime.cjs:146`），另一条路死了。**结论：本机做不了完整打包验证，需快盘 checkout 或 CI**。现场已恢复（out/ 复原为空，scratch 目录已删，仓库状态干净）。
+2. **orcad bundle 门真红（fork 引入）**：Slack 网关的动态 import 把 @slack/socket-mode + undici 7.30.1 卷入单文件 bundle；undici（实测 7.26–7.30 全都带）引用 node:sqlite，撞「bundle 零 node:sqlite imports」上游不变式（该门始于 #16193/#22635，早于 fork；降版无解）。修法照仓库自己的 Linear 先例：新增 `orcad-slack-sdk-package.mjs` 把两个 Slack SDK 各预打包成 node_modules 单文件（`ORCAD_SLACK_SOCKET_ENTRY`/`ORCAD_SLACK_WEB_API_ENTRY` 入 ORCAD_ARTIFACTS），`ORCAD_EXTERNAL_MODULES` 加两者，build-orcad 在 Linear 旁调用 staging，网关代码不动（裸 require 运行时按名解析到单文件）。配套 `orcad-slack-sdk-package.test.mjs`（部署后按名解析 + SocketModeClient/WebClient 形状断言）。验证：`[build-orcad] ok — 14.70 MB, 8376 modules, zero electron and node:sqlite imports`，固定运行时冒烟全过；两个打包测试 2/2。
+3. **桌面打包漏发 IM SDK（镜像缺口）**：主进程 externalize 全部依赖，但 `PACKAGED_RUNTIME_PACKAGE_ROOTS` 从未含五个 IM SDK → 打包版桌面的 IM 写回运行时会 cannot-find-module 全降级（`verifyPackagedMainRuntimeDeps` 扫 external require 缺席会抓）。五个 SDK 全数加入（@larksuiteoapi/node-sdk、@slack/socket-mode、@slack/web-api、@wecom/aibot-node-sdk、dingtalk-stream），遍历自动带传递依赖。
+
+**验证**：2 测试 2/2、默认 oxlint 0、tc:node 19,870 文件 0 错、orcad 全量构建门绿+固定运行时冒烟绿；pre-commit 过。提交 `5bf3eecc89`，已快进本地 `main`；未 push、未提 PR。
+
+**未完成/边界**：完整 `--dir` 打包与打包产物内真机冒烟（asar/node_modules 内 SDK 解析、动态 import 端到端）仍受本机环境所限未跑，需在快盘 checkout 或 CI runner 上完成；桌面侧 roots 的生效由 `verifyPackagedMainRuntimeDeps` 在打包时兜底。
