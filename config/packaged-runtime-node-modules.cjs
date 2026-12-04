@@ -22,6 +22,7 @@ const requireFromProject = createRequire(join(projectDir, 'package.json'))
 
 const PACKAGED_RUNTIME_PACKAGE_ROOTS = [
   '@anthropic-ai/claude-agent-sdk',
+  '@larksuiteoapi/node-sdk',
   '@linear/sdk',
   '@orca/process-host',
   '@parcel/watcher',
@@ -37,7 +38,13 @@ const PACKAGED_RUNTIME_PACKAGE_ROOTS = [
   'tweetnacl',
   'ws',
   'yaml',
-  'zod'
+  'zod',
+  // The IM gateways dynamic-import these; main externalizes every dependency, so the packaged
+  // runtime must copy them or the adapters degrade with cannot-find-module.
+  '@slack/socket-mode',
+  '@slack/web-api',
+  '@wecom/aibot-node-sdk',
+  'dingtalk-stream'
 ]
 // serve-sim drives iOS Simulator; its Mach-O addon fails Windows PE signing.
 const DARWIN_PACKAGED_RUNTIME_PACKAGE_ROOTS = ['serve-sim']
