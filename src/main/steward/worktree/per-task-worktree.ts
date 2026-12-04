@@ -40,7 +40,7 @@ export type TaskWorkspaceResult =
 export type GitRunner = (
   cwd: string,
   args: string[]
-) => { ok: true; text: string } | { ok: false; text: string }
+) => Promise<{ ok: true; text: string } | { ok: false; text: string }>
 
 /**
  * The directory a git project's per-task worktrees live in, **beside** the checkout, never inside it.
@@ -81,11 +81,11 @@ export function taskDirectoryName(taskId: string): string {
  * the same workspace instead of failing on a branch that already exists — a retry restarts in the
  * directory the previous attempt was working in (§7), which is also how its `attemptOf` chain reads.
  */
-export function ensureTaskWorkspace(
+export async function ensureTaskWorkspace(
   request: TaskWorkspaceRequest,
   git: GitRunner
-): TaskWorkspaceResult {
-  const toplevel = repositoryRoot(request.projectPath, git)
+): Promise<TaskWorkspaceResult> {
+  const toplevel = await repositoryRoot(request.projectPath, git)
   if (toplevel === null) {
     return directoryWorkspace(request)
   }
@@ -95,14 +95,14 @@ export function ensureTaskWorkspace(
     return { ok: true, workspace: { cwd, label: branch, kind: 'git-worktree' } }
   }
   mkdirSync(dirname(cwd), { recursive: true })
-  const base = request.base ?? currentBranch(toplevel, git)
-  const created = git(toplevel, ['worktree', 'add', '-q', '-b', branch, cwd, base])
+  const base = request.base ?? (await currentBranch(toplevel, git))
+  const created = await git(toplevel, ['worktree', 'add', '-q', '-b', branch, cwd, base])
   if (created.ok) {
     return { ok: true, workspace: { cwd, label: branch, kind: 'git-worktree' } }
   }
   // A branch left behind by an earlier attempt whose worktree was removed by hand: attach to it
   // rather than declare the task unstartable.
-  const attached = git(toplevel, ['worktree', 'add', '-q', cwd, branch])
+  const attached = await git(toplevel, ['worktree', 'add', '-q', cwd, branch])
   return attached.ok
     ? { ok: true, workspace: { cwd, label: branch, kind: 'git-worktree' } }
     : { ok: false, reason: 'git-failed', detail: created.text }
@@ -114,17 +114,17 @@ export function ensureTaskWorkspace(
  * person who abandons a task may still want the code it produced. A directory workspace is removed
  * with its patch, which nothing else reads once the task is abandoned.
  */
-export function removeTaskWorkspace(
+export async function removeTaskWorkspace(
   request: Pick<TaskWorkspaceRequest, 'projectPath' | 'taskId'>,
   git: GitRunner
-): { removed: boolean; detail?: string } {
-  const toplevel = repositoryRoot(request.projectPath, git)
+): Promise<{ removed: boolean; detail?: string }> {
+  const toplevel = await repositoryRoot(request.projectPath, git)
   if (toplevel !== null) {
     const cwd = join(worktreesRoot(toplevel), taskDirectoryName(request.taskId))
     if (!existsSync(cwd)) {
       return { removed: false }
     }
-    const removed = git(toplevel, ['worktree', 'remove', '--force', cwd])
+    const removed = await git(toplevel, ['worktree', 'remove', '--force', cwd])
     return removed.ok ? { removed: true } : { removed: false, detail: removed.text }
   }
   const cwd = join(runsRoot(request.projectPath), taskDirectoryName(request.taskId))
@@ -162,8 +162,8 @@ export function diskPressure(
  * Empty when git cannot answer or when nothing changed: an empty summary is "no changes", never an
  * invented figure.
  */
-export function diffSummary(cwd: string, base: string, git: GitRunner): string {
-  const shortstat = git(cwd, ['diff', '--shortstat', `${base}...HEAD`])
+export async function diffSummary(cwd: string, base: string, git: GitRunner): Promise<string> {
+  const shortstat = await git(cwd, ['diff', '--shortstat', `${base}...HEAD`])
   return shortstat.ok ? shortstat.text.trim() : ''
 }
 
@@ -172,8 +172,8 @@ export function diffSummary(cwd: string, base: string, git: GitRunner): string {
  * merely inside someone else's checkout is not a project of its own: its work would land in a
  * worktree that checkout owns, which is not what §7 isolates.
  */
-function repositoryRoot(projectPath: string, git: GitRunner): string | null {
-  const probe = git(projectPath, ['rev-parse', '--show-toplevel'])
+async function repositoryRoot(projectPath: string, git: GitRunner): Promise<string | null> {
+  const probe = await git(projectPath, ['rev-parse', '--show-toplevel'])
   const toplevel = probe.ok ? probe.text.trim() : ''
   if (toplevel === '' || realPathOf(toplevel) !== realPathOf(projectPath)) {
     return null
@@ -191,8 +191,8 @@ function realPathOf(path: string): string {
 }
 
 /** The branch a checkout currently has; `HEAD` when it is detached, which `worktree add` still accepts. */
-function currentBranch(toplevel: string, git: GitRunner): string {
-  const branch = git(toplevel, ['symbolic-ref', '--short', '-q', 'HEAD'])
+async function currentBranch(toplevel: string, git: GitRunner): Promise<string> {
+  const branch = await git(toplevel, ['symbolic-ref', '--short', '-q', 'HEAD'])
   return branch.ok && branch.text.trim() !== '' ? branch.text.trim() : 'HEAD'
 }
 

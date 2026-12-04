@@ -129,7 +129,7 @@ function writeReport(
 }
 
 describe('readWorkerReportRead', () => {
-  it('reads a worker report and rejects a malformed one', () => {
+  it('reads a worker report and rejects a malformed one', async () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
     writeReport(run, {
@@ -144,7 +144,7 @@ describe('readWorkerReportRead', () => {
     expect(readWorkerReportRead(store, run).report).toBeNull()
   })
 
-  it('rejects a wrong shape and a missing file', () => {
+  it('rejects a wrong shape and a missing file', async () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
     // Nothing there: no report, and nothing lost reading it.
@@ -155,7 +155,7 @@ describe('readWorkerReportRead', () => {
     expect(readWorkerReportRead(store, run).report).toBeNull()
   })
 
-  it('writes one report event, however often it is read', () => {
+  it('writes one report event, however often it is read', async () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
     writeReport(run, { runId: run.id, summary: 'ok', commands: [], risks: '' })
@@ -168,16 +168,16 @@ describe('readWorkerReportRead', () => {
     expect(JSON.parse(reports[0].payload)).toMatchObject({ summary: 'ok' })
   })
 
-  it('records a rewritten report as a new event, and the ledger keeps the history', () => {
+  it('records a rewritten report as a new event, and the ledger keeps the history', async () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
     writeReport(run, { runId: run.id, summary: 'first', commands: [], risks: '' })
-    collectEvidence(store, run)
+    await collectEvidence(store, run)
     writeReport(run, { runId: run.id, summary: 'first', commands: [], risks: '' })
-    collectEvidence(store, run)
+    await collectEvidence(store, run)
     writeReport(run, { runId: run.id, summary: 'second', commands: [], risks: '' })
 
-    expect(collectEvidence(store, run).report).toMatchObject({ summary: 'second' })
+    expect((await collectEvidence(store, run)).report).toMatchObject({ summary: 'second' })
 
     const summaries = store
       .listEvents(run.id)
@@ -186,22 +186,22 @@ describe('readWorkerReportRead', () => {
     expect(summaries).toEqual(['first', 'second'])
   })
 
-  it('tells a report that is not there from one it cannot read', () => {
+  it('tells a report that is not there from one it cannot read', async () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
-    expect(collectEvidence(store, run).reportUnreadable).toBe(false)
+    expect((await collectEvidence(store, run)).reportUnreadable).toBe(false)
 
     // A directory where the report file belongs: it exists, and reading it fails with EISDIR.
     mkdirSync(stewardReportPath(run.cwd, run.id), { recursive: true })
 
-    const evidence = collectEvidence(store, run)
+    const evidence = await collectEvidence(store, run)
     expect(evidence.report).toBeNull()
     expect(evidence.reportUnreadable).toBe(true)
   })
 })
 
 describe('collectChangedFiles', () => {
-  it('collects changed files by merging status, untracked and base..HEAD', () => {
+  it('collects changed files by merging status, untracked and base..HEAD', async () => {
     const repo = makeTempRepo()
     commitFile(repo, 'a.ts', '1')
     commitFile(repo, 'd.ts', '1')
@@ -211,36 +211,44 @@ describe('collectChangedFiles', () => {
     commitFile(repo, 'c.ts', '1')
     rmSync(join(repo, 'd.ts')) // 只删源码也是变更
 
-    expect(collectChangedFiles(repo, base).paths.sort()).toEqual(['a.ts', 'b.ts', 'c.ts', 'd.ts'])
+    expect((await collectChangedFiles(repo, base)).paths.sort()).toEqual([
+      'a.ts',
+      'b.ts',
+      'c.ts',
+      'd.ts'
+    ])
   })
 
-  it('does not repeat a path every source names', () => {
+  it('does not repeat a path every source names', async () => {
     const repo = makeTempRepo()
     writeFileSync(join(repo, 'new.ts'), '1')
     git(repo, ['add', 'new.ts'])
 
-    expect(collectChangedFiles(repo, headSha(repo)).paths).toEqual(['new.ts'])
+    expect((await collectChangedFiles(repo, headSha(repo))).paths).toEqual(['new.ts'])
   })
 
-  it('reads a path git would quote: spaces, non-ASCII, and an uncommitted edit to it', () => {
+  it('reads a path git would quote: spaces, non-ASCII, and an uncommitted edit to it', async () => {
     const repo = makeTempRepo()
     commitFile(repo, 'with space.ts', '1')
     const base = headSha(repo)
     writeFileSync(join(repo, 'with space.ts'), '2') // 已跟踪文件的未提交改动只能由 status 看到
     writeFileSync(join(repo, '新 文件.ts'), '1') // 未跟踪、含空格与非 ASCII
 
-    expect(collectChangedFiles(repo, base).paths.sort()).toEqual(['with space.ts', '新 文件.ts'])
+    expect((await collectChangedFiles(repo, base)).paths.sort()).toEqual([
+      'with space.ts',
+      '新 文件.ts'
+    ])
   })
 
-  it('reads a committed non-ASCII path git would quote', () => {
+  it('reads a committed non-ASCII path git would quote', async () => {
     const repo = makeTempRepo()
     const base = headSha(repo)
     commitFile(repo, '文档/说明.md', '1')
 
-    expect(collectChangedFiles(repo, base).paths.sort()).toEqual(['文档/说明.md'])
+    expect((await collectChangedFiles(repo, base)).paths.sort()).toEqual(['文档/说明.md'])
   })
 
-  it('keeps both ends of a rename, committed and uncommitted', () => {
+  it('keeps both ends of a rename, committed and uncommitted', async () => {
     const repo = makeTempRepo()
     // The same body, so git reports each move as a rename rather than a delete plus an add.
     const body = Array.from({ length: 20 }, (_, line) => `export const line${line} = ${line}`).join(
@@ -256,7 +264,7 @@ describe('collectChangedFiles', () => {
 
     // Both ends of each move are named: moving source changes it, and a move reported as a
     // collapse to the new path would lose the old one.
-    expect(collectChangedFiles(repo, base).paths.sort()).toEqual([
+    expect((await collectChangedFiles(repo, base)).paths.sort()).toEqual([
       'new name.ts',
       'old name.ts',
       'renamed name.ts',
@@ -264,7 +272,7 @@ describe('collectChangedFiles', () => {
     ])
   })
 
-  it("does not count the steward's own report as a change", () => {
+  it("does not count the steward's own report as a change", async () => {
     const repo = makeTempRepo()
     const base = headSha(repo)
     writeReport(
@@ -273,29 +281,29 @@ describe('collectChangedFiles', () => {
     )
 
     // 只写报告：没有别的改动，变更集为空。
-    expect(collectChangedFiles(repo, base)).toEqual({ paths: [], unreadable: false })
+    expect(await collectChangedFiles(repo, base)).toEqual({ paths: [], unreadable: false })
   })
 
-  it('says the change set is incomplete when one read fails, and keeps what it read', () => {
+  it('says the change set is incomplete when one read fails, and keeps what it read', async () => {
     const repo = makeTempRepo()
     writeFileSync(join(repo, 'edited.ts'), '1')
 
     // A base this repository does not hold: `diff` fails, `status` still answers.
-    const unknownBase = collectChangedFiles(repo, 'f'.repeat(40))
+    const unknownBase = await collectChangedFiles(repo, 'f'.repeat(40))
 
     expect(unknownBase.unreadable).toBe(true)
     expect(unknownBase.paths).toEqual(['edited.ts'])
   })
 
-  it('is empty and unreadable for a non-repository', () => {
+  it('is empty and unreadable for a non-repository', async () => {
     const plain = temporaryDirectory('steward-plain-')
 
-    expect(collectChangedFiles(plain, 'x')).toEqual({ paths: [], unreadable: true })
+    expect(await collectChangedFiles(plain, 'x')).toEqual({ paths: [], unreadable: true })
   })
 })
 
 describe('collectEvidence', () => {
-  it('carries the commands, the report, the range and the bypass fact', () => {
+  it('carries the commands, the report, the range and the bypass fact', async () => {
     const repo = makeTempRepo()
     const base = headSha(repo)
     const store = openTrackedStore()
@@ -316,7 +324,7 @@ describe('collectEvidence', () => {
     writeFileSync(join(repo, 'made.ts'), '1')
     commitFile(repo, 'made.ts', '1')
 
-    const evidence = collectEvidence(store, run)
+    const evidence = await collectEvidence(store, run)
 
     expect(evidence.commandEvents).toEqual([
       { id: String(store.listEvents(run.id)[0].id), command: 'pnpm test', exitCode: 0 }
@@ -332,36 +340,36 @@ describe('collectEvidence', () => {
     expect(evidence.bypassDetected).toBe(true)
   })
 
-  it('reads readonly from the acceptance, and says false when it cannot', () => {
+  it('reads readonly from the acceptance, and says false when it cannot', async () => {
     const cwd = temporaryDirectory('steward-cwd-')
     const store = openTrackedStore()
     const readonlyRun = seedRun(store, { id: 'r1', cwd })
     setAcceptance(store, readonlyRun.taskId, JSON.stringify({ criteria: [], readonly: true }))
-    expect(collectEvidence(store, readonlyRun).readonly).toBe(true)
+    expect((await collectEvidence(store, readonlyRun)).readonly).toBe(true)
 
     const brokenStore = openTrackedStore()
     const brokenRun = seedRun(brokenStore, { id: 'r2', cwd })
     setAcceptance(brokenStore, brokenRun.taskId, '{not json')
-    const evidence = collectEvidence(brokenStore, brokenRun)
+    const evidence = await collectEvidence(brokenStore, brokenRun)
     expect(evidence.readonly).toBe(false)
     expect(evidence.readonlyUnreadable).toBe(true)
   })
 
-  it('marks a change set with no recorded base as incomplete', () => {
+  it('marks a change set with no recorded base as incomplete', async () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: makeTempRepo() })
 
-    const evidence = collectEvidence(store, run)
+    const evidence = await collectEvidence(store, run)
 
     expect(evidence.changedFiles).toEqual([])
     expect(evidence.changedFilesUnreadable).toBe(true)
   })
 
-  it('reports no base as an empty string and no result in a non-repository', () => {
+  it('reports no base as an empty string and no result in a non-repository', async () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-plain-') })
 
-    const evidence = collectEvidence(store, run)
+    const evidence = await collectEvidence(store, run)
 
     expect(evidence).toMatchObject({
       commandEvents: [],
@@ -377,12 +385,12 @@ describe('collectEvidence', () => {
 })
 
 describe('commandsMatch', () => {
-  it('matches a recorded shell-quoted line with the raw text a report quotes', () => {
+  it('matches a recorded shell-quoted line with the raw text a report quotes', async () => {
     expect(commandsMatch('node -e process.exit(3)', "node -e 'process.exit(3)'")).toBe(true)
     expect(commandsMatch('pnpm test', 'pnpm test')).toBe(true)
   })
 
-  it('matches the same command quoted in two styles', () => {
+  it('matches the same command quoted in two styles', async () => {
     expect(commandsMatch('node -e "a b"', "node -e 'a b'")).toBe(true)
     expect(commandsMatch('grep "x y" file', 'grep x\\ y file')).toBe(true)
   })
@@ -393,7 +401,7 @@ describe('commandsMatch', () => {
     expect(commandsMatch('echo $(date)', 'echo $(pwd)')).toBe(false)
   })
 
-  it('falls back to exact text when either side does not parse as a shell line', () => {
+  it('falls back to exact text when either side does not parse as a shell line', async () => {
     expect(commandsMatch("echo 'unclosed", "echo 'unclosed")).toBe(true)
     expect(commandsMatch("echo 'unclosed", 'echo unclosed')).toBe(false)
   })

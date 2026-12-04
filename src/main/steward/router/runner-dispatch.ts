@@ -36,7 +36,7 @@ export async function startAttempt(
   if (gate !== null) {
     return holdAttempt(ctx, intent, rule, reason, gate)
   }
-  const planned = planDispatch(ctx, intent, rule)
+  const planned = await planDispatch(ctx, intent, rule)
   if (planned === null) {
     return ctx.fail(
       'the dispatch has no complete plan to run (its task, goal or acceptance criteria are missing)',
@@ -102,11 +102,11 @@ function holdAttempt(
 }
 
 /** The dispatch input one intent becomes, or null when the ledger cannot complete it. */
-function planDispatch(
+async function planDispatch(
   ctx: ActionContext,
   intent: DispatchIntent,
   rule: RouterRule
-): PlannedDispatch | null {
+): Promise<PlannedDispatch | null> {
   const task =
     intent.taskId === null
       ? null
@@ -121,7 +121,7 @@ function planDispatch(
     return null
   }
   const taskId = task?.id ?? intent.taskId ?? randomUUID()
-  const where = workspaceOf(ctx, intent, taskId, rule)
+  const where = await workspaceOf(ctx, intent, taskId, rule)
   if (where === null) {
     return null
   }
@@ -149,7 +149,7 @@ function planDispatch(
       cwd: where.cwd,
       ...(intent.attemptOf === null ? {} : { attemptOf: intent.attemptOf }),
       // Read before anything spawns, so the run's change set has a base even if HEAD moves later.
-      baseSha: baseShaOf(where.cwd),
+      baseSha: await baseShaOf(where.cwd),
       decisionId: ctx.decisionId,
       // Claimed inside the dispatch's own transaction (M4 §9); absent when no budget is configured.
       ...(budget === null ? {} : { budget }),
@@ -220,12 +220,12 @@ function actionOf(payload: string): string | null {
  * git project, a directory in `runs/<taskId>/` otherwise. Two tasks of one project therefore never
  * share a cwd, and a task's own retries never fight over the project's checkout.
  */
-function workspaceOf(
+async function workspaceOf(
   ctx: ActionContext,
   intent: DispatchIntent,
   taskId: string,
   rule: RouterRule
-): { cwd: string; worktreeId: string } | null {
+): Promise<{ cwd: string; worktreeId: string } | null> {
   const previous = intent.attemptOf === null ? null : ctx.deps.store.getRun(intent.attemptOf)
   if (previous !== null) {
     return { cwd: previous.cwd, worktreeId: previous.worktreeId }
@@ -243,8 +243,8 @@ function workspaceOf(
   }
   // A retry with no previous run is a task the ledger holds but has never started here; its own
   // workspace is still the right one, and `taskId` names it.
-  const made = ensureTaskWorkspace({ projectPath, taskId }, (cwd, args) => {
-    const read = readGitText(cwd, args)
+  const made = await ensureTaskWorkspace({ projectPath, taskId }, async (cwd, args) => {
+    const read = await readGitText(cwd, args)
     return read.ok ? read : { ok: false, text: read.text }
   })
   if (made.ok) {
@@ -274,7 +274,7 @@ const pathOf = (worktreeId: string): string | null => {
 }
 
 /** `git rev-parse HEAD` in the workspace, or null when it cannot be read: an absent fact, not a guess. */
-function baseShaOf(cwd: string): string | null {
-  const read = readResultSha(cwd)
+async function baseShaOf(cwd: string): Promise<string | null> {
+  const read = await readResultSha(cwd)
   return read.ok && read.text !== '' ? read.text : null
 }

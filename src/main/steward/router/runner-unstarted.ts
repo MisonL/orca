@@ -31,13 +31,13 @@ export function repairUnstartedRun(deps: RouterDeps, decisionId: number): void {
  * silence-marked project event the dispatch wrote, and recorded as the queue position it is — and
  * "the launch failed", which is a person's question about the run, not a dispatch.
  */
-export function completeUnstarted(
+export async function completeUnstarted(
   deps: RouterDeps,
   decisionId: number,
   trigger: RouterTrigger,
   run: Pick<StewardRunSummary, 'id' | 'taskId' | 'attemptOf'>
-): SubmitOutcome {
-  const probe = snapshotOf(deps, trigger)
+): Promise<SubmitOutcome> {
+  const probe = await snapshotOf(deps, trigger)
   const claim: ClaimFacts = {
     deps,
     decisionId,
@@ -83,9 +83,12 @@ export function completeUnstarted(
 }
 
 /** The snapshot, or null when reading the ledger fails: the failure is reported, not swallowed. */
-export function snapshotOf(deps: RouterDeps, trigger: RouterTrigger): RouterSnapshot | null {
+export async function snapshotOf(
+  deps: RouterDeps,
+  trigger: RouterTrigger
+): Promise<RouterSnapshot | null> {
   try {
-    return deps.snapshot(trigger)
+    return await deps.snapshot(trigger)
   } catch {
     return null
   }

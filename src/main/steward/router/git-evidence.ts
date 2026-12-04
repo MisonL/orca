@@ -1,12 +1,12 @@
-import { runProcessSync } from '@orca/process-host'
+import { runProcess } from '@orca/process-host'
 
 /**
- * The git reads the evidence chain makes (design §2.3). Synchronous on purpose: collecting one run's
- * change set is a handful of quick reads at run end, not a hot path worth a worker thread. Started
- * through `runProcessSync`, which pins `windowsHide`, refuses `shell: true` and resolves Windows
- * `.cmd` shims (docs/agents-md-refs/cross-platform-support.md); a non-zero exit, a spawn error or a
- * timeout is answered as empty output rather than thrown — a cwd that is not a repository is a fact
- * about the run, not a failure of collecting its evidence.
+ * The git reads the evidence chain makes (design §2.3). Asynchronous: these run on the router's
+ * judgment path inside the main process, where a synchronous launch would freeze every window while
+ * git reads a large repository. Started through `runProcess`, which pins `windowsHide`, refuses
+ * `shell: true` and resolves Windows `.cmd` shims (docs/agents-md-refs/cross-platform-support.md); a
+ * non-zero exit, a spawn error or a timeout is answered as empty output rather than thrown — a cwd
+ * that is not a repository is a fact about the run, not a failure of collecting its evidence.
  */
 
 const GIT_TIMEOUT_MS = 30_000
@@ -28,15 +28,15 @@ export type GitRead = { ok: true; text: string } | { ok: false; text: '' }
  * Run `git <args>` in `cwd`. A failure (spawn error, non-zero exit, timeout, output over the cap) is
  * `ok: false` with no text: the caller can still use what other reads gave it, and say what was lost.
  */
-export function readGitText(cwd: string, args: string[]): GitRead {
+export async function readGitText(cwd: string, args: string[]): Promise<GitRead> {
   try {
-    const result = runProcessSync({
+    const result = await runProcess({
       program: 'git',
       args,
       cwd,
       env: gitEvidenceEnv(),
       timeoutMs: GIT_TIMEOUT_MS,
-      // `runProcessSync` throws ENOBUFS past this cap rather than reporting truncation.
+      // `runProcess` rejects past this cap rather than reporting truncation.
       maxOutputBytes: GIT_MAX_BYTES
     })
     return result.code === 0 && !result.timedOut
@@ -48,8 +48,8 @@ export function readGitText(cwd: string, args: string[]): GitRead {
 }
 
 /** The text of one git read, or the empty string when it failed. */
-export function runGitText(cwd: string, args: string[]): string {
-  return readGitText(cwd, args).text
+export async function runGitText(cwd: string, args: string[]): Promise<string> {
+  return (await readGitText(cwd, args)).text
 }
 
 /** NUL-separated fields of a `-z` git listing (status, name-only, ls-files), empties dropped. */
@@ -61,13 +61,13 @@ export function gitNulFields(output: string): string[] {
  * `git rev-parse HEAD` in `cwd`, or the empty string when nothing can be read (not a repository).
  * `ok: false` says git could not answer at all — a cwd outside any repository is such an answer.
  */
-export function readResultSha(cwd: string): GitRead {
-  const read = readGitText(cwd, ['rev-parse', 'HEAD'])
+export async function readResultSha(cwd: string): Promise<GitRead> {
+  const read = await readGitText(cwd, ['rev-parse', 'HEAD'])
   const sha = read.text.trim()
   return read.ok && sha !== '' ? { ok: true, text: sha } : { ok: false, text: '' }
 }
 
 /** `readResultSha` as text only: empty when nothing can be read. */
-export function resultSha(cwd: string): string {
-  return readResultSha(cwd).text
+export async function resultSha(cwd: string): Promise<string> {
+  return (await readResultSha(cwd)).text
 }

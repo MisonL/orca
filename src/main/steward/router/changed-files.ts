@@ -56,11 +56,11 @@ export type ChangedFiles = {
  * with paths relative to that subdirectory, and the steward's own directory is excluded — the
  * worker's report is the evidence about the run, never a change the run produced.
  */
-export function collectChangedFiles(cwd: string, baseSha: string): ChangedFiles {
+export async function collectChangedFiles(cwd: string, baseSha: string): Promise<ChangedFiles> {
   // The range is a single argument (`<base>..HEAD`): git rejects a base and a range as two.
   // `--no-renames` names both ends of a move (a delete and an add) instead of collapsing them to
   // the new path: moving source is changing it, and the old path is part of what the run did.
-  const committed = readGitText(cwd, [
+  const committed = await readGitText(cwd, [
     'diff',
     '--name-only',
     '--no-renames',
@@ -69,8 +69,8 @@ export function collectChangedFiles(cwd: string, baseSha: string): ChangedFiles 
     '--'
   ])
   // The fallback: untracked files `status -uall` could still omit (a nested repository, for one).
-  const untracked = readGitText(cwd, ['ls-files', '-z', '--others', '--exclude-standard'])
-  const status = readGitText(cwd, ['status', '--porcelain=v1', '-z', '-uall'])
+  const untracked = await readGitText(cwd, ['ls-files', '-z', '--others', '--exclude-standard'])
+  const status = await readGitText(cwd, ['status', '--porcelain=v1', '-z', '-uall'])
   const paths = new Set([
     ...statusPaths(status.text),
     ...gitNulFields(committed.text),

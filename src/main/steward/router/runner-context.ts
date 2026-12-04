@@ -55,7 +55,7 @@ export type ClaimFacts = Omit<Claim, 'snapshot'> & { snapshot: RouterSnapshot | 
 /** Everything the loop does not own: the ledger, the two model sessions, the spawn and the stop. */
 export type RouterDeps = {
   store: LedgerStore
-  snapshot(trigger: RouterTrigger): RouterSnapshot
+  snapshot(trigger: RouterTrigger): Promise<RouterSnapshot>
   draftPlan(trigger: RouterTrigger): Promise<DraftPlan | null>
   acceptance(
     run: StewardRun,

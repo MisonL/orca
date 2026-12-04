@@ -75,16 +75,16 @@ async function runTrigger(deps: RouterDeps, trigger: RouterTrigger): Promise<Sub
   try {
     const produced = deps.store.findRunByDecisionId(claim.id)
     if (produced !== null && produced.ptyId !== '') {
-      return completeClaim(deps, claim.id, trigger, produced)
+      return await completeClaim(deps, claim.id, trigger, produced)
     }
     // A run the dispatch booked and never spawned is not a dispatch: completing it as one would tell
     // the replay a run started and lose the queue position the host deferred. What the ledger holds
     // about that attempt is what gets recorded.
     if (produced !== null) {
-      return completeUnstarted(deps, claim.id, trigger, produced)
+      return await completeUnstarted(deps, claim.id, trigger, produced)
     }
     const draft = await draftOf(deps, trigger)
-    const snapshot = deps.snapshot(trigger)
+    const snapshot = await deps.snapshot(trigger)
     const verdict = evaluate(snapshot, trigger, draft)
     // Everything the judgement saw, kept for the failure path: an action that throws after this
     // still has to record what the rule said, so `--verify` does not read the failure as tampering.
@@ -104,7 +104,7 @@ async function runTrigger(deps: RouterDeps, trigger: RouterTrigger): Promise<Sub
     )
   } catch (error) {
     // A judgement or an action that threw is a person's problem, never a silent `wait` (design §5).
-    return recordFailure(deps, claim.id, trigger, error, judged)
+    return await recordFailure(deps, claim.id, trigger, error, judged)
   }
 }
 
@@ -214,13 +214,13 @@ function planOfCard(store: LedgerStore, targetId: string): DraftPlan | null {
  * again rather than left empty: the decision's recorded input must be the one that was judged, and an
  * empty one would make `--verify` report a mismatch for a snapshot that was in fact readable.
  */
-function completeClaim(
+async function completeClaim(
   deps: RouterDeps,
   decisionId: number,
   trigger: RouterTrigger,
   run: Pick<StewardRunSummary, 'id' | 'taskId' | 'agent' | 'agentArgs' | 'worktreeId' | 'attemptOf'>
-): SubmitOutcome {
-  const probe = snapshotOf(deps, trigger)
+): Promise<SubmitOutcome> {
+  const probe = await snapshotOf(deps, trigger)
   const claim: ClaimFacts = {
     deps,
     decisionId,
@@ -301,13 +301,13 @@ type JudgedInputs = {
 }
 
 /** A judgement or action that threw: the decision is settled as a failure and a person is told. */
-function recordFailure(
+async function recordFailure(
   deps: RouterDeps,
   decisionId: number,
   trigger: RouterTrigger,
   error: unknown,
   judged: JudgedInputs | null = null
-): SubmitOutcome {
+): Promise<SubmitOutcome> {
   // The message is the operator's: it can carry paths, tokens and the shell text of whatever threw,
   // and the card's detail reaches the renderer. The card and the decision both get a stable
   // sentence; the exception itself is logged whole, where only the local log sees it.
@@ -315,7 +315,7 @@ function recordFailure(
   // The failure path keeps what the judgement had: without it the decision records `draft: null`
   // and no judgement, and `--verify` rejudges a plan the router never used and calls the recorded
   // failure a rewrite it cannot explain (M4 C-M4-24, codex round 1 #8).
-  const snapshot = judged?.snapshot ?? snapshotOf(deps, trigger)
+  const snapshot = judged?.snapshot ?? (await snapshotOf(deps, trigger))
   const detail = 'the router failed before it could decide'
   const claim: ClaimFacts = {
     deps,

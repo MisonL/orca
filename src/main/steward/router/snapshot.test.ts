@@ -149,7 +149,7 @@ function seedDecisionAt(
 }
 
 describe('buildSnapshot', () => {
-  it('counts the run budget from local midnight, per project and in total', () => {
+  it('counts the run budget from local midnight, per project and in total', async () => {
     const { store, path } = makeStore()
     const midnight = dayStart(NOW)
     seedRuns(path, [
@@ -158,11 +158,11 @@ describe('buildSnapshot', () => {
       { id: 'today-p1', project: 'p1', at: midnight },
       { id: 'today-other', project: 'p2', at: NOW }
     ])
-    const snapshot = buildSnapshot(store, msg(), NOW)
+    const snapshot = await buildSnapshot(store, msg(), NOW)
     expect(snapshot.budget).toEqual({ projectRunsToday: 1, globalRunsToday: 2 })
   })
 
-  it('derives the queued dispatch from the latest admission-deferred decision per task', () => {
+  it('derives the queued dispatch from the latest admission-deferred decision per task', async () => {
     const { store } = makeStore()
     seedDecision(store, {
       triggerId: 'tick:p1:1',
@@ -198,12 +198,12 @@ describe('buildSnapshot', () => {
         }
       }
     })
-    expect(buildSnapshot(store, msg(), NOW).deferred).toMatchObject([
+    expect((await buildSnapshot(store, msg(), NOW)).deferred).toMatchObject([
       { taskId: 't1', retryAt: NOW + 60_000 }
     ])
   })
 
-  it('keeps the moment a queued dispatch began waiting across re-deferrals', () => {
+  it('keeps the moment a queued dispatch began waiting across re-deferrals', async () => {
     const { store, path } = makeStore()
     const began = NOW - 10 * 60_000
     seedDecisionAt(path, {
@@ -217,12 +217,12 @@ describe('buildSnapshot', () => {
       at: NOW - 60_000,
       produced: { taskId: 't1', retryAt: NOW + 60_000 }
     })
-    expect(buildSnapshot(store, msg(), NOW).deferred).toMatchObject([
+    expect((await buildSnapshot(store, msg(), NOW)).deferred).toMatchObject([
       { taskId: 't1', retryAt: NOW + 60_000, since: began }
     ])
   })
 
-  it('starts the wait again after the task left the queue in between', () => {
+  it('starts the wait again after the task left the queue in between', async () => {
     const { store, path } = makeStore()
     seedDecisionAt(path, {
       triggerId: 'tick:p1:1',
@@ -244,12 +244,12 @@ describe('buildSnapshot', () => {
       at: NOW - 60_000,
       produced: { taskId: 't1', retryAt: null }
     })
-    expect(buildSnapshot(store, msg(), NOW).deferred).toMatchObject([
+    expect((await buildSnapshot(store, msg(), NOW)).deferred).toMatchObject([
       { taskId: 't1', since: NOW - 60_000 }
     ])
   })
 
-  it('reads a queue position from the produced shape, and only from the two records that consume it', () => {
+  it('reads a queue position from the produced shape, and only from the two records that consume it', async () => {
     const { store, path } = makeStore()
     // A settlement that could not start its replacement: the rule stays `accept-report` and the
     // queue rides in its produced, so the reader must not look at the rule to find it.
@@ -260,7 +260,7 @@ describe('buildSnapshot', () => {
       verdictKind: 'accept',
       produced: { outcome: 'rejected', taskId: 't1', retryAt: null, attemptOf: 'r1' }
     })
-    expect(buildSnapshot(store, msg(), NOW).deferred).toMatchObject([
+    expect((await buildSnapshot(store, msg(), NOW)).deferred).toMatchObject([
       { taskId: 't1', retryAt: null, attemptOf: 'r1' }
     ])
     // An escalation about a run names its task without taking anything out of the queue.
@@ -271,7 +271,7 @@ describe('buildSnapshot', () => {
       verdictKind: 'escalate',
       produced: { escalation: { projectEventId: 9, kind: 'router-error' }, taskId: 't1' }
     })
-    expect(buildSnapshot(store, msg(), NOW).deferred).toHaveLength(1)
+    expect((await buildSnapshot(store, msg(), NOW)).deferred).toHaveLength(1)
     // A hand-off of the queue position itself is what clears it.
     seedDecisionAt(path, {
       triggerId: 'tick:p1:9',
@@ -284,10 +284,10 @@ describe('buildSnapshot', () => {
         consumedQueue: 't1'
       }
     })
-    expect(buildSnapshot(store, msg(), NOW).deferred).toHaveLength(0)
+    expect((await buildSnapshot(store, msg(), NOW)).deferred).toHaveLength(0)
   })
 
-  it('reads the queue from a bounded window of decisions, not the whole table', () => {
+  it('reads the queue from a bounded window of decisions, not the whole table', async () => {
     const { store } = makeStore()
     // Oldest decision that would leave t-old queued; 600 rows settle after it, so the window keeps
     // only the newest DECISION_SNAPSHOT_SCAN_LIMIT and t-old is outside it.
@@ -305,7 +305,7 @@ describe('buildSnapshot', () => {
       })
     }
     const listDecisions = vi.spyOn(store, 'listDecisions')
-    const snapshot = buildSnapshot(store, msg(), NOW)
+    const snapshot = await buildSnapshot(store, msg(), NOW)
     expect(listDecisions).toHaveBeenCalledWith(
       expect.objectContaining({ projectId: 'p1', limit: DECISION_SNAPSHOT_SCAN_LIMIT })
     )
@@ -315,7 +315,7 @@ describe('buildSnapshot', () => {
     expect(snapshot.deferred).toEqual([])
   })
 
-  it('reads today’s budget card from the decision window, and only today’s', () => {
+  it('reads today’s budget card from the decision window, and only today’s', async () => {
     const { store, path } = makeStore()
     const midnight = dayStart(NOW)
     // Yesterday’s card does not close today: the next day opens a card of its own.
@@ -326,7 +326,7 @@ describe('buildSnapshot', () => {
       verdictKind: 'budget',
       produced: { escalation: { projectEventId: 1, kind: 'budget-stop' } }
     })
-    expect(buildSnapshot(store, msg(), NOW).budgetStopOpen).toBe(false)
+    expect((await buildSnapshot(store, msg(), NOW)).budgetStopOpen).toBe(false)
 
     seedDecisionAt(path, {
       triggerId: 'tick:p1:today',
@@ -335,7 +335,7 @@ describe('buildSnapshot', () => {
       verdictKind: 'budget',
       produced: { escalation: { projectEventId: 2, kind: 'budget-stop' } }
     })
-    expect(buildSnapshot(store, msg(), NOW).budgetStopOpen).toBe(true)
+    expect((await buildSnapshot(store, msg(), NOW)).budgetStopOpen).toBe(true)
 
     // A budget conclusion with no card behind it is not a card: the day stays open, and the next
     // trigger writes the card the crash lost.
@@ -347,10 +347,10 @@ describe('buildSnapshot', () => {
       verdictKind: 'budget',
       produced: {}
     })
-    expect(buildSnapshot(other, msg(), NOW).budgetStopOpen).toBe(false)
+    expect((await buildSnapshot(other, msg(), NOW)).budgetStopOpen).toBe(false)
   })
 
-  it('keeps the run a trigger names in the snapshot after it ended', () => {
+  it('keeps the run a trigger names in the snapshot after it ended', async () => {
     const { store } = makeStore()
     store.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'standard' })
     store.createTask({ id: 't1', projectId: 'p1', goal: 'g', acceptance: 'a' })
@@ -370,13 +370,13 @@ describe('buildSnapshot', () => {
       payload: JSON.stringify({ summary: 'done', commands: [], risks: '' }),
       at: NOW
     })
-    const snapshot = buildSnapshot(store, runEnded('r1'), NOW)
+    const snapshot = await buildSnapshot(store, runEnded('r1'), NOW)
     expect(snapshot.targetRun).toMatchObject({ id: 'r1', state: 'finished', taskId: 't1' })
     expect(snapshot.report).toMatchObject({ summary: 'done' })
     expect(snapshot.evidence).not.toBeNull()
   })
 
-  it('reads the overrides and the permission, and carries no card counts no rule reads', () => {
+  it('reads the overrides and the permission, and carries no card counts no rule reads', async () => {
     const { store } = makeStore()
     store.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'restricted' })
     for (const [kind, key] of [
@@ -387,7 +387,7 @@ describe('buildSnapshot', () => {
       store.appendProjectEventOnce({ projectId: 'p1', kind, dedupeKey: key, payload: '{}' })
     }
     store.appendOverride({ projectId: 'p1', rule: 'retry-run', taskId: 't1' })
-    const snapshot = buildSnapshot(store, msg(), NOW)
+    const snapshot = await buildSnapshot(store, msg(), NOW)
     // N3: the card counts were built from every project event and read by no rule; the badge reads
     // its own pending read, so the snapshot no longer carries them.
     expect(snapshot).not.toHaveProperty('unhandled')

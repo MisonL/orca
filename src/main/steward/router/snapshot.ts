@@ -32,14 +32,14 @@ export const DECISION_SNAPSHOT_SCAN_LIMIT = 500
  * caller's clock — a tick passes its own — so the budget day and the deferral window are decided by
  * the same instant the judgement will use.
  */
-export function buildSnapshot(
+export async function buildSnapshot(
   store: LedgerStore,
   trigger: RouterTrigger,
   now: number
-): RouterSnapshot {
+): Promise<RouterSnapshot> {
   const targetRun = targetRunOf(store, trigger)
   // The evidence read may record a new `report` event, so it runs before the report is read.
-  const evidence = targetRun === null ? null : evidenceOf(store, targetRun)
+  const evidence = targetRun === null ? null : await evidenceOf(store, targetRun)
   const midnight = startOfDay(now)
   // One bounded read serves both fields that look back through the decision table: the queue's
   // `since`, and whether today's budget card is already recorded.
@@ -105,9 +105,9 @@ function targetRunOf(store: LedgerStore, trigger: RouterTrigger): StewardRunSumm
  * The run's evidence, or null when it cannot be read at all. Null is a fact the rules escalate on
  * ("the run left a report but its evidence could not be read"), never a silent pass.
  */
-function evidenceOf(store: LedgerStore, run: StewardRunSummary): RunEvidence | null {
+async function evidenceOf(store: LedgerStore, run: StewardRunSummary): Promise<RunEvidence | null> {
   try {
-    return collectEvidence(store, run)
+    return await collectEvidence(store, run)
   } catch {
     // A ledger or a working directory that cannot answer is reported as unreadable evidence.
     return null

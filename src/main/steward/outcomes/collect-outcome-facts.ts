@@ -22,14 +22,14 @@ import type { RunState, StewardEvent } from '../ledger/types'
 /** What the assembly needs from git; injected so tests need no repository. */
 export type OutcomeGitReader = {
   /** Repo-relative paths + completeness, exactly as the acceptance step computes them. */
-  changed: (cwd: string, baseSha: string) => ChangedFiles
+  changed: (cwd: string, baseSha: string) => Promise<ChangedFiles>
   /** Line counts for `changed`'s paths; null when git could not answer. */
   lines: (
     cwd: string,
     baseSha: string
-  ) => { files: number; insertions: number; deletions: number } | null
+  ) => Promise<{ files: number; insertions: number; deletions: number } | null>
   /** The branch a checkout is on, or null when git could not answer (a plain directory has none). */
-  branch: (cwd: string) => string | null
+  branch: (cwd: string) => Promise<string | null>
 }
 
 export type OutcomeTaskFacts = {
@@ -59,10 +59,10 @@ const EVIDENCE_PASSED: ReadonlySet<string> = new Set(['evidence-passed', 'accept
  * Read every task with at least one run. `git` may be null: the section still lists the rows, with
  * file counts zero and `changed: null` — the honest answer when git cannot be asked.
  */
-export function collectOutcomeTaskFacts(input: {
+export async function collectOutcomeTaskFacts(input: {
   store: LedgerStore
   git: OutcomeGitReader | null
-}): OutcomeTaskFacts[] {
+}): Promise<OutcomeTaskFacts[]> {
   const { store } = input
   const tasks = store.listTasks()
   const runs = store.listRuns({})
@@ -78,29 +78,33 @@ export function collectOutcomeTaskFacts(input: {
     if (taskRuns === undefined || taskRuns.length === 0) {
       continue
     }
+    const runRows: OutcomeTaskFacts['runs'] = []
+    for (const run of taskRuns) {
+      runRows.push(await runFacts(store, run, input.git))
+    }
     facts.push({
       taskId: task.id,
       projectId: task.projectId,
       goal: task.goal,
       attemptCount: task.attemptCount,
-      runs: taskRuns.map((run) => runFacts(store, run, input.git))
+      runs: runRows
     })
   }
   return facts
 }
 
-function runFacts(
+async function runFacts(
   store: LedgerStore,
   run: ReturnType<LedgerStore['listRuns']>[number],
   git: OutcomeGitReader | null
-): OutcomeTaskFacts['runs'][number] {
+): Promise<OutcomeTaskFacts['runs'][number]> {
   // One event read feeds both questions: how many commands the run recorded, and whether it left a
   // report. `listEvents` is ascending, and only the newest commands matter for the count.
   const events = store.listEvents(run.id)
   const commandCount = events.filter((event) => event.kind === 'command').length
   const hasReport = events.some((event) => event.kind === 'report')
   const outcome = store.getOutcome(run.id)
-  const changed = changeSetOf(run.cwd, run.baseSha ?? '', git)
+  const changed = await changeSetOf(run.cwd, run.baseSha ?? '', git)
   return {
     runId: run.id,
     state: run.state,
@@ -111,7 +115,7 @@ function runFacts(
     commandCount,
     hasReport,
     changed,
-    branch: stewardBranchOf(run.cwd, git),
+    branch: await stewardBranchOf(run.cwd, git),
     // No PR is opened by the steward in M4 (§7: 不自动合并): the branch is the deliverable, and a
     // person opens whatever review they want from it.
     prUrl: null
@@ -119,24 +123,24 @@ function runFacts(
 }
 
 /** The steward branch this run's workspace is on, or null: the worker's word never names a branch. */
-function stewardBranchOf(cwd: string, git: OutcomeGitReader | null): string | null {
-  const branch = git === null ? null : git.branch(cwd)
+async function stewardBranchOf(cwd: string, git: OutcomeGitReader | null): Promise<string | null> {
+  const branch = git === null ? null : await git.branch(cwd)
   return branch !== null && /^steward\/[0-9a-f]{8}$/.test(branch) ? branch : null
 }
 
-function changeSetOf(
+async function changeSetOf(
   cwd: string,
   baseSha: string,
   git: OutcomeGitReader | null
-): { files: number; insertions: number; deletions: number } | null {
+): Promise<{ files: number; insertions: number; deletions: number } | null> {
   if (git === null || baseSha === '') {
     return null
   }
-  const changed = git.changed(cwd, baseSha)
+  const changed = await git.changed(cwd, baseSha)
   if (changed.unreadable) {
     return null
   }
-  const lines = git.lines(cwd, baseSha)
+  const lines = await git.lines(cwd, baseSha)
   return {
     files: changed.paths.length,
     insertions: lines?.insertions ?? 0,

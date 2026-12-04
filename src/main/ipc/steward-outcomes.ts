@@ -10,14 +10,15 @@ import { readGitText } from '../steward/router/git-evidence'
 import {
   collectOutcomeTaskFacts,
   evidencePassedFor,
-  type OutcomeGitReader
+  type OutcomeGitReader,
+  type OutcomeTaskFacts
 } from '../steward/outcomes/collect-outcome-facts'
 import { outcomeStateOf } from '../../shared/steward-outcome-projection'
 import type {
   StewardListOutcomeRowsResult,
   StewardOutcomeRow
 } from '../../shared/steward-view-types'
-import { withLedger } from './steward-ipc-support'
+import { LEDGER_UNREADABLE, withLedger } from './steward-ipc-support'
 
 /**
  * The git reads the outcomes section needs (M4 §10): the change set and its line counts. Both come
@@ -29,9 +30,9 @@ import { withLedger } from './steward-ipc-support'
  */
 function outcomeGitReader(): OutcomeGitReader {
   return {
-    changed: (cwd, baseSha) => collectChangedFiles(cwd, baseSha),
-    lines: (cwd, baseSha) => {
-      const read = readGitText(cwd, [
+    changed: async (cwd, baseSha) => collectChangedFiles(cwd, baseSha),
+    lines: async (cwd, baseSha) => {
+      const read = await readGitText(cwd, [
         '-c',
         'core.quotePath=false',
         'diff',
@@ -61,8 +62,8 @@ function outcomeGitReader(): OutcomeGitReader {
       }
       return { files: 0, insertions, deletions }
     },
-    branch: (cwd) => {
-      const read = readGitText(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'])
+    branch: async (cwd) => {
+      const read = await readGitText(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'])
       return read.ok && read.text.trim() !== '' ? read.text.trim() : null
     }
   }
@@ -72,34 +73,45 @@ export function registerStewardOutcomeHandlers(): void {
   // no new table — the same rule the outcomes section is built on. git is read for the change set at
   // call time (the acceptance step already does this) and may be absent, in which case file counts
   // are reported as unknown rather than as zero changes.
-  ipcMain.handle('steward:listOutcomeRows', (): StewardListOutcomeRowsResult =>
-    withLedger((ledger) => {
-      const facts = collectOutcomeTaskFacts({ store: ledger, git: outcomeGitReader() })
-      const rows: StewardOutcomeRow[] = facts.map((fact) => {
-        const latest = [...fact.runs].sort((a, b) => a.startedAt - b.startedAt).at(-1)
-        return {
-          projectId: fact.projectId,
-          taskId: fact.taskId,
-          title: fact.goal,
-          state: outcomeStateOf({
-            outcome: latest?.outcome ?? null,
-            runState: latest?.state ?? null,
-            hasReport: latest?.hasReport ?? false,
-            evidencePassed: evidencePassedFor(latest?.outcome ?? null),
-            attempt: fact.attemptCount
-          }),
-          attempt: Math.max(1, fact.attemptCount + 1),
-          evidence: {
-            commands: latest?.commandCount ?? 0,
-            filesChanged: latest?.changed?.files ?? 0,
-            insertions: latest?.changed?.insertions ?? 0,
-            deletions: latest?.changed?.deletions ?? 0
-          },
-          branch: latest?.branch ?? null,
-          prUrl: latest?.prUrl ?? null
-        }
-      })
-      return { rows }
+  ipcMain.handle('steward:listOutcomeRows', async (): Promise<StewardListOutcomeRowsResult> => {
+    let facts: OutcomeTaskFacts[]
+    try {
+      const gathered = await withLedger((ledger) =>
+        collectOutcomeTaskFacts({ store: ledger, git: outcomeGitReader() })
+      )
+      if (!Array.isArray(gathered)) {
+        return gathered
+      }
+      facts = gathered
+    } catch (error) {
+      // The readers answer empty on their own; only a ledger failure can throw past the first read.
+      console.error('[steward] ledger request failed:', error)
+      return LEDGER_UNREADABLE
+    }
+    const rows: StewardOutcomeRow[] = facts.map((fact) => {
+      const latest = [...fact.runs].sort((a, b) => a.startedAt - b.startedAt).at(-1)
+      return {
+        projectId: fact.projectId,
+        taskId: fact.taskId,
+        title: fact.goal,
+        state: outcomeStateOf({
+          outcome: latest?.outcome ?? null,
+          runState: latest?.state ?? null,
+          hasReport: latest?.hasReport ?? false,
+          evidencePassed: evidencePassedFor(latest?.outcome ?? null),
+          attempt: fact.attemptCount
+        }),
+        attempt: Math.max(1, fact.attemptCount + 1),
+        evidence: {
+          commands: latest?.commandCount ?? 0,
+          filesChanged: latest?.changed?.files ?? 0,
+          insertions: latest?.changed?.insertions ?? 0,
+          deletions: latest?.changed?.deletions ?? 0
+        },
+        branch: latest?.branch ?? null,
+        prUrl: latest?.prUrl ?? null
+      }
     })
-  )
+    return { rows }
+  })
 }

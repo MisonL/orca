@@ -2708,3 +2708,17 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：`check-changed-code-quality.test.mjs` 34 例；flaky ratchet 测试；三个被加指令的测试文件 94 例全绿；`node config/scripts/check-changed-code-quality.mjs <base>` 对 23 个改动文件 **9 个 scan 全 0 findings、通过**（此前在 `runOxlintScan` E2BIG 崩溃）；全量 `audit:anti-slop` **exit 0**（此前 522s 失败）；flaky ratchet 单测 14/14。注意：flaky ratchet 在本 fork 上仍不实用——22k 个 modified 文件要逐个 `git show` + TS 解析，实测 10 分钟未走完（这是基线口径问题，不是崩溃）。
 
 **拆分补记**：`check-changed-code-quality.mjs` 加上分块后超过 600 行上限（pre-commit 拦下），把 `chunkPaths` 抽到 `config/scripts/argv-chunks.mjs`、`runAstGrepScan` 移到 `config/scripts/changed-quality-ast-grep.mjs`，脚本回到上限内（oxlint rc=0）。重跑：脚本测试 34/34、小范围 changed-quality 9 个 scan 全 0 findings 通过。
+
+### 第七十一批（2026-12-04，证据读取异步化，清 main-sync-spawn 棘轮）
+
+**取舍**：`git-evidence.ts` 是棘轮唯一剩余违规——它用 `runProcessSync` 在路由器判断路径和成果 IPC 里同步跑 git，大仓库/Windows 杀软下会冻结整个主进程窗口。此前顾虑（`RouterDeps.snapshot` 同步契约、38 处调用点）经核实后可控：生产侧只有 `router-runtime` 一个 provider，测试侧的 `buildSnapshot` 调用是机械 await；`ensureTaskWorkspace` 的同步 GitRunner 也只被 runner-dispatch 使用。
+
+**改动**
+
+- `git-evidence.ts`：`runProcessSync` → `runProcess`（异步，同 spec/超时/上限），`readGitText`/`runGitText`/`readResultSha`/`resultSha` 全部 async。
+- 证据链：`collectChangedFiles`、`collectEvidence`、`buildSnapshot`/`evidenceOf` async；`RouterDeps.snapshot` 类型改 `Promise<RouterSnapshot>`；`runner.ts` 的 `submit`、`completeClaim`、`recordFailure` 与 `runner-unstarted.ts` 的 `completeUnstarted`/`snapshotOf` 改 async 并 await。
+- 工作区：`per-task-worktree` 的 `GitRunner` 返回 Promise，`ensureTaskWorkspace`/`removeTaskWorkspace`/`diffSummary` 及内部 `repositoryRoot`/`currentBranch` async；`runner-dispatch` 的 `planDispatch`/`workspaceOf`/`baseShaOf` 改 async（`startAttempt` 本就 async）。
+- 成果 IPC：`OutcomeGitReader` 三个方法返回 Promise；`collectOutcomeTaskFacts` async（按 run 顺序串行，避免并发 git 洪峰）；`steward:listOutcomeRows` 处理器 async，保留 `withLedger` 的 ledger 不可用/不可读两种错误码（异步段异常回落 `LEDGER_UNREADABLE`）。
+- 测试：`buildSnapshot`/`collectEvidence`/`collectChangedFiles`/`collectOutcomeTaskFacts`/`ensureTaskWorkspace` 等调用加 await 并转 async；git reader 桩改 async；修了 `runner-external.test.ts` 里 `...buildSnapshot(...)` 展开 Promise 的问题（改 `...(await buildSnapshot(...))`）——这是全量跑出来的唯一行为型失败（竞态用例拿到空快照）。
+
+**验证**：`pnpm tc:node` 19,868 文件 0 错；`router` + `worktree` + `outcomes` 25 文件 382 例全绿；IPC steward 4 文件 66 例——整批 30s 超时是负载型（load≈20），单文件 `--testTimeout=120000` 复跑全绿；改动 18 文件的 oxlint/oxfmt/anti-slop/native/type-aware 全部 0。`check:main-sync-spawn-ratchet` **exit 0**（55 处遗留、42 个 legacy 文件，`git-evidence.ts` 已移出名单）；steward 全量 112 文件 1289 例 + 宿主两测试 46 例全绿。

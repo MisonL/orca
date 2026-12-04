@@ -94,8 +94,8 @@ describe('external events and their object claim', () => {
     // other's claim committed, so the only thing that can stop it is the claim inside the dispatch
     // transaction (§5.1, codex B3).
     const r = makeRunner({
-      snapshot: (trigger) => ({
-        ...buildSnapshot(s.state.store, trigger, NOW),
+      snapshot: async (trigger) => ({
+        ...(await buildSnapshot(s.state.store, trigger, NOW)),
         originInFlight: trigger.kind === 'external' ? false : null
       })
     })

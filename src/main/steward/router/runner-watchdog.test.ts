@@ -54,7 +54,7 @@ describe('a run the watchdog stopped', () => {
     const r = makeRunner()
     const trigger = watchdogEnded('r1')
     // The fact is taken from the ledger, never from the exit's summary.
-    const snapshot = buildSnapshot(s.state.store, trigger, NOW)
+    const snapshot = await buildSnapshot(s.state.store, trigger, NOW)
     expect(snapshot.watchdogEnded).toBe(true)
     expect(snapshot.evidence?.commandEvents).toBeDefined()
     await r.submit(trigger)
@@ -77,7 +77,7 @@ describe('a run the watchdog stopped', () => {
     const outcome = s.state.store.getOutcome('r1')
     expect({
       ended: s.state.store.getRun('r1')?.state,
-      wd: buildSnapshot(s.state.store, trigger, NOW).watchdogEnded
+      wd: (await buildSnapshot(s.state.store, trigger, NOW)).watchdogEnded
     }).toEqual({ ended: 'failed', wd: true })
     // Mutation: drop the `watchdogEnded` branch in `escalationOutcome` → this stays `undefined`.
     expect(outcome?.runId).toBe('r1')

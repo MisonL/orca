@@ -155,7 +155,10 @@ function acceptanceReadonly(acceptanceJson: string | null): {
 }
 
 /** Gather everything about one run the judge reads (design §2.3). */
-export function collectEvidence(store: EvidenceStore, run: StewardRunSummary): RunEvidence {
+export async function collectEvidence(
+  store: EvidenceStore,
+  run: StewardRunSummary
+): Promise<RunEvidence> {
   const events = store.listEvents(run.id, EVENT_SCAN_LIMIT)
   const baseSha = run.baseSha ?? ''
   const task = store.listTasks().find((candidate) => candidate.id === run.taskId) ?? null
@@ -163,8 +166,8 @@ export function collectEvidence(store: EvidenceStore, run: StewardRunSummary): R
   const reportRead = readWorkerReportRead(store, run)
   // No recorded base means no range to ask git for: the change set cannot be complete.
   const changed =
-    baseSha === '' ? { paths: [], unreadable: true } : collectChangedFiles(run.cwd, baseSha)
-  const head = readResultSha(run.cwd)
+    baseSha === '' ? { paths: [], unreadable: true } : await collectChangedFiles(run.cwd, baseSha)
+  const head = await readResultSha(run.cwd)
   return {
     commandEvents: commandEventsOf(events),
     report: reportRead.report,

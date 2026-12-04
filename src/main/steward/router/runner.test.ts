@@ -120,7 +120,7 @@ describe('router runner', () => {
       produced: { taskId: 't1', retryAt, attemptOf: 'r1', outcome: 'rejected' }
     })
     // And the replacement is waiting for tomorrow rather than lost.
-    expect(buildSnapshot(s.state.store, tick(1), NOW).deferred).toMatchObject([
+    expect((await buildSnapshot(s.state.store, tick(1), NOW)).deferred).toMatchObject([
       { taskId: 't1', retryAt, attemptOf: 'r1' }
     ])
   })
@@ -195,7 +195,7 @@ describe('router runner', () => {
       verdict: { kind: 'accept' },
       produced: { outcome: 'rejected', taskId: 't1', retryAt, attemptOf: 'r1' }
     })
-    expect(buildSnapshot(s.state.store, tick(1), NOW).deferred).toMatchObject([
+    expect((await buildSnapshot(s.state.store, tick(1), NOW)).deferred).toMatchObject([
       { taskId: 't1', retryAt, attemptOf: 'r1' }
     ])
   })
@@ -235,7 +235,7 @@ describe('router runner', () => {
     })
     expect(s.state.dispatched).toHaveLength(0)
     // The queue is still read from that one decision, with the wait it began at.
-    expect(buildSnapshot(s.state.store, tick(3), NOW).deferred).toMatchObject([
+    expect((await buildSnapshot(s.state.store, tick(3), NOW)).deferred).toMatchObject([
       { taskId: 't1', retryAt: NOW + 5 * 60_000 }
     ])
   })
@@ -319,7 +319,7 @@ describe('router runner', () => {
     const cards = s.state.store.listProjectEvents('p1').filter((e) => e.kind === 'decision-pending')
     expect(cards).toHaveLength(1)
     // The queue position is handed to a person, not left for the next tick to escalate again.
-    expect(buildSnapshot(s.state.store, tick(1), later).deferred).toHaveLength(0)
+    expect((await buildSnapshot(s.state.store, tick(1), later)).deferred).toHaveLength(0)
     expect(s.state.store.listDecisions().at(-1)?.produced).toMatchObject({
       taskId: 't1',
       consumedQueue: 't1'
@@ -362,7 +362,7 @@ describe('router runner', () => {
     expect(s.state.store.isTaskAccepted('t1')).toBe(false)
   })
 
-  it('a run finished by the PTY alone is not complete', () => {
+  it('a run finished by the PTY alone is not complete', async () => {
     makeRunner()
     seedRunningRun(s.state.store, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
     s.state.store.finishRun('r1', 'finished', Date.now(), {
@@ -770,7 +770,9 @@ describe('router runner', () => {
       retryAt: NOW + DEFERRED_RETRY_MINUTES * 60_000,
       attemptOf: 'r0'
     })
-    expect(buildSnapshot(s.state.store, tick(1), NOW).deferred).toMatchObject([{ taskId: 't1' }])
+    expect((await buildSnapshot(s.state.store, tick(1), NOW)).deferred).toMatchObject([
+      { taskId: 't1' }
+    ])
   })
 
   it('ends a booked run that recorded no reason, so boot never restarts a process that never existed', async () => {

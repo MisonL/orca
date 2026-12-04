@@ -72,15 +72,15 @@ function fakeStore(input: {
 }
 
 const git = (over: Partial<OutcomeGitReader> = {}): OutcomeGitReader => ({
-  changed: () => ({ paths: ['a.ts', 'b.ts'], unreadable: false }),
-  lines: () => ({ files: 2, insertions: 10, deletions: 3 }),
-  branch: () => 'main',
+  changed: async () => ({ paths: ['a.ts', 'b.ts'], unreadable: false }),
+  lines: async () => ({ files: 2, insertions: 10, deletions: 3 }),
+  branch: async () => 'main',
   ...over
 })
 
 describe('collectOutcomeTaskFacts', () => {
-  it('counts command events and reports whether a report exists', () => {
-    const facts = collectOutcomeTaskFacts({
+  it('counts command events and reports whether a report exists', async () => {
+    const facts = await collectOutcomeTaskFacts({
       store: fakeStore({
         tasks: [task()],
         runs: [run()],
@@ -94,45 +94,45 @@ describe('collectOutcomeTaskFacts', () => {
     expect(facts[0].runs[0].hasReport).toBe(true)
   })
 
-  it('reads the change set from git, not from anything the worker wrote', () => {
-    const facts = collectOutcomeTaskFacts({
+  it('reads the change set from git, not from anything the worker wrote', async () => {
+    const facts = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run()] }),
-      git: git({ changed: () => ({ paths: ['a.ts'], unreadable: false }) })
+      git: git({ changed: async () => ({ paths: ['a.ts'], unreadable: false }) })
     })
     expect(facts[0].runs[0].changed).toEqual({ files: 1, insertions: 10, deletions: 3 })
   })
 
-  it('an unreadable change set is null, never an empty one', () => {
-    const facts = collectOutcomeTaskFacts({
+  it('an unreadable change set is null, never an empty one', async () => {
+    const facts = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run()] }),
-      git: git({ changed: () => ({ paths: ['a.ts'], unreadable: true }) })
+      git: git({ changed: async () => ({ paths: ['a.ts'], unreadable: true }) })
     })
     expect(facts[0].runs[0].changed).toBeNull()
   })
 
-  it('no git reader and no base sha both answer null rather than zero', () => {
-    const noGit = collectOutcomeTaskFacts({
+  it('no git reader and no base sha both answer null rather than zero', async () => {
+    const noGit = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run()] }),
       git: null
     })
     expect(noGit[0].runs[0].changed).toBeNull()
-    const noBase = collectOutcomeTaskFacts({
+    const noBase = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run({ baseSha: null })] }),
       git: git()
     })
     expect(noBase[0].runs[0].changed).toBeNull()
   })
 
-  it('a task with no runs is not a fact row', () => {
-    const facts = collectOutcomeTaskFacts({
+  it('a task with no runs is not a fact row', async () => {
+    const facts = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [] }),
       git: git()
     })
     expect(facts).toEqual([])
   })
 
-  it('carries the outcome kind through', () => {
-    const facts = collectOutcomeTaskFacts({
+  it('carries the outcome kind through', async () => {
+    const facts = await collectOutcomeTaskFacts({
       store: fakeStore({
         tasks: [task()],
         runs: [run()],
@@ -152,20 +152,20 @@ describe('collectOutcomeTaskFacts', () => {
     expect(facts[0].runs[0].outcome).toBe('accepted')
   })
 
-  it('names the steward branch a run worked on, and never one the worker claims', () => {
-    const named = collectOutcomeTaskFacts({
+  it('names the steward branch a run worked on, and never one the worker claims', async () => {
+    const named = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run()] }),
-      git: git({ branch: () => 'steward/1a2b3c4d' })
+      git: git({ branch: async () => 'steward/1a2b3c4d' })
     })
     expect(named[0].runs[0].branch).toBe('steward/1a2b3c4d')
     // Mutation: accept whatever branch git reports → a run in the project's own checkout claims
     // `main` as the steward's deliverable, and the outcomes list offers a branch nobody created.
-    const projectBranch = collectOutcomeTaskFacts({
+    const projectBranch = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run()] }),
-      git: git({ branch: () => 'main' })
+      git: git({ branch: async () => 'main' })
     })
     expect(projectBranch[0].runs[0].branch).toBeNull()
-    const noGit = collectOutcomeTaskFacts({
+    const noGit = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run()] }),
       git: null
     })
@@ -188,7 +188,7 @@ describe('evidencePassedFor', () => {
 })
 
 describe('hasReportEvent', () => {
-  it('is true only when a report event exists', () => {
+  it('is true only when a report event exists', async () => {
     expect(hasReportEvent([event('command')])).toBe(false)
     expect(hasReportEvent([event('report')])).toBe(true)
   })
