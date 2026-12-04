@@ -548,7 +548,8 @@ describe('recordLaunchFailure', () => {
             ? () => {
                 throw new Error('disk full')
               }
-            : target[key as keyof typeof target]
+            : // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a Proxy get trap receives string | symbol; the fallthrough reads this store's own property.
+              target[key as keyof typeof target]
       })
     )
 

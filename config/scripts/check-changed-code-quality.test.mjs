@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { runProcessSync } from '@orca/process-host'
+import { chunkPaths } from './argv-chunks.mjs'
 import { resolveOxlintInvocation } from './oxlint-cli-invocation.mjs'
 import {
   OXLINT_SCANS,
@@ -473,6 +474,23 @@ describe('unloaded plugin directive unused warning', () => {
           false
         )
       })
+    }
+  })
+})
+
+describe('chunkPaths', () => {
+  it('splits a change set that would exceed the command-line cap into argv-safe chunks', () => {
+    const files = Array.from(
+      { length: 5_000 },
+      (_, index) => `src/some/deep/directory/file-${index}.ts`
+    )
+    const chunks = chunkPaths(files)
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.flat()).toEqual(files)
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeGreaterThan(0)
+      const chars = chunk.reduce((total, file) => total + file.length + 1, 0)
+      expect(chars).toBeLessThanOrEqual(24_000)
     }
   })
 })

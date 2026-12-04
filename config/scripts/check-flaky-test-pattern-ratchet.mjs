@@ -47,6 +47,8 @@ function git(root, args, options = {}) {
     cwd: root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
+    // `diff --name-status` against an old base can exceed the 1 MB default on a long-lived branch.
+    maxBuffer: 256 * 1024 * 1024,
     ...options
   })
 }

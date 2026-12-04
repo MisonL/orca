@@ -4,7 +4,8 @@ import path from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { runProcessSync } from '@orca/process-host'
-import { scanAstGrep } from './ast-grep-scan.mjs'
+import { chunkPaths } from './argv-chunks.mjs'
+import { runAstGrepScan } from './changed-quality-ast-grep.mjs'
 import { resolvePullRequestDiffBase } from './git-pull-request-diff-base.mjs'
 import { resolveOxlintInvocation } from './oxlint-cli-invocation.mjs'
 import { createExistingTypeAssertionMatcher } from './existing-type-assertions.mjs'
@@ -547,38 +548,24 @@ function isSuppressedDiagnostic(diagnostic, root) {
 
 function runOxlintScan(root, scan, files) {
   const { command, prefixArgs } = resolveOxlintInvocation(root)
-  const result = spawnSync(command, [...prefixArgs, ...scan.args, '--format', 'json', ...files], {
-    cwd: root,
-    encoding: 'utf8',
-    maxBuffer: 128 * 1024 * 1024,
-    windowsHide: true
-  })
-  if (result.error) {
-    throw result.error
+  const diagnostics = []
+  for (const chunk of chunkPaths(files)) {
+    const result = spawnSync(command, [...prefixArgs, ...scan.args, '--format', 'json', ...chunk], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 128 * 1024 * 1024,
+      windowsHide: true
+    })
+    if (result.error) {
+      throw result.error
+    }
+    if (!result.stdout.trim()) {
+      process.stderr.write(result.stderr)
+      throw new Error(`${scan.label} failed before producing diagnostics.`)
+    }
+    diagnostics.push(...(parseOxlintOutput(result.stdout, scan.label).diagnostics ?? []))
   }
-  if (!result.stdout.trim()) {
-    process.stderr.write(result.stderr)
-    throw new Error(`${scan.label} failed before producing diagnostics.`)
-  }
-  return parseOxlintOutput(result.stdout, scan.label).diagnostics ?? []
-}
-
-/** ast-grep matches as Oxlint-shaped diagnostics; `info` flaky-test rules are owned by their ratchet. */
-export function runAstGrepScan(root, files) {
-  return scanAstGrep(root, { minSeverity: 'warning', paths: files }).map((match) => ({
-    filename: match.file,
-    code: `ast-grep(${match.ruleId})`,
-    message: match.message,
-    labels: [
-      {
-        span: {
-          line: match.range.start.line + 1,
-          offset: match.range.byteOffset.start,
-          length: match.range.byteOffset.end - match.range.byteOffset.start
-        }
-      }
-    ]
-  }))
+  return diagnostics
 }
 
 export function main(

@@ -2693,3 +2693,18 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：`check:runtime-electron-ratchet` exit 0（此前 1 模块可达）；`src/main/steward/router` 23 文件 358 例全绿；gpu-lifecycle 守卫测试 16/16；`pnpm tc:node` 19,868 文件 0 错；改动文件 oxlint native / oxfmt 干净；全量 `audit:code-quality:native` 结果见补记。
 
 **全量复核补记（2026-12-04）**：`pnpm run audit:code-quality:native`（`src config tests mobile --deny-warnings`）exit 0、无诊断——该闸门步骤（此前 539s 失败）已清零。至此 lint 闸门 41 步中，anti-slop、type-aware、native 三步的机械部分全部转绿；anti-slop 剩余 `steward-test-support.ts` 的模块 mock 未动（见取舍）。提交 `见下`，已快进本地 `main`；未 push、未提 PR。
+
+### 第七十批（2026-12-04，两个工具上限 + 一处分类遗漏）
+
+**背景**：上批把 41 步闸门清到 6 步红，其中 anti-slop 只剩 `steward-test-support.ts` 的 4 条模块 mock、`lint:ast-grep-gates` 是 `spawnSync git ENOBUFS`、`check:code-quality:changed` 是 `spawnSync node E2BIG`。逐项核实后都不是产品代码问题。
+
+**改动**
+
+- anti-slop 分类：override 名单本来就有 `**/*-test-harness.ts`、`*-test-fixture(s).ts`、`tests/**`，独漏 `*-test-support.ts`；仓库中央分类器 `test-only-source-path.mjs` 的 `[.-]test-` 规则本来就把它算作 test-only。补 `**/*-test-support.{ts,tsx}`，`steward-test-support.ts` 的 4 条 mock 归入既有的测试支持豁免（与 harness/fixture 同等对待），不是新增静默。
+- flaky ratchet：`git()` 没设 `maxBuffer`（默认 1MB），实测 `git diff --name-status` 对本 fork 基线输出 **3,194,614 字节** → ENOBUFS。设 256MB，与 `ast-grep-scan.mjs` 一致。
+- changed-quality：E2BIG 栈定位在 `runOxlintScan`——把 2 万多个 changed 文件一次性塞进 oxlint 的 argv。新增 `chunkPaths`（按 24,000 字符切块，同 `ast-grep-gates.mjs` 的 Windows 上限），`runOxlintScan` 与 `runAstGrepScan` 都按块扫描并合并诊断；补 `chunkPaths` 单测（5000 路径→多块、合并不丢、每块 ≤ 24k）。
+- 上一批新加的 `target[key as keyof …]` 在 casting 门里属「新增行断言」：4 处按门禁规定补 `// oxlint-disable-next-line … -- SAFETY: Proxy trap 的 key 是 string | symbol，落回读的是本 store 自己的属性`；`plan-recovery.test.ts` 那行未触发（同行既有断言，按旧行判定）。
+
+**验证**：`check-changed-code-quality.test.mjs` 34 例；flaky ratchet 测试；三个被加指令的测试文件 94 例全绿；`node config/scripts/check-changed-code-quality.mjs <base>` 对 23 个改动文件 **9 个 scan 全 0 findings、通过**（此前在 `runOxlintScan` E2BIG 崩溃）；全量 `audit:anti-slop` **exit 0**（此前 522s 失败）；flaky ratchet 单测 14/14。注意：flaky ratchet 在本 fork 上仍不实用——22k 个 modified 文件要逐个 `git show` + TS 解析，实测 10 分钟未走完（这是基线口径问题，不是崩溃）。
+
+**拆分补记**：`check-changed-code-quality.mjs` 加上分块后超过 600 行上限（pre-commit 拦下），把 `chunkPaths` 抽到 `config/scripts/argv-chunks.mjs`、`runAstGrepScan` 移到 `config/scripts/changed-quality-ast-grep.mjs`，脚本回到上限内（oxlint rc=0）。重跑：脚本测试 34/34、小范围 changed-quality 9 个 scan 全 0 findings 通过。
