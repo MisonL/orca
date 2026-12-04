@@ -103,11 +103,14 @@ function sortRows(rows: readonly OutcomeRow[]): OutcomeRow[] {
 function Row({ row }: { row: OutcomeRow }): React.JSX.Element {
   const retry = retryLabel(row)
   return (
-    <li className="steward-outcome-row" data-state={row.state}>
-      <span className="steward-outcome-state">{stateLabel(row.state)}</span>
-      <span className="steward-outcome-title">{row.title}</span>
-      {retry !== null ? <span className="steward-outcome-attempt">{retry}</span> : null}
-      <span className="steward-outcome-evidence">{evidenceLine(row)}</span>
+    <li
+      className="flex flex-wrap items-baseline gap-x-2 rounded-md bg-muted/40 px-3 py-1.5 text-xs"
+      data-state={row.state}
+    >
+      <span className="font-medium text-foreground">{stateLabel(row.state)}</span>
+      <span className="truncate text-foreground">{row.title}</span>
+      {retry !== null ? <span className="text-muted-foreground">{retry}</span> : null}
+      <span className="text-muted-foreground">{evidenceLine(row)}</span>
     </li>
   )
 }
@@ -122,16 +125,16 @@ export function StewardOutcomes({
   const { outcomes, inProgress } = splitOutcomeGroups(rows)
   return (
     <section
-      className="steward-outcomes"
+      className="space-y-3"
       aria-label={translate('auto.components.steward.outcomes.title', '成果')}
     >
-      <h3 className="steward-outcomes-heading">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         {translate('auto.components.steward.outcomes.acceptedHeading', '成果')}
       </h3>
       {[...groupByProject(sortRows(outcomes))].map(([projectId, projectRows]) => (
-        <div key={projectId} className="steward-outcomes-project">
-          <h4 className="steward-outcomes-project-name">{projectName(projectId)}</h4>
-          <ul className="steward-outcomes-list">
+        <div key={projectId} className="space-y-1.5">
+          <h4 className="text-xs font-medium text-foreground">{projectName(projectId)}</h4>
+          <ul className="space-y-1">
             {projectRows.map((row) => (
               <Row key={row.taskId} row={row} />
             ))}
@@ -140,13 +143,13 @@ export function StewardOutcomes({
       ))}
       {inProgress.length > 0 ? (
         <>
-          <h3 className="steward-outcomes-heading">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             {translate('auto.components.steward.outcomes.inProgressHeading', '进行中')}
           </h3>
           {[...groupByProject(sortRows(inProgress))].map(([projectId, projectRows]) => (
-            <div key={projectId} className="steward-outcomes-project">
-              <h4 className="steward-outcomes-project-name">{projectName(projectId)}</h4>
-              <ul className="steward-outcomes-list">
+            <div key={projectId} className="space-y-1.5">
+              <h4 className="text-xs font-medium text-foreground">{projectName(projectId)}</h4>
+              <ul className="space-y-1">
                 {projectRows.map((row) => (
                   <Row key={row.taskId} row={row} />
                 ))}

@@ -68,7 +68,7 @@ describe('StewardOutcomes', () => {
     )
     const headings = [...container.querySelectorAll('h3')].map((h) => h.textContent)
     expect(headings).toEqual(['成果', '进行中'])
-    const lists = [...container.querySelectorAll('ul.steward-outcomes-list')]
+    const lists = [...container.querySelectorAll('ul')]
     const outcomesText = lists[0]?.textContent ?? ''
     const inProgressText = lists[1]?.textContent ?? ''
     expect(outcomesText).toContain('done work')
