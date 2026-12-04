@@ -260,7 +260,7 @@ describe('recordSpawnedAgentLaunch', () => {
       setLedger(s)
       const runId = dispatched(s)
       // Someone ended the dispatched run before the spawn committed.
-      s.finishRun(runId, 'needs-human', Date.now())
+      s.finishRun(runId, 'needs-human', 1_700_000_000_000)
 
       recordSpawnedAgentLaunch(marked(runId))
 

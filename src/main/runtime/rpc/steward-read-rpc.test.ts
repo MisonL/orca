@@ -42,6 +42,10 @@ const FEED_METHOD = 'steward.subscribeChanges'
 
 const TARGET = 'event:42'
 const PROJECT_REF = `ref-${'a'.repeat(30)}`
+// Pause expiry is judged against the server's real clock; fixed epochs on each side keep the
+// fixtures deterministic.
+const ACTIVE_PAUSE_UNTIL = 4_102_444_800_000
+const EXPIRED_PAUSE_UNTIL = 1_000_000_000_000
 
 type Recorded = {
   calls: string[]
@@ -310,9 +314,9 @@ describe('the steward method boundary', () => {
   it.each([
     [
       'a raw projectId where a ref belongs',
-      { action: 'pause-project', projectRef: 'project:r::/Users/x', until: Date.now() + 60_000 }
+      { action: 'pause-project', projectRef: 'project:r::/Users/x', until: ACTIVE_PAUSE_UNTIL }
     ],
-    ['an expired pause', { action: 'pause-global', until: Date.now() - 1 }],
+    ['an expired pause', { action: 'pause-global', until: EXPIRED_PAUSE_UNTIL }],
     ['a missing until', { action: 'pause-project', projectRef: PROJECT_REF }],
     ['an unknown action', { action: 'delete-project', projectRef: PROJECT_REF }]
   ])('refuses control with %s', async (_label, params) => {
@@ -328,7 +332,7 @@ describe('the steward method boundary', () => {
     const response = await dispatchAs(undefined, 'steward.control', {
       action: 'pause-project',
       projectRef: `ref-${'b'.repeat(30)}`,
-      until: Date.now() + 60_000
+      until: ACTIVE_PAUSE_UNTIL
     })
     expect(errorCode(response)).toBe(STEWARD_RPC_ERROR_CODES.unknownRef)
   })

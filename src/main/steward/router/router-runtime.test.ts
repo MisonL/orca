@@ -11,7 +11,7 @@ import {
   stopRuntime,
   wire,
   wires
-} from './router-runtime.test-support'
+} from './router-runtime-test-support'
 import type { LedgerStore } from '../ledger/store'
 import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
@@ -403,6 +403,7 @@ describe('startRouterRuntime with a dollar budget (M4 §9)', () => {
     store.claimReservation({
       projectId: 'p1',
       runId: 'spent-today',
+      // ast-grep-ignore: test-no-wall-clock -- the fixture day key must equal the day the runtime computes from the real clock.
       dayKey: localDayKey(Date.now()),
       estimatedUsd: 5,
       caps: { projectUsd: null, globalUsd: null },
@@ -439,6 +440,7 @@ describe('startRouterRuntime with a dollar budget (M4 §9)', () => {
       acceptance: 'a',
       cwd: '/w',
       budget: {
+        // ast-grep-ignore: test-no-wall-clock -- the fixture day key must equal the day the runtime computes from the real clock.
         dayKey: localDayKey(Date.now()),
         estimatedUsd: 1,
         projectUsdCap: 5,
@@ -462,9 +464,11 @@ describe('startRouterRuntime with a dollar budget (M4 §9)', () => {
     store.claimReservation({
       projectId: 'p1',
       runId: 'dead-run',
+      // ast-grep-ignore: test-no-wall-clock -- the fixture day key must equal the day the runtime computes from the real clock.
       dayKey: localDayKey(Date.now()),
       estimatedUsd: 2,
       caps: { projectUsd: null, globalUsd: null },
+      // ast-grep-ignore: test-no-wall-clock -- the boot sweep ages reservations against the real clock; this claim starts four minutes behind it.
       at: Date.now() - 4 * 60_000
     })
 

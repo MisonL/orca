@@ -13,7 +13,8 @@ import {
   settle,
   wire,
   wires
-} from './router-runtime.test-support'
+} from './router-runtime-test-support'
+import type { LedgerStore } from '../ledger/store'
 import * as ledgerSingleton from '../ledger/ledger-singleton'
 import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'

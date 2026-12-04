@@ -254,7 +254,7 @@ describe('closeRunsForExitedPty: a run a watchdog ended', () => {
       runId: run.id,
       kind: 'watchdog-terminated',
       payload: JSON.stringify({ reason: 'silent', detail: 'no event for two hours' }),
-      at: Date.now()
+      at: 1_700_000_000_000
     })
 
     expect(closeRunsForExitedPty(store, exit())).toEqual([run.id])

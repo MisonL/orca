@@ -229,7 +229,7 @@ describe('createRouterSession', () => {
   it('answers null when the host runner reports a timeout, whatever it printed', async () => {
     const created = session()
     const pending = created.draftPlan(trigger)
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    await vi.waitFor(() => expect(host.spawned).toHaveLength(1))
     // The host runner decides a timeout and reports it; the session does not believe the output.
     host.spawned[0].done({
       code: null,
@@ -244,7 +244,7 @@ describe('createRouterSession', () => {
   it('answers null when the process exits non-zero, whatever it printed', async () => {
     const created = session()
     const pending = created.draftPlan(trigger)
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    await vi.waitFor(() => expect(host.spawned).toHaveLength(1))
     host.spawned[0].done({
       code: 1,
       signal: null,
@@ -258,7 +258,7 @@ describe('createRouterSession', () => {
   it('answers null when the host runner refuses to start at all', async () => {
     const created = session()
     const pending = created.draftPlan(trigger)
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    await vi.waitFor(() => expect(host.spawned).toHaveLength(1))
     host.spawned[0].done(new Error('spawn claude ENOENT'))
     await expect(pending).resolves.toBeNull()
   })
@@ -266,7 +266,7 @@ describe('createRouterSession', () => {
   it('aborts the call still running on dispose, and answers null for it', async () => {
     const created = session()
     const pending = created.draftPlan(trigger)
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    await vi.waitFor(() => expect(host.spawned).toHaveLength(1))
     const signal = host.spawned[0].spec.signal
     expect(signal?.aborted).toBe(false)
 
