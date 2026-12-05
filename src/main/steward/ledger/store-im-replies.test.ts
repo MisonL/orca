@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { makeStore, NOW } from '../router/runner.test-support'
+import { IM_REPLY_RETENTION_MS } from './store-im-replies'
 
 describe('steward im replies', () => {
   it('stores one reply target per external event', () => {
@@ -121,5 +122,75 @@ describe('steward im replies', () => {
       })
     })
     expect(store.getImReply('same')?.targetJson).toContain('"kind":"chat"')
+  })
+})
+
+describe('reply target retention', () => {
+  const base = {
+    projectId: 'p1',
+    source: 'wecom' as const,
+    targetJson: JSON.stringify({ kind: 'none' })
+  }
+
+  it('prunes spent and long-expired targets, keeping every row that can still send', () => {
+    const store = makeStore()
+    const longAgo = NOW - IM_REPLY_RETENTION_MS - 1
+    // Seeded with an old createdAt so the opportunistic prune inside each save sees nothing to do;
+    // this test pins the explicit sweep itself.
+    store.saveImReply({ ...base, externalId: 'spent-old', createdAt: longAgo, expiresAt: null })
+    store.saveImReply({ ...base, externalId: 'spent-new', createdAt: longAgo, expiresAt: null })
+    store.saveImReply({
+      ...base,
+      externalId: 'expired-old',
+      createdAt: longAgo,
+      expiresAt: longAgo
+    })
+    store.saveImReply({
+      ...base,
+      externalId: 'expired-new',
+      createdAt: longAgo,
+      expiresAt: NOW - 1
+    })
+    store.saveImReply({
+      ...base,
+      externalId: 'chat-sustainable',
+      createdAt: longAgo,
+      expiresAt: null
+    })
+    store.consumeImReply('spent-old', longAgo)
+    store.consumeImReply('spent-new', NOW)
+    expect(store.pruneImReplies(NOW)).toBe(2)
+    expect(store.getImReply('spent-old')).toBeNull()
+    expect(store.getImReply('expired-old')).toBeNull()
+    // Mutation: prune every consumed row, not just long-spent ones → the second answer to a card
+    // loses its precise `consumed` reason a moment after it was recorded.
+    expect(store.getImReply('spent-new')?.consumedAt).toBe(NOW)
+    expect(store.getImReply('expired-new')).not.toBeNull()
+    // A sustainable chat target never expires and is the only record of where a late answer goes.
+    expect(store.getImReply('chat-sustainable')).not.toBeNull()
+  })
+
+  it('prunes on the next save, so the sidecar stays bounded without a scheduler', () => {
+    const store = makeStore()
+    const longAgo = NOW - IM_REPLY_RETENTION_MS - 1
+    store.saveImReply({ ...base, externalId: 'spent-old', createdAt: longAgo, expiresAt: null })
+    store.consumeImReply('spent-old', longAgo)
+    store.saveImReply({ ...base, externalId: 'arrives-later', createdAt: NOW, expiresAt: null })
+    // Mutation: prune only from the public method → a real deployment never calls it and the
+    // sidecar grows one row per accepted IM event, forever.
+    expect(store.getImReply('spent-old')).toBeNull()
+    expect(store.getImReply('arrives-later')?.createdAt).toBe(NOW)
+  })
+
+  it('holds the boundary: a row exactly at the retention edge is not yet pruned', () => {
+    const store = makeStore()
+    store.saveImReply({
+      ...base,
+      externalId: 'edge',
+      createdAt: NOW,
+      expiresAt: NOW - IM_REPLY_RETENTION_MS
+    })
+    expect(store.pruneImReplies(NOW)).toBe(0)
+    expect(store.getImReply('edge')).not.toBeNull()
   })
 })

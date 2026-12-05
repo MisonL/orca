@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { makeStore, NOW } from '../../router/runner.test-support'
 import type { StewardImSettings } from '../../../../shared/steward-settings-types'
 import type { ImAdapter, ImIngressHandlers, ImReplyTarget } from './im-types'
-import { startImRuntime } from './im-runtime'
+import { createDegradedImRuntime, startImRuntime } from './im-runtime'
 
 const SETTINGS: StewardImSettings = {
   enabled: true,
@@ -380,5 +380,37 @@ describe('startImRuntime', () => {
           (event) => event.dedupeKey === 'im-writeback:im:tenant-a:app-1:feishu:chat-1:day:msg-2'
         )
     ).toBe(true)
+  })
+})
+
+describe('createDegradedImRuntime', () => {
+  function claimIm(store: ReturnType<typeof makeStore>, externalId: string): number {
+    return store.claimTrigger({
+      projectId: 'p1',
+      taskId: null,
+      runId: null,
+      triggerId: externalId,
+      inputJson: '{}'
+    }).id
+  }
+
+  it('keeps skipped write-backs visible, coalesced per project and window', async () => {
+    const store = makeStore()
+    const first = claimIm(store, 'im:tenant-a:app-1:feishu:chat-1:day:msg-1')
+    const second = claimIm(store, 'im:tenant-a:app-1:feishu:chat-1:day:msg-2')
+    const runtime = createDegradedImRuntime(store, () => NOW)
+    await runtime.writeBackAnswer({ decisionId: first, action: 'acknowledge' })
+    await runtime.writeBackAnswer({ decisionId: second, action: 'accept-output' })
+    await runtime.notifyScheduleFired({
+      projectId: 'p1',
+      externalId: 'schedule:s1:1',
+      text: 't',
+      at: NOW
+    })
+    // Mutation: build the degraded context without a skip-note window → one note per answered
+    // card again, and a long outage buries every other project note.
+    const notes = store.listProjectEvents('p1').filter((event) => event.kind === 'note')
+    expect(notes).toHaveLength(1)
+    expect(notes[0].dedupeKey).toBe('im-writeback-window:p1:472222')
   })
 })

@@ -6,7 +6,9 @@
  * A write-back never guesses a channel. It uses the `ImReplyTarget` the accepted event durably
  * recorded (`steward_im_replies`), refuses a one-time callback a second time, refuses an expired
  * one, and when no sustainable channel exists it records `skipped: no-writeback-channel` where the
- * brief and the attention list can see it rather than pretending the message went out.
+ * brief and the attention list can see it rather than pretending the message went out. A runtime
+ * that knows every send will be skipped (degraded) coalesces those notes per project and window
+ * instead of one per answered card, so a long outage stays visible without burying other events.
  */
 import { emitStewardChanged } from '../../ledger/change-notifier'
 import type { LedgerStore } from '../../ledger/store'
@@ -26,10 +28,22 @@ export type ImWritebackResult =
   | { outcome: 'sent' }
   | { outcome: 'skipped'; reason: ImWritebackSkipReason }
 
+/**
+ * A degraded runtime skips every send, so per-target skip notes would write one near-identical
+ * copy per answered card for as long as the outage lasts. One note per project per window keeps
+ * the outage visible in the brief without burying the project's other events. The retune knob.
+ */
+export const DEGRADED_SKIP_NOTE_WINDOW_MS = 60 * 60 * 1000
+
 type ImWritebackContext = {
   store: LedgerStore
   adapters: ImWritebackAdapters
   now: () => number
+  /**
+   * Set by a runtime that knows every send will be skipped (adapters all missing): skip notes
+   * coalesce to one per project per window instead of one per target.
+   */
+  skipNoteWindowMs?: number
 }
 
 /** Write an answer back to the IM conversation the trigger came from. */
@@ -215,7 +229,10 @@ function skip(
   const wrote = context.store.appendProjectEventOnce({
     projectId,
     kind: 'note',
-    dedupeKey,
+    dedupeKey:
+      context.skipNoteWindowMs === undefined
+        ? dedupeKey
+        : `im-writeback-window:${projectId}:${Math.floor(context.now() / context.skipNoteWindowMs)}`,
     payload: JSON.stringify({
       detail: `IM 写回没有发出（原因：${reason}）。这条记录在接班会上可见，不会被当作已发送。`
     }),

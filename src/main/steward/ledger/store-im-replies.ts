@@ -23,6 +23,13 @@ export type StewardImReply = {
   consumedAt: number | null
 }
 
+/**
+ * How long a spent (consumed) or expired reply target stays in the sidecar after it can no longer
+ * send anything. Long on purpose: a row with no expiry is the only record of where a late answer
+ * can still go, so retention only ever deletes what is provably unusable, and late. The retune knob.
+ */
+export const IM_REPLY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+
 export type SaveImReplyInput = {
   externalId: string
   projectId: string
@@ -43,6 +50,11 @@ export type StewardImReplyStore = {
   getImReply(externalId: string): StewardImReply | null
   /** Mark a one-time target used; false when it was already used or has expired. */
   consumeImReply(externalId: string, now: number): boolean
+  /**
+   * Delete reply targets that are spent or long expired (see `IM_REPLY_RETENTION_MS`); returns how
+   * many rows were removed. Writers also run this opportunistically, so nothing needs a scheduler.
+   */
+  pruneImReplies(now: number): number
 }
 
 const REPLY_COLUMNS = 'externalId, projectId, source, targetJson, createdAt, expiresAt, consumedAt'
@@ -62,8 +74,28 @@ export abstract class SerializedImReplyWriter extends SerializedTriggerWriter {
     })
   }
 
+  pruneImReplies(now: number): number {
+    return this.runSerializedWrite(() => this.pruneImRepliesSerialized(now))
+  }
+
+  /** The caller already holds the write lock (`upsertImReply` calls this inside its own write). */
+  private pruneImRepliesSerialized(now: number): number {
+    const cutoff = now - IM_REPLY_RETENTION_MS
+    const { changes } = this.db
+      .prepare(
+        `DELETE FROM steward_im_replies
+          WHERE (consumedAt IS NOT NULL AND consumedAt < ?)
+             OR (expiresAt IS NOT NULL AND expiresAt < ?)`
+      )
+      .run(cutoff, cutoff)
+    return Number(changes)
+  }
+
   protected upsertImReply(input: SaveImReplyInput): void {
     {
+      // One row per accepted IM event with no other reaper in the repo: prune spent and
+      // long-expired targets on every save so the sidecar stays bounded without a scheduler.
+      this.pruneImRepliesSerialized(input.createdAt)
       this.db
         .prepare(
           `INSERT INTO steward_im_replies (${REPLY_COLUMNS})

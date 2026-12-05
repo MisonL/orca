@@ -299,6 +299,32 @@ describe('writeBackDecisionAnswer', () => {
   })
 })
 
+describe('skip notes under a degraded runtime', () => {
+  it('coalesces skip notes to one per project per window, and reopens after it', async () => {
+    const store = makeStore()
+    const context = {
+      store,
+      adapters: () => null,
+      now: () => NOW,
+      skipNoteWindowMs: 3_600_000
+    }
+    await writeBackImTarget(context, { externalId: 'missing-a', projectId: 'p1', text: 'x' })
+    await writeBackImTarget(context, { externalId: 'missing-b', projectId: 'p1', text: 'x' })
+    // Mutation: drop the windowed key → each skipped write-back writes its own note again and an
+    // outage buries the project's event stream in near-identical copies.
+    expect(store.listProjectEvents('p1').filter((event) => event.kind === 'note')).toHaveLength(1)
+    // Another project's outage is its own note, not this project's.
+    await writeBackImTarget(context, { externalId: 'missing-c', projectId: 'p2', text: 'x' })
+    expect(store.listProjectEvents('p2').filter((event) => event.kind === 'note')).toHaveLength(1)
+    // Coalescing is a rate, not a one-time ceremony: the next window writes again.
+    await writeBackImTarget(
+      { ...context, now: () => NOW + 3_600_000 },
+      { externalId: 'missing-d', projectId: 'p1', text: 'x' }
+    )
+    expect(store.listProjectEvents('p1').filter((event) => event.kind === 'note')).toHaveLength(2)
+  })
+})
+
 describe('writeBackScheduleNotice', () => {
   it('sends a schedule notice only to a sustainable chat target it was given', async () => {
     const store = makeStore()

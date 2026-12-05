@@ -22,6 +22,7 @@ import { credentialFor, loadImCredentials, type ImCredentialEntry } from './im-c
 import { ImIngressStartError, startImIngress, type ImIngressHandle } from './im-ingress'
 import type { ImAdapter, ImIngressHandlers, ImReplyTarget, ImSource } from './im-types'
 import {
+  DEGRADED_SKIP_NOTE_WINDOW_MS,
   writeBackDecisionAnswer,
   writeBackScheduleNotice,
   type ImWritebackAdapters
@@ -276,7 +277,12 @@ export function createDegradedImRuntime(
   store: LedgerStore,
   now: () => number = Date.now
 ): ImRuntimeHandle {
-  const context = { store, adapters: (): ImAdapter | null => null, now }
+  const context = {
+    store,
+    adapters: (): ImAdapter | null => null,
+    now,
+    skipNoteWindowMs: DEGRADED_SKIP_NOTE_WINDOW_MS
+  }
   return {
     async stop() {},
     async writeBackAnswer(answer) {

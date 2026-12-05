@@ -155,7 +155,9 @@ describe('startStewardIm', () => {
       at: NOW
     })
     expect(store.listProjectEvents('p1')).toMatchObject([
-      { kind: 'note', dedupeKey: 'schedule-writeback:sched:s1:9' }
+      // A degraded runtime knows every send will be skipped, so its notes coalesce per project and
+      // window; the outage stays visible without one near-identical note per due schedule.
+      { kind: 'note', dedupeKey: 'im-writeback-window:p1:472222' }
     ])
     await runtime?.stop()
   })
