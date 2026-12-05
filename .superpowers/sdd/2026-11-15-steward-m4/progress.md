@@ -2761,3 +2761,13 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：2 测试 2/2、默认 oxlint 0、tc:node 19,870 文件 0 错、orcad 全量构建门绿+固定运行时冒烟绿；pre-commit 过。提交 `5bf3eecc89`，已快进本地 `main`；未 push、未提 PR。
 
 **未完成/边界**：完整 `--dir` 打包与打包产物内真机冒烟（asar/node_modules 内 SDK 解析、动态 import 端到端）仍受本机环境所限未跑，需在快盘 checkout 或 CI runner 上完成；桌面侧 roots 的生效由 `verifyPackagedMainRuntimeDeps` 在打包时兜底。
+
+### 第七十五批（2026-12-05，打包性能：hash 命中复用固定运行时，避免每轮重拷 125MB）
+
+**背景**：上一批确认本机慢盘上 `placeRuntime` 每轮 `rmSync`+`copyFileSync` 重拷 125MB 固定 Node，冷读 2:39 吞掉 build-orcad 的 30s 冒烟预算。仓库的 `copyPinnedNodeExecutable` 早有「hash 命中即复用」的成熟写法，但 `placeRuntime` 没用它。
+
+**改动**：`placeRuntime` 的落地逻辑抽为可测导出 `placePinnedRuntime(ensure, destination, sha256, copy)`——目标存在且 sha256 命中 pin 时只 chmod 不重写；否则删旧→拷新→再验 hash（损坏立即删除抛错）。产物字节与运行时 pin 契约不变。
+
+**验证（TDD）**：先写 `build-orcad-node.test.mjs` 两条用例看 RED（导出不存在）；实现后 2/2 GREEN；变异去掉 hash 复用分支，**精确只红复用那条**、源文件按 sha256 还原；默认 oxlint/oxfmt 0；本机连续两次真实 `build-orcad-node` 成功（`zero electron and node:sqlite imports`、固定运行时冒烟全过），runtime 文件 mtime 不变证明复用生效。提交 `d571c0a610`，已快进本地 `main`；未 push、未提 PR。
+
+**边界**：本机两次构建耗时 1:06/1:59——重拷已消除，剩余是慢盘上其他产物写入与冒烟 I/O，未触碰构建契约（30s 预算本身不动）。完整 `--dir` 打包仍需快盘 checkout/CI（见第七十四批）。
