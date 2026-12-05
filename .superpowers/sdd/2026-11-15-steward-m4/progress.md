@@ -2771,3 +2771,11 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证（TDD）**：先写 `build-orcad-node.test.mjs` 两条用例看 RED（导出不存在）；实现后 2/2 GREEN；变异去掉 hash 复用分支，**精确只红复用那条**、源文件按 sha256 还原；默认 oxlint/oxfmt 0；本机连续两次真实 `build-orcad-node` 成功（`zero electron and node:sqlite imports`、固定运行时冒烟全过），runtime 文件 mtime 不变证明复用生效。提交 `d571c0a610`，已快进本地 `main`；未 push、未提 PR。
 
 **边界**：本机两次构建耗时 1:06/1:59——重拷已消除，剩余是慢盘上其他产物写入与冒烟 I/O，未触碰构建契约（30s 预算本身不动）。完整 `--dir` 打包仍需快盘 checkout/CI（见第七十四批）。
+
+### 第七十六批（2026-12-05，成果刷新有界并发：git 读取从逐 run 串行改为上限 4 的池）
+
+**背景**：批次 71 把成果证据读取异步化时按 run 串行（防 git 洪峰）。但 `collectOutcomeTaskFacts` 在每次面板刷新（refreshKey 变化）都会把「全部任务 × 全部 run × 每 run 最多 3 次 git」走一遍串行链——大账本的刷新墙钟随 run 总数线性增长，且多小任务也排在最长任务链后面。
+
+**改动**：复用 `src/shared/map-with-concurrency.ts` 的 `mapWithConcurrency`（索引保序），把所有 run 的读取放进跨任务共享的 `RUN_READ_CONCURRENCY = 4` 池；结果按原顺序切回任务分组。每 run 内部的 changed→lines→branch 仍保序（lines 依赖 changed 的可读判定）。
+
+**验证（TDD）**：新增用例钉住「peak > 1（确实并发）且 peak ≤ 4（洪峰上限）+ run 顺序不变」，实现前 RED（串行 peak=1）；实现后 15/15 绿。变异：上限改 1 → 精确变红（并发消失）；改 `Number.POSITIVE_INFINITY` → 精确变红（无界洪峰）；源文件按 sha 还原。outcomes 15 例 + IPC steward 4 文件 37 例全绿；默认/anti-slop oxlint 0；oxfmt 干净；tc:node 19,870 文件 0 错。提交 `4e127521bb`，已快进本地 `main`；未 push、未提 PR。
