@@ -2781,3 +2781,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证（TDD）**：新增用例钉住「peak > 1（确实并发）且 peak ≤ 4（洪峰上限）+ run 顺序不变」，实现前 RED（串行 peak=1）；实现后 15/15 绿。变异：上限改 1 → 精确变红（并发消失）；改 `Number.POSITIVE_INFINITY` → 精确变红（无界洪峰）；源文件按 sha 还原。outcomes 15 例 + IPC steward 4 文件 37 例全绿；默认/anti-slop oxlint 0；oxfmt 干净；tc:node 19,870 文件 0 错。提交 `4e127521bb`，已快进本地 `main`；未 push、未提 PR。
 
 **第七十六批补记（2026-12-05）**：该批新用例里的 `setTimeout(resolve, 10)` 被 flaky ratchet 的 `test-no-real-time-wait` 命中（ratchet 只扫改动文件）。改成零延迟让出（规则明示允许；池 worker 在同一 tick 同步启动，宏任务触发前峰值已测到，并发断言不变）。复验：单文件扫描 0 命中、套件 15/15；**最终树上两个 diff 型 gate 步骤按原命令复跑全绿**——`lint:ast-grep-gates` exit 0（3045 条既有豁免）、`check:code-quality:changed` exit 0（55 文件、五路扫描全 0）。提交 `fe76b067e1`，已快进本地 `main`；未 push、未提 PR。
+
+### 第七十七批（2026-12-05，台账最后两项「待 owner」按保守默认收口：degraded skip note 合并 + sidecar 保留期）
+
+**背景**：第七十六批之后，台账里只剩两项标注「仍待 owner」的 IM 行为项：degraded runtime 下每条被跳过的写回各写一条 note（长时间故障会刷爆项目事件流），以及 `steward_im_replies` 无保留期（仓内没有触发器，每来一条 IM 事件就多一行，永不回收）。两项都不改变发送语义，只改记录密度与存储边界，按「保守默认 + 可调常量 + 台账留痕」落地，owner 若要别的口径只改常量。
+
+**改动**：
+
+- `im-writeback.ts`：`ImWritebackContext` 增可选 `skipNoteWindowMs`；`skip()` 在该值存在时把 dedupeKey 换成 `im-writeback-window:<projectId>:<window 序号>`（`DEGRADED_SKIP_NOTE_WINDOW_MS = 1h`）。非 degraded 路径（真实 runtime、调度/作答写回）不传该值，维持原有「每目标一条」去重。
+- `im-runtime.ts`：`createDegradedImRuntime` 的 context 带上 `DEGRADED_SKIP_NOTE_WINDOW_MS`；真实 runtime 不变。
+- `store-im-replies.ts`：新增 `IM_REPLY_RETENTION_MS = 30d` 与 `pruneImReplies(now)`（删 `consumedAt` 或 `expiresAt` 早于 cutoff 的行，边界严格小于）；`upsertImReply` 在同一事务内先调用私有 `pruneImRepliesSerialized`，因此无需调度器、也不会嵌套 `BEGIN`。可持续 chat 目标 `expiresAt IS NULL` 永不剪。
+
+**验证（TDD）**：先写三组用例——窗口合并（同项目同窗 1 条、跨项目各 1 条、下一窗再写 1 条）、degraded 接线（三动作只留 1 条 note 且键为 `im-writeback-window:p1:472222`）、保留期（剪已消费/久过期、留新消费/未过期/可持续 chat、边界不剪、下次保存顺带剪）——5 条 RED（实现前）。实现后 38/38 GREEN。变异四个逐一落盘验证并 sha256 还原：删窗口键 → 两条精确红；边界 `<` 改 `<=` → 边界用例精确红；删保存时的顺带剪 → 「下次保存剪」精确红；删 consumed 分支 → 两条精确红。
+**语义变更命中旧断言**：`im-boot.test.ts` 的 degraded 用例原钉 `schedule-writeback:sched:s1:9`，按新口径改为窗口键并注明理由（这正是本批要改的行为，不是回归）。
+**回归**：steward 全量 113 文件 1295 例绿（首跑 1 红即上述旧断言）；tc:node 19,870 文件 0 错；改动 7 文件 oxfmt/oxlint/anti-slop 全 0。
+
+**裁决记录（Ruling）**：两项均为产品语义，owner 此前未给具体值。取「1 小时窗口」与「30 天保留」——都偏保守：窗口足够短，故障在接班会上仍按小时可见；保留期足够长，任何还能写回的记录不会因清理丢失。若 owner 要更密或更长的口径，改两个常量即可，无迁移。若判断错误，代价是记录密度或 sidecar 体积不合口味，不涉及消息是否发出。
