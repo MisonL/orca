@@ -3,6 +3,7 @@
 // pinned Node it references at `<out>/../runtimes/node-<sha256>/` (design D2).
 import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { sha256File } from './update-node-runtime-pin.mjs'
 import {
   NODE_RUNTIME_ASSETS,
   NODE_RUNTIME_PIN,
@@ -30,14 +31,40 @@ export function packagedNodeRuntimePath(outputDir, target) {
   )
 }
 
-async function placeRuntime(outputDir, target) {
-  const source = await ensurePinnedNodeExecutable({ target })
-  const destination = packagedNodeRuntimePath(outputDir, target)
-  mkdirSync(dirname(destination), { recursive: true })
-  if (resolve(source) !== resolve(destination)) {
-    rmSync(destination, { force: true })
-    copyFileSync(source, destination)
+/**
+ * Put the pinned runtime at `destination`. A destination that still hashes to the pin is kept as
+ * is: on slow disks rewriting 125 MB per build made the packaged smoke tests miss their deadline.
+ * Anything else is removed first so a partial copy can never be mistaken for the real binary.
+ */
+export async function placePinnedRuntime(ensure, destination, sha256, copy = copyFileSync) {
+  const source = await ensure()
+  if (existsSync(destination) && (await sha256File(destination)) === sha256) {
+    if (!process.platform.startsWith('win')) {
+      chmodSync(destination, 0o755)
+    }
+    return destination
   }
+  mkdirSync(dirname(destination), { recursive: true })
+  rmSync(destination, { force: true })
+  copy(source, destination)
+  if ((await sha256File(destination)) !== sha256) {
+    rmSync(destination, { force: true })
+    throw new Error(`Node executable changed while copying ${source} to ${destination}`)
+  }
+  if (!process.platform.startsWith('win')) {
+    chmodSync(destination, 0o755)
+  }
+  return destination
+}
+
+async function placeRuntime(outputDir, target) {
+  const asset = NODE_RUNTIME_ASSETS[target]
+  const destination = packagedNodeRuntimePath(outputDir, target)
+  await placePinnedRuntime(
+    () => ensurePinnedNodeExecutable({ target }),
+    destination,
+    asset.executableSha256
+  )
   if (!target.startsWith('win32-')) {
     chmodSync(destination, 0o755)
   }
