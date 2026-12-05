@@ -18,6 +18,7 @@
 import type { ChangedFiles } from '../router/changed-files'
 import type { LedgerStore } from '../ledger/store'
 import type { RunState, StewardEvent } from '../ledger/types'
+import { mapWithConcurrency } from '../../../shared/map-with-concurrency'
 
 /** What the assembly needs from git; injected so tests need no repository. */
 export type OutcomeGitReader = {
@@ -56,6 +57,13 @@ export type OutcomeTaskFacts = {
 const EVIDENCE_PASSED: ReadonlySet<string> = new Set(['evidence-passed', 'accepted'])
 
 /**
+ * One git read per run is up to three spawns. A refresh may ask about every run of every task at
+ * once; four in flight keeps a large ledger's refresh responsive without flooding git (the reason
+ * this was serial before — serial also made the refresh scale with the whole ledger, not the pool).
+ */
+const RUN_READ_CONCURRENCY = 4
+
+/**
  * Read every task with at least one run. `git` may be null: the section still lists the rows, with
  * file counts zero and `changed: null` — the honest answer when git cannot be asked.
  */
@@ -72,25 +80,30 @@ export async function collectOutcomeTaskFacts(input: {
     list.push(run)
     byTask.set(run.taskId, list)
   }
-  const facts: OutcomeTaskFacts[] = []
-  for (const task of tasks) {
-    const taskRuns = byTask.get(task.id)
-    if (taskRuns === undefined || taskRuns.length === 0) {
-      continue
-    }
-    const runRows: OutcomeTaskFacts['runs'] = []
-    for (const run of taskRuns) {
-      runRows.push(await runFacts(store, run, input.git))
-    }
-    facts.push({
+  const planned = tasks.flatMap((task) => {
+    const taskRuns = byTask.get(task.id) ?? []
+    return taskRuns.length === 0 ? [] : [{ task, taskRuns }]
+  })
+  // One pool across every task, not one serial chain per task: many small tasks were as slow as
+  // the longest task chain, and one long chain left the pool idle. `mapWithConcurrency` keeps
+  // results indexed, so run order survives the parallelism.
+  const rows = await mapWithConcurrency(
+    planned.flatMap((entry) => entry.taskRuns),
+    RUN_READ_CONCURRENCY,
+    (run) => runFacts(store, run, input.git)
+  )
+  let cursor = 0
+  return planned.map(({ task, taskRuns }) => {
+    const runRows = rows.slice(cursor, cursor + taskRuns.length)
+    cursor += taskRuns.length
+    return {
       taskId: task.id,
       projectId: task.projectId,
       goal: task.goal,
       attemptCount: task.attemptCount,
       runs: runRows
-    })
-  }
-  return facts
+    }
+  })
 }
 
 async function runFacts(

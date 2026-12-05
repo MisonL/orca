@@ -152,6 +152,30 @@ describe('collectOutcomeTaskFacts', () => {
     expect(facts[0].runs[0].outcome).toBe('accepted')
   })
 
+  it('reads run change sets with bounded concurrency, and still answers in run order', async () => {
+    let inFlight = 0
+    let peak = 0
+    const changed = async (): Promise<{ paths: string[]; unreadable: boolean }> => {
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      inFlight -= 1
+      return { paths: ['a.ts'], unreadable: false }
+    }
+    const runs = Array.from({ length: 8 }, (_, index) =>
+      run({ id: `run-${index}`, cwd: `/tmp/wt-${index}` })
+    )
+    const facts = await collectOutcomeTaskFacts({
+      store: fakeStore({ tasks: [task()], runs }),
+      git: git({ changed })
+    })
+    // Mutation: read one run at a time → peak stays 1 and a busy ledger's refresh crawls.
+    expect(peak).toBeGreaterThan(1)
+    // The bound is the flood guard: unbounded fan-out opens one git per run at once.
+    expect(peak).toBeLessThanOrEqual(4)
+    expect(facts[0].runs.map((row) => row.runId)).toEqual(runs.map((entry) => entry.id))
+  })
+
   it('names the steward branch a run worked on, and never one the worker claims', async () => {
     const named = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run()] }),
