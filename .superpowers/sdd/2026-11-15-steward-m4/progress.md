@@ -2779,3 +2779,5 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **改动**：复用 `src/shared/map-with-concurrency.ts` 的 `mapWithConcurrency`（索引保序），把所有 run 的读取放进跨任务共享的 `RUN_READ_CONCURRENCY = 4` 池；结果按原顺序切回任务分组。每 run 内部的 changed→lines→branch 仍保序（lines 依赖 changed 的可读判定）。
 
 **验证（TDD）**：新增用例钉住「peak > 1（确实并发）且 peak ≤ 4（洪峰上限）+ run 顺序不变」，实现前 RED（串行 peak=1）；实现后 15/15 绿。变异：上限改 1 → 精确变红（并发消失）；改 `Number.POSITIVE_INFINITY` → 精确变红（无界洪峰）；源文件按 sha 还原。outcomes 15 例 + IPC steward 4 文件 37 例全绿；默认/anti-slop oxlint 0；oxfmt 干净；tc:node 19,870 文件 0 错。提交 `4e127521bb`，已快进本地 `main`；未 push、未提 PR。
+
+**第七十六批补记（2026-12-05）**：该批新用例里的 `setTimeout(resolve, 10)` 被 flaky ratchet 的 `test-no-real-time-wait` 命中（ratchet 只扫改动文件）。改成零延迟让出（规则明示允许；池 worker 在同一 tick 同步启动，宏任务触发前峰值已测到，并发断言不变）。复验：单文件扫描 0 命中、套件 15/15；**最终树上两个 diff 型 gate 步骤按原命令复跑全绿**——`lint:ast-grep-gates` exit 0（3045 条既有豁免）、`check:code-quality:changed` exit 0（55 文件、五路扫描全 0）。提交 `fe76b067e1`，已快进本地 `main`；未 push、未提 PR。
