@@ -158,7 +158,9 @@ describe('collectOutcomeTaskFacts', () => {
     const changed = async (): Promise<{ paths: string[]; unreadable: boolean }> => {
       inFlight += 1
       peak = Math.max(peak, inFlight)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      // A zero-delay yield holds every worker in flight until the macrotask queue runs: all pool
+      // workers start in one tick, so the peak is still measured before any of them finishes.
+      await new Promise((resolve) => setTimeout(resolve, 0))
       inFlight -= 1
       return { paths: ['a.ts'], unreadable: false }
     }
