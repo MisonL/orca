@@ -2855,3 +2855,5 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 评审接受 `readGitText` 无 spawn 超时的取舍（outcomes 层已兜底，router 侧记待办）。
 
 **验证**：49/49（四文件）；变异 m11/m12 精确击杀并 sha 还原；steward 全量 113 文件 **1301/1301**；tc:node 19,870 文件 0 错；5 文件 oxfmt/oxlint/anti-slop 0。**评审闭环：两轮评审 + 两轮修复复评，P0–P2 清零，P3 全部修复或裁决记录。**
+
+**第八十一批闸门收尾（2026-12-06）**：最终树（`826965fc17`，工作区干净）完整 41 步 lint 闸门 41/41 通过（详见 /tmp/full-gate4.log）。评审闭环后的最终证据树。
