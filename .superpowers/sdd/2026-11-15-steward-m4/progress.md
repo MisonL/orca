@@ -2799,3 +2799,17 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **裁决记录（Ruling）**：两项均为产品语义，owner 此前未给具体值。取「1 小时窗口」与「30 天保留」——都偏保守：窗口足够短，故障在接班会上仍按小时可见；保留期足够长，任何还能写回的记录不会因清理丢失。若 owner 要更密或更长的口径，改两个常量即可，无迁移。若判断错误，代价是记录密度或 sidecar 体积不合口味，不涉及消息是否发出。
 
 **第七十七批补记（2026-12-05）**：最终树（`dce65e4ff3`）上跑完整 41 步 lint 闸门（`ORCA_CODE_QUALITY_BASE=ddc17ff6ff`，diff 62 文件）：**41/41 通过，exit 0，用时 4988s**（load≈80 的高负载下）。未 push、未提 PR。Linux 打包验证（81.190）两轮探活共 16 次、约 90 分钟全部 sshd 握手超时，主机 ping/端口均正常——记为被主机侧封禁阻断，待恢复后续跑。
+
+### 第七十八批（2026-12-06，Linux 打包验证首跑：抓到 peer 依赖漏拷并修复）
+
+**背景**：12-05 22:43 用户重启 81.190（guest `/run` 又一次被清空导致 sshd/orcad 全挂——同 12-01 模式，重启愈合）。12-06 早 rsync 当前树（3592 文件 / 429MB）后首次完整跑 `~/verify-orca.sh build`：typecheck+assets 4 分钟、AppImage/deb/rpm 8 分钟、两步 exit=0，产物 linux-unpacked + AppImage 237M + deb 169M + rpm 146M。静态面全对：五个 IM SDK 在 resources/node_modules、deb 内 539 条目命中、app.asar.unpacked/out/main/steward/{ledger,router} 在。
+
+**抓到的真缺口**：`ELECTRON_RUN_AS_NODE=1 ../orca-ide -e "require('@slack/socket-mode')"` 炸 `Cannot find module 'undici'`。根因：undici 是 @slack/socket-mode 的 **peerDependency**，copier 只遍历 `dependencies`——dev 侧 pnpm 虚拟店自动装 peer 所以从未暴露；打包树缺它，Slack 传输一加载即崩。对全树扫「依赖+非可选 peer 闭合」同法命中共 4 项：undici、graphql、@anthropic-ai/sdk、@modelcontextprotocol/sdk（可选 peer bufferutil/utf-8-validate/typescript 不拷是对的）。
+
+**改动**：`config/packaged-runtime-node-modules.cjs`——readPackage 增 requiredPeers（peerDependencies 去 peerDependenciesMeta.optional）；visit 追加遍历（项目树解析不到的 peer 跳过并 warn，dev 都装不上的 peer 不是打包的责任）；新增 `assertPackagedRuntimePeerClosure(resourcesDir)`：对打包树每包的 dependencies+必需 peers 做闭合断言，只报「项目能解析但包里没有」的项；`electron-builder.config.cjs` afterPack 在 verifyPackagedMainRuntimeDeps 后调用——这类缺口以后是构建失败而不是应用故障。
+
+**验证（TDD）**：新 `config/scripts/packaged-runtime-peers.test.mjs` 8 例先 5 红后全绿；变异三个精确变红并 sha 还原：删 peer 遍历（两条拷贝用例红）、可选 peer 当必需（typescript 进包，可选用例红）、闭合断言失效（两条断言用例红）；邻接 4 个 runtime-resources 套件 32/32；oxfmt/oxlint/anti-slop 0。
+
+**重建复验**：同步 3 文件重建 exit=0（AppImage 239M，+2MB 恰为新增 peer）；打包树五 SDK 动态 require 全过（WebClient/SocketModeClient/DWClient 均 function，lark/wecom 均 object，导出面与 dev 一致）；全树闭合扫描 147 包含量、REQUIRED-MISSING none。最终树 diff 型闸门复跑：ast-grep-gates exit 0（3045 既有豁免）、changed-quality exit 0（64 文件六路 0 findings）。
+
+**边界**：完整 41 步闸门 41/41 的证据树是 dce65e4ff3（本批前）；本批 3 个文件的 diff 型步骤与相关套件已全绿，其余 38 步与本批无交互（config .cjs/.mjs + 一个测试文件）。mac `--dir` 打包仍受本机慢盘限制，未重开。未 push、未提 PR。
