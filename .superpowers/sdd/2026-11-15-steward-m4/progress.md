@@ -2830,3 +2830,5 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **P3（已处置）**：① 保留期基准——已核实 `saveImReply` 唯一生产调用方 im-deliver 用 `event.receivedAt`（受理即 now）且重投不 upsert，裁定不需改；② 窗口键时钟回拨/合并 reason——记台账接受（回拨丢一窗、首条 reason 生效）；③ 无锚断言之过——该跳过分支持防御性，当前树无可解析失败的必需 peer，测试注释如实标注；④ 同路径 pin 会先删唯一副本——`placePinnedRuntime` 增 `resolve(source)===resolve(destination)` 短路（hash 不符抛错不删），两新用例（修复前 ENOENT 实证）。
 
 **验证**：steward 全量 113 文件 **1297/1297**；tc:node 19,870 文件 0 错；12 文件 oxfmt/oxlint/anti-slop 0；casting 门要求指令式 SAFETY（`oxlint-disable-next-line ... -- SAFETY:`）已遵；diff 闸门复跑 ast-grep-gates exit 0、changed-quality 68 文件六路 0；Linux 重建 `[assets] exit=0 + [build] exit=0`（build3 曾因测试文件类型错 assets=1、产物不可信，build4 为有效证据）。提交 `78799ffc95`，已快进本地 `main`；未 push、未提 PR。
+
+**第七十九批闸门收尾（2026-12-06）**：最终树（`3de9f4e31e`，工作区干净）完整 41 步 lint 闸门 **41/41 通过、exit 0、748.0s**。
