@@ -149,8 +149,17 @@ function readPackage(packageName, fromDir = projectDir) {
   return {
     name: packageJson.name ?? packageName,
     packageDir,
-    dependencies: Object.keys(packageJson.dependencies ?? {})
+    dependencies: Object.keys(packageJson.dependencies ?? {}),
+    requiredPeers: requiredPeerDependencies(packageJson)
   }
+}
+
+/** Peer dependencies a plain `require` hits: declared, and not marked optional by the package. */
+function requiredPeerDependencies(packageJson) {
+  const meta = packageJson.peerDependenciesMeta ?? {}
+  return Object.keys(packageJson.peerDependencies ?? {}).filter(
+    (peerName) => meta[peerName]?.optional !== true
+  )
 }
 
 function isKnownOmittedServeSimDependency(packageName, fromDir) {
@@ -192,6 +201,22 @@ function collectPackagedRuntimePackages(electronPlatformName = process.platform)
 
     for (const dependencyName of packageInfo.dependencies) {
       visit(dependencyName, packageInfo.packageDir)
+    }
+
+    // Why: a required peer is a plain `require` at load time too (undici for @slack/socket-mode);
+    // dev resolves it through pnpm's virtual store, but the packaged flat tree only has what the
+    // copy includes. A peer the project cannot resolve is skipped: dev runs without it, so the
+    // package was not expecting the copy to provide it either.
+    for (const peerName of packageInfo.requiredPeers) {
+      try {
+        resolvePackageJsonPath(peerName, packageInfo.packageDir)
+      } catch {
+        console.warn(
+          `[packaged-runtime] required peer ${peerName} of ${packageInfo.name} is not installed; skipped`
+        )
+        continue
+      }
+      visit(peerName, packageInfo.packageDir)
     }
   }
 
@@ -335,6 +360,84 @@ function verifyPackagedMainRuntimeDeps(resourcesDir, asar = require('@electron/a
       `Packaged main bundle has bare runtime imports without copied node_modules: ${[
         ...missing
       ].join(', ')}`
+    )
+  }
+}
+
+/** Flat package names in a packaged `resources/node_modules` (scoped names keep their scope). */
+function listPackagedPackageNames(nodeModulesDir) {
+  const names = []
+  for (const entry of readdirSync(nodeModulesDir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.') || entry.name === 'bin') {
+      continue
+    }
+    if (entry.name.startsWith('@') && entry.isDirectory()) {
+      for (const sub of readdirSync(join(nodeModulesDir, entry.name), { withFileTypes: true })) {
+        if (sub.isDirectory()) {
+          names.push(`${entry.name}/${sub.name}`)
+        }
+      }
+    } else if (entry.isDirectory()) {
+      names.push(entry.name)
+    }
+  }
+  return names
+}
+
+/**
+ * Every copied package's dependencies and required peers must resolve inside the packaged tree.
+ * The main-bundle scan above only sees specifiers our own chunks name; a package that requires its
+ * own peer at load time (@slack/socket-mode requiring undici) fails exactly like a missing import.
+ * Only names the project tree can resolve are required: the copier skips the rest by design.
+ */
+function assertPackagedRuntimePeerClosure(resourcesDir) {
+  const nodeModulesDir = join(resourcesDir, 'node_modules')
+  if (!existsSync(nodeModulesDir)) {
+    return
+  }
+  const installed = new Set(listPackagedPackageNames(nodeModulesDir))
+  const problems = []
+  for (const packageName of installed) {
+    const packageDir = join(nodeModulesDir, ...packageName.split('/'))
+    const manifestPath = join(packageDir, 'package.json')
+    if (!existsSync(manifestPath)) {
+      continue
+    }
+    let manifest
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    } catch {
+      continue
+    }
+    const wanted = new Set([
+      ...Object.keys(manifest.dependencies ?? {}),
+      ...requiredPeerDependencies(manifest)
+    ])
+    for (const wantedName of wanted) {
+      if (installed.has(wantedName)) {
+        continue
+      }
+      if (existsSync(join(packageDir, 'node_modules', ...wantedName.split('/')))) {
+        continue
+      }
+      let resolvableInProject = false
+      try {
+        resolvePackageJsonPath(
+          wantedName,
+          join(projectDir, 'node_modules', ...packageName.split('/'))
+        )
+        resolvableInProject = true
+      } catch {
+        // The project tree cannot resolve it either; the copier was right to skip it.
+      }
+      if (resolvableInProject) {
+        problems.push(`${packageName} -> ${wantedName}`)
+      }
+    }
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `Packaged runtime node_modules is missing resolvable dependencies: ${problems.join(', ')}`
     )
   }
 }
@@ -656,6 +759,7 @@ module.exports = {
   PACKAGED_RUNTIME_PACKAGE_ROOTS,
   WINDOWS_PACKAGED_RUNTIME_PACKAGE_ROOTS,
   assertPackagedNativeVariantsInstalled,
+  assertPackagedRuntimePeerClosure,
   assertProcessHostOutputBuilt,
   createPackagedRuntimeNodeModuleResources,
   findAsarEntry,

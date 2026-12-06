@@ -18,6 +18,7 @@ const {
 } = require('./scripts/macos-terminal-host-bundle.cjs')
 const {
   assertPackagedNativeVariantsInstalled,
+  assertPackagedRuntimePeerClosure,
   assertProcessHostOutputBuilt,
   createPackagedRuntimeNodeModuleResources,
   prunePackagedRuntimeNodeModules,
@@ -440,6 +441,10 @@ module.exports = {
       verifyLinuxGlibcFloor(context.appOutDir, { targetArch })
     }
     verifyPackagedMainRuntimeDeps(resourcesDir)
+    // A copied package requiring its own peer at load time (undici from @slack/socket-mode) fails
+    // like a missing main import, but no main chunk names the specifier — check the copy's own
+    // closure, after the prunes above settled what actually ships.
+    assertPackagedRuntimePeerClosure(resourcesDir)
     // Smoke only host-runnable slices: daemon JS loads target-arch node-pty. Arch enum ia32=0, x64=1, armv7l=2, arm64=3, universal=4.
     const archEnumByNodeArch = { ia32: 0, x64: 1, armv7l: 2, arm64: 3 }
     const hostArchEnum = archEnumByNodeArch[process.arch]
