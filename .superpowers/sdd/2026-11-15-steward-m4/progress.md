@@ -2844,3 +2844,14 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 评审同意两条 P3 裁决（保留期基准、窗口回拨/reason 合并）。
 
 **验证**：新用例先 6 红后 48/48 绿（四文件）；变异四个全部精确击杀并 sha 还原（去 source 键、门单趟化、门早抛、gateway 改回 import）；steward 全量 **113 文件 1301/1301**；tc:node 19,870 文件 0 错；7 文件 oxfmt/oxlint/anti-slop 0；远端 `pnpm build:orcad` 重建通过（14.70 MB，两趟门消息不变）。
+
+### 第八十一批（2026-12-06，第二轮复评的三条 P3 收口 → 评审闭环完成）
+
+**复评结论**（原评审者）：8b5857e5ae 的修复 1a–c/2/3 全部核实关闭，P0/P1/P2 清零；剩三条 P3（都属「门还可以更严」的行内小修），一并处置：
+
+- staged 图互借：`assertOrcadModuleGraphs` 的白名单从「模块路径集合」改为「staged 图对象身份」——非白名单 staged 图即使拉到同一 undici 文件也一律失败。新用例（第二份同内容 staged 图）先红，变异回路径集合精确红。
+- gateway 钉子可被变量 import 绕过：守卫正则改 `\bimport\s*\(`（该文件无任何合法动态 import；注释同步去掉 `import(` 字面），变量式动态导入变异精确红。
+- 槽位微任务超发窗口：`withRunReadSlot` 改「槽位转让」语义——finally 里同步把槽位交给下一个 waiter（计数不变），队列空才递减；不再有先减后唤醒的微任务窗口。
+- 评审接受 `readGitText` 无 spawn 超时的取舍（outcomes 层已兜底，router 侧记待办）。
+
+**验证**：49/49（四文件）；变异 m11/m12 精确击杀并 sha 还原；steward 全量 113 文件 **1301/1301**；tc:node 19,870 文件 0 错；5 文件 oxfmt/oxlint/anti-slop 0。**评审闭环：两轮评审 + 两轮修复复评，P0–P2 清零，P3 全部修复或裁决记录。**

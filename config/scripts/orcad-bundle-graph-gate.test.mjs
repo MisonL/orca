@@ -100,3 +100,19 @@ describe('graph separation', () => {
     expect(message).toMatch(/node:sqlite/)
   })
 })
+
+describe('staged graph separation', () => {
+  it('does not let one non-allowed staged graph borrow the allowance by module path', () => {
+    const slackStaged = metafile(sqliteUndici)
+    // A second staged graph reaching the same undici path must fail: the allowance belongs to the
+    // slack graph itself, not to the module path it happens to contain.
+    const otherStaged = metafile(sqliteUndici)
+    expect(() =>
+      assertOrcadModuleGraphs({
+        bundleMetafiles: [metafile({})],
+        stagedMetafiles: [slackStaged, otherStaged],
+        sqliteAllowedMetafiles: [slackStaged]
+      })
+    ).toThrow(/node:sqlite/)
+  })
+})

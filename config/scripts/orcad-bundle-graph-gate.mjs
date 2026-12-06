@@ -6,7 +6,7 @@
  * forbidden in the bundle; the staged Slack SDKs are the one documented exception worth seeing:
  * socket-mode reaches undici, whose SQLite cache store imports node:sqlite lazily inside a
  * constructor, and the orcad runtime is the pinned Node build, which provides it. The allowance is
- * per module AND per graph, so neither a different staged graph nor the bundle itself can borrow it.
+ * per staged graph object, so neither the bundle graph nor another staged graph can borrow it.
  */
 export function collectGraphImporters(metafiles, matches) {
   const importers = new Set()
@@ -50,11 +50,14 @@ export function assertOrcadModuleGraphs({
       )}`
     )
   }
-  const allowedSqliteModules = new Set(
-    sqliteAllowedMetafiles.flatMap((metafile) => Object.keys(metafile.inputs ?? {}))
-  )
-  const stagedSqlite = [...collectGraphImporters(stagedMetafiles, isSqliteSpecifier)].filter(
-    (file) => !allowedSqliteModules.has(file)
+  // The allowance belongs to the allowed staged graph OBJECTS themselves, not to the module paths
+  // they contain: neither the bundle graph nor a different staged graph can borrow it by pulling
+  // in the same undici file.
+  const sqliteAllowedGraphs = new Set(sqliteAllowedMetafiles)
+  const stagedSqlite = stagedMetafiles.flatMap((metafile) =>
+    sqliteAllowedGraphs.has(metafile)
+      ? []
+      : [...collectGraphImporters([metafile], isSqliteSpecifier)]
   )
   if (stagedSqlite.length > 0) {
     problems.push(

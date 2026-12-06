@@ -85,14 +85,22 @@ function withGitReadBudget<T>(read: Promise<T>, fallback: T): Promise<T> {
 
 async function withRunReadSlot<T>(read: () => Promise<T>): Promise<T> {
   if (runReadsInFlight >= RUN_READ_CONCURRENCY) {
+    // The releaser hands its slot over directly (counter unchanged); do not take another.
     await new Promise<void>((resolve) => runReadWaiters.push(resolve))
+  } else {
+    runReadsInFlight += 1
   }
-  runReadsInFlight += 1
   try {
     return await read()
   } finally {
-    runReadsInFlight -= 1
-    runReadWaiters.shift()?.()
+    // Hand the slot to the next waiter synchronously; only an empty queue frees it. Decrementing
+    // first would reopen a window where a microtask could slip in and oversubscribe the pool.
+    const next = runReadWaiters.shift()
+    if (next === undefined) {
+      runReadsInFlight -= 1
+    } else {
+      next()
+    }
   }
 }
 

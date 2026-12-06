@@ -56,10 +56,11 @@ describe('loader contract', () => {
   it('loads the Slack SDKs through createRequire, never a dynamic import', () => {
     // The orcad server ships these SDKs as staged minified CJS without a package.json; an ESM
     // import of that artifact exposes only `default` and SocketModeClient is undefined at runtime.
-    // Mutation: switch back to `await import('@slack/...')` → every unit test stays green and the
-    // packaged orcad dies on the first Slack write-back.
+    // Mutation: switch back to a dynamic import (even via a variable) → every unit test stays
+    // green and the packaged orcad dies on the first Slack write-back. This file has no legitimate
+    // dynamic import, so any `import(` shape fails the guard.
     const source = readFileSync(join(import.meta.dirname, 'slack-sdk-gateway.ts'), 'utf8')
     expect(source).toContain('createRequire')
-    expect(source).not.toMatch(/import\(\s*['"`]@slack\//)
+    expect(source).not.toMatch(/\bimport\s*\(/)
   })
 })

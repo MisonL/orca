@@ -3,10 +3,11 @@
  * boundary as Feishu. Both SDKs load lazily through `createRequire` so the adapter and its tests
  * never load them, and an app with Slack disabled does not pay for them at boot.
  *
- * Require — not `await import()` — because the orcad server ships these SDKs as staged minified
- * CJS files without a package.json (`config/scripts/orcad-slack-sdk-package.mjs`); an ESM import
- * of that artifact exposes only `default`, and `new SocketModeClient()` then dies at runtime.
- * `orcad-slack-sdk-package.test.mjs` pins the staged artifact under the same require semantics.
+ * Require — never a dynamic ESM import — because the orcad server ships these SDKs as staged
+ * minified CJS files without a package.json (`config/scripts/orcad-slack-sdk-package.mjs`); an ESM
+ * import of that artifact exposes only `default`, and `new SocketModeClient()` then dies at
+ * runtime. `orcad-slack-sdk-package.test.mjs` pins the staged artifact under the same require
+ * semantics, and a source-shape test in this file's suite forbids any dynamic import here.
  *
  * The Socket Mode listener acknowledges only after the handler resolves. A handler that throws
  * leaves the envelope unacknowledged, which is what makes Slack redeliver an event the ledger never
