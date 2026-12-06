@@ -239,9 +239,52 @@ describe('writeBackImTarget failures', () => {
     expect(store.listProjectEvents('p1')).toMatchObject([
       {
         kind: 'note',
-        dedupeKey: 'im-writeback-error:im-writeback:im:tenant-a:app-1:feishu:chat-1:day:msg-1'
+        // Failure notes coalesce per project and window like skip notes: a platform outage must
+        // not write one note per answered card.
+        dedupeKey: 'im-writeback-error:p1:472222'
       }
     ])
+  })
+
+  it('coalesces repeated send failures within the window', async () => {
+    const store = makeStore()
+    const send = vi.fn(async () => {
+      throw new Error('token revoked')
+    })
+    const adapter: ImAdapter = { canReceive: false, send }
+    const context = { store, adapters: () => adapter, now: () => NOW }
+    // Two different targets failing a minute apart: same window bucket, different instants.
+    const ids = [
+      'im:tenant-a:app-1:feishu:chat-1:day:msg-1',
+      'im:tenant-a:app-1:feishu:chat-1:day:msg-2'
+    ]
+    for (const [index, externalId] of ids.entries()) {
+      store.saveImReply({
+        externalId,
+        projectId: 'p1',
+        source: 'feishu',
+        targetJson: JSON.stringify(CHAT),
+        createdAt: NOW,
+        expiresAt: null
+      })
+      const at = { ...context, now: () => NOW + index * 60_000 }
+      await expect(
+        writeBackImTarget(at, { externalId, projectId: 'p1', text: 'a' })
+      ).rejects.toThrow('revoked')
+    }
+    // Mutation: per-target or per-instant failure keys → a revoked token with a queue of answered
+    // cards floods the project's event stream with near-identical notes.
+    expect(store.listProjectEvents('p1').filter((event) => event.kind === 'note')).toHaveLength(1)
+    // The next window records again: coalescing is a rate, not a one-time ceremony.
+    const later = { ...context, now: () => NOW + 3_600_000 }
+    await expect(
+      writeBackImTarget(later, {
+        externalId: 'im:tenant-a:app-1:feishu:chat-1:day:msg-1',
+        projectId: 'p1',
+        text: 'a'
+      })
+    ).rejects.toThrow('revoked')
+    expect(store.listProjectEvents('p1').filter((event) => event.kind === 'note')).toHaveLength(2)
   })
 })
 

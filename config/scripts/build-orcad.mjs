@@ -37,6 +37,7 @@ import { stageOrcadWindowsCliLauncher } from './orcad-windows-cli-launcher.mjs'
 import { stageOrcadWindowsSecurity } from './orcad-windows-security.mjs'
 import { stageOrcadLinearSdk } from './orcad-linear-sdk-package.mjs'
 import { stageOrcadSlackSdk } from './orcad-slack-sdk-package.mjs'
+import { assertOrcadModuleGraphs } from './orcad-bundle-graph-gate.mjs'
 import { stageOrcadMobileWebBundle } from './orcad-mobile-web-bundle.mjs'
 import {
   ORCAD_EMOJI_SHORTCODE_DATASET,
@@ -184,8 +185,8 @@ copyFileSync(
   createRequire(import.meta.url).resolve('emojibase-data/en/shortcodes/emojibase.json'),
   emojiDatasetOutput
 )
-await stageOrcadLinearSdk(ROOT, OUT_DIR)
-await stageOrcadSlackSdk(ROOT, OUT_DIR)
+const linearSdkMetafiles = await stageOrcadLinearSdk(ROOT, OUT_DIR)
+const slackSdkMetafiles = await stageOrcadSlackSdk(ROOT, OUT_DIR)
 // The desktop template omits it: ~10 MB per target, and orcad already treats it as optional.
 if (existsSync(AGENT_BROWSER_SOURCE) && process.env.ORCAD_OMIT_AGENT_BROWSER !== '1') {
   copyFileSync(AGENT_BROWSER_SOURCE, AGENT_BROWSER_OUTPUT)
@@ -263,51 +264,29 @@ const launcherResult = await buildOrcadLauncher(OUT_FILE)
 const output = Object.values(result.metafile.outputs).find(
   (o) => o.entryPoint === 'src/main/orcad/main.ts'
 )
-// Check metafile original specifiers, not resolved paths, to catch bundled Electron; inspect children too or daemon fork silently fails.
-function collectImporters(metafiles, matches) {
-  const importers = new Set()
-  for (const metafile of metafiles) {
-    for (const [file, info] of Object.entries(metafile.inputs)) {
-      for (const imported of info.imports ?? []) {
-        if (matches(imported.original ?? imported.path)) {
-          importers.add(file)
-        }
-      }
-    }
-  }
-  return importers
-}
-
 const metafiles = [
   launcherResult.metafile,
   result.metafile,
   cliResult.metafile,
   ...childResults.map((child) => child.metafile)
 ]
-const electronImporters = collectImporters(
-  metafiles,
-  (specifier) => specifier === 'electron' || specifier.startsWith('electron/')
-)
-const sqliteImporters = collectImporters(metafiles, (specifier) => specifier === 'node:sqlite')
 // A bundled UMD factory keeps its relative requires, which fail beside the single-file bundle (#33592).
 const umdInputs = metafiles.flatMap((metafile) =>
   Object.keys(metafile.inputs).filter((file) => /[\\/]lib[\\/]umd[\\/]/.test(file))
 )
 
 const graphErrors = []
-if (electronImporters.size > 0) {
-  graphErrors.push(
-    `${electronImporters.size} module(s) in the bundle import electron:\n${[...electronImporters]
-      .map((file) => `  - ${file}`)
-      .join('\n')}`
-  )
-}
-if (sqliteImporters.size > 0) {
-  graphErrors.push(
-    `${sqliteImporters.size} module(s) in the bundle import node:sqlite:\n${[...sqliteImporters]
-      .map((file) => `  - ${file}`)
-      .join('\n')}`
-  )
+// Scans the bundle graph AND the staged CJS graphs that ship beside it: a staged module requiring
+// electron or node:sqlite fails exactly like one inside the bundle. The staged Slack SDKs are the
+// documented node:sqlite allowance (undici's lazy cache store under the pinned Node runtime).
+try {
+  assertOrcadModuleGraphs({
+    bundleMetafiles: metafiles,
+    stagedMetafiles: [...linearSdkMetafiles, ...slackSdkMetafiles],
+    sqliteAllowedMetafiles: slackSdkMetafiles
+  })
+} catch (error) {
+  graphErrors.push(error instanceof Error ? error.message : String(error))
 }
 if (umdInputs.length > 0) {
   graphErrors.push(
@@ -411,7 +390,7 @@ if (process.exitCode !== 1) {
   })
   writeFileSync(join(OUT_DIR, ORCAD_VERSION_FILENAME), fullVersion)
   console.log(
-    `[build-orcad] ok — ${fullVersion}, ${(output.bytes / 1024 / 1024).toFixed(2)} MB, ${Object.keys(output.inputs).length} modules, zero electron and node:sqlite imports, Node ${NODE_RUNTIME_PIN.version} referenced.`
+    `[build-orcad] ok — ${fullVersion}, ${(output.bytes / 1024 / 1024).toFixed(2)} MB, ${Object.keys(output.inputs).length} modules, zero electron imports, node:sqlite confined to the staged Slack SDKs, Node ${NODE_RUNTIME_PIN.version} referenced.`
   )
 }
 

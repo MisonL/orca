@@ -18,7 +18,6 @@
 import type { ChangedFiles } from '../router/changed-files'
 import type { LedgerStore } from '../ledger/store'
 import type { RunState, StewardEvent } from '../ledger/types'
-import { mapWithConcurrency } from '../../../shared/map-with-concurrency'
 
 /** What the assembly needs from git; injected so tests need no repository. */
 export type OutcomeGitReader = {
@@ -57,11 +56,27 @@ export type OutcomeTaskFacts = {
 const EVIDENCE_PASSED: ReadonlySet<string> = new Set(['evidence-passed', 'accepted'])
 
 /**
- * One git read per run is up to three spawns. A refresh may ask about every run of every task at
- * once; four in flight keeps a large ledger's refresh responsive without flooding git (the reason
- * this was serial before — serial also made the refresh scale with the whole ledger, not the pool).
+ * One git read per run is up to three spawns. This bound is process-wide on purpose: the panel
+ * emits overlapping refreshes (every ledger change bumps the refresh key, and the IPC layer does
+ * not single-flight), so a per-call pool would put 4×N git chains in flight exactly when git is
+ * busiest. Four total keeps a large ledger's refresh responsive without flooding git.
  */
 const RUN_READ_CONCURRENCY = 4
+let runReadsInFlight = 0
+const runReadWaiters: (() => void)[] = []
+
+async function withRunReadSlot<T>(read: () => Promise<T>): Promise<T> {
+  if (runReadsInFlight >= RUN_READ_CONCURRENCY) {
+    await new Promise<void>((resolve) => runReadWaiters.push(resolve))
+  }
+  runReadsInFlight += 1
+  try {
+    return await read()
+  } finally {
+    runReadsInFlight -= 1
+    runReadWaiters.shift()?.()
+  }
+}
 
 /**
  * Read every task with at least one run. `git` may be null: the section still lists the rows, with
@@ -84,13 +99,13 @@ export async function collectOutcomeTaskFacts(input: {
     const taskRuns = byTask.get(task.id) ?? []
     return taskRuns.length === 0 ? [] : [{ task, taskRuns }]
   })
-  // One pool across every task, not one serial chain per task: many small tasks were as slow as
-  // the longest task chain, and one long chain left the pool idle. `mapWithConcurrency` keeps
-  // results indexed, so run order survives the parallelism.
-  const rows = await mapWithConcurrency(
-    planned.flatMap((entry) => entry.taskRuns),
-    RUN_READ_CONCURRENCY,
-    (run) => runFacts(store, run, input.git)
+  // One shared pool across every task and every overlapping refresh: many small tasks were as
+  // slow as the longest task chain when this was serial, and `Promise.all` keeps the result array
+  // indexed, so run order survives the parallelism.
+  const rows = await Promise.all(
+    planned
+      .flatMap((entry) => entry.taskRuns)
+      .map((run) => withRunReadSlot(() => runFacts(store, run, input.git)))
   )
   let cursor = 0
   return planned.map(({ task, taskRuns }) => {

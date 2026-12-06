@@ -178,6 +178,28 @@ describe('collectOutcomeTaskFacts', () => {
     expect(facts[0].runs.map((row) => row.runId)).toEqual(runs.map((entry) => entry.id))
   })
 
+  it('bounds overlapping refreshes with one shared pool, not one pool per call', async () => {
+    let inFlight = 0
+    let peak = 0
+    const changed = async (): Promise<{ paths: string[]; unreadable: boolean }> => {
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      // Zero-delay yield: every worker of both calls starts before any finishes.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      inFlight -= 1
+      return { paths: ['a.ts'], unreadable: false }
+    }
+    const runs = Array.from({ length: 8 }, (_, index) =>
+      run({ id: `run-${index}`, cwd: `/tmp/wt-${index}` })
+    )
+    const input = { store: fakeStore({ tasks: [task()], runs }), git: git({ changed }) }
+    await Promise.all([collectOutcomeTaskFacts(input), collectOutcomeTaskFacts(input)])
+    // Mutation: build the pool per call → two overlapping refreshes hold 2×4 = 8 git reads at
+    // once, and a busy ledger's refresh signal storms git exactly when it is slowest.
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(4)
+  })
+
   it('names the steward branch a run worked on, and never one the worker claims', async () => {
     const named = await collectOutcomeTaskFacts({
       store: fakeStore({ tasks: [task()], runs: [run()] }),

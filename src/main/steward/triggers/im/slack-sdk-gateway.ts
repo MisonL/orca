@@ -1,12 +1,18 @@
 /**
  * The production Slack gateway: Socket Mode plus `chat.postMessage`, behind the same structural
- * boundary as Feishu. Both SDKs are imported dynamically so the adapter and its tests never load
- * them, and an app with Slack disabled does not pay for them at boot.
+ * boundary as Feishu. Both SDKs load lazily through `createRequire` so the adapter and its tests
+ * never load them, and an app with Slack disabled does not pay for them at boot.
+ *
+ * Require — not `await import()` — because the orcad server ships these SDKs as staged minified
+ * CJS files without a package.json (`config/scripts/orcad-slack-sdk-package.mjs`); an ESM import
+ * of that artifact exposes only `default`, and `new SocketModeClient()` then dies at runtime.
+ * `orcad-slack-sdk-package.test.mjs` pins the staged artifact under the same require semantics.
  *
  * The Socket Mode listener acknowledges only after the handler resolves. A handler that throws
  * leaves the envelope unacknowledged, which is what makes Slack redeliver an event the ledger never
  * recorded.
  */
+import { createRequire } from 'node:module'
 import type { SlackGateway, SlackGatewayHandle, SlackInbound } from './slack-adapter'
 
 type SlackSdkEvent = {
@@ -47,10 +53,15 @@ type SlackWebApiModule = {
 
 export type SlackSdkGatewayInput = { appToken: string; botToken: string }
 
+// Lazy synchronous loading keeps SDK parsing off startup; the same loader serves the Electron main
+// bundle and the orcad server bundle, where the staged CJS artifact lives beside the server file.
+const requireFromGateway = createRequire(__filename)
+
 export async function createSlackSdkGateway(input: SlackSdkGatewayInput): Promise<SlackGateway> {
-  const { SocketModeClient } =
-    (await import('@slack/socket-mode')) as unknown as SlackSocketModeModule
-  const { WebClient } = (await import('@slack/web-api')) as unknown as SlackWebApiModule
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the pinned SDK exports the constructor described by the structural type above.
+  const { SocketModeClient } = requireFromGateway('@slack/socket-mode') as SlackSocketModeModule
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the pinned SDK exports the constructor described by the structural type above.
+  const { WebClient } = requireFromGateway('@slack/web-api') as SlackWebApiModule
   const socket = new SocketModeClient({ appToken: input.appToken })
   const web = new WebClient(input.botToken)
 

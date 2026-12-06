@@ -38,6 +38,19 @@ export function packagedNodeRuntimePath(outputDir, target) {
  */
 export async function placePinnedRuntime(ensure, destination, sha256, copy = copyFileSync) {
   const source = await ensure()
+  if (resolve(source) === resolve(destination)) {
+    // The cache dir was pointed at the slot itself: source and destination are one file, so a
+    // stale hash has no second copy to restore from — deleting first would destroy the only one.
+    if ((await sha256File(destination)) !== sha256) {
+      throw new Error(
+        `Pinned Node runtime at ${destination} does not match its pin and is its own source; no copy to restore from`
+      )
+    }
+    if (!process.platform.startsWith('win')) {
+      chmodSync(destination, 0o755)
+    }
+    return destination
+  }
   if (existsSync(destination) && (await sha256File(destination)) === sha256) {
     if (!process.platform.startsWith('win')) {
       chmodSync(destination, 0o755)

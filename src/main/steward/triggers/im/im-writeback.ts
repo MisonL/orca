@@ -35,6 +35,13 @@ export type ImWritebackResult =
  */
 export const DEGRADED_SKIP_NOTE_WINDOW_MS = 60 * 60 * 1000
 
+/**
+ * A platform-side failure repeats for every answered card while the outage lasts (a revoked token
+ * fails every send). Failure notes coalesce per project and this window for the same reason skip
+ * notes do: one visible note about the outage, not one per card. The retune knob.
+ */
+export const IM_FAILURE_NOTE_WINDOW_MS = 60 * 60 * 1000
+
 type ImWritebackContext = {
   store: LedgerStore
   adapters: ImWritebackAdapters
@@ -156,7 +163,7 @@ async function sendThrough(
     await adapter.send(target, text)
   } catch (error) {
     // A platform failure must be as visible as a missing channel: console alone reads as delivered.
-    recordFailure(context, projectId, `im-writeback-error:${key.dedupeKey}`)
+    recordFailure(context, projectId)
     throw error
   }
   return { outcome: 'sent' }
@@ -190,12 +197,12 @@ function parseTarget(targetJson: string): ImReplyTarget | null {
   }
 }
 
-/** A failed send, recorded once per target; the caller still sees the rejection. */
-function recordFailure(context: ImWritebackContext, projectId: string, dedupeKey: string): void {
+/** A failed send, recorded once per project and window; the caller still sees the rejection. */
+function recordFailure(context: ImWritebackContext, projectId: string): void {
   const wrote = context.store.appendProjectEventOnce({
     projectId,
     kind: 'note',
-    dedupeKey,
+    dedupeKey: `im-writeback-error:${projectId}:${Math.floor(context.now() / IM_FAILURE_NOTE_WINDOW_MS)}`,
     payload: JSON.stringify({
       detail: 'IM 写回发送失败（平台侧错误）。这条记录在接班会上可见，不会被当作已发送。'
     }),
