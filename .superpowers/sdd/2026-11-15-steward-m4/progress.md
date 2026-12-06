@@ -2832,3 +2832,15 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：steward 全量 113 文件 **1297/1297**；tc:node 19,870 文件 0 错；12 文件 oxfmt/oxlint/anti-slop 0；casting 门要求指令式 SAFETY（`oxlint-disable-next-line ... -- SAFETY:`）已遵；diff 闸门复跑 ast-grep-gates exit 0、changed-quality 68 文件六路 0；Linux 重建 `[assets] exit=0 + [build] exit=0`（build3 曾因测试文件类型错 assets=1、产物不可信，build4 为有效证据）。提交 `78799ffc95`，已快进本地 `main`；未 push、未提 PR。
 
 **第七十九批闸门收尾（2026-12-06）**：最终树（`3de9f4e31e`，工作区干净）完整 41 步 lint 闸门 **41/41 通过、exit 0、748.0s**。
+
+### 第八十批（2026-12-06，第一轮复评的两条 P2 + 两条 P3 收口 → 提交 78799ffc95 的追加修复）
+
+**复评结论**（原评审者，仅读）：79 批的 1/2/5 号发现已关闭；新报 2 P2 + 2 P3：
+
+- **P2 · 进程级槽位无超时（CONFIRMED）**：`runReadsInFlight` 是模块态，git 对 NAS/未挂载卷可无限挂起 → 4 个槽占满后所有成果刷新永久排队，IPC 无界堆积。修：`withGitReadBudget(expected 10s)` 包裹每个 git 读（changed/lines/branch 三处），超时降级为既有「不可读」语义（changed null / branch null），被放弃的 promise 挂 catch 防 unhandled；槽位随 runFacts 完结算正常归还。两条 fake-timer 用例（超时出 null；超时后下一个刷新不被饿死）。注：`git-evidence.ts` 的 readGitText 本身无 spawn 超时属既有缺口，本批在 outcomes 层兜底，router 侧记录待办。
+- **P2 · 失败 note 合并丢了 source（CONFIRMED）**：键从 project×window 改为 **project×source×window**——同项目同小时 Slack 与飞书各挂一路时保持两条 note、各自触发 emitStewardChanged，与板块源状态面板口径一致。两用例（单源键断言、双源两条）。
+- **P3 · 白名单可被 bundle 图借用（CONFIRMED）**：`assertOrcadModuleGraphs` 改两趟扫描——bundle 图任何 node:sqlite 直接失败；staged 图按模块白名单（只放行 slack staged 图）。新增「bundle 借用同路径」与「electron+sqlite 双错同报」两用例；同时恢复多错误收集（此前 electron 先 throw 会推迟 sqlite 报告的轮次）。
+- **P3 · 没有东西钉住「gateway 必须 require」（CONFIRMED）**：`slack-sdk-gateway.test.ts` 增加源码钉子（读自身源文件断言 `createRequire` 存在、无 `import('@slack/`），仿 `im-writeback-callers.test.ts` 的 grep 先例；变异改回动态 import 精确变红。
+- 评审同意两条 P3 裁决（保留期基准、窗口回拨/reason 合并）。
+
+**验证**：新用例先 6 红后 48/48 绿（四文件）；变异四个全部精确击杀并 sha 还原（去 source 键、门单趟化、门早抛、gateway 改回 import）；steward 全量 **113 文件 1301/1301**；tc:node 19,870 文件 0 错；7 文件 oxfmt/oxlint/anti-slop 0；远端 `pnpm build:orcad` 重建通过（14.70 MB，两趟门消息不变）。

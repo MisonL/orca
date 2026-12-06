@@ -65,6 +65,24 @@ const RUN_READ_CONCURRENCY = 4
 let runReadsInFlight = 0
 const runReadWaiters: (() => void)[] = []
 
+/**
+ * A run's checkout may sit on a NAS or a since-unmounted volume, where `git` can hang forever. An
+ * unbounded read would hold its process-wide slot until the process dies; four such runs starve
+ * every later refresh. Each git call is raced against this budget and degrades to the honest
+ * "unreadable" answer (changed null, no branch). The abandoned promise keeps a catch so its
+ * eventual rejection cannot surface as unhandled.
+ */
+const RUN_GIT_READ_TIMEOUT_MS = 10_000
+
+function withGitReadBudget<T>(read: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const budget = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), RUN_GIT_READ_TIMEOUT_MS)
+  })
+  read.catch(() => undefined)
+  return Promise.race([read, budget]).finally(() => clearTimeout(timer))
+}
+
 async function withRunReadSlot<T>(read: () => Promise<T>): Promise<T> {
   if (runReadsInFlight >= RUN_READ_CONCURRENCY) {
     await new Promise<void>((resolve) => runReadWaiters.push(resolve))
@@ -152,7 +170,7 @@ async function runFacts(
 
 /** The steward branch this run's workspace is on, or null: the worker's word never names a branch. */
 async function stewardBranchOf(cwd: string, git: OutcomeGitReader | null): Promise<string | null> {
-  const branch = git === null ? null : await git.branch(cwd)
+  const branch = git === null ? null : await withGitReadBudget(git.branch(cwd), null)
   return branch !== null && /^steward\/[0-9a-f]{8}$/.test(branch) ? branch : null
 }
 
@@ -164,11 +182,14 @@ async function changeSetOf(
   if (git === null || baseSha === '') {
     return null
   }
-  const changed = await git.changed(cwd, baseSha)
+  const changed = await withGitReadBudget(git.changed(cwd, baseSha), {
+    paths: [],
+    unreadable: true
+  })
   if (changed.unreadable) {
     return null
   }
-  const lines = await git.lines(cwd, baseSha)
+  const lines = await withGitReadBudget(git.lines(cwd, baseSha), null)
   return {
     files: changed.paths.length,
     insertions: lines?.insertions ?? 0,

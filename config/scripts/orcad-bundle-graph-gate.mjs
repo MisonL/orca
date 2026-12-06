@@ -6,7 +6,7 @@
  * forbidden in the bundle; the staged Slack SDKs are the one documented exception worth seeing:
  * socket-mode reaches undici, whose SQLite cache store imports node:sqlite lazily inside a
  * constructor, and the orcad runtime is the pinned Node build, which provides it. The allowance is
- * per module, so any other staged graph that starts importing node:sqlite still fails the build.
+ * per module AND per graph, so neither a different staged graph nor the bundle itself can borrow it.
  */
 export function collectGraphImporters(metafiles, matches) {
   const importers = new Set()
@@ -27,30 +27,47 @@ export function assertOrcadModuleGraphs({
   stagedMetafiles,
   sqliteAllowedMetafiles = []
 }) {
-  const shipped = [...bundleMetafiles, ...stagedMetafiles]
+  const problems = []
   const electronImporters = collectGraphImporters(
-    shipped,
+    [...bundleMetafiles, ...stagedMetafiles],
     (specifier) => specifier === 'electron' || specifier.startsWith('electron/')
   )
   if (electronImporters.size > 0) {
-    throw new Error(
+    problems.push(
       `${electronImporters.size} module(s) in the shipped graphs import electron:\n${[
         ...electronImporters
       ].join('\n')}`
     )
   }
-  const allowedSqliteModules = new Set(
-    sqliteAllowedMetafiles.flatMap((metafile) => Object.keys(metafile.inputs ?? {}))
-  )
-  const sqliteImporters = [
-    ...collectGraphImporters(shipped, (specifier) => specifier === 'node:sqlite')
-  ]
-  const forbidden = sqliteImporters.filter((file) => !allowedSqliteModules.has(file))
-  if (forbidden.length > 0) {
-    throw new Error(
-      `${forbidden.length} module(s) outside the allowed staged graph import node:sqlite:\n${forbidden.join(
+  // Two passes, not one filtered set: scanning both graphs together and then filtering by module
+  // path would let the bundle graph borrow the staged allowance whenever another dependency pulls
+  // the same module (e.g. undici) into the bundle.
+  const bundleSqlite = [...collectGraphImporters(bundleMetafiles, isSqliteSpecifier)]
+  if (bundleSqlite.length > 0) {
+    problems.push(
+      `${bundleSqlite.length} module(s) in the bundle graph import node:sqlite:\n${bundleSqlite.join(
         '\n'
       )}`
     )
   }
+  const allowedSqliteModules = new Set(
+    sqliteAllowedMetafiles.flatMap((metafile) => Object.keys(metafile.inputs ?? {}))
+  )
+  const stagedSqlite = [...collectGraphImporters(stagedMetafiles, isSqliteSpecifier)].filter(
+    (file) => !allowedSqliteModules.has(file)
+  )
+  if (stagedSqlite.length > 0) {
+    problems.push(
+      `${stagedSqlite.length} module(s) outside the allowed staged graph import node:sqlite:\n${stagedSqlite.join(
+        '\n'
+      )}`
+    )
+  }
+  if (problems.length > 0) {
+    throw new Error(problems.join('\n'))
+  }
+}
+
+function isSqliteSpecifier(specifier) {
+  return specifier === 'node:sqlite'
 }

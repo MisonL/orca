@@ -239,11 +239,48 @@ describe('writeBackImTarget failures', () => {
     expect(store.listProjectEvents('p1')).toMatchObject([
       {
         kind: 'note',
-        // Failure notes coalesce per project and window like skip notes: a platform outage must
-        // not write one note per answered card.
-        dedupeKey: 'im-writeback-error:p1:472222'
+        // Failure notes coalesce per project, source and window: a platform outage must not write
+        // one note per answered card, and two broken platforms must stay two notes.
+        dedupeKey: 'im-writeback-error:p1:feishu:472222'
       }
     ])
+  })
+
+  it('keeps one note per failing source in the same window', async () => {
+    const store = makeStore()
+    const feishuSend = vi.fn(async () => {
+      throw new Error('feishu down')
+    })
+    const slackSend = vi.fn(async () => {
+      throw new Error('slack down')
+    })
+    const feishuAdapter: ImAdapter = { canReceive: false, send: feishuSend }
+    const slackAdapter: ImAdapter = { canReceive: false, send: slackSend }
+    const context = {
+      store,
+      adapters: (_chat: unknown, source: string) =>
+        source === 'slack' ? slackAdapter : feishuAdapter,
+      now: () => NOW
+    }
+    for (const [externalId, source] of [
+      ['im:tenant-a:app-1:feishu:chat-1:day:msg-1', 'feishu'],
+      ['im:tenant-a:app-2:slack:chat-2:day:msg-1', 'slack']
+    ] as const) {
+      store.saveImReply({
+        externalId,
+        projectId: 'p1',
+        source,
+        targetJson: JSON.stringify(CHAT),
+        createdAt: NOW,
+        expiresAt: null
+      })
+      await expect(
+        writeBackImTarget(context, { externalId, projectId: 'p1', text: 'a' })
+      ).rejects.toThrow('down')
+    }
+    // Mutation: a key without the source merges both outages into one note, and the briefing
+    // reads "one platform is down" while two are.
+    expect(store.listProjectEvents('p1').filter((event) => event.kind === 'note')).toHaveLength(2)
   })
 
   it('coalesces repeated send failures within the window', async () => {

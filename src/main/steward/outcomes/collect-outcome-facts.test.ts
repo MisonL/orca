@@ -5,7 +5,7 @@
  * three things (tasks, runs, events, outcomes), and a fake makes it obvious when that list grows.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardEvent, StewardRunSummary, StewardTask } from '../ledger/types'
 import type { StewardRunOutcome } from '../../../shared/steward-m3-types'
@@ -239,5 +239,44 @@ describe('hasReportEvent', () => {
   it('is true only when a report event exists', async () => {
     expect(hasReportEvent([event('command')])).toBe(false)
     expect(hasReportEvent([event('report')])).toBe(true)
+  })
+})
+
+describe('git read budget', () => {
+  const hungChanged = (): Promise<never> => new Promise(() => {})
+
+  it('answers unreadable instead of hanging when a git read never returns', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = fakeStore({ tasks: [task()], runs: [run()] })
+      const pending = collectOutcomeTaskFacts({
+        store,
+        git: git({ changed: hungChanged })
+      })
+      await vi.advanceTimersByTimeAsync(10_001)
+      const facts = await pending
+      // Mutation: await the git read unbounded → the refresh never answers and its slot never frees.
+      expect(facts[0].runs[0].changed).toBeNull()
+      expect(facts[0].runs[0].commandCount).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('frees the shared slot on timeout, so one hung checkout cannot starve every refresh', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = fakeStore({ tasks: [task()], runs: [run()] })
+      const first = collectOutcomeTaskFacts({ store, git: git({ changed: hungChanged }) })
+      await vi.advanceTimersByTimeAsync(10_001)
+      await first
+      // The next refresh must proceed: a leaked slot would queue it behind the hung read forever.
+      const second = collectOutcomeTaskFacts({ store, git: git() })
+      await vi.advanceTimersByTimeAsync(1)
+      const facts = await second
+      expect(facts[0].runs[0].changed).toEqual({ files: 2, insertions: 10, deletions: 3 })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

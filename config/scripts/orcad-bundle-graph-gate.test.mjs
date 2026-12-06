@@ -69,3 +69,34 @@ describe('assertOrcadModuleGraphs', () => {
     ).toThrow(/node:sqlite/)
   })
 })
+
+describe('graph separation', () => {
+  it('does not let the bundle graph borrow the staged allowlist by module path', () => {
+    const slackStaged = metafile(sqliteUndici)
+    // Same module path as the allowed undici file, but reached through the bundle graph: another
+    // dependency pulling undici into the bundle must fail even while the staged copy is allowed.
+    expect(() =>
+      assertOrcadModuleGraphs({
+        bundleMetafiles: [metafile(sqliteUndici)],
+        stagedMetafiles: [slackStaged],
+        sqliteAllowedMetafiles: [slackStaged]
+      })
+    ).toThrow(/node:sqlite/)
+  })
+
+  it('reports electron and node:sqlite violations together, not one per round', () => {
+    const both = metafile({
+      'src/bad.ts': {
+        imports: [{ original: 'electron' }, { original: 'node:sqlite' }]
+      }
+    })
+    let message = ''
+    try {
+      assertOrcadModuleGraphs({ bundleMetafiles: [both], stagedMetafiles: [] })
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error)
+    }
+    expect(message).toMatch(/electron/)
+    expect(message).toMatch(/node:sqlite/)
+  })
+})
