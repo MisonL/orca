@@ -2817,3 +2817,16 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **第七十八批补记（2026-12-06）：mac `--dir` 打包验证也完成**。外置慢盘的老限制用「内置盘快盘 checkout」破解：rsync 树到 `/Users/mison/orca-fast`（排除 .git/node_modules/out/dist，依赖从 npmmirror 重装、pnpm 12.14 经 shim 固定），补一个一次性 git 仓库（`build-source-commit.mjs` 硬性要求 `git rev-parse HEAD`，无 env 绕过；提交信息记录真实源 SHA `52ee480674`），`build:desktop:assets` 全过（内置盘上 orcad/资产构建无 30s 冒烟超时），`electron-builder --mac --x64 --dir` 成功——关键点：**不能带 `ORCA_MAC_ADHOC=1`**（它把 `isMacRelease` 置 true、强制真实 Developer ID 签名，本机钥匙串没有该身份会卡 afterPack；本地验证构建走默认语义，helper 用 `-` ad-hoc 签名）。afterPack 全部守护（含本批新增的 `assertPackagedRuntimePeerClosure`、打包 daemon PTY 冒烟 `x64 terminal host served a PTY`）通过；产物 `dist/mac/Orca.app/Contents/Resources`：五 IM SDK + undici + graphql 全在、154 包闭合零缺口、`ELECTRON_RUN_AS_NODE` 动态 require 五项全过（WebClient/SocketModeClient/DWClient 均 function）。快盘 checkout 保留在 `/Users/mison/orca-fast` 供后续 mac 打包验证（约 10GB 内置盘，不用可删）。
 
 **闸门收尾（2026-12-06）**：最终树（`84e10718b1`，工作区干净）完整 41 步 lint 闸门 **41/41 通过、exit 0、833.7s**（`ORCA_CODE_QUALITY_BASE=ddc17ff6ff`，diff 65 文件）。第七十七批的 41/41（dce65e4ff3）与本次覆盖了本栈全部状态。
+
+### 第七十九批（2026-12-06，独立评审（Opus，只读）7 项发现全部核实与收口）
+
+**评审范围**：`ddc17ff6ff..HEAD` 五批（74–78）未评审代码面。结论 P0 无、P1 一项、P2 三项、P3 四项，全部逐条核实。
+
+**P1（真缺口，已修）· orcad 打包版 Slack 网关必然不可用**：orcad server bundle 是 CJS，external 的动态 `import()` 原样保留走 ESM 加载器；staged 的 minified CJS 无 package.json，ESM 命名空间只有 `default/module.exports`，`new SocketModeClient()` 必炸 TypeError。此前测试用 `createRequire` 断言而生产走 import，双绿骗过。修：`slack-sdk-gateway.ts` 改 `createRequire(__filename)` 懒加载（Linear 先例），并写明 staging/测试/网关三者的 require 契约。产物级验证：`pnpm build:orcad` 重建（14.70 MB, 8376 modules，新门消息 `zero electron imports, node:sqlite confined to the staged Slack SDKs`），server bundle 内呈 esbuild require-shim 调用（`y1d("@slack/socket-mode")`），pinned Node 24 下 `require` staged 构件并 `new SocketModeClient/WebClient` 均成功。
+
+**P2-1（已修）· node:sqlite 门被 staged 产物绕过**：新 `config/scripts/orcad-bundle-graph-gate.mjs`（`collectGraphImporters`+`assertOrcadModuleGraphs`）把扫描扩到 staged CJS 图；electron 全图禁止，node:sqlite 按「模块级」白名单只放行 staged Slack 图（undici 惰性 require、pinned Node 提供 sqlite）。staging 函数返回 metafile 接入；6 个新单测；三个变异（只扫 bundle / 白名单失效 / 白名单全局化）各自精确变红。
+**P2-2（已修）· 并发上限是每调用 4 而非全进程 4**：`collect-outcome-facts` 改用模块级信号量（`withRunReadSlot`），重叠刷新共享 4 槽。新用例钉两次并发调用的总峰值 ≤4（修复前 8）；变异上限 8 精确红。
+**P2-3（已修）· 发送失败 note 仍每目标一条**：`recordFailure` 改为每项目每 1h 窗口合并（`IM_FAILURE_NOTE_WINDOW_MS`）。新用例（同窗两目标 1 条、下一窗再记）；变异改即时键两用例变红。
+**P3（已处置）**：① 保留期基准——已核实 `saveImReply` 唯一生产调用方 im-deliver 用 `event.receivedAt`（受理即 now）且重投不 upsert，裁定不需改；② 窗口键时钟回拨/合并 reason——记台账接受（回拨丢一窗、首条 reason 生效）；③ 无锚断言之过——该跳过分支持防御性，当前树无可解析失败的必需 peer，测试注释如实标注；④ 同路径 pin 会先删唯一副本——`placePinnedRuntime` 增 `resolve(source)===resolve(destination)` 短路（hash 不符抛错不删），两新用例（修复前 ENOENT 实证）。
+
+**验证**：steward 全量 113 文件 **1297/1297**；tc:node 19,870 文件 0 错；12 文件 oxfmt/oxlint/anti-slop 0；casting 门要求指令式 SAFETY（`oxlint-disable-next-line ... -- SAFETY:`）已遵；diff 闸门复跑 ast-grep-gates exit 0、changed-quality 68 文件六路 0；Linux 重建 `[assets] exit=0 + [build] exit=0`（build3 曾因测试文件类型错 assets=1、产物不可信，build4 为有效证据）。提交 `78799ffc95`，已快进本地 `main`；未 push、未提 PR。
