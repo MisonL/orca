@@ -556,6 +556,15 @@ describe('the remote steward pane', () => {
         container.querySelector('[data-steward-remote-outcome="card-7"] button')
       ).not.toBeNull()
     )
+    // The host's wire label is placeholder Chinese ('待答卡片'); this window is English, so the
+    // wording must be derived from state, never copied off the wire.
+    const cardRow = (): Element | null =>
+      container.querySelector('[data-steward-remote-outcome="card-7"]')
+    expect(cardRow()?.textContent).toContain('Waiting for your answer')
+    expect(cardRow()?.textContent).not.toContain('待答卡片')
+    expect(
+      container.querySelector('[data-steward-remote-outcome="task-1"]')?.textContent
+    ).toContain('Accepted')
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-steward-remote-outcome="card-7"] button')
@@ -569,6 +578,9 @@ describe('the remote steward pane', () => {
       container.querySelector('[data-steward-remote-outcome="card-7"]')?.getAttribute('data-state')
     ).toBe('handled')
     expect(container.querySelector('[data-steward-remote-outcome="card-7"] button')).toBeNull()
+    // markAnswered records the state; the wording follows the state locally (wire says '已答卡片').
+    expect(cardRow()?.textContent).toContain('Answered card')
+    expect(cardRow()?.textContent).not.toContain('已答卡片')
   })
 
   it('says when the other instance is globally paused, and says nothing when the pause has run out', async () => {

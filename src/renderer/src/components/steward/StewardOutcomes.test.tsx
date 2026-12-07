@@ -6,15 +6,26 @@
  * The tests are about what a person can *check*, not about looks: the state label of every row, the
  * order inside a project, that in-progress work never appears in the outcomes list, and that an empty
  * ledger renders nothing at all (the same silence rule the briefing follows).
+ *
+ * Wording is the window's, not the build's: the English copy is the translate() fallback, and the
+ * Chinese wording comes from the zh catalog. A Chinese literal in the fallback is how the 第八十二批
+ * review found 成果段 rendering in Chinese inside an English window — the zh test below pins that
+ * every one of those strings is a catalog entry, not a hardcoded default.
  */
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
+import { i18n } from '@/i18n/i18n'
 import type { OutcomeRow } from '../../../../shared/steward-outcome-projection'
 import { StewardOutcomes } from './StewardOutcomes'
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  if (i18n.language !== 'en') {
+    await act(async () => {
+      await i18n.changeLanguage('en')
+    })
+  }
 })
 
 function row(overrides: Partial<OutcomeRow> = {}): OutcomeRow {
@@ -50,9 +61,9 @@ describe('StewardOutcomes', () => {
         projectName={projectName}
       />
     )
-    expect(screen.getByText('已验收')).toBeTruthy()
-    expect(screen.getByText('等你过目')).toBeTruthy()
-    expect(screen.getByText('已放弃')).toBeTruthy()
+    expect(screen.getByText('Accepted')).toBeTruthy()
+    expect(screen.getByText('Awaiting your review')).toBeTruthy()
+    expect(screen.getByText('Abandoned')).toBeTruthy()
   })
 
   it('keeps in-progress work out of the outcomes list', () => {
@@ -67,7 +78,7 @@ describe('StewardOutcomes', () => {
       />
     )
     const headings = [...container.querySelectorAll('h3')].map((h) => h.textContent)
-    expect(headings).toEqual(['成果', '进行中'])
+    expect(headings).toEqual(['Outcomes', 'In progress'])
     const lists = [...container.querySelectorAll('ul')]
     const outcomesText = lists[0]?.textContent ?? ''
     const inProgressText = lists[1]?.textContent ?? ''
@@ -84,16 +95,33 @@ describe('StewardOutcomes', () => {
         projectName={projectName}
       />
     )
-    expect(screen.getByText(/2 个文件 \+7\/−1/)).toBeTruthy()
-    expect(screen.getByText(/5 条验收命令/)).toBeTruthy()
+    expect(screen.getByText(/2 files \+7\/−1/)).toBeTruthy()
+    expect(screen.getByText(/5 verification commands/)).toBeTruthy()
     expect(screen.getByText(/steward\/abc12345/)).toBeTruthy()
+  })
+
+  it('counts a single file and a single command in the singular', () => {
+    render(
+      <StewardOutcomes
+        rows={[
+          row({
+            branch: null,
+            evidence: { commands: 1, filesChanged: 1, insertions: 1, deletions: 0 }
+          })
+        ]}
+        projectName={projectName}
+      />
+    )
+    expect(screen.getByText('1 file +1/−0 · 1 verification command')).toBeTruthy()
+    expect(screen.queryByText(/1 files/)).toBeNull()
+    expect(screen.queryByText(/1 verification commands/)).toBeNull()
   })
 
   it('marks a retrying row with the attempt number', () => {
     render(
       <StewardOutcomes rows={[row({ state: 'retrying', attempt: 2 })]} projectName={projectName} />
     )
-    expect(screen.getByText('第 2 次')).toBeTruthy()
+    expect(screen.getByText('Attempt 2')).toBeTruthy()
   })
 
   it('groups rows under their project name', () => {
@@ -108,5 +136,27 @@ describe('StewardOutcomes', () => {
     )
     expect(screen.getByText('orca')).toBeTruthy()
     expect(screen.getByText('other')).toBeTruthy()
+  })
+
+  it('renders the section in Chinese when the window is in Chinese', async () => {
+    // The zh wording must come from the catalog; a hardcoded Chinese fallback would also pass a
+    // naive assertion while leaking the same text into English windows — so the English tests above
+    // are the other half of this pin.
+    await act(async () => {
+      await i18n.changeLanguage('zh')
+    })
+    render(
+      <StewardOutcomes
+        rows={[
+          row({ taskId: 'a', state: 'accepted' }),
+          row({ taskId: 'b', state: 'awaiting-review' })
+        ]}
+        projectName={projectName}
+      />
+    )
+    expect(screen.getByText('已验收')).toBeTruthy()
+    expect(screen.getByText('等你过目')).toBeTruthy()
+    expect(screen.getByText('成果')).toBeTruthy()
+    expect(screen.queryByText('Accepted')).toBeNull()
   })
 })

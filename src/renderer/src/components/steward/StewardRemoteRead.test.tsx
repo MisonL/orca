@@ -26,14 +26,29 @@ function row(overrides: Partial<StewardRemoteOutcome> = {}): StewardRemoteOutcom
 }
 
 describe('StewardRemoteRead', () => {
-  it('renders the rows orcad answered with', async () => {
+  it('renders the rows orcad answered with, in this window’s wording', async () => {
     const read = async (): Promise<StewardRemoteOutcomesList> => ({
       reachable: true,
       rows: [row(), row({ ref: 'card-2', kind: 'card', label: '待答卡片', state: 'pending' })]
     })
     render(<StewardRemoteRead environmentId="env-1" refreshKey={1} read={read} />)
-    expect(await screen.findByText('已验收')).toBeTruthy()
-    expect(screen.getByText('待答卡片')).toBeTruthy()
+    // The wire label is the host's copy — placeholder Chinese here. The client words the states it
+    // knows itself, so a Chinese host cannot leak its strings into an English window.
+    expect(await screen.findByText('Accepted')).toBeTruthy()
+    expect(screen.getByText('Waiting for your answer')).toBeTruthy()
+    expect(screen.queryByText('已验收')).toBeNull()
+    expect(screen.queryByText('待答卡片')).toBeNull()
+  })
+
+  it('falls back to the host’s label for a state this build cannot name', async () => {
+    // A host newer than this client may send a state this build has no wording for; the wire label
+    // keeps it readable instead of dropping the row or rendering an empty string.
+    const read = async (): Promise<StewardRemoteOutcomesList> => ({
+      reachable: true,
+      rows: [row({ state: 'mystery-state', label: 'Wire only' })]
+    })
+    render(<StewardRemoteRead environmentId="env-1" refreshKey={1} read={read} />)
+    expect(await screen.findByText('Wire only')).toBeTruthy()
   })
 
   it('renders nothing and reports the failure when orcad is unreachable', async () => {

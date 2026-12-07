@@ -19561,7 +19561,9 @@
             "pausedUntil": "That instance is paused until {{value0}}.",
             "controlFailed": "The control action did not arrive. Try again.",
             "resumeNow": "Resume it now",
-            "pauseUntilTomorrow": "Pause it until tomorrow"
+            "pauseUntilTomorrow": "Pause it until tomorrow",
+            "cardPending": "Waiting for your answer",
+            "cardHandled": "Answered card"
           }
         },
         "StewardPermissionSelect": {
@@ -19575,17 +19577,19 @@
           "title": "Stable history"
         },
         "outcomes": {
-          "accepted": "已验收",
-          "awaitingReview": "等你过目",
-          "running": "进行中",
-          "retrying": "重试中",
-          "abandoned": "已放弃",
-          "files": "{{count}} 个文件 +{{added}}/−{{removed}}",
-          "commands": "{{count}} 条验收命令",
-          "attempt": "第 {{count}} 次",
-          "title": "成果",
-          "acceptedHeading": "成果",
-          "inProgressHeading": "进行中"
+          "accepted": "Accepted",
+          "awaitingReview": "Awaiting your review",
+          "running": "Running",
+          "retrying": "Retrying",
+          "abandoned": "Abandoned",
+          "attempt": "Attempt {{count}}",
+          "title": "Outcomes",
+          "acceptedHeading": "Outcomes",
+          "inProgressHeading": "In progress",
+          "files_one": "{{count}} file +{{added}}/−{{removed}}",
+          "files_other": "{{count}} files +{{added}}/−{{removed}}",
+          "commands_one": "{{count}} verification command",
+          "commands_other": "{{count}} verification commands"
         }
       }
     },

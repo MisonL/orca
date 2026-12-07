@@ -1183,6 +1183,14 @@
           }
         }
       },
+      "steward": {
+        "outcomes": {
+          "commands_one": "{{count}} verification command",
+          "commands_other": "{{count}} verification commands",
+          "files_one": "{{count}} file +{{added}}/−{{removed}}",
+          "files_other": "{{count}} files +{{added}}/−{{removed}}"
+        }
+      },
       "task": {
         "project": {
           "source": {

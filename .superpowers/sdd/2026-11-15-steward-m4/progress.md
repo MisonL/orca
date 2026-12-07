@@ -2857,3 +2857,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：49/49（四文件）；变异 m11/m12 精确击杀并 sha 还原；steward 全量 113 文件 **1301/1301**；tc:node 19,870 文件 0 错；5 文件 oxfmt/oxlint/anti-slop 0。**评审闭环：两轮评审 + 两轮修复复评，P0–P2 清零，P3 全部修复或裁决记录。**
 
 **第八十一批闸门收尾（2026-12-06）**：最终树（`826965fc17`，工作区干净）完整 41 步 lint 闸门 41/41 通过（详见 /tmp/full-gate4.log）。评审闭环后的最终证据树。
+
+### 第八十二批（2026-12-07，视觉/交互检查 P1+P3 全部收口：成果段 i18n、tab ARIA/键盘、焦点环、Esc 收起）
+
+**背景**：按用户要求对管家页做视觉与交互检查：官方 fixture 管线（`pnpm dev:fixtures` + `fixtures:shot`，9 个 fixture、深浅 18 张截图）+ 静态审计（ARIA/键盘/focus 类/中文 literal）。结论 P0 无；P1 一条——成果段与远端卡行渲染写死中文 fallback（英文窗口整段中文）；P3 三条——tab ARIA 不完整、裸按钮无统一 focus-visible、展开证据不能 Esc 收起。用户指示全部修复。追因补记：P1 的真实来源是 host 侧 `remote-projection.ts` 的 `STATE_LABEL`/卡标签仍是中文协议文案，渲染端此前对 `row.label` 原样显示。
+
+**改动**：
+
+- P1：新增 `steward-outcome-labels.ts`——`outcomeStateLabel`/`remoteOutcomeLabel` 按 kind/state 在本窗口语言取词；wire label 仅作未知状态兜底（新旧主机双向兼容）。`markAnswered` 只写 state 不再写 label。英文 fallback 全改英文；zh catalog 增 `outcomes.*`（13 键）与 `remote.cardPending/cardHandled`；en.json 同步（+6 键、删旧 plain `files`/`commands`、改 8 个值），`files`/`commands` 改 `defaultValue_one` 复数族（4 键自动进 en-runtime-required.json）。
+- P3-1：`steward-tabs` 重写为真 ARIA tablist——gear 移出 tablist；`aria-controls`/id 与 `STEWARD_TAB_PANEL_ID` 单面板（`role="tabpanel"`，`aria-labelledby` 指向选中 tab）配对；roving tabindex；←/→/Home/End 自动激活（带修饰键守卫，⌥←/→ 仍归页面级 `use-steward-keyboard`，不双写）。
+- P3-2：裸按钮/输入补 `focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50`（tabs、gear、决策卡头、Recently handled、ledger 项目行、远端 pane 暂停/作答/反馈框）。
+- P3-3：决策卡展开的证据 Esc 收起（不写账本）。
+- 契约更新：StewardPage 旧用例「tab 上普通方向键不切换」改为「tablist 之外的普通方向键归面板」（tablist 内 ←/→ 归 ARIA tabs，由 `steward-tabs.test.tsx` 钉住）。
+- 行数：tabpanel 属性使 StewardPage.tsx 超 oxlint max-lines(400)，按仓规拆出 `steward-page-body.tsx`（StewardBody 整体迁移，StewardPage 337 行），零新增豁免。
+- 顺带：changed-quality 首跑抓出 3 条本批新增命中并修复——labels 的 as 断言改 `Set<string>`+`satisfies`；测试内 as 断言改空安全；fixture 重复 import 合并（fixture 同时修 3 处既有 TS 错，工作树 tc:web 干净）。
+
+**验证**：TDD——7 文件新/改用例先红 **13 failed / 87 passed**；实现后 **100/100**。变异四个各自精确击杀、cp+sha256 复原：m1 fallback 回中文→Outcomes 1 红；m2 `remoteOutcomeLabel` 直返 wire label→Read+Pane 2 红；m3 删 Esc 分支→1 红；m4 删 ←/→ 分支→1 红。最终树：steward 全量（renderer+main+shared）**144 文件 1655/1655**（其后仅 as→Set/空安全/fixture import 三处等价编辑，4 个受影响文件重跑 **39/39**）；**tc:web 16,035 文件 0 错、tc:node 19,870 文件 0 错**；localization 复合门 exit 0（zh 覆盖 18,114→18,129）；changed-quality since `0e82d02cb3` **通过**（21 文件六路 0 新增）；ast-grep-gates exit 0（3,045 既有豁免不变）；17 文件 oxfmt/oxlint 0、anti-slop 0；dead-classes exit 0；max-lines 棘轮 exit 0（4 grandfathered 不变）。fixture 4 文件为 dev-only 截图资产，保持未跟踪、不随本批提交。未 push、未提 PR。

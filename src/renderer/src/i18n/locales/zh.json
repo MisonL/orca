@@ -18268,6 +18268,29 @@
           "add": "添加目录",
           "body": "有链接请求显示此目录中的 {{value0}}。请只添加你信任的人的目录。"
         }
+      },
+      "steward": {
+        "outcomes": {
+          "accepted": "已验收",
+          "awaitingReview": "等你过目",
+          "running": "进行中",
+          "retrying": "重试中",
+          "abandoned": "已放弃",
+          "attempt": "第 {{count}} 次",
+          "title": "成果",
+          "acceptedHeading": "成果",
+          "inProgressHeading": "进行中",
+          "files_one": "{{count}} 个文件 +{{added}}/−{{removed}}",
+          "files_other": "{{count}} 个文件 +{{added}}/−{{removed}}",
+          "commands_one": "{{count}} 条验收命令",
+          "commands_other": "{{count}} 条验收命令"
+        },
+        "steward": {
+          "remote": {
+            "cardPending": "待答卡片",
+            "cardHandled": "已答卡片"
+          }
+        }
       }
     },
     "i18n": {

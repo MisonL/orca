@@ -41,6 +41,7 @@ vi.mock('@/store', () => ({
 }))
 
 import StewardPage from './StewardPage'
+import { STEWARD_TAB_PANEL_ID, stewardTabId } from './steward-tabs'
 
 function makeRun(overrides: Partial<StewardRunView> = {}): StewardRunView {
   return {
@@ -186,6 +187,21 @@ describe('StewardPage states', () => {
       expect(container.textContent).toContain('No projects yet')
     })
     expect(container.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('wires the tab panel to the selected tab, so the tabs are not orphaned buttons', async () => {
+    const { getByRole } = await renderPage()
+    const panel = getByRole('tabpanel')
+    const briefing = getByRole('tab', { name: 'Briefing' })
+    expect(panel.getAttribute('id')).toBe(STEWARD_TAB_PANEL_ID)
+    expect(panel.getAttribute('aria-labelledby')).toBe(stewardTabId('briefing'))
+    expect(briefing.id).toBe(stewardTabId('briefing'))
+    expect(briefing.getAttribute('aria-controls')).toBe(STEWARD_TAB_PANEL_ID)
+
+    fireEvent.click(getByRole('tab', { name: 'Project ledger' }))
+    await waitFor(() => {
+      expect(getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(stewardTabId('ledger'))
+    })
   })
 
   it('renders a failed read as an alert banner, never as an empty ledger', async () => {
@@ -460,10 +476,12 @@ describe('StewardPage tab keyboard (§7.3)', () => {
     expect(harness.api.ui.set).toHaveBeenCalledWith({ stewardActiveTab: 'briefing' })
   })
 
-  it('ignores a plain arrow, which belongs to the pane under the focus', async () => {
+  it('leaves a plain arrow outside the tablist to the pane under the focus', async () => {
     const { getByRole } = await renderPage()
 
-    fireEvent.keyDown(getByRole('tab', { name: 'Briefing' }), { key: 'ArrowRight' })
+    // Inside the tablist, plain ←/→ move between tabs (the APG default, pinned in
+    // steward-tabs.test.tsx). Everywhere else — here the panel — a plain arrow stays the pane's.
+    fireEvent.keyDown(getByRole('tabpanel'), { key: 'ArrowRight' })
     await act(async () => {})
 
     expect(getByRole('tab', { name: 'Briefing' }).getAttribute('aria-selected')).toBe('true')

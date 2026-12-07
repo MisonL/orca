@@ -172,7 +172,7 @@ export function StewardLedgerPane({
                   onClick={() => setSelectedId(row.project.id)}
                   onKeyDown={(event) => onRowKeyDown(event, row.project.id)}
                   className={cn(
-                    'flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors',
+                    'flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
                     isSelected
                       ? 'bg-muted text-foreground'
                       : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground'

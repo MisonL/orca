@@ -17,6 +17,7 @@ import {
   type OutcomeRow,
   type OutcomeState
 } from '../../../../shared/steward-outcome-projection'
+import { outcomeStateLabel } from './steward-outcome-labels'
 
 const STATE_ORDER: readonly OutcomeState[] = [
   'accepted',
@@ -32,38 +33,21 @@ export type StewardOutcomesProps = {
   projectName: (projectId: string) => string
 }
 
-function stateLabel(state: OutcomeState): string {
-  switch (state) {
-    case 'accepted':
-      return translate('auto.components.steward.outcomes.accepted', '已验收')
-    case 'awaiting-review':
-      return translate('auto.components.steward.outcomes.awaitingReview', '等你过目')
-    case 'running':
-      return translate('auto.components.steward.outcomes.running', '进行中')
-    case 'retrying':
-      return translate('auto.components.steward.outcomes.retrying', '重试中')
-    case 'abandoned':
-      return translate('auto.components.steward.outcomes.abandoned', '已放弃')
-  }
-}
-
 /** The one-line evidence summary: every number is a recorded fact, never prose. */
 function evidenceLine(row: OutcomeRow): string {
   const parts: string[] = []
   parts.push(
-    translate(
-      'auto.components.steward.outcomes.files',
-      '{{count}} 个文件 +{{added}}/−{{removed}}',
-      {
-        count: row.evidence.filesChanged,
-        added: row.evidence.insertions,
-        removed: row.evidence.deletions
-      }
-    )
+    translate('auto.components.steward.outcomes.files', '{{count}} files +{{added}}/−{{removed}}', {
+      count: row.evidence.filesChanged,
+      added: row.evidence.insertions,
+      removed: row.evidence.deletions,
+      defaultValue_one: '{{count}} file +{{added}}/−{{removed}}'
+    })
   )
   parts.push(
-    translate('auto.components.steward.outcomes.commands', '{{count}} 条验收命令', {
-      count: row.evidence.commands
+    translate('auto.components.steward.outcomes.commands', '{{count}} verification commands', {
+      count: row.evidence.commands,
+      defaultValue_one: '{{count}} verification command'
     })
   )
   if (row.branch !== null) {
@@ -77,7 +61,7 @@ function evidenceLine(row: OutcomeRow): string {
 
 function retryLabel(row: OutcomeRow): string | null {
   return row.state === 'retrying'
-    ? translate('auto.components.steward.outcomes.attempt', '第 {{count}} 次', {
+    ? translate('auto.components.steward.outcomes.attempt', 'Attempt {{count}}', {
         count: row.attempt
       })
     : null
@@ -107,7 +91,7 @@ function Row({ row }: { row: OutcomeRow }): React.JSX.Element {
       className="flex flex-wrap items-baseline gap-x-2 rounded-md bg-muted/40 px-3 py-1.5 text-xs"
       data-state={row.state}
     >
-      <span className="font-medium text-foreground">{stateLabel(row.state)}</span>
+      <span className="font-medium text-foreground">{outcomeStateLabel(row.state)}</span>
       <span className="truncate text-foreground">{row.title}</span>
       {retry !== null ? <span className="text-muted-foreground">{retry}</span> : null}
       <span className="text-muted-foreground">{evidenceLine(row)}</span>
@@ -126,10 +110,10 @@ export function StewardOutcomes({
   return (
     <section
       className="space-y-3"
-      aria-label={translate('auto.components.steward.outcomes.title', '成果')}
+      aria-label={translate('auto.components.steward.outcomes.title', 'Outcomes')}
     >
       <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        {translate('auto.components.steward.outcomes.acceptedHeading', '成果')}
+        {translate('auto.components.steward.outcomes.acceptedHeading', 'Outcomes')}
       </h3>
       {[...groupByProject(sortRows(outcomes))].map(([projectId, projectRows]) => (
         <div key={projectId} className="space-y-1.5">
@@ -144,7 +128,7 @@ export function StewardOutcomes({
       {inProgress.length > 0 ? (
         <>
           <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            {translate('auto.components.steward.outcomes.inProgressHeading', '进行中')}
+            {translate('auto.components.steward.outcomes.inProgressHeading', 'In progress')}
           </h3>
           {[...groupByProject(sortRows(inProgress))].map(([projectId, projectRows]) => (
             <div key={projectId} className="space-y-1.5">

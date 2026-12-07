@@ -18,6 +18,7 @@ import type { StewardRemoteControlArg } from '../../../../shared/steward-remote-
 import type { StewardRemoteFailureReason } from '../../../../shared/steward-view-types'
 import { formatLedgerTime } from './steward-ledger-model'
 import { nextLocalMidnight, remoteCardActions, remoteDecisionActions } from './steward-remote-model'
+import { remoteOutcomeLabel } from './steward-outcome-labels'
 import { useRemoteSteward } from './use-remote-steward'
 
 export { REMOTE_POLL_MS } from './use-remote-steward'
@@ -26,6 +27,9 @@ export type StewardRemotePaneProps = {
   environmentId: string
   environmentName: string
 }
+
+/** The design system's focus ring (see `ui/button.tsx`), for this pane's raw text buttons. */
+const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
 /** One sentence per reason, so "unreachable" and "not allowed" never look alike. */
 function reasonText(reason: StewardRemoteFailureReason): string {
@@ -266,7 +270,7 @@ export function StewardRemotePane({
               <button
                 type="button"
                 data-steward-remote-resume=""
-                className="underline"
+                className={`underline ${FOCUS_RING}`}
                 onClick={() => control({ action: 'resume-global' })}
               >
                 {translate('auto.components.steward.steward.remote.resumeNow', 'Resume it now')}
@@ -275,7 +279,7 @@ export function StewardRemotePane({
               <button
                 type="button"
                 data-steward-remote-pause=""
-                className="underline"
+                className={`underline ${FOCUS_RING}`}
                 onClick={() =>
                   control({ action: 'pause-global', until: nextLocalMidnight(Date.now()) })
                 }
@@ -315,7 +319,7 @@ export function StewardRemotePane({
                   <button
                     key={action}
                     type="button"
-                    className="text-xs underline"
+                    className={`text-xs underline ${FOCUS_RING}`}
                     onClick={() => answer(action, row.targetId)}
                   >
                     {action === 'approve-dispatch-once'
@@ -352,7 +356,7 @@ export function StewardRemotePane({
                 data-steward-remote-outcome={row.ref}
                 data-state={row.state}
               >
-                {row.label}
+                {remoteOutcomeLabel(row)}
                 {actions.length > 0 ? (
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     {actions.some((action) => action.takesFeedback === true) ? (
@@ -370,14 +374,14 @@ export function StewardRemotePane({
                             [row.ref]: event.target.value
                           }))
                         }
-                        className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-transparent px-2 text-xs"
+                        className={`h-7 min-w-0 flex-1 rounded-sm border border-border bg-transparent px-2 text-xs ${FOCUS_RING}`}
                       />
                     ) : null}
                     {actions.map((action) => (
                       <button
                         key={action.action}
                         type="button"
-                        className="text-xs underline"
+                        className={`text-xs underline ${FOCUS_RING}`}
                         onClick={() => answer(action.action, action.targetId, feedback[row.ref])}
                       >
                         {action.label}

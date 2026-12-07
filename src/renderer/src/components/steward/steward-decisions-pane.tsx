@@ -232,9 +232,13 @@ export function StewardDecisionsPane({
                   if (event.key === 'Enter') {
                     event.preventDefault()
                     toggle(item.key)
+                  } else if (event.key === 'Escape' && expanded.has(item.key)) {
+                    // Escape closes the evidence; reading is not answering, so nothing is written.
+                    event.preventDefault()
+                    toggle(item.key)
                   }
                 }}
-                className="flex w-full flex-col gap-0.5 rounded-sm text-left"
+                className="flex w-full flex-col gap-0.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
               >
                 <span className="flex flex-wrap items-center gap-2">
                   <span
@@ -294,7 +298,7 @@ export function StewardDecisionsPane({
             type="button"
             aria-expanded={showHandled}
             onClick={() => setShowHandled((current) => !current)}
-            className="text-xs font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground"
+            className="rounded-sm text-xs font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
           >
             {translate(
               'auto.components.steward.steward.decisions.pane.handledHeading',

@@ -4,14 +4,16 @@
  *
  * It is deliberately separate from `StewardOutcomesPane`: that pane reads this process's ledger, and a
  * viewer process has none. This one asks orcad for `steward.read.outcomes` and renders only what the
- * remote DTO carries — the card handle (`targetId`), the derived label and the state. When the call
- * cannot be made, it says so in the banner's channel instead of rendering an empty section, because
- * "unreachable" and "nothing was produced" must never look alike.
+ * remote DTO carries — the card handle (`targetId`) and the state, worded in this window's language
+ * (`remoteOutcomeLabel`), never the host's own label copy. When the call cannot be made, it says so
+ * in the banner's channel instead of rendering an empty section, because "unreachable" and "nothing
+ * was produced" must never look alike.
  */
 import { useEffect, useMemo, useState } from 'react'
 import type React from 'react'
 import { translate } from '@/i18n/i18n'
 import type { StewardRemoteOutcome } from '../../../../shared/steward-remote-types'
+import { remoteOutcomeLabel } from './steward-outcome-labels'
 
 export type StewardRemoteOutcomesList = {
   reachable: boolean
@@ -88,7 +90,7 @@ export function StewardRemoteRead({
       <ul className="mt-2 space-y-1">
         {list.rows.map((row) => (
           <li key={row.ref} className="text-sm" data-state={row.state}>
-            <span>{row.label}</span>
+            <span>{remoteOutcomeLabel(row)}</span>
           </li>
         ))}
       </ul>

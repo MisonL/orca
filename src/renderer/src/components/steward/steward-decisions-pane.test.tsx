@@ -288,6 +288,25 @@ describe('StewardDecisionsPane evidence', () => {
     expect(harness.api.steward.setDecisionHandled).not.toHaveBeenCalled()
   })
 
+  it('collapses the expanded evidence on Escape', async () => {
+    harness = createHarness({ projects: [makeProject()], runs: [makeRun({ updatedAt: 900 })] })
+    window.api = harness.api as unknown as Window['api']
+    await renderDecisions()
+
+    fireEvent.keyDown(toggleOf(pendingItems()[0] as HTMLElement), { key: 'Enter' })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('Exited with code 3')
+    })
+
+    // Mutation: drop the Escape branch → an opened card can only be closed by activating it again.
+    fireEvent.keyDown(toggleOf(pendingItems()[0] as HTMLElement), { key: 'Escape' })
+    await waitFor(() => {
+      expect(document.body.textContent).not.toContain('Exited with code 3')
+    })
+    // Escape closes the reading pane; it is not an answer and never writes to the ledger.
+    expect(harness.api.steward.setDecisionHandled).not.toHaveBeenCalled()
+  })
+
   it('words a failed launch up without argv or environment', async () => {
     harness = createHarness({ projects: [makeProject()], events: [makeEvent({ at: 900 })] })
     window.api = harness.api as unknown as Window['api']

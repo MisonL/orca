@@ -40,13 +40,6 @@ export type RemoteStewardSnapshot = {
 
 const EMPTY: RemoteStewardSnapshot = { summary: null, decisions: [], outcomes: [] }
 
-/**
- * The label the projection gives a handled card (`remote-projection.ts`). A row marked answered
- * here stands in for the row a read would have returned; it keeps the same wording, so the pane
- * cannot say one thing about a card the host said another.
- */
-const ANSWERED_LABEL = '已答卡片'
-
 export type RemoteStewardState = {
   snapshot: RemoteStewardSnapshot
   failure: StewardRemoteFailureReason | null
@@ -161,6 +154,9 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
    * transient truncation must not delete rows. That combination would leave a card on screen marked
    * still-waiting after the person answered it, with a button whose second click is refused. The
    * confirmed answer is the pane's own knowledge; it writes the state it proved.
+   *
+   * Only the state is written: the row's wording is derived from it in this window's language
+   * (`remoteOutcomeLabel`), so the wire label is never displayed for a state the pane knows.
    */
   const markAnswered = useCallback(
     (targetId: string): void => {
@@ -176,7 +172,7 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
         ),
         outcomes: previous.outcomes.map((row) =>
           row.targetId === targetId && row.state === 'pending'
-            ? { ...row, state: 'handled' as const, label: ANSWERED_LABEL }
+            ? { ...row, state: 'handled' as const }
             : row
         )
       }))

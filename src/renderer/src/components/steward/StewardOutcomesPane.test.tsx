@@ -55,7 +55,7 @@ describe('StewardOutcomesPane', () => {
     })
     render(<StewardOutcomesPane refreshKey={1} projectName={name} />)
     expect(await screen.findByText('把登录页改成两步验证')).toBeTruthy()
-    expect(screen.getByText('已验收')).toBeTruthy()
+    expect(screen.getByText('Accepted')).toBeTruthy()
   })
 
   it('a failed read says so and renders nothing rather than an empty outcome', async () => {
