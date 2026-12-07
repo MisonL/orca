@@ -101,24 +101,29 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
         setFailure(reason)
         return
       }
+      const narrowedSummary = narrowRemoteSummary(summary)
+      const projectRows = narrowRemoteRows(projects, isRemoteProject)
+      const decisionRows = narrowRemoteRows(decisions, isRemoteDecision)
+      const outcomeRows = narrowRemoteRows(outcomes, isRemoteOutcome)
+      if (
+        narrowedSummary === null ||
+        projectRows === null ||
+        decisionRows === null ||
+        outcomeRows === null
+      ) {
+        // A window this build cannot parse is not a fresh window: the merge keeps rows a read did
+        // not return, so publishing the half that parsed would hide the unreadable rows' stale
+        // copies under an ok-looking pane. Say the answer was unreadable and keep the old window
+        // behind the alert.
+        setFailure('invalid-response')
+        return
+      }
       setFailure(null)
       setSnapshot((previous) => ({
-        summary: narrowRemoteSummary(summary),
-        projects: mergeRemoteRows(
-          previous.projects,
-          narrowRemoteRows(projects, isRemoteProject) ?? [],
-          (row) => row.projectRef
-        ),
-        decisions: mergeRemoteRows(
-          previous.decisions,
-          narrowRemoteRows(decisions, isRemoteDecision) ?? [],
-          (row) => row.decisionRef
-        ),
-        outcomes: mergeRemoteRows(
-          previous.outcomes,
-          narrowRemoteRows(outcomes, isRemoteOutcome) ?? [],
-          (row) => row.ref
-        )
+        summary: narrowedSummary,
+        projects: mergeRemoteRows(previous.projects, projectRows, (row) => row.projectRef),
+        decisions: mergeRemoteRows(previous.decisions, decisionRows, (row) => row.decisionRef),
+        outcomes: mergeRemoteRows(previous.outcomes, outcomeRows, (row) => row.ref)
       }))
     } catch {
       if (mine === generation.current) {

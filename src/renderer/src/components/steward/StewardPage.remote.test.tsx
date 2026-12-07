@@ -67,6 +67,7 @@ function createApi(overrides: Record<string, unknown> = {}): void {
       }
     })),
     remoteAnswer: vi.fn(async () => ({ ok: true as const })),
+    remoteControl: vi.fn(async () => ({ ok: true as const })),
     ...overrides
   }
   Object.defineProperty(storeMock.state, 'runtimeEnvironments', {
@@ -218,5 +219,101 @@ describe('the steward page data source', () => {
     expect(container.querySelector('[data-steward-remote-pane]')).toBeNull()
     // The remembered id is not rewritten: a pairing that comes back restores the choice.
     expect(uiSet).not.toHaveBeenCalledWith({ stewardRemoteSource: 'local' })
+  })
+
+  it('words an unreadable window instead of rendering its readable-looking rows', async () => {
+    storeMock.state.runtimeEnvironments = [{ id: 'env-1', name: 'Build box' }]
+    createApi({
+      remoteRead: vi.fn(async ({ method }: { method: string }) => ({
+        reachable: true as const,
+        result:
+          method === 'steward.read.projects'
+            ? {
+                ledgerMaxUpdatedAt: 1,
+                rows: [
+                  {
+                    projectRef: 'ref-cccccccccccccccccccccccccccccc',
+                    displayName: '/Users/secret/atlas',
+                    kind: 'git',
+                    permissionLevel: 'standard',
+                    autoPaused: false,
+                    createdAt: 2
+                  }
+                ]
+              }
+            : {
+                ledgerMaxUpdatedAt: 1,
+                projects: 1,
+                openRuns: 0,
+                pendingDecisions: 0,
+                pendingCards: 0,
+                budgetBasis: null,
+                rows: []
+              }
+      }))
+    })
+    const { container } = render(<StewardPage />)
+    await act(async () => {})
+    const select = container.querySelector<HTMLSelectElement>('[data-steward-source]')
+    expect(select).not.toBeNull()
+    if (select === null) {
+      throw new Error('source picker missing')
+    }
+    await act(async () => {
+      select.value = 'env-1'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    // Mutation: filter the malformed row out and merge the readable half -> no alert, and the
+    // path-shaped name renders in this window under the host's banner.
+    await waitFor(() => expect(container.textContent).toContain('cannot read'))
+    expect(container.textContent).not.toContain('/Users/secret')
+  })
+
+  it('switching the source remounts the pane, so the old refusal does not follow', async () => {
+    storeMock.state.runtimeEnvironments = [
+      { id: 'env-1', name: 'Build box' },
+      { id: 'env-2', name: 'Other box' }
+    ]
+    createApi({
+      remoteControl: vi.fn(async () => ({ ok: false as const, delivered: true }))
+    })
+    const { container } = render(<StewardPage />)
+    await act(async () => {})
+    const select = container.querySelector<HTMLSelectElement>('[data-steward-source]')
+    expect(select).not.toBeNull()
+    if (select === null) {
+      throw new Error('source picker missing')
+    }
+    await act(async () => {
+      select.value = 'env-1'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-pause]')).not.toBeNull()
+    )
+    const pause = container.querySelector<HTMLButtonElement>('[data-steward-remote-pause]')
+    if (pause === null) {
+      throw new Error('pause control missing')
+    }
+    await act(async () => {
+      pause.click()
+    })
+    await waitFor(() =>
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('refused')
+    )
+    await act(async () => {
+      select.value = 'env-2'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await waitFor(() =>
+      expect(
+        container
+          .querySelector('[data-steward-remote-pane]')
+          ?.getAttribute('data-steward-remote-pane')
+      ).toBe('env-2')
+    )
+    // Mutation: render the pane without `key={remoteSource}` → nothing remounts (the pane does
+    // not adjust state across sources by design), and env-1's refusal keeps showing under env-2.
+    expect(container.querySelector('[role="alert"]')).toBeNull()
   })
 })

@@ -55,6 +55,11 @@ function reasonText(reason: StewardRemoteFailureReason): string {
         'auto.components.steward.steward.remote.unreachable',
         'The steward instance on that machine cannot be reached.'
       )
+    case 'invalid-response':
+      return translate(
+        'auto.components.steward.steward.remote.invalidResponse',
+        'That Orca answered with data this build cannot read; the two instances may be on different Orca versions.'
+      )
   }
 }
 
@@ -63,6 +68,10 @@ export function StewardRemotePane({
   environmentName
 }: StewardRemotePaneProps): React.JSX.Element {
   const { snapshot, failure, loaded, now, reload, markAnswered } = useRemoteSteward(environmentId)
+  // Per-instance state: a source switch remounts this pane (the page keys it by source), so these
+  // never outlive the instance they were written for — and a late answer/control result from the
+  // old instance lands in unmounted state. The ref below still guards that landing for renders
+  // that change `environmentId` in place (the pane's own tests).
   const [answerError, setAnswerError] = useState<string | null>(null)
   // Written during render: an answer's callbacks outlive a source switch and must judge themselves
   // against the live source, not the one their render closed over.
@@ -152,10 +161,17 @@ export function StewardRemotePane({
               setAnswerError(
                 result.reason !== undefined
                   ? reasonText(result.reason)
-                  : translate(
-                      'auto.components.steward.steward.remote.controlFailed',
-                      'The control action did not arrive. Try again.'
-                    )
+                  : result.delivered
+                    ? // Delivered and refused: retrying the same action will not help, so the
+                      // sentence must not offer a retry the instance already declined.
+                      translate(
+                        'auto.components.steward.steward.remote.controlRefused',
+                        'That instance refused the control action.'
+                      )
+                    : translate(
+                        'auto.components.steward.steward.remote.controlFailed',
+                        'The control action did not arrive. Try again.'
+                      )
               )
             }
             return

@@ -38,12 +38,15 @@ const summary = {
 function harness(answerFor: (method: string) => Answer) {
   const remoteRead = vi.fn(async ({ method }: { method: string }) => answerFor(method))
   const remoteAnswer = vi.fn(async () => ({ ok: true as const }))
+  type ControlOutcome =
+    | { ok: true }
+    | { ok: false; code?: string; delivered: boolean; reason?: string }
   const remoteControl = vi.fn(
     async (_args: {
       environmentId: string
       arg: { action: string; until?: number; projectRef?: string }
-    }) => ({
-      ok: true as const
+    }): Promise<ControlOutcome> => ({
+      ok: true
     })
   )
   ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
@@ -167,18 +170,28 @@ describe('the remote steward pane', () => {
   })
 
   it('reads the environment it was given, and never another', async () => {
-    const { remoteRead } = harness((method) => ({
+    const { remoteRead, remoteControl } = harness((method) => ({
       reachable: true,
       result: rows[method as keyof typeof rows]
     }))
     const { container } = render(
       <StewardRemotePane environmentId="env-9" environmentName="Build box" />
     )
-    await waitFor(() => expect(remoteRead).toHaveBeenCalled())
-    // The projects read reaches the per-project controls: the row the host sent is rendered.
+    // The projects read reaches the per-project controls: the row the host sent is rendered, and a
+    // click is answered through this very environment — the whole control path, end to end.
     await waitFor(() =>
       expect(container.querySelector('[data-steward-remote-project]')).not.toBeNull()
     )
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-steward-remote-project] button')?.click()
+    })
+    expect(remoteControl).toHaveBeenCalledWith({
+      environmentId: 'env-9',
+      arg: expect.objectContaining({
+        action: 'pause-project',
+        projectRef: 'ref-cccccccccccccccccccccccccccccc'
+      })
+    })
     // Mutation: drop the environment from the call → the desktop's own steward is queried instead.
     for (const call of remoteRead.mock.calls) {
       expect((call[0] as { environmentId?: string }).environmentId).toBe('env-9')
@@ -373,8 +386,10 @@ describe('the remote steward pane', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    // Mutation: let the old `finally` consume the queued `again` → a ninth read with environmentId
-    // env-A follows, and its result can overwrite the rows B just produced.
+    // No extra read may have started: the queued `again` belonged to that old load and must die
+    // with it. Removing both the source check in `reload` and the epoch check in the `finally`
+    // would start a ninth read with environmentId env-A here, and its rows could overwrite B's.
+    expect(answers).toHaveLength(8)
     expect(answers.slice(8).every((answer) => answer.environmentId === 'env-B')).toBe(true)
   })
 
@@ -881,29 +896,26 @@ describe('the remote steward pane', () => {
     })
   })
 
-  it('words a refused control action instead of pretending it landed', async () => {
+  it('words a refused control as a refusal', async () => {
     const { remoteControl } = harness((method) => ({
       reachable: true,
       result: rows[method as keyof typeof rows]
     }))
-    remoteControl.mockResolvedValue({
-      ok: false as never,
-      code: 'forbidden',
-      delivered: true,
-      reason: 'forbidden'
-    } as never)
     const { container } = render(
       <StewardRemotePane environmentId="env-1" environmentName="Build box" />
     )
     await waitFor(() =>
       expect(container.querySelector('[data-steward-remote-pause]')).not.toBeNull()
     )
-    expect(container.querySelector('[role="alert"]')).toBeNull()
+    // The real channel's unwordable refusal shape: `delivered`, no `reason`. Mutation: word every
+    // failure as "did not arrive" → the person retries an action the host already declined; ignore
+    // result.ok entirely → a refusal looks like a landed pause and the instance keeps starting work.
+    remoteControl.mockResolvedValueOnce({ ok: false, delivered: true })
     await act(async () => {
-      ;(container.querySelector('[data-steward-remote-pause]') as HTMLButtonElement).click()
+      container.querySelector<HTMLButtonElement>('[data-steward-remote-pause]')?.click()
     })
-    // Mutation: ignore result.ok → a pairing without the grant looks like a landed pause, and the
-    // instance keeps starting new work.
-    await waitFor(() => expect(container.querySelector('[role="alert"]')).not.toBeNull())
+    await waitFor(() =>
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('refused')
+    )
   })
 })

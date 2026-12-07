@@ -79,10 +79,14 @@ export async function createFeishuSdkGateway(input: FeishuSdkGatewayInput): Prom
       const dispatcher = new lark.EventDispatcher({}).register({
         'im.message.receive_v1': async (data) => {
           // R-IM-6: the whole pre-ack path is timed — mapping the event and the handler's ledger
-          // writes both delay the ack.
+          // writes both delay the ack. The warning is in `finally`: a handler that spent the budget
+          // and then rejected is exactly the redelivery risk the alarm exists for.
           const startedAt = performance.now()
-          await handler(toFeishuInbound(data, input.appId))
-          warnIfAckBudgetExceeded(performance.now() - startedAt)
+          try {
+            await handler(toFeishuInbound(data, input.appId))
+          } finally {
+            warnIfAckBudgetExceeded(performance.now() - startedAt)
+          }
         }
       })
       await socket.start({ eventDispatcher: dispatcher })

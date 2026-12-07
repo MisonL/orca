@@ -124,9 +124,18 @@ export function createStewardRemoteGateway(input: StewardGatewayInput): StewardR
     }
   }
 
-  /** A global pause has no project to hang an audit event on; the control row is the record. */
-  const auditGlobal = (caller: StewardRemoteCaller, what: string): void => {
-    console.info(`[steward] control ${what} by ${caller.deviceId ?? caller.kind}`)
+  /**
+   * §8.2's audit for a control action that belongs to no project: the global pause/resume. It gets
+   * its own persisted row (`steward_control_audit`, ledger v13) instead of the console line it used
+   * to be — a restart erased who paused the fleet, exactly what an audit exists for. Same
+   * best-effort rule as `audit`: written after the state change, a failure logged, never hidden.
+   */
+  const auditGlobal = (caller: StewardRemoteCaller, what: string, why: string): void => {
+    try {
+      input.store.appendControlAudit({ what, why, who: caller.deviceId ?? caller.kind }, now())
+    } catch (error) {
+      console.error('[steward] global control audit event could not be written:', error)
+    }
   }
 
   return {
@@ -179,14 +188,14 @@ export function createStewardRemoteGateway(input: StewardGatewayInput): StewardR
       switch (arg.action) {
         case 'pause-global':
           input.store.setGlobalPauseUntil(arg.until, at)
-          auditGlobal(caller, `pause-global until ${String(arg.until)}`)
+          auditGlobal(caller, `pause-global until ${String(arg.until)}`, 'paused by a person')
           // Control rows are written by this gateway, not by the router, so nothing else would push
           // the change: a reader listening on the feed must hear a pause the moment it is recorded.
           emitStewardChanged('all')
           return { ok: true }
         case 'resume-global':
           input.store.setGlobalPauseUntil(null, at)
-          auditGlobal(caller, 'resume-global')
+          auditGlobal(caller, 'resume-global', 'resumed by a person')
           emitStewardChanged('all')
           return { ok: true }
         case 'pause-project':

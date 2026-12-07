@@ -111,6 +111,7 @@ export const LEDGER_TABLE_COLUMNS: Readonly<
     'expiresAt',
     'consumedAt'
   ],
+  steward_control_audit: ['id', 'what', 'why', 'who', 'at'],
   steward_schedule_occurrences: ['id', 'scheduleId', 'projectId', 'at', 'state'],
   steward_schedules: [
     'id',

@@ -61,13 +61,28 @@ export function narrowRemoteSummary(value: unknown): StewardRemoteSummary | null
   }
 }
 
-/** The rows array a result carries, or null when the answer is not a windowed read. */
+/**
+ * The rows array a result carries, or null when the answer is not a windowed read or any row fails
+ * its guard. All-or-nothing on purpose: the merge keeps rows a read did not return (a truncation
+ * must not delete rows), so silently filtering a malformed row would leave the pane serving a
+ * half-window that looks fresh — a row this build cannot read means the window cannot be trusted.
+ */
 export function narrowRemoteRows<T>(value: unknown, isRow: (row: unknown) => row is T): T[] | null {
   if (typeof value !== 'object' || value === null) {
     return null
   }
   const rows = (value as Record<string, unknown>)['rows']
-  return Array.isArray(rows) ? rows.filter(isRow) : null
+  if (!Array.isArray(rows)) {
+    return null
+  }
+  const kept: T[] = []
+  for (const row of rows) {
+    if (!isRow(row)) {
+      return null
+    }
+    kept.push(row)
+  }
+  return kept
 }
 
 export function isRemoteDecision(row: unknown): row is StewardRemoteDecision {
@@ -98,11 +113,18 @@ export function isRemoteOutcome(row: unknown): row is StewardRemoteOutcome {
   )
 }
 
+const PROJECT_KINDS: ReadonlySet<string> = new Set(['git', 'folder'])
+const PERMISSION_LEVELS: ReadonlySet<string> = new Set(['restricted', 'standard', 'full'])
+
 /**
- * A project row: every field the pane acts on must be the shape this build wrote. `autoPaused`
+ * A project row: the whole DTO is validated, not only the fields the pane happens to read today —
+ * the predicate's type says `StewardRemoteProject`, so a later reader of `kind` or
+ * `permissionLevel` can trust it the way the guards' other consumers trust theirs. `autoPaused`
  * decides which way the pause control goes, so a value that is not a boolean drops the row rather
- * than being guessed at; the display name is optional (a host may predate it) but, when present,
- * must be a non-empty string — the pane renders it as the row's name.
+ * than being guessed at. The display name is optional (a host may predate it); an empty one is
+ * accepted and renders as the ref fallback, because "no name" is a display state, not a broken row.
+ * A name carrying a path separator violates §6.4's no-path-shaped-strings rule outright — this
+ * build never writes one, so the row fails its guard instead of rendering a leak.
  */
 export function isRemoteProject(row: unknown): row is StewardRemoteProject {
   if (typeof row !== 'object' || row === null) {
@@ -113,7 +135,13 @@ export function isRemoteProject(row: unknown): row is StewardRemoteProject {
     typeof record['projectRef'] === 'string' &&
     record['projectRef'] !== '' &&
     (record['displayName'] === undefined ||
-      (typeof record['displayName'] === 'string' && record['displayName'] !== '')) &&
+      (typeof record['displayName'] === 'string' &&
+        !record['displayName'].includes('/') &&
+        !record['displayName'].includes('\\'))) &&
+    typeof record['kind'] === 'string' &&
+    PROJECT_KINDS.has(record['kind']) &&
+    typeof record['permissionLevel'] === 'string' &&
+    PERMISSION_LEVELS.has(record['permissionLevel']) &&
     typeof record['autoPaused'] === 'boolean' &&
     typeof record['createdAt'] === 'number'
   )

@@ -57,6 +57,8 @@ export type StewardTriggerStore = {
    */
   originKeyOfTask(taskId: string): string | null
   setGlobalPauseUntil(until: number | null, now: number): void
+  /** §8.2's persisted audit for a control action that belongs to no project (global pause/resume). */
+  appendControlAudit(entry: { what: string; why: string; who: string }, now: number): void
   setProjectAutoPauseUntil(projectId: string, until: number | null, reason: string | null): void
 }
 

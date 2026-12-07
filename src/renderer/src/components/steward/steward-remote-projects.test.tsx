@@ -51,8 +51,11 @@ describe('StewardRemoteProjects', () => {
     const { container } = render(<StewardRemoteProjects projects={[project()]} control={control} />)
     const row = container.querySelector('[data-steward-remote-project]')
     expect(row?.textContent).toContain('atlas')
-    // Every row's visible wording is identical, so the accessible name names the project.
-    expect(buttonIn(container).getAttribute('aria-label')).toBe('Pause atlas until tomorrow')
+    // A running row says so structurally and carries no paused marker.
+    expect(row?.getAttribute('data-paused')).toBe('false')
+    expect(row?.textContent).not.toContain('Paused')
+    // The name rides the visible wording (WCAG 2.5.3: speech input matches what is on screen).
+    expect(buttonIn(container).textContent).toBe('Pause atlas until tomorrow')
     const before = Date.now()
     fireEvent.click(buttonIn(container))
     // Mutation: send pause-global → one project's pause becomes the whole instance's.
@@ -78,12 +81,33 @@ describe('StewardRemoteProjects', () => {
     // nobody asked to extend.
     expect(row?.getAttribute('data-paused')).toBe('true')
     expect(row?.textContent).toContain('Paused')
-    expect(buttonIn(container).getAttribute('aria-label')).toBe('Resume atlas now')
+    expect(buttonIn(container).textContent).toBe('Resume atlas now')
     fireEvent.click(buttonIn(container))
     expect(control).toHaveBeenCalledWith({
       action: 'resume-project',
       projectRef: 'ref-cccccccccccccccccccccccccccccc'
     })
+  })
+
+  it('binds every row’s control to that row’s own ref', () => {
+    const control = vi.fn<(arg: StewardRemoteControlArg) => void>()
+    const { container } = render(
+      <StewardRemoteProjects
+        projects={[project(), project({ projectRef: 'ref-dddd', displayName: 'build' })]}
+        control={control}
+      />
+    )
+    const rows = container.querySelectorAll('[data-steward-remote-project]')
+    expect(rows).toHaveLength(2)
+    const second = rows[1]?.querySelector('button')
+    if (second === null || second === undefined) {
+      throw new Error('the second row has no control button')
+    }
+    fireEvent.click(second)
+    // Mutation: wire every row to projects[0].projectRef → the second row pauses the first project.
+    expect(control).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'pause-project', projectRef: 'ref-dddd' })
+    )
   })
 
   it('falls back to the ref when the host sends no display name', () => {
@@ -93,6 +117,19 @@ describe('StewardRemoteProjects', () => {
     // identify, though the ref still names them.
     expect(container.querySelector('[data-steward-remote-project]')?.textContent).toContain(
       'ref-cccccccccccccccccccccccccccccc'
+    )
+  })
+
+  it('treats an empty display name as no name instead of dropping the row', () => {
+    const control = vi.fn<(arg: StewardRemoteControlArg) => void>()
+    const { container } = render(
+      <StewardRemoteProjects projects={[project({ displayName: '' })]} control={control} />
+    )
+    // Mutation: render the empty string → the row shows only a marker and a button, nameless.
+    const row = container.querySelector('[data-steward-remote-project]')
+    expect(row?.textContent).toContain('ref-cccccccccccccccccccccccccccccc')
+    expect(buttonIn(container).textContent).toBe(
+      'Pause ref-cccccccccccccccccccccccccccccc until tomorrow'
     )
   })
 })

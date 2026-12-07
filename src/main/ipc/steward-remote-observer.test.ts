@@ -152,6 +152,31 @@ describe('steward remote observer', () => {
     installStewardDesktopRpcBridge(null)
   })
 
+  it('words a wordable control refusal, and leaves the rest to the delivered split', async () => {
+    const forbidden = bridge({
+      id: '1',
+      ok: false,
+      error: { code: 'forbidden', message: 'no steward grant' },
+      _meta: {}
+    })
+    installStewardDesktopRpcBridge(forbidden)
+    const refused = await controlOnce('env-2', { action: 'pause-global', until: 123 })
+    // Mutation: drop the reason → the pane can only say "did not arrive" for a refusal the host
+    // already gave a name to, and retrying looks reasonable.
+    expect(refused).toEqual({ ok: false, code: 'forbidden', delivered: true, reason: 'forbidden' })
+    const gone = bridge({
+      id: '1',
+      ok: false,
+      error: { code: 'steward_unknown_ref', message: 'gone' },
+      _meta: {}
+    })
+    installStewardDesktopRpcBridge(gone)
+    const other = await controlOnce('env-2', { action: 'pause-global', until: 123 })
+    // A refusal with no failure reason keeps `delivered` as the only signal the view can word.
+    expect(other).toEqual({ ok: false, code: 'steward_unknown_ref', delivered: true })
+    installStewardDesktopRpcBridge(null)
+  })
+
   it('refuses a control action it does not know, before touching the socket', async () => {
     const server = bridge({ id: '1', ok: true, result: {}, _meta: {} })
     installStewardDesktopRpcBridge(server)

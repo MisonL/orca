@@ -133,4 +133,20 @@ describe('the Feishu ack budget (R-IM-6)', () => {
     // dispatcher, and the rule degrades back to a comment.
     expect(warn).toHaveBeenCalledTimes(1)
   })
+
+  it('still warns when the handler fails, because the ack time was spent either way', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const gateway = await createFeishuSdkGateway({ appId: 'cli_x', appSecret: 's' })
+    await gateway.start(async () => {
+      throw new Error('ledger write failed')
+    })
+    const handler = lark.state.handlers?.['im.message.receive_v1']
+    expect(handler).toBeDefined()
+    const now = vi.spyOn(performance, 'now')
+    now.mockReturnValueOnce(0).mockReturnValueOnce(FEISHU_ACK_BUDGET_MS / 3 + 1)
+    // Mutation: warn only on the resolve path (no `finally`) → a handler that spends the budget
+    // and then rejects loses the R-IM-6 alarm exactly when the event is also failing.
+    await expect(handler?.({})).rejects.toThrow('ledger write failed')
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
 })

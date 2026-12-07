@@ -35,7 +35,11 @@ export function StewardRemoteProjects({
       </h3>
       <ul className="mt-1 space-y-1">
         {projects.map((project) => {
-          const name = project.displayName ?? project.projectRef
+          // An empty name is "no name": the ref still identifies the row.
+          const name =
+            project.displayName !== undefined && project.displayName !== ''
+              ? project.displayName
+              : project.projectRef
           return (
             <li
               key={project.projectRef}
@@ -43,7 +47,7 @@ export function StewardRemoteProjects({
               data-paused={project.autoPaused ? 'true' : 'false'}
               className="flex flex-wrap items-baseline gap-x-2 text-sm"
             >
-              <span>{name}</span>
+              <span className="min-w-0 break-all">{name}</span>
               {project.autoPaused ? (
                 <span className="text-xs text-muted-foreground">
                   {translate('auto.components.steward.steward.remote.projectPaused', 'Paused')}
@@ -51,21 +55,9 @@ export function StewardRemoteProjects({
               ) : null}
               <button
                 type="button"
-                // Every row's visible wording is the same, so the accessible name carries the
-                // project: a screen reader hears which one this control acts on.
-                aria-label={
-                  project.autoPaused
-                    ? translate(
-                        'auto.components.steward.steward.remote.projectResumeLabel',
-                        'Resume {{value0}} now',
-                        { value0: name }
-                      )
-                    : translate(
-                        'auto.components.steward.steward.remote.projectPauseLabel',
-                        'Pause {{value0}} until tomorrow',
-                        { value0: name }
-                      )
-                }
+                // The name rides the visible wording itself, not only an aria-label: a label that
+                // replaces the visible text ("Pause it…" heard as "Pause atlas…") breaks speech
+                // input, whose users say what they see (WCAG 2.5.3).
                 className={`text-xs underline ${FOCUS_RING}`}
                 onClick={() =>
                   project.autoPaused
@@ -78,10 +70,15 @@ export function StewardRemoteProjects({
                 }
               >
                 {project.autoPaused
-                  ? translate('auto.components.steward.steward.remote.resumeNow', 'Resume it now')
+                  ? translate(
+                      'auto.components.steward.steward.remote.projectResumeLabel',
+                      'Resume {{value0}} now',
+                      { value0: name }
+                    )
                   : translate(
-                      'auto.components.steward.steward.remote.pauseUntilTomorrow',
-                      'Pause it until tomorrow'
+                      'auto.components.steward.steward.remote.projectPauseLabel',
+                      'Pause {{value0}} until tomorrow',
+                      { value0: name }
                     )}
               </button>
             </li>

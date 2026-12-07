@@ -262,6 +262,10 @@ export default function StewardPage(): React.JSX.Element {
       {remoteSource !== null ? (
         <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col overflow-auto">
           <StewardRemotePane
+            // A source switch remounts the pane: its hook resets through an effect, and an effect
+            // runs after the commit — one frame could still paint the old host's rows under the
+            // new host's name. A key makes the switch itself the reset.
+            key={remoteSource}
             environmentId={remoteSource}
             environmentName={
               remoteEnvironments.find((environment) => environment.id === remoteSource)?.name ??

@@ -136,6 +136,20 @@ export abstract class SerializedControlStateWriter extends SerializedControlStat
     })
   }
 
+  /**
+   * §8.2's audit for a global control: who (the paired device, or the caller kind), what, and why,
+   * in its own row. Written after the state change on purpose — an audit row that could roll the
+   * pause back would trade the person's intent for bookkeeping — and persisted, because a console
+   * line dies with the process and the next maintainer cannot ask it who paused the fleet.
+   */
+  appendControlAudit(entry: { what: string; why: string; who: string }, now: number): void {
+    this.runSerializedWrite(() => {
+      this.db
+        .prepare('INSERT INTO steward_control_audit (what, why, who, at) VALUES (?, ?, ?, ?)')
+        .run(entry.what, entry.why, entry.who, now)
+    })
+  }
+
   /** A project's pause: the two columns the project row already has for exactly this. */
   setProjectAutoPauseUntil(projectId: string, until: number | null, reason: string | null): void {
     this.runSerializedWrite(() => {

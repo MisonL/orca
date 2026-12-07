@@ -125,6 +125,35 @@ describe('the remote projections', () => {
     }
   })
 
+  it('takes the final segment even when it contains :: or the id is a bare absolute path', () => {
+    const ledger = store()
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    ledger.upsertProject({
+      id: 'project:repo7::/Users/x/clock::work',
+      worktreeId: 'repo7::/Users/x/clock::work',
+      kind: 'git',
+      permissionLevel: 'standard'
+    })
+    ledger.upsertProject({
+      id: 'project:C:\\data\\a::b',
+      worktreeId: 'C:\\data\\a::b',
+      kind: 'folder',
+      permissionLevel: 'standard'
+    })
+    ledger.upsertProject({
+      id: 'project:\\\\nas\\share\\night::shift',
+      worktreeId: '\\\\nas\\share\\night::shift',
+      kind: 'folder',
+      permissionLevel: 'standard'
+    })
+    const answer = remoteProjects(db, {}, 10)
+    // Mutation: split at the LAST `::` → `clock::work` reads as just `work`; and a bare drive or
+    // UNC path carries no repoId at all, so splitting it by `::` names the row by a path tail.
+    expect(new Set(answer.rows.map((row) => row.displayName))).toEqual(
+      new Set(['clock::work', 'a::b', 'night::shift'])
+    )
+  })
+
   it('a decision carries the card handle and refs, never the trigger id or snapshot', () => {
     const ledger = store()
     seedProject(ledger)

@@ -19560,6 +19560,7 @@
             "pendingCards": "Cards waiting",
             "pausedUntil": "That instance is paused until {{value0}}.",
             "controlFailed": "The control action did not arrive. Try again.",
+            "controlRefused": "That instance refused the control action.",
             "resumeNow": "Resume it now",
             "pauseUntilTomorrow": "Pause it until tomorrow",
             "cardPending": "Waiting for your answer",
@@ -19567,7 +19568,8 @@
             "projectsHeading": "Projects on that machine",
             "projectPaused": "Paused",
             "projectPauseLabel": "Pause {{value0}} until tomorrow",
-            "projectResumeLabel": "Resume {{value0}} now"
+            "projectResumeLabel": "Resume {{value0}} now",
+            "invalidResponse": "That Orca answered with data this build cannot read; the two instances may be on different Orca versions."
           }
         },
         "StewardPermissionSelect": {

@@ -5,13 +5,16 @@
 
 /**
  * Why a remote steward call produced no answer: unreachable, refused for lack of the paired grant, a
- * host with no steward, or an environment this profile does not know. The view words each one.
+ * host with no steward, an environment this profile does not know, or an answer this build cannot
+ * read (a malformed row or summary — a half-window must not pass as a fresh one). The view words
+ * each one.
  */
 export type StewardRemoteFailureReason =
   | 'unreachable'
   | 'forbidden'
   | 'no-steward'
   | 'unknown-environment'
+  | 'invalid-response'
 
 export type StewardRemoteReadResult =
   | { reachable: true; result: Record<string, unknown> }

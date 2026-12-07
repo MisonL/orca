@@ -133,16 +133,22 @@ export function remoteSummary(
 /**
  * The path-free name a project crosses with (§6.4: no path-shaped strings). A project id is
  * `project:` + a workspace key (`repoId::absolutePath`, or a bare folder path), so the name is the
- * segment after the last `::` and the last `/` or `\` — enough for a person to tell projects apart,
- * and nothing the path-shape leak test flags. Null when the id has no non-empty segment to name.
+ * last `/` or `\` segment of the path part — enough for a person to tell projects apart, and nothing
+ * the path-shape leak test flags. Null when the id has no non-empty segment to name.
  */
 function projectDisplayNameOf(projectId: string): string | null {
   const withoutPrefix = projectId.startsWith('project:')
     ? projectId.slice('project:'.length)
     : projectId
-  const scoped = withoutPrefix.includes('::')
-    ? withoutPrefix.slice(withoutPrefix.lastIndexOf('::') + 2)
-    : withoutPrefix
+  // The `repoId` separator is the first `::`, not the last one: a folder name may itself contain
+  // `::`, and last-`::` would then name the row by the folder name's tail. A bare folder path has
+  // no repoId in front of it at all, so an absolute path is never split.
+  const isBarePath =
+    withoutPrefix.startsWith('/') ||
+    withoutPrefix.startsWith('\\') ||
+    /^[A-Za-z]:[/\\]/.test(withoutPrefix)
+  const separator = isBarePath ? -1 : withoutPrefix.indexOf('::')
+  const scoped = separator === -1 ? withoutPrefix : withoutPrefix.slice(separator + 2)
   const segments = scoped.split(/[/\\]/).filter((segment) => segment !== '')
   return segments.at(-1) ?? null
 }

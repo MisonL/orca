@@ -66,23 +66,28 @@ describe('narrowRemoteSummary', () => {
 })
 
 describe('narrowRemoteRows', () => {
-  it('keeps only rows of the expected shape', () => {
+  const decision = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    decisionRef: 'ref-a',
+    projectRef: 'ref-b',
+    targetId: 'event:1',
+    stage: 'pending',
+    at: 1,
+    ...overrides
+  })
+
+  it('keeps a window whose rows all pass their guard', () => {
     const rows = narrowRemoteRows(
-      {
-        rows: [
-          {
-            decisionRef: 'ref-a',
-            projectRef: 'ref-b',
-            targetId: 'event:1',
-            stage: 'pending',
-            at: 1
-          },
-          { nope: 1 }
-        ]
-      },
+      { rows: [decision(), decision({ decisionRef: 'ref-c' })] },
       isRemoteDecision
     )
-    expect(rows).toHaveLength(1)
+    expect(rows).toHaveLength(2)
+  })
+
+  it('rejects the whole window when any row fails its guard', () => {
+    const rows = narrowRemoteRows({ rows: [decision(), { nope: 1 }] }, isRemoteDecision)
+    // Mutation: filter the bad row out → the merge keeps the previous copy of the unreadable row,
+    // so a corrupt window renders as a fresh one with its stale rows still actionable.
+    expect(rows).toBeNull()
   })
 
   it('returns null when the answer has no rows array at all', () => {
@@ -115,10 +120,29 @@ describe('isRemoteProject', () => {
     expect(isRemoteProject({ ...project, autoPaused: undefined })).toBe(false)
   })
 
-  it('drops a display name that is not a usable string', () => {
-    // Mutation: accept any value → an empty name renders the project as a blank row.
-    expect(isRemoteProject({ ...project, displayName: '' })).toBe(false)
+  it('keeps an empty display name as "no name", but drops a non-string one', () => {
+    // Mutation: drop the row on '' → a host that serializes an absent name as '' hides a project
+    // that the component could still render by its ref.
+    expect(isRemoteProject({ ...project, displayName: '' })).toBe(true)
     expect(isRemoteProject({ ...project, displayName: 7 })).toBe(false)
+  })
+
+  it('fails a name that carries a path separator (§6.4: no path-shaped strings)', () => {
+    // Mutation: accept any string → a misconfigured or hostile host renders '/Users/secret' in
+    // the pane, exactly the leak the DTO's name field exists to avoid.
+    expect(isRemoteProject({ ...project, displayName: '/Users/secret/atlas' })).toBe(false)
+    expect(isRemoteProject({ ...project, displayName: 'C:\\Work\\atlas' })).toBe(false)
+    expect(isRemoteProject({ ...project, displayName: 'atlas-2' })).toBe(true)
+  })
+
+  it('validates the fields a later reader of the full DTO would trust', () => {
+    // Mutation: skip these checks → the predicate types rows whose union fields are garbage, and
+    // the first consumer of `kind`/`permissionLevel` reads undefined through a StewardRemoteProject.
+    expect(isRemoteProject({ ...project, kind: 'folder' })).toBe(true)
+    expect(isRemoteProject({ ...project, kind: 'workspace' })).toBe(false)
+    expect(isRemoteProject({ ...project, kind: undefined })).toBe(false)
+    expect(isRemoteProject({ ...project, permissionLevel: 'full' })).toBe(true)
+    expect(isRemoteProject({ ...project, permissionLevel: 'god' })).toBe(false)
   })
 
   it('drops a row that cannot be acted on', () => {

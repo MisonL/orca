@@ -12,6 +12,7 @@ import type { StewardRun } from './types'
 // with its DDL would otherwise keep these tests green.
 const LEDGER_TABLE_NAMES = [
   'steward_budget_reservations',
+  'steward_control_audit',
   'steward_control_state',
   'steward_cursor',
   'steward_decisions',

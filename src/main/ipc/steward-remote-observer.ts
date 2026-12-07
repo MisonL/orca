@@ -245,7 +245,9 @@ export async function answerOnce(
       : {
           ok: false,
           code: response.error.code,
-          delivered: reasonOfErrorCode(response.error.code) !== 'unreachable'
+          // Same rule as `controlOnce`: a response carrying a refusal reached the instance; only
+          // the transport's own code is a non-delivery.
+          delivered: response.error.code !== 'steward_unreachable'
         }
   } catch {
     return { ok: false, code: 'steward_unreachable', delivered: false, reason: 'unreachable' }
@@ -255,6 +257,10 @@ export async function answerOnce(
 /**
  * Send one §8.2 control action to the named environment's steward. The pause/resume lands in that
  * host's ledger — never in this machine's, whose steward keeps running on its own.
+ *
+ * A refusal the failure reasons can word (`forbidden`, no steward, unknown environment) crosses as
+ * `reason`; every other refusal keeps only the delivered/undelivered split, and the view words that
+ * from `delivered` — the shape this channel has always had.
  */
 export async function controlOnce(
   environmentId: string,
@@ -265,13 +271,22 @@ export async function controlOnce(
   }
   try {
     const response = await bridge.call(environmentId, 'steward.control', arg)
-    return response.ok
-      ? { ok: true }
-      : {
-          ok: false,
-          code: response.error.code,
-          delivered: reasonOfErrorCode(response.error.code) !== 'unreachable'
-        }
+    if (response.ok) {
+      return { ok: true }
+    }
+    const reason = reasonOfErrorCode(response.error.code)
+    // A response with any other code reached the instance and refused there; only the transport's
+    // own code is a non-delivery. Conflating the two told the person to retry an action the host
+    // had already declined.
+    const delivered = response.error.code !== 'steward_unreachable'
+    return {
+      ok: false,
+      code: response.error.code,
+      delivered,
+      // Word only the reasons the failure text has a sentence for; the pane words the rest from
+      // `delivered`, and a made-up 'unreachable' here would call a refusal a dead host.
+      ...(delivered && reason === 'unreachable' ? {} : { reason })
+    }
   } catch {
     return { ok: false, code: 'steward_unreachable', delivered: false, reason: 'unreachable' }
   }
