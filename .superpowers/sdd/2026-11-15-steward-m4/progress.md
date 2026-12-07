@@ -2913,3 +2913,15 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **第八十四批闸门收尾（2026-12-07）**：最终树 `778c50296a`（工作区干净，仅 4 个 dev fixture 未跟踪）完整 41 步 lint 闸门 **41/41 通过**（573.1s，日志 /tmp/full-gate-84.log；本轮开始时宿主机 load 772/swap 用尽，闸门跑时已回落）。Windows 侧对最终树做增量重建（`git diff b2750e3d3b..778c50296a` 32 文件 tar 增量 + 全量 `build:unpack`）：**exit 0**、afterPack 全绿（mobile web bundle buildId 校验、ConPTY、daemon-entry 纯 Node 加载、插件、serve payload），产物指纹核验通过——asar 内含 `steward_control_audit`（v13 DDL，b2750e3d3b 上不存在）与 `invalid-response`/`invalidResponse`（新失败原因与 i18n 键），五个 IM SDK 与 `out/main/steward` 9 文件照旧在位。踩坑补记：内联 ssh `powershell -Command` 双引号里的 `$env:`/`$LASTEXITCODE`/`$_.Line` 会被本地 zsh 展开（曾致增量解包静默未执行）——远端一律走 PS1 文件。
 
 **IM SDK 打包后冒烟销账（2026-12-07，第八十四批延伸）**：台账第 2662 行挂账的「electron-builder pnpm 生产依赖收集 + 打包后模块形态需真机包（`--dir`）确认」已在对最终树产物的 Windows 包上销账——`dist\win-unpacked\resources\node_modules` 下五个 SDK 逐个 `require.resolve` + `await import()` + `require()` 全部成功（@larksuiteoapi/node-sdk 38 / @slack/socket-mode 11 / @slack/web-api 17 / @wecom/aibot-node-sdk 19 / dingtalk-stream 7 exports），peer 闭包由 afterPack `assertPackagedRuntimePeerClosure` 在打包时已验证。仍未覆盖的只剩**真租户网络行为**（长连接、3s ack、限额、写回），需要真实凭据，维持挂账。
+
+### 第八十五批（2026-12-08，多语言补齐：管家界面 9 语言全量翻译 + IM 回执双语）
+
+**背景**：用户问「多语言支持ok了吗」，核实后答复——管家子树 292 键 en/zh 完整，但其余 9 个语言目录（zh-Hant/ja/ko/de/es/fr/pt/ru/tr）为 0/292，且主进程 IM 渠道回执是中文写死。用户指示「能优化的都优化好」。
+
+**改动**：
+
+- **9 语言 × 292 键全量翻译**：按各目录既有术语表对齐（zh-Hant=工作階段/專案/設定/封存/金鑰/復原/核准；ja=タスク/セッション/判断待ち；ko=작업/결정 필요；de=Sitzung/Lauf/Hauptbuch；es=despacho/libro mayor；fr=vous/dispatch/registre；pt=livro-razão；ru=прогон/реестр/«вы»；tr=Defter/çalıştırma），复数按 CLDR 全形态（ru one/few/many/other，es/fr/pt one/many/other，de/tr one/other，CJK 仅 other + 沿用 zh 的 `_one` 存量惯例）。合并脚本先做结构/占位符/复数类别三重校验，再按 en 相对位置插入 `auto.components.steward`（各目录均落在 `plugins` 之后）。ja 一条被 repair-locale-catalog 泛词闸拦下（`エージェントセッション`→repair 会改写为 `Agent セッション`，与既有多处 ja 覆盖同口径），按修复稳定形态改写后泛词回归 0（ja/ko/es 探针）。
+- **IM 回执双语（裁决）**：`ANSWER_TEXT` 7 条改为中英两行（如 `管家：已接受产出。\nSteward: output accepted.`），窗口内 runtime 与 degraded runtime 两条发送路径同源，前缀 `管家：` 并入常量。**为何不跟随界面语言**：IM runtime 同时跑在窗口进程与 orcad（纯 Node daemon）两种宿主上，main-i18n 依赖 electron（system-language 用 app.getPreferredSystemLanguages），装不进纯 Node 包；且 IM 线程成员可能语言不一——双语是两条宿主都成立的最小改动。**账本 note 维持中文**（im-writeback 失败 note、im-deliver detail）：那是台账内容，与简报/汇报同语言，不是界面文案，不随界面语言切换。
+- **测试**：im-runtime 既有断言从 `stringContaining('批准')` 升级为整句双语精确钉住（先红后绿）；im 目录 19 文件 **148/148**。
+
+**验证**：localization 复合门 **exit 0**——10 个语言目录逐一 Verified；管家 292 键各语言全覆盖（zh-Hant 18,073→18,365，其余各 +292；zh-Hant missing 1,011→719）；占位符 0 不一致；CLDR 复数形态齐全（无需 `--fix`）；en 引用 21,342 项、runtime catalog 1,752/19,084 不变。字符集启发式：zh-Hant 值全部可映射 Big5、ja 全部可映射 Shift_JIS（0 异常）；zh/zh-Hant 逐值比对 26 条相同项均为共享字形（命令/停止/成果/管家…），无漏转。剩余缺口（de 401 / es 374 / fr 374 / ja 679 / ko 679 / pt 395 / ru 403 / tr 404 / zh-Hant 719 / zh 678 missing）全部位于 steward 之外的上游模块存量，不在本批范围；复合门本来就只守 en 完整性（既有口径），不因此变红。完整 41 步 lint 闸门 **41/41 通过**（1,023.3s，日志 /tmp/i18n-work/full-gate.log；重写后的 10 个 19k 键目录令各扫描步变慢）。**未 push、未提 PR**。
