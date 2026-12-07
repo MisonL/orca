@@ -59,14 +59,17 @@ export type ImRuntimeHandle = {
   }): Promise<void>
 }
 
+// The receipt goes to an external chat, where no UI language applies — the steward runs in both the
+// window and the headless daemon, and chat members may not share a language — so every line carries
+// the Chinese sentence the cards are written in and its English counterpart.
 const ANSWER_TEXT: Record<HumanAction, string> = {
-  'accept-output': '已接受产出。',
-  'redo-output': '已要求重做。',
-  acknowledge: '已知悉。',
-  'retry-once': '已同意重试一次。',
-  'approve-dispatch-once': '已批准派发一次。',
-  'reject-dispatch': '已拒绝派发。',
-  'stop-run': '已停止该任务。'
+  'accept-output': '管家：已接受产出。\nSteward: output accepted.',
+  'redo-output': '管家：已要求重做。\nSteward: redo requested.',
+  acknowledge: '管家：已知悉。\nSteward: noted.',
+  'retry-once': '管家：已同意重试一次。\nSteward: one retry approved.',
+  'approve-dispatch-once': '管家：已批准派发一次。\nSteward: one dispatch approved.',
+  'reject-dispatch': '管家：已拒绝派发。\nSteward: dispatch rejected.',
+  'stop-run': '管家：已停止该任务。\nSteward: run stopped.'
 }
 
 export async function startImRuntime(input: ImRuntimeInput): Promise<ImRuntimeHandle> {
@@ -171,7 +174,7 @@ export async function startImRuntime(input: ImRuntimeInput): Promise<ImRuntimeHa
     async writeBackAnswer(answer) {
       await writeBackDecisionAnswer(context, {
         decisionId: answer.decisionId,
-        text: `管家：${ANSWER_TEXT[answer.action]}`
+        text: ANSWER_TEXT[answer.action]
       })
     },
     async notifyScheduleFired(fired) {
@@ -288,7 +291,7 @@ export function createDegradedImRuntime(
     async writeBackAnswer(answer) {
       await writeBackDecisionAnswer(context, {
         decisionId: answer.decisionId,
-        text: `管家：${ANSWER_TEXT[answer.action]}`
+        text: ANSWER_TEXT[answer.action]
       })
     },
     async notifyScheduleFired(fired) {

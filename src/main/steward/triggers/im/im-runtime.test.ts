@@ -105,7 +105,11 @@ describe('startImRuntime', () => {
       decisionId: claim.id,
       action: 'approve-dispatch-once'
     })
-    expect(send).toHaveBeenCalledWith(CHAT, expect.stringContaining('批准'))
+    // The receipt leaves Orca for an external chat, where no UI language applies: both lines must go out.
+    expect(send).toHaveBeenCalledWith(
+      CHAT,
+      '管家：已批准派发一次。\nSteward: one dispatch approved.'
+    )
     await runtime.stop()
     expect(fake.stopped).toHaveBeenCalledTimes(1)
   })
