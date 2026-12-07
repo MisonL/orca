@@ -15,6 +15,7 @@ import { StewardRemoteProjects } from './steward-remote-projects'
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
 })
 
 function project(overrides: Partial<StewardRemoteProject> = {}): StewardRemoteProject {
@@ -44,6 +45,8 @@ describe('StewardRemoteProjects', () => {
   })
 
   it('pauses a project until this client’s next local midnight, naming its ref', () => {
+    // Fake timers pin the deadline: "tomorrow" is computed from a fixed instant, not the wall clock.
+    vi.useFakeTimers({ now: new Date('2026-11-24T10:00:00Z') })
     const control = vi.fn<(arg: StewardRemoteControlArg) => void>()
     const { container } = render(<StewardRemoteProjects projects={[project()]} control={control} />)
     const row = container.querySelector('[data-steward-remote-project]')
