@@ -1,5 +1,5 @@
 /**
- * The data half of the remote pane (§6.4): read the three projections, re-read when the other
+ * The data half of the remote pane (§6.4): read the four projections, re-read when the other
  * instance says its ledger changed, and fall back to the clock when it cannot.
  *
  * The feed is preferred but never assumed: a host too old to serve `steward.subscribeChanges`
@@ -15,12 +15,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   StewardRemoteDecision,
   StewardRemoteOutcome,
+  StewardRemoteProject,
   StewardRemoteSummary
 } from '../../../../shared/steward-remote-types'
 import type { StewardRemoteFailureReason } from '../../../../shared/steward-view-types'
 import {
   isRemoteDecision,
   isRemoteOutcome,
+  isRemoteProject,
   mergeRemoteRows,
   narrowRemoteRows,
   narrowRemoteSummary
@@ -34,11 +36,12 @@ export const REMOTE_HEARTBEAT_MS = 60_000
 
 export type RemoteStewardSnapshot = {
   summary: StewardRemoteSummary | null
+  projects: StewardRemoteProject[]
   decisions: StewardRemoteDecision[]
   outcomes: StewardRemoteOutcome[]
 }
 
-const EMPTY: RemoteStewardSnapshot = { summary: null, decisions: [], outcomes: [] }
+const EMPTY: RemoteStewardSnapshot = { summary: null, projects: [], decisions: [], outcomes: [] }
 
 export type RemoteStewardState = {
   snapshot: RemoteStewardSnapshot
@@ -70,14 +73,19 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
   const load = useCallback(async (): Promise<void> => {
     const mine = ++generation.current
     const read = (
-      method: 'steward.read.summary' | 'steward.read.decisions' | 'steward.read.outcomes'
+      method:
+        | 'steward.read.summary'
+        | 'steward.read.projects'
+        | 'steward.read.decisions'
+        | 'steward.read.outcomes'
     ): Promise<unknown> =>
       window.api.steward.remoteRead({ environmentId, method }).then((answer) => {
         return answer.reachable ? answer.result : answer.reason
       })
     try {
-      const [summary, decisions, outcomes] = await Promise.all([
+      const [summary, projects, decisions, outcomes] = await Promise.all([
         read('steward.read.summary'),
+        read('steward.read.projects'),
         read('steward.read.decisions'),
         read('steward.read.outcomes')
       ])
@@ -85,7 +93,7 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
         return
       }
       setNow(Date.now())
-      const reason = [summary, decisions, outcomes].find(
+      const reason = [summary, projects, decisions, outcomes].find(
         (value): value is StewardRemoteFailureReason => typeof value === 'string'
       )
       setLoaded(true)
@@ -96,6 +104,11 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
       setFailure(null)
       setSnapshot((previous) => ({
         summary: narrowRemoteSummary(summary),
+        projects: mergeRemoteRows(
+          previous.projects,
+          narrowRemoteRows(projects, isRemoteProject) ?? [],
+          (row) => row.projectRef
+        ),
         decisions: mergeRemoteRows(
           previous.decisions,
           narrowRemoteRows(decisions, isRemoteDecision) ?? [],
@@ -165,6 +178,7 @@ export function useRemoteSteward(environmentId: string): RemoteStewardState {
       }
       setSnapshot((previous) => ({
         summary: previous.summary,
+        projects: previous.projects,
         decisions: previous.decisions.map((row) =>
           row.targetId === targetId && row.stage === 'pending'
             ? { ...row, stage: 'applied' as const }

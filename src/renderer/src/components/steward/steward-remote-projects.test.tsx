@@ -1,0 +1,95 @@
+// @vitest-environment happy-dom
+
+/**
+ * §6.4's per-project controls: each row is named by the host's path-free name (the ref as the
+ * fallback for a host that predates it), a paused project says so and offers resume, and every
+ * control sends that project's own ref — never the instance's global pause.
+ */
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  StewardRemoteControlArg,
+  StewardRemoteProject
+} from '../../../../shared/steward-remote-types'
+import { StewardRemoteProjects } from './steward-remote-projects'
+
+afterEach(() => {
+  cleanup()
+})
+
+function project(overrides: Partial<StewardRemoteProject> = {}): StewardRemoteProject {
+  return {
+    projectRef: 'ref-cccccccccccccccccccccccccccccc',
+    displayName: 'atlas',
+    kind: 'git',
+    permissionLevel: 'standard',
+    autoPaused: false,
+    createdAt: 2,
+    ...overrides
+  }
+}
+
+function buttonIn(container: Element): Element {
+  const button = container.querySelector('button')
+  if (button === null) {
+    throw new Error('the project row has no control button')
+  }
+  return button
+}
+
+describe('StewardRemoteProjects', () => {
+  it('renders nothing when the host lists no projects', () => {
+    const { container } = render(<StewardRemoteProjects projects={[]} control={vi.fn()} />)
+    expect(container.firstChild).toBeNull()
+  })
+
+  it('pauses a project until this client’s next local midnight, naming its ref', () => {
+    const control = vi.fn<(arg: StewardRemoteControlArg) => void>()
+    const { container } = render(<StewardRemoteProjects projects={[project()]} control={control} />)
+    const row = container.querySelector('[data-steward-remote-project]')
+    expect(row?.textContent).toContain('atlas')
+    // Every row's visible wording is identical, so the accessible name names the project.
+    expect(buttonIn(container).getAttribute('aria-label')).toBe('Pause atlas until tomorrow')
+    const before = Date.now()
+    fireEvent.click(buttonIn(container))
+    // Mutation: send pause-global → one project's pause becomes the whole instance's.
+    expect(control).toHaveBeenCalledTimes(1)
+    const call = control.mock.calls[0]?.[0]
+    expect(call?.action).toBe('pause-project')
+    expect(call !== undefined && 'projectRef' in call ? call.projectRef : null).toBe(
+      'ref-cccccccccccccccccccccccccccccc'
+    )
+    // The same daily deadline the global pause uses, judged on this client's clock.
+    const until = new Date(call !== undefined && 'until' in call ? call.until : 0)
+    expect(until.getHours()).toBe(0)
+    expect(until.getTime()).toBeGreaterThan(before)
+  })
+
+  it('marks a paused project and offers its resume', () => {
+    const control = vi.fn<(arg: StewardRemoteControlArg) => void>()
+    const { container } = render(
+      <StewardRemoteProjects projects={[project({ autoPaused: true })]} control={control} />
+    )
+    const row = container.querySelector('[data-steward-remote-project]')
+    // Mutation: keep offering pause on a paused project → the only offered action extends a pause
+    // nobody asked to extend.
+    expect(row?.getAttribute('data-paused')).toBe('true')
+    expect(row?.textContent).toContain('Paused')
+    expect(buttonIn(container).getAttribute('aria-label')).toBe('Resume atlas now')
+    fireEvent.click(buttonIn(container))
+    expect(control).toHaveBeenCalledWith({
+      action: 'resume-project',
+      projectRef: 'ref-cccccccccccccccccccccccccccccc'
+    })
+  })
+
+  it('falls back to the ref when the host sends no display name', () => {
+    const { displayName: _omitted, ...olderHost } = project()
+    const { container } = render(<StewardRemoteProjects projects={[olderHost]} control={vi.fn()} />)
+    // Mutation: render an empty name for an older host → its projects are blank rows no one can
+    // identify, though the ref still names them.
+    expect(container.querySelector('[data-steward-remote-project]')?.textContent).toContain(
+      'ref-cccccccccccccccccccccccccccccc'
+    )
+  })
+})

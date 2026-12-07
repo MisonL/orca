@@ -19,6 +19,7 @@ import type { StewardRemoteFailureReason } from '../../../../shared/steward-view
 import { formatLedgerTime } from './steward-ledger-model'
 import { nextLocalMidnight, remoteCardActions, remoteDecisionActions } from './steward-remote-model'
 import { remoteOutcomeLabel } from './steward-outcome-labels'
+import { StewardRemoteProjects } from './steward-remote-projects'
 import { useRemoteSteward } from './use-remote-steward'
 
 export { REMOTE_POLL_MS } from './use-remote-steward'
@@ -137,8 +138,9 @@ export function StewardRemotePane({
     [environmentId, reload, markAnswered]
   )
 
-  // §8.2's pause/resume, sent to that instance's steward. The guard is the same as the answer's:
-  // a panel-local message is written only while the source it was asked for is still the one shown.
+  // §8.2's pause/resume — the instance's, or one project's — sent to that instance's steward. The
+  // guard is the same as the answer's: a panel-local message is written only while the source it was
+  // asked for is still the one shown.
   const control = useCallback(
     (arg: StewardRemoteControlArg): void => {
       setAnswerError(null)
@@ -303,6 +305,10 @@ export function StewardRemotePane({
             </p>
           ) : null}
         </>
+      ) : null}
+      {failure === null ? (
+        // §6.4's third control family: one project at a time, worded by `steward-remote-projects`.
+        <StewardRemoteProjects projects={snapshot.projects} control={control} />
       ) : null}
       {answerError !== null ? (
         <p role="alert" className="mt-3 text-sm">

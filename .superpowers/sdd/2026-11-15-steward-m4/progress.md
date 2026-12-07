@@ -2873,3 +2873,18 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 顺带：changed-quality 首跑抓出 3 条本批新增命中并修复——labels 的 as 断言改 `Set<string>`+`satisfies`；测试内 as 断言改空安全；fixture 重复 import 合并（fixture 同时修 3 处既有 TS 错，工作树 tc:web 干净）。
 
 **验证**：TDD——7 文件新/改用例先红 **13 failed / 87 passed**；实现后 **100/100**。变异四个各自精确击杀、cp+sha256 复原：m1 fallback 回中文→Outcomes 1 红；m2 `remoteOutcomeLabel` 直返 wire label→Read+Pane 2 红；m3 删 Esc 分支→1 红；m4 删 ←/→ 分支→1 红。最终树：steward 全量（renderer+main+shared）**144 文件 1655/1655**（其后仅 as→Set/空安全/fixture import 三处等价编辑，4 个受影响文件重跑 **39/39**）；**tc:web 16,035 文件 0 错、tc:node 19,870 文件 0 错**；localization 复合门 exit 0（zh 覆盖 18,114→18,129）；changed-quality since `0e82d02cb3` **通过**（21 文件六路 0 新增）；ast-grep-gates exit 0（3,045 既有豁免不变）；17 文件 oxfmt/oxlint 0、anti-slop 0；dead-classes exit 0；max-lines 棘轮 exit 0（4 grandfathered 不变）。fixture 4 文件为 dev-only 截图资产，保持未跟踪、不随本批提交。未 push、未提 PR。
+
+### 第八十三批（2026-12-07，用户「全部优化好」：wire 协议文案英文化、远端项目级暂停/恢复、R-IM-6 飞书 ack 预算告警、steward 全量中文翻译）
+
+**背景**：第八十二批后用户问「还有其他问题吗」，我列出剩余项，用户答「全部优化好」。按边界处置：WeCom 7G 为既定设计不做；IM 真租户冒烟、Windows 打包为外部阻塞；其余全部落地。
+
+**改动**：
+
+- wire 协议文案英文化（82 批 P1 的根因侧收尾）：`remote-projection.ts` 的 `STATE_LABEL` 与卡标签由中文占位改英文协议兜底文案（Accepted / Awaiting your review / Running / Retrying / Abandoned；Waiting for your answer / Answered card）。渲染端对已知状态照旧本地取词，未知状态才回退 wire label。
+- 远端项目级暂停/恢复（设计 §6.4 第三类控制面）：`StewardRemoteProject` 增可选 `displayName`——host 侧取 worktree id 最后一段（`project:` 前缀 → 最后一个 `::` 之后 → 最后一个 `/` 或 `\` 之后），路径形态零穿越、Windows 反斜杠兼容，空则省略、客户端回退 `projectRef`；`remoteProjects` 投影与 `isRemoteProject` 收窄同步（autoPaused 必须布尔、displayName 非空串、ref 非空）；`useRemoteSteward` 由三读扩为四读（projects 以 projectRef 合并）；新组件 `steward-remote-projects.tsx`（行名 displayName??ref、已暂停标记、暂停/恢复按钮发 `{action:'pause-project', until:nextLocalMidnight}` / `{action:'resume-project'}`；同屏各行按钮可见文案相同，aria-label 插入项目名）。StewardRemotePane 长出 471 行触发 max-lines 400，按仓规拆组件 `steward-remote-projects.tsx`（零新增豁免）；pane 测试文件随 component 拆分超 test 档 max-lines 800（855），三个项目级用例迁入 `steward-remote-projects.test.tsx`（组件直测，另补「无项目不渲染」一例；pane 侧保留一条 4 读接线断言）。
+- R-IM-6（IM 计划 :510「超过预算 1/3 要记可见告警」）：`feishu-sdk-gateway.ts` 新增 `FEISHU_ACK_BUDGET_MS = 3_000`、纯函数 `warnIfAckBudgetExceeded`（>1000ms 时 `console.warn('[steward] …')` 并返 true，恰 1000ms 不告警），`im.message.receive_v1` 注册处理器整体计时（含事件映射与账本写）。测试 vi.mock SDK 驱动真实 dispatcher 路径 + performance.now 定值。
+- zh 全量翻译：zh.json 补齐 `auto.components.steward.*` 全量 275 键（273 存量缺口 + 本批新增）；占位符逐一对应，Agent 泛词用「智能体」；zh 覆盖 18,129→18,404。en.json 同步 +4 键（catalog 同步脚本 + 手工两键，值取自 fallback 原文）。
+- readGitText spawn 超时销账：81 批记的待办已不成立——`git-evidence.ts:12` `GIT_TIMEOUT_MS = 30_000` 自 e5afda8255 起即传入 runProcess，`run-process.ts` 超时分支 `timedOut = true; stopAndSettle()`；本批不动代码，只销账。
+- 轻量核查：reduced-motion——steward 组件只有 `transition-colors` 颜色过渡，无 keyframes/transform，无需额外闸；窄宽——项目行与头部均 flex-wrap，静态检查通过。真机 Electron/读屏/DPI/窄宽截图仍因「不启停实例」规则不在本机覆盖范围（与 82 批同口径）。
+
+**验证**：TDD 红 9 failed / 51 passed → 绿 60/60（三文件；拆分红 855>800 后按文件拆为 pane 23 例 + 组件 4 例，27/27）；变异 7 个各自精确击杀、cp+sha256 复原：m1 displayName 穿全 id→投影 2 红；m2 STATE_LABEL 回中文→1 红；m3 项目按钮发 pause-global→1 红；m4 autoPaused 守卫放宽→模型 1 红；m5 删计时包裹→飞书 e2e 1 红；m6 阈值边界 `<`→1 红；m7 删项目按钮 aria-label→1 红。最终树：steward 全量（renderer+main+shared，最终拆分后）**145 文件 1666/1666**；**tc:web 16,037 文件 0 错、tc:node 19,870 文件 0 错**；localization 复合门 exit 0（zh 18,404/19,080）；changed-quality since `3befb9accf` **通过**（16 文件六路 0 新增；首跑 5 条 casting 命中已按类型收窄修复，零豁免）；ast-grep-gates exit 0（3,045 既有豁免不变）；js-plugins/anti-slop 0；max-lines 棘轮 exit 0（4 grandfathered 不变，新组件 93 行）。fixture 4 文件为 dev-only 截图资产，保持未跟踪。未 push、未提 PR。

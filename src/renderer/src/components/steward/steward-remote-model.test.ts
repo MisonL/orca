@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
   isRemoteDecision,
   isRemoteOutcome,
+  isRemoteProject,
   mergeRemoteRows,
   narrowRemoteRows,
   narrowRemoteSummary,
@@ -87,6 +88,42 @@ describe('narrowRemoteRows', () => {
   it('returns null when the answer has no rows array at all', () => {
     // Mutation: return `[]` for a non-read answer → a refusal looks like an empty steward.
     expect(narrowRemoteRows({ error: 'forbidden' }, isRemoteOutcome)).toBeNull()
+  })
+})
+
+describe('isRemoteProject', () => {
+  const project = {
+    projectRef: `ref-${'c'.repeat(30)}`,
+    displayName: 'atlas',
+    kind: 'git',
+    permissionLevel: 'standard',
+    autoPaused: false,
+    createdAt: 2
+  }
+
+  it('keeps a well-formed row, with or without the optional display name', () => {
+    expect(isRemoteProject(project)).toBe(true)
+    const { displayName: _omitted, ...olderHost } = project
+    // A host that predates the name still lists its projects; the pane falls back to the ref.
+    expect(isRemoteProject(olderHost)).toBe(true)
+  })
+
+  it('drops a row whose pause flag the pane cannot read', () => {
+    // Mutation: pass any value through → the pause control's direction is guessed from a value the
+    // host never wrote, offering pause on a paused project or resume on a running one.
+    expect(isRemoteProject({ ...project, autoPaused: 'no' })).toBe(false)
+    expect(isRemoteProject({ ...project, autoPaused: undefined })).toBe(false)
+  })
+
+  it('drops a display name that is not a usable string', () => {
+    // Mutation: accept any value → an empty name renders the project as a blank row.
+    expect(isRemoteProject({ ...project, displayName: '' })).toBe(false)
+    expect(isRemoteProject({ ...project, displayName: 7 })).toBe(false)
+  })
+
+  it('drops a row that cannot be acted on', () => {
+    expect(isRemoteProject({ ...project, projectRef: '' })).toBe(false)
+    expect(isRemoteProject({ ...project, createdAt: 'yesterday' })).toBe(false)
   })
 })
 

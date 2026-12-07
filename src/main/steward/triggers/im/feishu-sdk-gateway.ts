@@ -48,6 +48,27 @@ type LarkSdk = {
 
 export type FeishuSdkGatewayInput = { appId: string; appSecret: string }
 
+/**
+ * R-IM-6: Feishu redelivers an event whose handler has not settled within 3 seconds, so the ledger
+ * write the handler performs before acking must stay well under that. The plan's rule is measured,
+ * not assumed: anything over a third of the budget is logged as a visible warning.
+ */
+export const FEISHU_ACK_BUDGET_MS = 3_000
+
+/**
+ * R-IM-6's visible warning. Returns whether it fired, so the boundary is pinned by a test rather
+ * than by reading the console.
+ */
+export function warnIfAckBudgetExceeded(elapsedMs: number): boolean {
+  if (elapsedMs <= FEISHU_ACK_BUDGET_MS / 3) {
+    return false
+  }
+  console.warn(
+    `[steward] Feishu event handling took ${String(Math.round(elapsedMs))}ms before the ack — over a third of the ${String(FEISHU_ACK_BUDGET_MS)}ms ack budget; Feishu may redeliver this event.`
+  )
+  return true
+}
+
 export async function createFeishuSdkGateway(input: FeishuSdkGatewayInput): Promise<FeishuGateway> {
   const lark = (await import('@larksuiteoapi/node-sdk')) as unknown as LarkSdk
   const client = new lark.Client({ appId: input.appId, appSecret: input.appSecret })
@@ -57,7 +78,11 @@ export async function createFeishuSdkGateway(input: FeishuSdkGatewayInput): Prom
     async start(handler) {
       const dispatcher = new lark.EventDispatcher({}).register({
         'im.message.receive_v1': async (data) => {
+          // R-IM-6: the whole pre-ack path is timed — mapping the event and the handler's ledger
+          // writes both delay the ack.
+          const startedAt = performance.now()
           await handler(toFeishuInbound(data, input.appId))
+          warnIfAckBudgetExceeded(performance.now() - startedAt)
         }
       })
       await socket.start({ eventDispatcher: dispatcher })

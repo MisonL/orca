@@ -92,6 +92,39 @@ describe('the remote projections', () => {
     expect(isRemoteRef(answer.rows[0]?.projectRef)).toBe(true)
   })
 
+  it('names a project by the last segment of its worktree id, never the path', () => {
+    const ledger = store()
+    const db = (ledger as unknown as { db: Parameters<typeof refKeyOf>[0] }).db
+    ledger.upsertProject({
+      id: PROJECT_ID,
+      worktreeId: `repo123::${SECRET_PATH}`,
+      kind: 'git',
+      permissionLevel: 'standard'
+    })
+    ledger.upsertProject({
+      id: 'project:repo9::C:\\Users\\mison\\atlas',
+      worktreeId: 'repo9::C:\\Users\\mison\\atlas',
+      kind: 'git',
+      permissionLevel: 'standard'
+    })
+    ledger.upsertProject({
+      id: 'project:plain-folder',
+      worktreeId: 'plain-folder',
+      kind: 'folder',
+      permissionLevel: 'standard'
+    })
+    const answer = remoteProjects(db, {}, 10)
+    // Mutation: cross the id (or a suffix that keeps a separator) as the display name → the row
+    // carries a path-shaped string, and the names below stop matching.
+    expect(answer.rows).toHaveLength(3)
+    expect(new Set(answer.rows.map((row) => row.displayName))).toEqual(
+      new Set(['private-repo', 'atlas', 'plain-folder'])
+    )
+    for (const row of answer.rows) {
+      expect(row.displayName ?? '').not.toMatch(/[/\\]/)
+    }
+  })
+
   it('a decision carries the card handle and refs, never the trigger id or snapshot', () => {
     const ledger = store()
     seedProject(ledger)
@@ -463,7 +496,9 @@ describe('the remote projections', () => {
     // Mutation: put `task.goal` in the label → the goal text appears here.
     expect(wire).not.toContain('do the thing')
     expect(wire).not.toContain(SECRET_PATH)
-    expect(answer.rows.some((row) => row.label === '已验收')).toBe(true)
+    // The fixed phrase is protocol fallback copy, written in English: a paired window words the
+    // states it knows itself in its own language and reads this label only for states it cannot name.
+    expect(answer.rows.some((row) => row.label === 'Accepted')).toBe(true)
   })
 })
 

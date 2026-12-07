@@ -98,12 +98,25 @@ export function isRemoteOutcome(row: unknown): row is StewardRemoteOutcome {
   )
 }
 
+/**
+ * A project row: every field the pane acts on must be the shape this build wrote. `autoPaused`
+ * decides which way the pause control goes, so a value that is not a boolean drops the row rather
+ * than being guessed at; the display name is optional (a host may predate it) but, when present,
+ * must be a non-empty string — the pane renders it as the row's name.
+ */
 export function isRemoteProject(row: unknown): row is StewardRemoteProject {
   if (typeof row !== 'object' || row === null) {
     return false
   }
   const record = row as Record<string, unknown>
-  return typeof record['projectRef'] === 'string' && typeof record['createdAt'] === 'number'
+  return (
+    typeof record['projectRef'] === 'string' &&
+    record['projectRef'] !== '' &&
+    (record['displayName'] === undefined ||
+      (typeof record['displayName'] === 'string' && record['displayName'] !== '')) &&
+    typeof record['autoPaused'] === 'boolean' &&
+    typeof record['createdAt'] === 'number'
+  )
 }
 
 /**

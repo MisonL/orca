@@ -1,5 +1,34 @@
-import { describe, expect, it } from 'vitest'
-import { feishuErrorCode, toFeishuInbound } from './feishu-sdk-gateway'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  FEISHU_ACK_BUDGET_MS,
+  createFeishuSdkGateway,
+  feishuErrorCode,
+  toFeishuInbound,
+  warnIfAckBudgetExceeded
+} from './feishu-sdk-gateway'
+
+/** The SDK stand-in: captures the dispatcher's registered handlers so the gateway can be driven. */
+const lark = vi.hoisted(() => {
+  const state: { handlers: Record<string, (data: unknown) => Promise<void>> | null } = {
+    handlers: null
+  }
+  class Client {
+    im = { message: { create: async (): Promise<{ code: number }> => ({ code: 0 }) } }
+  }
+  class WSClient {
+    async start(_params: { eventDispatcher: unknown }): Promise<void> {}
+    close(_params?: { force?: boolean }): void {}
+  }
+  class EventDispatcher {
+    register(handles: Record<string, (data: unknown) => Promise<void>>): unknown {
+      state.handlers = handles
+      return handles
+    }
+  }
+  return { state, Client, WSClient, EventDispatcher }
+})
+
+vi.mock('@larksuiteoapi/node-sdk', () => lark)
 
 describe('toFeishuInbound', () => {
   it('reads the event fields the adapter needs', () => {
@@ -68,5 +97,40 @@ describe('feishuErrorCode', () => {
   it('answers null when the error carries no Feishu code', () => {
     expect(feishuErrorCode(new Error('socket closed'))).toBeNull()
     expect(feishuErrorCode(null)).toBeNull()
+  })
+})
+
+describe('the Feishu ack budget (R-IM-6)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('warns only past a third of the budget, never at the boundary', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    expect(warnIfAckBudgetExceeded(FEISHU_ACK_BUDGET_MS / 3)).toBe(false)
+    expect(warn).not.toHaveBeenCalled()
+    // Mutation: warn only at the full budget, or not at all → a handler one slow write short of
+    // Feishu's redelivery stays invisible in the logs; R-IM-6 forbids exactly that.
+    expect(warnIfAckBudgetExceeded(FEISHU_ACK_BUDGET_MS / 3 + 1)).toBe(true)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0]?.[0])).toContain('ack budget')
+  })
+
+  it('times the registered event handler, so the warning fires on the real pre-ack path', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let handled = false
+    const gateway = await createFeishuSdkGateway({ appId: 'cli_x', appSecret: 's' })
+    await gateway.start(async () => {
+      handled = true
+    })
+    const handler = lark.state.handlers?.['im.message.receive_v1']
+    expect(handler).toBeDefined()
+    const now = vi.spyOn(performance, 'now')
+    now.mockReturnValueOnce(0).mockReturnValueOnce(FEISHU_ACK_BUDGET_MS / 3 + 1)
+    await handler?.({})
+    expect(handled).toBe(true)
+    // Mutation: drop the timing wrap around `handler(...)` → this warning never fires from the
+    // dispatcher, and the rule degrades back to a comment.
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 })

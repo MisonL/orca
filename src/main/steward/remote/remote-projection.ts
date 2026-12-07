@@ -130,6 +130,23 @@ export function remoteSummary(
   }
 }
 
+/**
+ * The path-free name a project crosses with (§6.4: no path-shaped strings). A project id is
+ * `project:` + a workspace key (`repoId::absolutePath`, or a bare folder path), so the name is the
+ * segment after the last `::` and the last `/` or `\` — enough for a person to tell projects apart,
+ * and nothing the path-shape leak test flags. Null when the id has no non-empty segment to name.
+ */
+function projectDisplayNameOf(projectId: string): string | null {
+  const withoutPrefix = projectId.startsWith('project:')
+    ? projectId.slice('project:'.length)
+    : projectId
+  const scoped = withoutPrefix.includes('::')
+    ? withoutPrefix.slice(withoutPrefix.lastIndexOf('::') + 2)
+    : withoutPrefix
+  const segments = scoped.split(/[/\\]/).filter((segment) => segment !== '')
+  return segments.at(-1) ?? null
+}
+
 export function remoteProjects(
   db: SyncDatabase,
   arg: StewardRemoteReadArg,
@@ -146,13 +163,18 @@ export function remoteProjects(
   const window = rowsAfter(rows, arg)
   return {
     ledgerMaxUpdatedAt: cursorOf(window.rows, arg.sinceAt ?? 0),
-    rows: window.rows.map((row) => ({
-      projectRef: remoteRefFor(db, 'project', String(row.id), now),
-      kind: String(row.kind) as StewardRemoteProject['kind'],
-      permissionLevel: String(row.permissionLevel) as StewardRemoteProject['permissionLevel'],
-      autoPaused: row.autoPausedUntil !== null && Number(row.autoPausedUntil) > now,
-      createdAt: Number(row.createdAt)
-    }))
+    rows: window.rows.map((row) => {
+      const displayName = projectDisplayNameOf(String(row.id))
+      return {
+        projectRef: remoteRefFor(db, 'project', String(row.id), now),
+        // Omitted rather than empty when the id names nothing: the client's own fallback is `projectRef`.
+        ...(displayName === null ? {} : { displayName }),
+        kind: String(row.kind) as StewardRemoteProject['kind'],
+        permissionLevel: String(row.permissionLevel) as StewardRemoteProject['permissionLevel'],
+        autoPaused: row.autoPausedUntil !== null && Number(row.autoPausedUntil) > now,
+        createdAt: Number(row.createdAt)
+      }
+    })
   }
 }
 
@@ -212,7 +234,9 @@ export function remoteDecisions(
  * 成果清单 for remote clients (§6.4): one row per task with a run, in the same five states the
  * desktop's section shows, plus a row per card. The state comes from the shared pure rule
  * (`outcomeStateOf`) over recorded facts only; the label is a fixed phrase per state — never the
- * worker's goal text, which is what a lockscreen would otherwise display.
+ * worker's goal text, which is what a lockscreen would otherwise display. The phrases are protocol
+ * fallback copy, written in English: a paired window words the states its build knows in its own
+ * language and reads these labels only for states it cannot name itself.
  *
  * A card row additionally carries the card's kind, its answer handle and whether it names a run, so
  * the remote pane offers the same buttons the desktop does (see `StewardRemoteOutcome`). A kind with
@@ -222,11 +246,11 @@ export function remoteDecisions(
  * rewritten in place, so its runs' stamps answer a different question.
  */
 const STATE_LABEL: Record<OutcomeState, string> = {
-  accepted: '已验收',
-  'awaiting-review': '待过目',
-  running: '进行中',
-  retrying: '重试中',
-  abandoned: '已放弃'
+  accepted: 'Accepted',
+  'awaiting-review': 'Awaiting your review',
+  running: 'Running',
+  retrying: 'Retrying',
+  abandoned: 'Abandoned'
 }
 
 export function remoteOutcomes(
@@ -293,7 +317,7 @@ export function remoteOutcomes(
           projectRef: remoteRefFor(db, 'project', String(row.projectId), now),
           kind: 'card' as const,
           state: row.handledAt === null ? 'pending' : 'handled',
-          label: row.handledAt === null ? '待答卡片' : '已答卡片',
+          label: row.handledAt === null ? 'Waiting for your answer' : 'Answered card',
           at: Number(row.updatedAt ?? 0),
           cardKind,
           targetId: `event:${String(row.id)}`,

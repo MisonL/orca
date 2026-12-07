@@ -55,6 +55,12 @@ export type StewardRemoteSummary = {
 
 export type StewardRemoteProject = {
   projectRef: StewardRemoteRef
+  /**
+   * A path-free name for the project: the last segment of its worktree id, computed on the host so
+   * no path-shaped string crosses (§6.4). Absent on a host that predates the field; a client then
+   * falls back to `projectRef` rather than deriving anything from it.
+   */
+  displayName?: string
   kind: 'git' | 'folder'
   permissionLevel: 'restricted' | 'standard' | 'full'
   autoPaused: boolean

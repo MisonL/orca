@@ -19563,7 +19563,11 @@
             "resumeNow": "Resume it now",
             "pauseUntilTomorrow": "Pause it until tomorrow",
             "cardPending": "Waiting for your answer",
-            "cardHandled": "Answered card"
+            "cardHandled": "Answered card",
+            "projectsHeading": "Projects on that machine",
+            "projectPaused": "Paused",
+            "projectPauseLabel": "Pause {{value0}} until tomorrow",
+            "projectResumeLabel": "Resume {{value0}} now"
           }
         },
         "StewardPermissionSelect": {

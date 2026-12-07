@@ -39,7 +39,10 @@ function harness(answerFor: (method: string) => Answer) {
   const remoteRead = vi.fn(async ({ method }: { method: string }) => answerFor(method))
   const remoteAnswer = vi.fn(async () => ({ ok: true as const }))
   const remoteControl = vi.fn(
-    async (_args: { environmentId: string; arg: { action: string; until?: number } }) => ({
+    async (_args: {
+      environmentId: string
+      arg: { action: string; until?: number; projectRef?: string }
+    }) => ({
       ok: true as const
     })
   )
@@ -69,6 +72,19 @@ function withChangeFeed() {
 
 const rows = {
   'steward.read.summary': summary,
+  'steward.read.projects': {
+    ledgerMaxUpdatedAt: 4,
+    rows: [
+      {
+        projectRef: 'ref-cccccccccccccccccccccccccccccc',
+        displayName: 'atlas',
+        kind: 'git',
+        permissionLevel: 'standard',
+        autoPaused: false,
+        createdAt: 2
+      }
+    ]
+  },
   'steward.read.decisions': {
     ledgerMaxUpdatedAt: 4,
     rows: [
@@ -155,8 +171,14 @@ describe('the remote steward pane', () => {
       reachable: true,
       result: rows[method as keyof typeof rows]
     }))
-    render(<StewardRemotePane environmentId="env-9" environmentName="Build box" />)
+    const { container } = render(
+      <StewardRemotePane environmentId="env-9" environmentName="Build box" />
+    )
     await waitFor(() => expect(remoteRead).toHaveBeenCalled())
+    // The projects read reaches the per-project controls: the row the host sent is rendered.
+    await waitFor(() =>
+      expect(container.querySelector('[data-steward-remote-project]')).not.toBeNull()
+    )
     // Mutation: drop the environment from the call → the desktop's own steward is queried instead.
     for (const call of remoteRead.mock.calls) {
       expect((call[0] as { environmentId?: string }).environmentId).toBe('env-9')
@@ -335,25 +357,25 @@ describe('the remote steward pane', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    expect(answers).toHaveLength(3)
+    expect(answers).toHaveLength(4)
     rerender({ id: 'env-B' })
     await act(async () => {
       await Promise.resolve()
     })
-    // B's three reads are in flight; a change frame for B arrives while A's reads are still pending.
+    // B's four reads are in flight; a change frame for B arrives while A's reads are still pending.
     act(() => result.current.reload())
-    expect(answers).toHaveLength(6)
+    expect(answers).toHaveLength(8)
     await act(async () => {
-      for (const gate of gates.slice(0, 3)) {
+      for (const gate of gates.slice(0, 4)) {
         gate.resolve(rows[gate === gates[0] ? 'steward.read.summary' : 'steward.read.decisions'])
       }
     })
     await act(async () => {
       await Promise.resolve()
     })
-    // Mutation: let the old `finally` consume the queued `again` → a seventh read with environmentId
+    // Mutation: let the old `finally` consume the queued `again` → a ninth read with environmentId
     // env-A follows, and its result can overwrite the rows B just produced.
-    expect(answers.slice(6).every((answer) => answer.environmentId === 'env-B')).toBe(true)
+    expect(answers.slice(8).every((answer) => answer.environmentId === 'env-B')).toBe(true)
   })
 
   it("starts a new environment from nothing instead of the old one's rows", async () => {
