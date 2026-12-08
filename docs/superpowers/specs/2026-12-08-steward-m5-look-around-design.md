@@ -1,0 +1,245 @@
+# Steward M5：只读「四处看看」—— 设计稿
+
+Status: **v0.5 已冻结（2026-12-08/09；v0.1→v0.5 四轮评审，第五轮确认 P0–P2 清零）**。冻结时按评审勘误两处（见 §9 末段）。实现计划另出。
+
+## 0. 上游依据与机制结论
+
+上游 Orca 的 bots 子系统有完整的 look-around（`src/main/bots/bot-look-around-*.ts` 约 20 个源文件 + CLI eval + 桌面/移动 UI）。核对后的机制五要素：
+
+1. **排程**：cron 式「Look around hours」；首次对话后一个间隔武装；同槽至多一次、睡过当天的槽醒后补一次、1 小时内抑制；更早日期槽丢弃。
+2. **执行**：look 是一次后台会话，**先记账再启动**，记录是权限判定依据。
+3. **只读面**：命令级 allow-list（程序+子命令白名单 + 参数级拒绝 + `gh` 只碰 github.com + 剥 shell 包装），拒绝在工具调用处执行。
+4. **限额与熔断**：单轮 `LOOK_RUN_LIMIT_MS = 10 min`（清醒时长）到点停、**超时算失败**；连续 `LOOK_FAILURES_TO_TURN_OFF = 10` 次失败关闭该 bot 的 Look around；睡眠错过与用量限制「既不算失败也不算成功」。
+5. **产出**：run 经 `orca bot suggest` 记录 `{title, why, ask, link}`；上游口径 per-run 5、80/400/2000、驳回 30 天、3 天过期（状态名 `replaced`）、总量 200、`seenAt` 未读。
+
+**我们只吸纳「定期只读巡查 → 产出待办建议」这一个机制**；拟人化部分不进（第七批 Ruling 1）。本稿与上游的差异都是刻意的，凡数字与状态名不同处标「本稿口径」。
+
+## 1. 定位
+
+M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己看一眼现场，把「接下来值得做的事」作为**建议**交给人——建议不是任务：不派发、不进执行；只有人点「开始」才变成一条 dispatch。
+
+关键落点（每一条都是 v0.1/v0.2 评审打回后重定的，理由见 §9）：
+
+- look 是 external source `'look-around'` 的 trigger；派发走 **ruleset v3 的 look 分支**（复用 `external-task` 规则位），固定模板 goal、**强制 `restricted` 权限**、强制 `readonly` 验收，**跳过草拟**（D-M5-1）。
+- **look 跑在项目自己的工作区**（项目 worktreeId 的路径、不建 per-task worktree、不建分支）——「看一眼现场」与「不往仓库里写东西」同时成立（D-M5-2）。
+- look run 的**身份**记在 `steward_tasks.source` 列（v14 迁移），重试/重判都继承（D-M5-3）。
+- **look 自身不写任何待办卡**（判定键 run→task.source，无行时回退 trigger.source，kind 白名单；系统健康卡——升级打断、判定滞留告警——按 §4.8 例外照写）；可见的只有 `look-timeout` / `look-paused` 两张 `note`（D-M5-8）。
+- **look 没有重试路径**：规则层豁免 + `refuse()` 入口关闭（拒绝即终局计失败）；不存在任何会以项目权限重跑 look 的路径（D-M5-7）。
+- 排程用 look 自己的「每天首醒一次」口径（D-M5-4）；预算走 §9（预算拒绝不出卡、不计失败——卡豁免统一后为真，D-M5-6）。
+- 建议进新表（D-M5-5）；生命周期见 §4.7。
+
+## 2. 目标 / 非目标 / 反目标
+
+**目标**
+
+- G1 定期只读巡查：每天（默认）醒着时看一次现场；睡过不多次补跑，dark wake 不跑，项目暂停时跳过且不消耗当天槽位。
+- G2 建议进账本：可解释、可驳回（30 天）、会过期（3 天）、不重复、每轮 ≤3（并发安全）。
+- G3 失败熔断：连续 10 次失败自动暂停 look 并可见（`note` + 设置页状态），可一键恢复。
+- G4 单轮硬上限：清醒 10 分钟到点停，reason `look-timeout`，`note` 一张；超时算一次失败。
+
+**非目标**：命令级 allow-list（只读押在 `restricted` 权限上）；人格/记忆/闲聊/移动端；自动执行建议。
+
+**反目标**：第二个收件箱（成功 look 零待办卡；失败不逐次出卡）；默认替任何人打开（默认关）；隐形花钱（§9 预算、拒绝无卡无连败）。
+
+## 3. 约束（底座事实，两轮评审逐条核正）
+
+- `steward_project_events.kind` 是 `TEXT NOT NULL`（`ledger/schema.ts:128`）；`steward_tasks`/`steward_runs` **没有** source 标记——look 身份需新列（§4.2）。
+- `DispatchAcceptance.readonly` 只影响提示词与结算判据（`dispatch-plan.ts:138-140`、`router/completion.ts:119-121`），**不是权限**；权限由项目级 `dispatchPermission(snapshot)` 派生（`router/evaluate.ts:176`），`standard→acceptEdits`（`dispatch-plan.ts:102-105`）。
+- 首次尝试的 run 一律 `ensureTaskWorkspace`：git 项目 `git worktree add -b steward/<uuid8>`，非 git 建 `runs/<taskId>/`（`router/runner-dispatch.ts:214-260`、`worktree/per-task-worktree.ts:66-113`）；只有放弃任务才清理。
+- run 结局：outcome 枚举 `evidence-passed | accepted | rejected | failed | not-verified`（`shared/steward-m3-types.ts:190-201`）；`accepted` 只由人工写入；自动成功止于 `evidence-passed` 且成功结算**必写一张 `evidence-passed` 待办卡**（`router/runner-settlement.ts:273-294`）。
+- **卡片写点不唯一**：router 侧走 `writeCard`（`runner-records.ts:143-211`；`recordEvidencePassed` 的 `evidence-passed`、`recordNotVerified`/`failClaim` 的 `router-error` 都经它）；直写 project event 的旁路有两条写入器（`appendProjectEventOnce` 与 watchdog 结算的 `insertProjectEventRow`），逻辑上共八处——`stalled`（`stall-watchdog.ts:48-58`）、`progress-stalled`（`progress-watchdog.ts:44-58`）、`interrupted`（`stop-and-settle.ts:118` 直写 + settled 分支经 `terminateRunForWatchdog → insertProjectEventRow`）、`launch-failed` 两处（`dispatch-failure.ts:198-205`、`record-launch.ts:295`）、launch-unclaimed 的 `router-error`（`record-launch.ts:237-247`）、窗口模式升级的 `interrupted`（`updater/update-interrupt.ts:59-72`）、判定滞留告警的 `stalled-claim` `router-error`（`router/reconcile-unjudged.ts:184-196`）。其中 `record-launch.ts:295` 发生在 run 行落库之前、不带 run/task 归属——look 无法在此被识别（§4.6 残差）。
+- 报告被拒的自动重试不经规则表：`refuse()` 直接 `startAttempt(retryIntent(...))`（`runner-settlement.ts:104-157,263-270`），`retryIntent` 权限取项目级。
+- 规则集 v2 = live `evaluate`（`router/ruleset-versions.ts:57-62`）；只有 v1 是冻结文件并被哈希测试钉住。改 `evaluate` 语义 = 改 v2 → 必须先把 v2 冻结、升 v3（C-M4-24）。
+- 草拟在 evaluate 之前：`runner.ts:160-170` 对 message/external 一律 `deps.draftPlan`。
+- watchdog stop reason 现为 `'silent' | 'no-progress'`，未知值被归一成 `'silent'`（`stop-and-settle.ts:44`、`watchdog-facts.ts:11,17-24`、`watchdog-scan.ts:64-75`）；`retractWatchdogTermination` 会删该 run 全部 watchdog 终止记录（`store-watchdog-writes.ts:73-90`）→ 每个 stopper 动手前必须查 `watchdogOf()`。
+- `appendProjectEventOnce` 的 dedupeKey 永久唯一（`schema.ts:140-142`）；`note` kind 的 `cardSpecOf` 为 null（`steward-decisions-cards.ts:101-164`），不在 PENDING、briefing 不计、无通知——只有项目详情 timeline 可见。
+- 项目/全局暂停不在准入（`admission.ts` 无暂停检查），在 `startGate`（`runner-dispatch.ts:63-72`）→ `holdAttempt` → `fail`（写 router-error 卡）。
+- `RELEASING_OUTCOMES` 不含 `evidence-passed`（`store-router-outcomes.ts:17-23`）→ origin claim 不自动释放。
+- 接班会未读锚是单一 `lastSeenStewardAt`（`client-ui-params.ts:133`）。
+
+## 4. 机制设计
+
+### 4.1 派发（D-M5-1）
+
+- look pass 到期写 external trigger（`source: 'look-around'`，`originKey` = 项目+本地日期槽，同槽重复到期只记一次、`externalId` 同 `originKey`），走既有准入与记账。
+- **跳过草拟**：`runner.ts` 的 `draftOf` 对 `source === 'look-around'` 返回 null（省一次最多 120s 的模型调用，也避免草拟抛错把 look 打进 `recordFailure` 路径）。
+- **ruleset v3**：在既有 `external-task` 规则内加分支（**位置不变**——保留在 `budget-stop` 之后，预算停止卡开着时按既有路径记录；**不新增规则名**，`RouterRule` 联合与 `--verify` 重写表不动）。分支条件 `trigger.source === 'look-around'`：
+  - `goal` = 固定模板（勘查目标：git status/log、PR/checks、失败测试线索、worktree 现状；不改文件；至多 3 条建议用 `steward suggest` 记录；没有就结束）；
+  - `permission: 'restricted'`（固定）；
+  - `acceptance = { criteria: [读类证据项], readonly: true }`（固定模板）。
+  - 既有 source 的决策内容/行数/顺序不变（分支键不可能命中旧触发器）；v3 的另一条 delta 见 §4.6 的 retry 豁免。
+
+### 4.2 工作区与身份（D-M5-2 / D-M5-3）
+
+- **工作区**：`workspaceOf` 对 `ctx.trigger.kind === 'external' && ctx.trigger.source === 'look-around'` 直接返回 `{ cwd: 项目路径, worktreeId: 项目 worktreeId }`——跑在项目自己的工作区里，**不建 per-task worktree、不建分支**。判定键必须用 trigger：首次（也是唯一一次）派发时 `intent.taskId === null`、task 行尚未插入（`runner-dispatch.ts:107-123` 先 mint UUID，`beginAttemptRun` 才落库），按 task.source 查不到（P2-5）。look 面对的就是未提交的现场（脏树是常态，不是错误）；「只读」因此也不需要清理策略。
+- **身份**：`steward_tasks` 加列 `source TEXT NOT NULL DEFAULT ''`（v14 迁移），dispatch 建 task 时从 trigger.source 写入；**任何**重判/重投递共享 taskId → 身份不丢（v0.2 的环境变量方案在 retry 上失效，此列取代之）。CLI、结算分支、卡豁免、上限检查、连败计数一律查 `task.source`。
+- **look 状态表** `steward_look_state`（每项目一行：`armedAt`, `lastLookAt`, `failureStreak`, `pausedAt`, `pausedReason`；v14）。设置（profile 的 `stewardLookAround { enabled, cadence }`）是人的意图，状态表是运行时事实。
+- **建议表** `steward_suggestions`（`id, projectId, runId, key, title, why, ask, link, status open|dismissed|expired|started, createdAt, resolvedAt`）。索引：唯一 `(projectId, runId, key)`；查询 `(projectId, key, status, resolvedAt)`。**不塞 `project_events.payload`** 的理由（v0.1 评审 P3-3 修正）：不是 payload 查不了（本仓库已在 SQL 用 `json_extract`），而是建议有独立状态机与 30/3 天窗口，专用表更合适；代价见 §6。
+
+### 4.3 只读的落点与信任边界（D-M5-4）
+
+- 只读的现实机制：**`restricted` 权限**（`--permission-mode default`，宿主 agent 执行）+ 结算强制「验收标准全为读类命令、不改文件不判绿」（readonly）。`readonly` 本身不挡写（P1-1），所以权限来自 v3 分支的强制 `restricted`。
+- 不移植上游命令级 allow-list。理由如实写（P2-7）：run 有 Bash，CLI 动词层的限额/驳回/凭据拒绝是**误操作防线，不是对抗性强制**；真实边界 = 宿主文件权限（agent 与用户同权限，能直接写账本）。这是全仓既有的信任模型（run 环境本就带 `ORCA_*`），不宣称 CLI 有强制力。
+- **待核（实现前真机探针）**：`restricted` 模式在 Claude agent 上是否真的挡住写盘改文件。验不过的降级：look 退化为「steward 进程机械扫描 + 规则模板生成建议，无 agent run」（G4/预算/连败按 run 的条目全部不适用，另记；连败改为扫描连续失败）。
+- 上游 policy 参数级拒绝清单留作未来加固参考。
+
+### 4.4 排程（D-M5-5）
+
+**本稿口径**（不是 schedule-adapter 的补发语义）：look 一天至多一次（`cadence: 'daily'`，预留 `'hourly6'` 首版不实现）。
+
+- due 判定在分钟 tick、`settled()` 为真时：`enabled` 且未暂停（**look 的 pausedAt，以及项目 autoPause/全局暂停——任一暂停都跳过且不更新 `lastLookAt`，不消耗当天槽位**）、`lastLookAt < startOfLocalDay(now)`、无 look 在跑。
+- 睡过整天不补跑（`lastLookAt` 在 run 开始记账时更新，失败不回退；醒来后当天首趟照常 due 一次）。
+- 与 schedule-adapter 的区别明写：schedule 补发所有睡过时点（每 pass ≤3）；look 只保证「每天醒着时看过一眼」。
+
+### 4.5 单轮上限（D-M5-6）
+
+- look pass 每分钟检查 **in-flight（launching/running/recovering 全集；launching 的假死由既有 launch 失败/回收路径收尾，10 分钟上限作用于 running/recovering）** 的 look run：清醒时长按与 `silenceOf` 相同的记账方式、起点取 `run.startedAt`（`types.ts:65`——**不是** `runPlate` 的静默起点，后者每个事件都会重置、会把上限拖成永不触发）；超 10 min → 走 `stopAndSettle` 停止；接线复用 `watchdog-scan` 的 `act`（它已封装 stop admission 与 cardKey），不另造一套停止路径（P3-7）。为此给它**加性扩展**：`StopAndSettleInput.reason` 联合加 `'look-timeout'`、新增可选的卡片覆盖（kind `note`、key `look-timeout:<runId>`；`WatchdogSettleInput.card` 本就是可选覆盖，note 不受限）；`watchdog-facts` 归一化按**显式成员**携带（未知仍回退 `'silent'`——不原样放脏串）；`watchdog-scan.ts:64-76` 的 cardKey/act 联合同步扩。reason 的全部收窄点：`stop-and-settle.ts:44`、`watchdog-facts.ts:11,17-24`、`watchdog-scan.ts:64-76`。
+- 防双杀：look pass 动手前查 `watchdogOf(runId)`（有任何终止记录即跳过），与 watchdog 的「一条记录一份」共用同一守卫；10 min ≪ 120 min 静默判据，两路不同因。
+- **超时计一次失败**；`look-timeout` 是 look 的终局：无 outcome、无 retry（§4.6）。**progress watchdog 对 look run 整体跳过**（阶段一提醒也不写——look 的失败由连败卡与上限卡承担，P1-C）。
+
+### 4.6 失败、熔断与重试（D-M5-7）
+
+**失败计数只有一个事实来源、且按 runId 幂等**：look pass 的**终局分类器**是唯一写 `steward_look_state.failureStreak` 的地方。每个 tick 对每个已终局（非 in-flight）的 look run 做一次结局分类；分类与闸（`lastClassifiedRunId`，单槽——**假设**同一时刻至多一个未分类的终局 look run；实现为扫描+闸在同一事务、只分最旧的一个）的读写在同一个 `BEGIN IMMEDIATE` 事务里，同事务一并读该 run 的 outcome 与挂起判定。**结算屏障（P1-1）**：run 终局但名下仍有 `stage='pending'` 的判定（claim 时写入 runId）时不分类——结算的成功路径要 `await ctx.deps.acceptance(...)`（`runner-settlement.ts:83`，一次真实模型会话，上限 120s，`router-session.ts:50`），这段窗口 run 已终局、outcome 未落地，没有屏障会把最常见的成功 look 误计成失败且被闸锁死；唯一例外：该 pending 判定已达滞留口径——按**年龄**判定 `decision.at ≤ now − STALLED_CLAIM_MINUTES`（10 分钟，`reconcile-unjudged.ts:155`；boot 已写 `stalled-claim` 卡作为「或」条件——崩溃重启时判定尚年轻、卡片未写，也终会被年龄放行，分类器不依赖 boot 副作用）→ 视为结算已死，正常分类。分类互斥、按优先级如下：
+
+- **清零**：outcome `evidence-passed`。（`accepted` 对 look 不可达——没有 evidence-passed 卡，人无从 accept；如出现按成功处理。）
+- **+1**：outcome `failed` / `not-verified`（`rejected` 对 look 不可达——refuse 分支写 failed；若出现按 +1）。这一条接住此前分散列出的多种形态且**恰好一次**：报告被拒后的终局 failed；spawn 失败（`launch-failed` 卡被豁免后 `failClaim` 的 `owned=false`、`endedFailed=true` 会补写 outcome failed——非 look 因卡在而 `owned=true`、不写 outcome，这个形态差异正是豁免造成的，闸让它只计一次）；operator_close 无报告（`evaluate-escalation.ts:68-75` 恒返回 router-error escalation，卡豁免但结论照走，`escalationOutcome` 写 `not-verified`——不再另设「无报告」计法）；full 权限项目里 `look-timeout` 之后的 boot 重判（`evaluate-escalation.ts:84-101` 的 decision-pending 分支，`watchdogEnded` 返回 failed）。
+- **+1**：run 终止于 `look-timeout`（停止记录标明的超时；标准项目里它无 outcome，被这里接住；full 项目后续重判写 outcome failed 时闸已拦）。
+- **+1**：无 outcome 的终局且不属于下面的豁免类——`ended-unjudged`（含 `escalateUnjudged` 的证据读不出、静默看门狗 kill、升级打断的 look：一次什么都没产出的 look 按失败计）。
+- **不动**：`deferred` / `merged` / `host_pressure` / `refused:*`（`refused:'unmapped_permission'` 对固定 restricted 不可达）；预算拒绝、准入拒绝、暂停 hold、睡过槽位——这些没有 run，分类器看不到，天然不动。
+- 连续 10 次 → `pausedAt/pausedReason` + `note`（key `look-paused:<pausedAt>` 按代次滚动）；设置 `enabled` 保持人的原值；设置页「重新开启」经新 RPC 清 `pausedAt`。
+
+判定的互斥由分类器的分支次序保证，不靠各写点自律；A-M5-4 用三条重叠场景钉住（spawn 双重、timeout 后重判、无报告）——删闸任一处即红。
+
+**look 没有重试路径**（两个入口都关）：
+
+- 规则层：v3 的 delta——`retry-run` 豁免 look task（`retryWanted` 谓词里按 task.source 排除；只改这一谓词，`budget-stop` 对 look 的队列语义一并按「无 retry」处理，两处一致）。
+- `refuse()` 入口：报告被拒时按 task.source 分支——look 直接以 `failed` 终局结算（不 `startAttempt`、不经过 `retryIntent`）。分支必须放在 `refuse()` 最前（veto/budget 分支之前，`runner-settlement.ts:104-136`）：晚了的话，预算耗尽时被拒的 look 会走 budgetReached 入队（silentDeferral + rejected outcome），队列里的 look retry 因规则层豁免永不执行、连败也不递增（P3-4）。**任何** look 重判路径都不得以项目权限重跑（P1-B）。
+- **派发收口（P1-2）**：权限在 `planDispatch` 单点强制——按 `intent.taskId` 查 task，`source === 'look-around'` 时**强制 `permission: 'restricted'`**。这条覆盖规则层之外的人工入口：`retry-run` 对 `retry-once` 直接放行、根本不查 `retryWanted`（`evaluate.ts:85-87`）、权限取项目级 `dispatchPermission(snapshot)`（`evaluate.ts:107`），而升级 `interrupted` 卡与 `stalled-claim` 卡恰好都是 `retry-once` 的可点入口（`runner-human.ts:190-199`）——不设这一处，系统卡就把 look 以项目权限重跑的口子打开了。首跑 `intent.taskId` 为 null，v3 分支已给 restricted。
+- boot 重投递（reconcile-unjudged）：重判已有 run 的结算同样走 v3 分支与卡豁免；身份在 task 列上，不丢；结算结果回到上面的分类器。
+- **残差**：启动在 run 行落库前就死亡（`recordLaunchFailure`，`record-launch.ts:280-303`）时没有任何 run/task 归属，无法判定是 look；它写的项目级 `launch-failed` 卡保留（一次真实启动失败的信号），也不进 look 连败（没有 run 可分类）。验收不为它写红用例。
+
+### 4.7 建议的写入与生命周期（D-M5-8）
+
+- CLI：`orca steward suggest --title … --why … --ask … [--link …]`，handler 落 `src/cli/handlers/steward`；`ORCA_STEWARD_RUN/TASK` 定位，task.source 判 look 身份。
+- 写入在**一个 `BEGIN IMMEDIATE` 事务**里：task.source 是 look；run 结局未定；本轮已建议 < 3；`(projectId, runId, key)` 不撞唯一索引；键不在 30 天驳回窗（`status='dismissed' AND resolvedAt > now-30d`，走 `(projectId, key, status, resolvedAt)` 索引）；secret-like 拒绝；长度（本稿口径 title ≤120、why ≤500、ask ≤500）。并发以唯一索引为准（P2-9）。
+- **key 归一化**（防换写法绕过驳回窗）：`link ?? title`；link 归一化为 `host 小写 + 去尾斜杠 + 去 #fragment`；title 去首尾空白。dismissed 行**永久保留**（窗口依赖它们）。
+- 生命周期：驳回 → `dismissed`；open 超 3 天 → `expired`（pass 每轮幂等清理）；「开始」→ 以 `ask` 为 goal 进 compose（人可改）→ `started`。状态名用 `expired`（上游 `replaced`）。
+- 未读：建议区自带「区上次打开时间」，存在视图层设置（新键，随 IPC schema 一起加）；不新增账本列（P3-4）。
+- 可见面（P3-2 如实写）：`note` 不是卡（无 cardSpec、不进 PENDING、briefing 不计数、无通知），只在**项目详情 timeline** 出现；因此 G3/G4 的可发现性 = 设置页「四处看看」区显示暂停状态与原因 + timeline 行。若用户要求更强提醒，另开（Q-M5-6）。
+
+### 4.8 结算与卡豁免（D-M5-9）
+
+- **判定键（P2-1/P2-5 修正）**：单点 helper「这个 claim/run 是不是 look」按次序——有 run 行按 run→task.source；只有 taskId 按 task.source；**两者都没有时回退 `trigger.kind === 'external' && trigger.source === 'look-around'`**。三类前置失败（派发时预算拒绝、首次 attempt 的暂停 hold、`planDispatch` 无计划）时 run/task 行都不存在——预算拒绝的事务会把 task 插入一起回滚（`store-router-dispatch.ts:99-129`）、hold 发生在建行之前——只有 trigger 可判；没有这条回退，A-M5-6 的「预算拒绝无卡」必落空。
+- **kind-aware**：豁免按 kind 白名单（`decision-pending`、`evidence-passed`、`interrupted`、`router-error`、`launch-failed`、`stalled`、`progress-stalled`），**`budget-stop` 保留**——§4.1 明确 look 遇规则层 budget-stop 走既有路径记项目级日卡，一刀切会把它也吞掉、与 §4.1 矛盾。
+- **接入点**：`writeCard` 一处（覆盖 router 侧全部卡 kind，含 not-verified 与 failClaim 共用路径）+ 五个直写旁路（`stalled`、`progress-stalled`、`interrupted` 的 stop-and-settle 两处、`launch-failed`（dispatch-failure）、launch-unclaimed 的 `router-error`）——look 的这些卡全部不写。`interrupted` 的例外是 look 自己的超时停止：走 §4.5 的 note 覆盖而不是这张卡。`launch-failed`（record-launch 预 run 路径）无归属不可判，为已声明残差（§4.6）。
+- **返回值（P3-3）**：豁免时 `writeCard` 返回 null（签名 `number | null`），`recordEscalation`/`refuse`/`failClaim`/`recordNotVerified` 在 null 时省略 `produced.escalation`——同类调用点（`recordMerged` 与 escalate* 系列）一并处理；不能返回 0，那会让决策记录一张不存在的卡。
+- **派发收口（P1-2）**：look 重跑的权限在 `planDispatch` 单点强制 `restricted`（§4.6）——规则层重试、人工 retry-once（系统卡 `interrupted`/`stalled-claim` 的「再试一次」）、将来任何入口都过这一处，不靠各入口自律。
+- **系统健康卡例外（P2-2）**：「look 不写自己的卡」不覆盖系统卡——窗口模式升级给 open run 写的 `interrupted`（`updater/update-interrupt.ts:59-72`）与判定滞留的 `stalled-claim` `router-error`（`router/reconcile-unjudged.ts:184-196`，滞留阈值 `STALLED_CLAIM_MINUTES = 10` 分钟）照写：人确实该知道升级打断了 run / 判定机器卡住了。A-M5-7 的「零 pending 卡」就此措辞为「look 自身零卡，系统卡除外」。
+- 成功 look 的账本事实保持完整：outcome `evidence-passed` 照写、决策照记、`origin claim` 在 look 结算时**显式释放**（`RELEASING_OUTCOMES` 不含 evidence-passed，P3-4；`releaseOriginClaimsOfRun` 是模块函数，§6 为此新增 store 方法，避免每天一条永不释放的 claim）。
+- 既有非 look 路径零改动（判定函数对非 look 恒 false）。
+- v1 **不跨远端**：建议与 look 状态不进 remote projection（新表不登记远端白名单；远端看到的是既有视图，不含 look 区）；如将来要跨，另出 DTO（P3-3）。
+
+## 5. 验收（每条注明判别点）
+
+- A-M5-1 派发：look 分支 intent = 固定 `restricted` + `readonly` + 模板 goal（判别：把 v3 分支退回项目级派生 → 红）；跳过草拟（draftPlan 调用数 0，判别：删 draftOf 分支 → 记录到一次草拟调用/其抛错路径 → 红）；非 look external 的决策与冻结 v2 逐字节一致（判别：对照冻结副本，不是自己比自己——P2-1）。
+- A-M5-2 工作区：look run 的 cwd = 项目工作区、**零 worktree/分支创建**（判别：删 workspaceOf 的 trigger 分支 → worktree/分支创建断言红）；脏树可见（fixture 放一个未提交文件，look 的 status 证据能看到）。
+- A-M5-3 建议链：3 条后第 4 条拒；run 内同键拒；30 天驳回窗拒、第 31 天放行；secret-like 拒；非 look 调用拒；并发同键唯一索引只留一行；key 归一化（同 link 换尾斜杠/大小写 host 被当作同键）。
+- A-M5-4 熔断与幂等：9 连败不停；第 10 连败暂停 + note；**10 次成功不触发**；deferred/预算拒绝/准入拒绝不动连败；重新开启清零；第二次熔断出新卡。幂等三重叠逐一判别（删 `lastClassifiedRunId` 闸或其事务 → 红）：spawn 失败只计 1（非 look 对照：卡在、outcome 不写）；full 项目 timeout 后 boot 重判为 failed 只计 1；operator_close 无报告（not-verified）只计 1、无额外「无报告」加计。静默看门狗杀与升级打断的 look 走 ended-unjudged 计 1。结算屏障判别：acceptance 挂起（假会话慢于一个分类 tick）→ 该 run 不被计数，evidence-passed 到达后清零（判别：删屏障 → 慢成功被计 +1 且被闸锁死，红）。
+- A-M5-5 单轮上限：清醒 10 分钟到点停、reason `look-timeout` 落账不被吞成 silent、note run 级键；超时 +1 连败；**progress watchdog 对 look 零卡**（构造 look 内连续命令失败 → 无 progress-stalled）。
+- A-M5-6 预算与暂停：派发时预算拒绝（run/task 行都不存在）→ 无卡、无连败变动（判别：删 §4.8 的 trigger 回退键 → 项目级 router-error 卡出现，红）；规则层 budget-stop 的项目日卡**保留**（判别：把 budget-stop 错误地纳入豁免白名单 → 日卡消失，红）；首次 attempt 的暂停 hold 同样无卡；项目/全局暂停 → 跳过、不消耗槽位（判别：删暂停检查 → lastLookAt 被更新，红）。
+- A-M5-7 结算与卡豁免：成功 look **零 pending 卡**（look 自身；系统卡——升级打断的 `interrupted`、判定滞留的 `stalled-claim`——按 §4.8 例外照写；判别：构造升级/滞留 → 卡被吞则红）且 outcome 仍记；失败 look（not-verified / spawn 失败 / 停止）**逐路径**无卡（判别：逐个删除豁免点对应用例红）；豁免时决策的 `produced.escalation` 必须缺席（判别：返回 0 而非 null → 决策引用不存在的卡，红）；两个完整系统里够不到的旁路（`stalled`、launch-unclaimed）在 helper/单元级构造（直接调 stall scan 让 look run 静默 ≥120 分钟、构造 takeover 失败）断言无卡；非 look 成功仍出 evidence-passed 卡（隔离性）；look 结算释放 origin claim。
+- A-M5-8 重试闭路：报告被拒的 look **不自动重跑**、不以项目权限起任何 run（判别：删 refuse 分支 → 出现 retry intent 且权限为项目级，红）；规则层 retry-run 对 look 不生效（判别：删 v3 豁免 → retry-run 决策出现，红）。人工入口：在 look run 的 `interrupted`/`stalled-claim` 卡上按 retry-once → 派发的重跑 intent 必须是 `restricted`（判别：删 planDispatch 收口 → 以项目权限重跑，红）。
+- A-M5-9 eval 旅程：到期 → trigger 记账 → intent（restricted/readonly/模板/跳过草拟）→ 假结算 evidence-passed → 无卡、look 状态成功、claim 释放。eval 的 dispatch double 不启动进程，旅程止于派发与结算（如实边界）；建议写入的判别在 handler 级（真账本 + 假 env）。
+
+## 6. 改动面（如实的加性扩展清单）
+
+**共享类型**：`RouterTrigger.source` / `ExternalTriggerFacts.source` 扩联合（`steward-m3-types.ts:125`、`router/rules.ts:80`）；设置类型加 `stewardLookAround`；视图类型加建议与 look 状态；`stop-and-settle` 的 reason 联合三处（上述 §4.5）。
+
+**规则与结算**：**v2 冻结**（把今天的 `evaluate`/`rules`/`evaluate-escalation` 复制为 `ruleset-v2-*`，`RULESET_VERSIONS[2]` 指向冻结副本，`CURRENT_RULESET_VERSION = 3`；要改的是版本断言与清单——`CURRENT_RULESET_VERSION === 2` 断言、冻结版本清单 `[1,2] → [1,2,3]`、新增 `ruleset-v2-*` 哈希测试；`ROUTER_RULE_TABLE` 长度不变、保持 8，v3 不新增规则名——P2-1/P3-5，与 v3 同提交）；`external-task` 内 look 分支；`retryWanted` 的 look 排除；`refuse()` 最前的 look 终局分支；`planDispatch` 的 look 权限收口（强制 restricted）；`runner.ts` 的 `draftOf` 跳过；`writeCard` 的 look 豁免（trigger 回退判定 + kind 白名单 + `number | null` 返回）与 `recordEvidencePassed`/`recordNotVerified`/`failClaim`/`launch-failed`（dispatch-failure）/`stop-and-settle`/`progress-watchdog`/`stall-watchdog` 的接入与 note 覆盖；`workspaceOf` 的 look 分支（trigger 判定）；`toStewardTask` 映射与两处 task SELECT、`insertTask`、`beginAttemptRun` 的 task 入参；look 结算分支的 origin claim 释放；look pass 的停止接线复用 `watchdog-scan` 的 `act`。
+
+**look pass**（新模块：排程/上限检查/终局分类与暂停/过期清理/note 卡）；`steward suggest` CLI handler；RPC：建议 list/dismiss/start、`clearLookAroundPause`、建议区未读设置键；profile 设置块。
+
+**账本 store 方法（P2-4）**：`getTask(id)`（现在只有 `listTasks()`）；`steward_look_state` 的 upsert/读、终局分类事务（含 `lastClassifiedRunId` 幂等闸；同事务读该 run 的 outcome 与挂起判定——§4.6 的结算屏障）、暂停清除；终局 run 扫描用 `listRuns()` 的有界 limit（不每分钟扫全账本）；`steward_suggestions` 的事务化 suggest（`runSerializedWrite` 是 protected、没有公开裸事务 API——新方法内部完成 source 校验、outcome 未定、每轮计数、唯一索引与 30 天窗）、list/dismiss/过期清理；look 结算的 origin claim 释放（`releaseOriginClaimsOfRun` 是模块函数、`RELEASING_OUTCOMES` 不含 evidence-passed——新增 store 方法而不是改释放集合，改集合会动非 look）。
+
+**迁移 v14**：`LEDGER_SCHEMA_VERSION=14`；`UpgradeSource` 加 `13`（`migration-steps.ts:18-25`）；**1..12 每个 tier 数组末尾追加** `...MIGRATE_V13_TO_V14_STEPS` 并新增 `13:` 条目；`LEDGER_TABLES_ADDED_IN` + `LEDGER_TABLE_COLUMNS`（新表列 + `steward_tasks.source`）；`CREATE_LEDGER_SQL`（task DDL + 新表 DDL）。
+
+**渲染层**：设置块（开关/cadence/重新开启/暂停状态）；「四处看看」建议区；i18n ×11。
+
+**远端投影**：v1 不跨远端（不登记新表白名单、不加 DTO——P3-3 如实声明，而不是「按既有权登记」）。
+
+## 7. 开放问题（需用户拍板）与降级出口
+
+- Q-M5-1 cadence 与默认开：建议默认关、开启后每天 1 次。
+- Q-M5-2 展示位置：Steward 页「四处看看」区；接班会是否加「建议 N 条」一行（需新视图字段，P3-3）。
+- Q-M5-3 「开始」语义：先进 compose，不一键直达。
+- Q-M5-4 权限：v3 强制 restricted；真机探针验不过 → 机械扫描降级形态（无 agent run）。
+- Q-M5-5 成本：无独立预算，走 §9。
+- Q-M5-6 手动「现在看看」入口与更强提醒：首版不提供（重开即恢复）；需要时另加。
+
+## 8. 留给实现者的判断
+
+- v14 迁移按 §6 的注册点清单逐一落实（漏一个 tier，从该版本升级的文件会停在 v13）。
+- 终局分类器的状态枚举按 `run-states.ts` 现状落地（deferred/merged/host_pressure 等的判别语义），分类与闸在同一个事务里。
+- `steward suggest` 参数形状、secret-like 规则集（保守，可误拒不可漏放）。
+- `note` 文案与本地化；look pass 模块边界（复用 minute tick）。
+- 冻结 v2 的目录命名与哈希测试接法按 `ruleset-versions.test.ts` 现状。
+
+## 9. 评审处置记录
+
+**v0.1 → v0.2（第一轮）**：P0 零；P1-1 readonly≠权限、P1-2 失败定义会自熔断、P1-3 成功必写待办卡——全部核实成立并重写；P2-1..9、P3-1..6 逐条处置见 v0.2 交付说明（此处从略）。
+
+**v0.2 → v0.3（复评）**：新 P1-A/B/C 与 P2-1..9 全部核实成立，处置如下：
+
+| 编号 | 问题                                                               | 处置                                                                             |
+| ---- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| P1-A | 首次尝试必建 per-task worktree+分支；look 看到的是干净检出不是现场 | §4.2 新增 workspaceOf 的 look 分支（项目自己的工作区、零 worktree/分支）；A-M5-2 |
+| P1-B | `refuse()` 绕过规则层自动重试且用项目权限                          | §4.6 refuse() 按 task.source 终局；「look 无重试路径」成为不变量；A-M5-8         |
+| P1-C | 卡片写点至少七处，§6 只列结算一处                                  | §4.8 统一豁免（单一 helper + 六个旁路）；A-M5-7 逐路径判别                       |
+| P2-1 | v3 前提：必须先冻结 v2，否则 --verify 漂移、A-M5-2 恒真            | §6 冻结 v2 与 v3 同提交；A-M5-1 对照冻结副本                                     |
+| P2-2 | 「跳过草拟」落在 runner 而非规则集                                 | §4.1 draftOf 跳过 + §6 列入                                                      |
+| P2-3 | 规则位/名字未钉；越过 budget-stop 的预算语义                       | §4.1 复用 external-task 原位、不新增规则名                                       |
+| P2-4 | 10 分钟停的卡片要求与 stop-and-settle 固定 interrupted 冲突        | §4.5 卡片覆盖 + reason 联合扩展 + watchdogOf 预检查                              |
+| P2-5 | 失败计数事实来源未定（状态 vs outcome 混用）                       | §4.6 单点写 look_state，逐结局列明；无报告 ended 计失败；accepted 不可达说明     |
+| P2-6 | v14 注册点太笼统                                                   | §6 逐点列全（UpgradeSource、每 tier 追加、映射与 SELECT、CREATE DDL）            |
+| P2-7 | 30 天窗 SQL/并发不完整                                             | §4.7 索引 + BEGIN IMMEDIATE + key 归一化 + dismissed 永久保留                    |
+| P2-8 | 验收仍有恒真/不可达；缺三条判别                                    | §5 重写并补 refuse/无报告/逐路径无卡三条                                         |
+| P2-9 | look pass 与项目/全局暂停交互未处理                                | §4.4 暂停跳过且不消耗槽位；A-M5-6                                                |
+| P3-1 | reason 收窄点漏列                                                  | §4.5 三处全列；未知仍回退 silent                                                 |
+| P3-2 | note 不是卡，可见面有限                                            | §4.7 如实写可见面；Q-M5-6 留更强提醒                                             |
+| P3-3 | 远端投影表述不实；未读新键无落点                                   | §4.8/§6 v1 不跨远端，未读键随 IPC schema 加                                      |
+| P3-4 | evidence-passed 不释放 origin claim                                | §4.8 look 结算显式释放                                                           |
+| P3-5 | 暂停层次（准入 vs startGate）说错                                  | §4.4 按 startGate 事实改写                                                       |
+| P3-6 | §9 两条「已处置」与代码不符                                        | 本表如实重列：P1-3/P3-6 的完整处置在 v0.3 的 §4.8/§4.6                           |
+
+**v0.3 → v0.4（第三轮）**：P0/P1 清零；5 条 P2、7 条 P3 逐条处置（P2 均经控制器对代码复核成立）：
+
+| 编号 | 问题                                                                                                                                    | 处置                                                                                                                                  |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| P2-1 | 豁免判定键按 task.source 覆盖不了三类无 run 无 task 的前置失败（预算拒绝、暂停 hold、planDispatch 无计划）；且一刀切会吞 budget-stop 卡 | §4.8 判定键三层次（run→task→trigger 回退）+ kind 白名单保留 budget-stop；A-M5-6 两个方向的判别                                        |
+| P2-2 | 写卡点清单缺 update-interrupt（升级 interrupted）与 reconcile-unjudged（stalled-claim），二者带归属写 pending 卡                        | §3 补两处（逻辑共八处、两种写入器）；§4.8 声明为**系统健康卡例外**照写；A-M5-7 措辞改「look 自身零卡，系统卡除外」                    |
+| P2-3 | 连败计数无幂等单点：spawn 豁免致 outcome 二次计、timeout 后 full 项目重判、无报告口径与代码相反（not-verified 已覆盖）                  | §4.6 重写为 look pass 终局分类器单点 + `lastClassifiedRunId` 幂等闸；删「无报告」独立计法（并入 not-verified）；A-M5-4 三重叠逐一判别 |
+| P2-4 | §6 缺 store 级落点：suggest 单事务、look_state/suggestions 读写、origin claim 释放、按 id 取 task                                       | §6 新增「账本 store 方法」段，逐项列明                                                                                                |
+| P2-5 | workspaceOf 判定键不可用（首次派发 task 行未插、intent.taskId 为 null）                                                                 | §4.2 改 trigger 判定；A-M5-2 判别改为删 trigger 分支                                                                                  |
+| P3-1 | stop-and-settle 的 settled 分支经 insertProjectEventRow、非 appendProjectEventOnce                                                      | §3 改为「直写 project event 两条写入器」并分列两处                                                                                    |
+| P3-2 | look pass 只查 running 会漏 recovering；静默看门狗杀 look 的计数未写                                                                    | §4.5 改 in-flight（running/recovering）；§4.6 ended-unjudged 覆盖看门狗杀                                                             |
+| P3-3 | 豁免后 writeCard 的返回值进 produced 会记录不存在的卡                                                                                   | §4.8 返回 null、调用方省略 produced；§6 列签名变更；A-M5-7 判别                                                                       |
+| P3-4 | refuse() 的 look 分支若晚于 budget 分支会入队且永不执行                                                                                 | §4.6 明确「放在 refuse() 最前」                                                                                                       |
+| P3-5 | v3 不新增规则名，长度断言应保持 8                                                                                                       | §6 措辞修正为版本断言与冻结清单                                                                                                       |
+| P3-6 | escalateUnjudged 无 outcome 无卡，未归类                                                                                                | §4.6 ended-unjudged 覆盖，计 +1                                                                                                       |
+| P3-7 | look pass 复用 stopAndSettle 的接线点未写                                                                                               | §4.5/§6 明确复用 watchdog-scan 的 act                                                                                                 |
+
+**v0.4 → v0.5（第四轮）**：P0/P2 清零；2 条 P1、6 条 P3 逐条处置（P1 均经控制器对代码复核成立）：
+
+| 编号          | 问题                                                                                                                                    | 处置                                                                                                                                                        |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1-1          | 分类器缺结算屏障：run 终局后 acceptance（上限 120s）未落地前，60s tick 会把慢成功的 look 误计 ended-unjudged 且闸锁死清零               | §4.6 分类前置屏障：run 名下仍有 pending 判定不分类（滞留口径除外：按年龄 `STALLED_CLAIM_MINUTES = 10` 分钟，卡存在为「或」条件）；A-M5-4 慢 acceptance 判别 |
+| P1-2          | 系统卡（interrupted/stalled-claim）是 retry-once 的可点入口；`retry-run` 对人工动作不查 retryWanted、权限取项目级 → look 以项目权限重跑 | §4.6/§4.8 派发收口：`planDispatch` 按 intent.taskId 查 source，look 强制 `restricted`（单点覆盖全部入口）；A-M5-8 人工入口判别                              |
+| P3-1          | A-M5-7 例外判别写反（「卡在，红」应为「卡被吞则红」）                                                                                   | §5 措辞修正                                                                                                                                                 |
+| P3-2          | §4.5 in-flight 漏 launching                                                                                                             | §4.5 写全集并注明 launching 交给既有 launch 失败路径                                                                                                        |
+| P3-3          | `awakeSince(run.at)` 字段名错；不得用 runPlate                                                                                          | §4.5 改 `run.startedAt` 并写明 runPlate 的重置陷阱                                                                                                          |
+| P3-4          | 单槽闸假设未写明                                                                                                                        | §4.6 写明「至多一个未分类终局 run」假设与扫描+闸同事务、只分最旧                                                                                            |
+| P3-5          | rejected outcome 未归类                                                                                                                 | §4.6 +1 条注明 rejected 对 look 不可达、若出现按 +1                                                                                                         |
+| P3-6          | 返回值影响的调用点未列全                                                                                                                | §4.8 补 recordMerged 与 escalate* 系列                                                                                                                      |
+| （P2-4 补注） | store 方法段缺一句                                                                                                                      | §6 分类事务内一并读 decisions/outcome，终局扫描用有界 limit                                                                                                 |
+
+**v0.5 冻结（第五轮）**：评审确认 P0/P1/P2 全清、可冻结。冻结时按勘误改两处：其一，滞留阈值是 `STALLED_CLAIM_MINUTES = 10` 分钟（非 30；`reconcile-unjudged.ts:155`），§4.6/§4.8/§9 三处已改；其二，屏障例外按**年龄**判定（boot 卡片作「或」条件），不依赖 boot 副作用——崩溃重启时判定尚年轻、卡片未写，也终会被年龄放行。

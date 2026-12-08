@@ -3020,3 +3020,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **测试与判别力**：新增/改动测试——主进程 5 例（labels 大小写、翻转型无卡、畸形配置 fail-closed、actors 判别夹具重写、既有断言收紧）；UI 8 例（ref 去重跨项目、不同拼写、拒绝提示×2、取消、空草稿不报红、IM 成功编辑、身份组合、手写重复可改名）；eval 4 处断言收紧 + harness getter。受影响套件：node 6 文件 29/29；渲染层 3 文件 46/46；页面 2 文件 44/44。变异：①M1 去重退回旧口径（字符串+project）→ 仅跨项目用例红，cp+sha256 还原（`77808790…`）；②三个 node 修复按 TDD 先红（labels 大小写零派发、翻转型出卡、畸形配置全放行）后绿。
 
 **验证**：localization 复合门 exit 0（3 新键 ×11 语言）；tc:node 19,879 / tc:web 16,046 文件 0 错；changed-quality since `86e28caa16` 九路 0 发现（23 文件）；完整 42 步 lint 闸门 **42/42 通过**（825.0s，日志 /tmp/full-gate-91.log）。守卫本体复跑 8 处 OK。未 push、未提 PR。
+
+### 第九十二批（2026-12-09，M5「四处看看」设计稿：五轮评审后冻结）
+
+**背景**：用户「同意」——授予的是为 M5 候选功能「只读四处看看」立设计口子的授权，**不是 push 授权**（本地 main 领先 origin 8,000+ 笔的既定状态不变，本批起止均未 push、未提 PR）。产出为设计稿 `docs/superpowers/specs/2026-12-08-steward-m5-look-around-design.md`（仓库 `.gitignore` 忽略 `docs/**`，按 M4 先例 `git add -f` 强制纳入跟踪）。按仓库设计评审纪律：独立只读评审 subagent 循环评审 → 修稿 → 复评，P0–P2 清零才冻结；未写任何生产代码（实现计划另出，待设计冻结后另行起草）。
+
+**机制要点**（v0.5 定稿）：look 是 external source `'look-around'` 的 trigger，派发走 ruleset v3 的 external-task 内 look 分支（固定模板 goal、强制 `restricted` 权限、强制 readonly 验收、跳过草拟）；**跑在项目自己的工作区**（不建 per-task worktree/分支）；身份记在 `steward_tasks.source` 新列（v14 迁移，含 look_state/suggestions 两张新表）；**look 自身零待办卡**（writeCard 单点 + 五个直写旁路按 kind 白名单豁免，budget-stop 保留；系统健康卡——升级 interrupted、判定滞留 stalled-claim——声明例外照写）；**look 没有重试路径**（拒绝即终局、规则层 retry-run 豁免、任何入口的权限都在 planDispatch 单点强制 restricted）；连败收敛为 look pass **终局分类器**单点（`lastClassifiedRunId` 幂等闸 + **结算屏障**：run 终局但名下判定仍 pending 时不分类，滞留例外按年龄 `STALLED_CLAIM_MINUTES = 10` 判定）；10 分钟清醒上限走 stopAndSettle 的 `'look-timeout'` reason + note 卡覆盖；建议经 `orca steward suggest` 单事务写入（唯一索引 + 30 天驳回窗 + 3 天过期）。§5 验收 A-M5-1..9 逐条带红用例判别点。
+
+**评审轮次**（同一评审 subagent 循环，全程只读；每条 P2/P1 控制器均对代码独立核实后才采纳）：
+
+- 第一轮（v0.1→v0.2）：0 P0 / 3 P1（readonly≠权限、失败定义会自熔断、成功必写待办卡）/ 9 P2 / 6 P3；
+- 第二轮（v0.2→v0.3）：3 新 P1（首次派发必建 per-task worktree 与分支、`refuse()` 绕过规则层以项目权限重试、卡片写点至少七处）经复核全部成立；8 P2 / 6 P3；
+- 第三轮（v0.3→v0.4）：P0/P1 清零；5 P2（豁免键够不到无 run/task 的三条前置失败且会吞 budget-stop、连败计数三重叠、store 落点缺项、workspaceOf 判定键不可用、写卡点漏 update-interrupt/reconcile-unjudged）+ 7 P3；
+- 第四轮（v0.4→v0.5）：P0/P2 清零；2 P1（分类器缺结算屏障——慢 acceptance 窗口会把成功 look 计成失败且闸锁死清零；系统卡是 retry-once 入口、人工重跑以项目权限）经复核成立 + 6 P3；
+- 第五轮（v0.5）：**P0/P1/P2 全清，确认可冻结**；2 条 P3 勘误在冻结时改掉（滞留阈值实为 10 分钟非 30；屏障例外改按年龄判定、不依赖 boot 副作用）。
+
+**验证**：设计稿引用的代码事实（行号、常量、调用链）由控制器逐条对现树 grep/read 核实（escalate 三分支、escalationOutcome、failClaim 的 owned/endedFailed、预算拒绝事务回滚顺序、retryOnce 入口、planDispatch 位置、STALLED_CLAIM_MINUTES 等）；docs-only，无代码改动、未跑测试闸门。§9 存各轮处置表 + 冻结勘误记录。**未 push、未提 PR**。
