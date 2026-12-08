@@ -9,9 +9,10 @@ describe('countCardFieldReads', () => {
       "const silent = decisions.filter((d) => d?.verdict?.kind === 'wait')",
       'const escalated = decision.produced?.escalation?.projectEventId !== eventId',
       "const dispatch = record['produced']['dispatch']",
+      'const templated = decision[`produced`]',
       'const fused = left.verdict === right.verdict'
     ].join('\n')
-    expect(countCardFieldReads(src)).toBe(6)
+    expect(countCardFieldReads(src)).toBe(7)
   })
 
   it('does not count object keys, loose identifiers or type positions', () => {

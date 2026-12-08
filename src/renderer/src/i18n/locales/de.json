@@ -19241,7 +19241,9 @@
               "labels": "Labels",
               "labelsHint": "Nur Issues mit einem dieser Labels zählen; leer akzeptiert alle",
               "actors": "Erlaubte Autoren",
-              "actorsHint": "Nur Issues dieser Logins zählen; leer akzeptiert jeden"
+              "actorsHint": "Nur Issues dieser Logins zählen; leer akzeptiert jeden",
+              "duplicateHint": "Bereits überwacht: jedes Repository wird einmal abgefragt und hat genau eine Zeile.",
+              "cancel": "Abbrechen"
             },
             "im": {
               "title": "IM-Bots",
@@ -19270,7 +19272,8 @@
               "senderKind": "Absendertyp",
               "senderValue": "Absender-ID",
               "project": "Projekt",
-              "noProjects": "Zuerst eine Sitzung aus einem Repository starten; eine Zuordnung braucht ein Projekt."
+              "noProjects": "Zuerst eine Sitzung aus einem Repository starten; eine Zuordnung braucht ein Projekt.",
+              "duplicateHint": "Eine andere Verbindung nutzt bereits Plattform, Mandant und Bot; nur die erste würde starten."
             }
           },
           "remote": {

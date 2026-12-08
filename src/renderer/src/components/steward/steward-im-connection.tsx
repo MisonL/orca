@@ -42,6 +42,16 @@ function isSource(value: string): value is StewardImConnection['source'] {
   return SOURCES.some((source) => source === value)
 }
 
+/**
+ * The platform's default principal kind for a newly added sender. A hand-edited profile can carry
+ * a source outside the union; such a card gets a harmless fallback kind instead of `undefined`,
+ * which would serialize as an absent key and never match anything.
+ */
+function defaultKindOf(source: StewardImConnection['source']): ImPrincipalKind {
+  const known: Partial<Record<StewardImConnection['source'], ImPrincipalKind>> = SOURCE_DEFAULT_KIND
+  return known[source] ?? 'feishu-open-id'
+}
+
 function bindingIdentities(bindings: readonly StewardImProjectBinding[]): string[] {
   const seen = new Map<string, number>()
   return bindings.map((binding) => {
@@ -70,6 +80,9 @@ export function StewardImConnectionCard({
   const [fieldDrafts, setFieldDrafts] = useState<
     Partial<Record<'id' | 'tenant' | 'appId' | 'credentialRef', string>>
   >({})
+  // A write the pane refused (it would duplicate another connection's identity) keeps its draft and
+  // says why; a silent snap-back would read as a saved edit.
+  const [refused, setRefused] = useState(false)
 
   const fieldValue = (field: 'id' | 'tenant' | 'appId' | 'credentialRef'): string =>
     fieldDrafts[field] ?? connection[field]
@@ -88,19 +101,22 @@ export function StewardImConnectionCard({
       // A blank field reverts to the stored value: the runtime reads live, so neither an accidental
       // clear nor a no-op rewrite should reach the profile.
       clearFieldDraft(field)
+      setRefused(false)
       return
     }
     const applied = onChange({ ...connection, [field]: typed })
     if (applied) {
       clearFieldDraft(field)
     }
+    setRefused(!applied)
   }
 
   const replaceBinding = (index: number, next: StewardImProjectBinding): void => {
-    onChange({
+    const applied = onChange({
       ...connection,
       projects: connection.projects.map((binding, at) => (at === index ? next : binding))
     })
+    setRefused(!applied)
   }
 
   const bindingIds = bindingIdentities(connection.projects)
@@ -144,7 +160,12 @@ export function StewardImConnectionCard({
               }
               // A platform change makes the stored transport foreign; the target platform's only
               // transport this build can start is the one to write.
-              onChange({ ...connection, source, transport: DEFAULT_TRANSPORT[source] })
+              const applied = onChange({
+                ...connection,
+                source,
+                transport: DEFAULT_TRANSPORT[source]
+              })
+              setRefused(!applied)
             }}
           >
             {SOURCES.map((source) => (
@@ -250,6 +271,14 @@ export function StewardImConnectionCard({
           'Entry name in im-credentials.json (0600, beside the ledger); settings never hold secrets.'
         )}
       </p>
+      {refused ? (
+        <p className="text-[11px] text-destructive">
+          {translate(
+            'auto.components.steward.steward.settings.im.duplicateHint',
+            'Another connection already uses this platform, tenant and bot; only the first would start.'
+          )}
+        </p>
+      ) : null}
 
       <div className="space-y-2 border-t border-border/40 pt-2">
         <p className="text-xs font-medium text-foreground">
@@ -259,8 +288,9 @@ export function StewardImConnectionCard({
           <StewardImBindingRow
             key={bindingIds[index]}
             binding={binding}
+            index={index}
             projects={projects}
-            defaultKind={SOURCE_DEFAULT_KIND[connection.source]}
+            defaultKind={defaultKindOf(connection.source)}
             onChange={(next) => replaceBinding(index, next)}
             onRemove={() =>
               onChange({

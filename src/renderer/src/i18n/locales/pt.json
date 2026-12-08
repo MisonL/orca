@@ -20266,7 +20266,9 @@
               "labels": "Rótulos",
               "labelsHint": "Somente issues com um destes rótulos contam; vazio aceita todos",
               "actors": "Autores permitidos",
-              "actorsHint": "Somente issues destes logins contam; vazio aceita qualquer pessoa"
+              "actorsHint": "Somente issues destes logins contam; vazio aceita qualquer pessoa",
+              "duplicateHint": "Já vigiado: cada repositório é consultado uma vez e tem exatamente uma linha.",
+              "cancel": "Cancelar"
             },
             "im": {
               "title": "Bots de IM",
@@ -20295,7 +20297,8 @@
               "senderKind": "Tipo de remetente",
               "senderValue": "ID do remetente",
               "project": "Projeto",
-              "noProjects": "Inicie primeiro uma sessão a partir de um repositório; um vínculo precisa de um projeto."
+              "noProjects": "Inicie primeiro uma sessão a partir de um repositório; um vínculo precisa de um projeto.",
+              "duplicateHint": "Outra conexão já usa esta plataforma, locatário e bot; apenas a primeira iniciaria."
             }
           },
           "remote": {

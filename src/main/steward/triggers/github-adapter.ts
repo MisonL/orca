@@ -212,10 +212,13 @@ async function pollWatch(
 
 /** Issue events must carry a watched label when the watch names any; CI events carry no labels. */
 function passesLabelFilter(watch: PlannedWatch, event: GithubPolledEvent): boolean {
-  if (watch.labels.length === 0 || event.origin.kind !== 'issue') {
+  // Run events are exempt by name, not by "anything that is not an issue": a future kind must opt
+  // in to the label rule deliberately. Labels compare case-insensitively, matching GitHub's own
+  // label identity (a repository cannot hold two labels differing only by case).
+  if (watch.labels.length === 0 || event.origin.kind === 'run') {
     return true
   }
-  return event.labels.some((label) => watch.labels.includes(label))
+  return event.labels.some((label) => watch.labels.includes(label.toLowerCase()))
 }
 
 /** The configured cadence in whole minutes, never below one: `0` would mean "poll every tick". */

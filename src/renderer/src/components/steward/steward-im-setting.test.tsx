@@ -179,5 +179,64 @@ describe('StewardImSetting connections', () => {
     expect(onChange).not.toHaveBeenCalled()
     // The typed value stays visible for the person to correct.
     expect(must(tenantInputs(container)[1]).value).toBe('T-a')
+    // And the refusal says why — a silent snap-back would read as a saved edit.
+    expect(container.textContent).toContain('only the first would start')
+  })
+
+  it('commits a non-colliding edit through the identity guard', () => {
+    const connections = [
+      connection({ id: 'team-a' }),
+      connection({ id: 'team-b', tenant: 'T-b', appId: 'B-b' })
+    ]
+    renderBlock({ enabled: true, connections })
+    const second = must(tenantInputs(document.body)[1])
+    fireEvent.change(second, { target: { value: 'T-new' } })
+    fireEvent.blur(second)
+    expect(onChange).toHaveBeenCalledWith({
+      enabled: true,
+      connections: [connections[0], expect.objectContaining({ id: 'team-b', tenant: 'T-new' })]
+    })
+  })
+
+  it('composes identity from platform, tenant and bot together', () => {
+    const connections = [
+      connection({ id: 'team-a', source: 'slack', tenant: 'T-a', appId: 'B-a' }),
+      connection({
+        id: 'team-b',
+        source: 'feishu',
+        transport: 'feishu-long-connection',
+        tenant: 'T-a',
+        appId: 'B-a'
+      })
+    ]
+    renderBlock({ enabled: true, connections })
+    const second = must(tenantInputs(document.body)[1])
+    fireEvent.change(second, { target: { value: 'T-other' } })
+    fireEvent.blur(second)
+    // Same tenant and bot on another platform is a different identity; the write must go through
+    // (a guard comparing only tenant|appId would refuse it).
+    expect(onChange).toHaveBeenCalledWith({
+      enabled: true,
+      connections: [connections[0], expect.objectContaining({ tenant: 'T-other' })]
+    })
+  })
+
+  it('keeps a hand-written duplicate pair editable for changes that do not alter identity', () => {
+    const connections = [
+      connection({ id: 'team-a', tenant: 'T-same', appId: 'B-same' }),
+      connection({ id: 'team-b', tenant: 'T-same', appId: 'B-same' })
+    ]
+    renderBlock({ enabled: true, connections })
+    const second = must(
+      document.body.querySelectorAll<HTMLInputElement>('input[aria-label="Name"]')[1]
+    )
+    fireEvent.change(second, { target: { value: 'team-b2' } })
+    fireEvent.blur(second)
+    // The pair already collides; refusing every write would lock the person out of fixing it. A
+    // rename keeps the identity, so it is not a *new* duplicate and must be written.
+    expect(onChange).toHaveBeenCalledWith({
+      enabled: true,
+      connections: [connections[0], expect.objectContaining({ id: 'team-b2' })]
+    })
   })
 })

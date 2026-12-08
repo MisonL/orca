@@ -4,7 +4,7 @@ import { Input } from '@/components/ui/input'
 import { translate } from '@/i18n/i18n'
 import { useId, useRef, useState } from 'react'
 import type React from 'react'
-import { parseGithubRepoRef } from '../../../../shared/github-repo-ref'
+import { parseGithubRepoRef, githubRepoRefKey } from '../../../../shared/github-repo-ref'
 import type {
   StewardGithubSettings,
   StewardGithubWatch
@@ -14,9 +14,9 @@ import { StewardGithubWatchRow } from './steward-github-watch-row'
 /**
  * GitHub watches (§5.2), as a person configures them. Pure props on purpose, like the budget block:
  * the page owns the settings store, this block owns the switch, the interval, the add-draft, and the
- * one rule a per-row write can break — two rows never name the same repository for the same project
- * (`planWatches` dedupes by repository and gives its events to the first row, so a duplicate could
- * only be config the runtime ignores).
+ * one rule a per-row write can break — two rows never name the same repository, whatever the
+ * spelling or project (`planWatches` dedupes by the resolved repository across all projects and
+ * gives its events to the first row, so a second row could only be config the runtime ignores).
  *
  * `ci` is stored only when it is off: absent means "count default-branch failures", and writing the
  * default out would freeze a choice nobody made. Labels and authors are stored only when non-empty
@@ -58,6 +58,12 @@ function intervalTextOf(minutes: number | undefined): string {
 /** A row's identity: the pair the runtime treats as one watch. */
 function watchIdentity(watch: { projectId: string; repo: string }): string {
   return `${watch.projectId}::${watch.repo}`
+}
+
+/** The repository key the runtime dedupes on, or null while the typed text does not parse yet. */
+function refKeyOf(repo: string): string | null {
+  const parsed = parseGithubRepoRef(repo)
+  return parsed === null ? null : githubRepoRefKey(parsed)
 }
 
 export function StewardGithubSetting({
@@ -130,12 +136,15 @@ export function StewardGithubSetting({
   }
 
   const applyWatch = (index: number, next: StewardGithubWatch): boolean => {
-    const duplicated = watches.some(
-      (other, at) => at !== index && other.projectId === next.projectId && other.repo === next.repo
-    )
+    const nextRef = refKeyOf(next.repo)
+    // The runtime dedupes by the resolved repository across every project and hands its events to
+    // the first row; a second row for the same target could only be config it ignores. Comparing
+    // the parsed key, not the typed string, is what makes `acme/app` and `github.com/acme/app` one
+    // repository here too.
+    const duplicated =
+      nextRef !== null &&
+      watches.some((other, at) => at !== index && refKeyOf(other.repo) === nextRef)
     if (duplicated) {
-      // The runtime dedupes by repository and hands its events to the first row; a second row for
-      // the same target could only be config it ignores, so it is never written.
       return false
     }
     write({
@@ -145,6 +154,10 @@ export function StewardGithubSetting({
     return true
   }
 
+  const draftRef = draftWatch === null ? null : refKeyOf(draftWatch.repo)
+  const draftDuplicate =
+    draftRef !== null && watches.some((watch) => refKeyOf(watch.repo) === draftRef)
+
   const commitDraftWatch = (): void => {
     if (draftWatch === null) {
       return
@@ -153,13 +166,12 @@ export function StewardGithubSetting({
       return
     }
     const trimmed = draftWatch.repo.trim()
-    const duplicate = watches.some(
-      (watch) => watch.projectId === draftWatch.projectId && watch.repo === trimmed
-    )
-    setDraftWatch(null)
-    if (duplicate) {
+    // A duplicate keeps the draft on screen with its hint: silently closing the row would read as
+    // "saved", and the runtime would never poll it.
+    if (draftDuplicate) {
       return
     }
+    setDraftWatch(null)
     write({
       ...current,
       watches: [...watches, { projectId: draftWatch.projectId, repo: trimmed }]
@@ -274,7 +286,15 @@ export function StewardGithubSetting({
                     'owner/repo or host/owner/repo'
                   )}
                   onChange={(event) => setDraftWatch({ ...draftWatch, repo: event.target.value })}
-                  onBlur={commitDraftWatch}
+                  onBlur={(event) => {
+                    // Focus moving inside the draft row (a mousedown on the project select) must not
+                    // commit with the default project before the person's choice lands.
+                    const next = event.relatedTarget
+                    if (next instanceof Node && event.currentTarget.parentElement?.contains(next)) {
+                      return
+                    }
+                    commitDraftWatch()
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter') {
                       commitDraftWatch()
@@ -298,7 +318,7 @@ export function StewardGithubSetting({
                     </option>
                   ))}
                 </select>
-                {parseGithubRepoRef(draftWatch.repo) === null ? (
+                {draftWatch.repo.trim() !== '' && parseGithubRepoRef(draftWatch.repo) === null ? (
                   <p className="text-[11px] text-destructive">
                     {translate(
                       'auto.components.steward.steward.settings.github.repoInvalid',
@@ -306,6 +326,17 @@ export function StewardGithubSetting({
                     )}
                   </p>
                 ) : null}
+                {draftDuplicate ? (
+                  <p className="text-[11px] text-destructive">
+                    {translate(
+                      'auto.components.steward.steward.settings.github.duplicateHint',
+                      'Already watched: each repository is polled once, and it has exactly one row.'
+                    )}
+                  </p>
+                ) : null}
+                <Button type="button" variant="ghost" size="sm" onClick={() => setDraftWatch(null)}>
+                  {translate('auto.components.steward.steward.settings.github.cancel', 'Cancel')}
+                </Button>
               </div>
             )}
             <div className="space-y-0.5">

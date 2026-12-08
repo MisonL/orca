@@ -19562,7 +19562,9 @@
               "labels": "Labels",
               "labelsHint": "Only issues carrying one of these labels; empty accepts all",
               "actors": "Allowed authors",
-              "actorsHint": "Only issues authored by these logins; empty accepts anyone"
+              "actorsHint": "Only issues authored by these logins; empty accepts anyone",
+              "duplicateHint": "Already watched: each repository is polled once, and it has exactly one row.",
+              "cancel": "Cancel"
             },
             "im": {
               "id": "Name",
@@ -19591,7 +19593,8 @@
               "enableHint": "Off by default: no platform connection is opened. Connections stay editable while off.",
               "connections": "Connections",
               "empty": "No connection yet.",
-              "add": "Add connection"
+              "add": "Add connection",
+              "duplicateHint": "Another connection already uses this platform, tenant and bot; only the first would start."
             }
           },
           "remote": {

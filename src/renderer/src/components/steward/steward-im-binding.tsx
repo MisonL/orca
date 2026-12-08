@@ -42,12 +42,15 @@ function senderIdentities(binding: StewardImProjectBinding): string[] {
 
 export function StewardImBindingRow({
   binding,
+  index,
   projects,
   defaultKind,
   onChange,
   onRemove
 }: {
   binding: StewardImProjectBinding
+  /** The binding's 1-based position in the person-facing aria labels. */
+  index: number
   projects: readonly { id: string; displayName: string }[]
   /** The connection's platform default for a newly added sender. */
   defaultKind: ImPrincipalKind
@@ -124,7 +127,7 @@ export function StewardImBindingRow({
         <Input
           type="text"
           className="w-64"
-          aria-label={translate('auto.components.steward.steward.settings.im.chats', 'Chats')}
+          aria-label={`${translate('auto.components.steward.steward.settings.im.chats', 'Chats')} ${index + 1}`}
           value={chatsDraft ?? binding.chats.join(', ')}
           placeholder={translate(
             'auto.components.steward.steward.settings.im.chatsPlaceholder',
@@ -163,10 +166,10 @@ export function StewardImBindingRow({
           return (
             <div key={senderId} className="flex flex-wrap items-center gap-2">
               <select
-                aria-label={translate(
+                aria-label={`${translate(
                   'auto.components.steward.steward.settings.im.senderKind',
                   'Sender kind'
-                )}
+                )} ${senderIndex + 1}`}
                 className="h-8 rounded-md border border-input bg-transparent px-2 text-xs"
                 value={sender.kind}
                 onChange={(event) => {
@@ -191,10 +194,10 @@ export function StewardImBindingRow({
               <Input
                 type="text"
                 className="w-48"
-                aria-label={translate(
+                aria-label={`${translate(
                   'auto.components.steward.steward.settings.im.senderValue',
                   'Sender id'
-                )}
+                )} ${senderIndex + 1}`}
                 value={senderDrafts[senderId] ?? sender.value}
                 onChange={(event) =>
                   setSenderDrafts((drafts) => ({

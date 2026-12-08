@@ -105,10 +105,17 @@ export function StewardImSetting({
   }
 
   const applyConnection = (index: number, next: StewardImConnection): boolean => {
-    const identity = identityOf(next)
-    if (connections.some((connection, at) => at !== index && identityOf(connection) === identity)) {
-      // The runtime starts only the first connection of an identity; a duplicate could never be
-      // anything but a platform that silently never connects.
+    const nextIdentity = identityOf(next)
+    const previous = connections[index]
+    const currentIdentity = previous === undefined ? null : identityOf(previous)
+    // A hand-edited profile can already hold two connections of one identity; that state stays
+    // editable as long as a write does not *introduce* a new duplicate (a rename or a binding edit
+    // must not be locked out by a pre-existing collision). The runtime starts only the first
+    // connection of an identity, so an identity change into another row's is still refused.
+    const duplicated =
+      nextIdentity !== currentIdentity &&
+      connections.some((connection, at) => at !== index && identityOf(connection) === nextIdentity)
+    if (duplicated) {
       return false
     }
     write({

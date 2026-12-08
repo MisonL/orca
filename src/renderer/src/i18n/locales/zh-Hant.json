@@ -18982,7 +18982,9 @@
               "labels": "標籤",
               "labelsHint": "只有帶這些標籤之一的 issue 才算事件；留空接受全部",
               "actors": "允許的作者",
-              "actorsHint": "只有這些登入名稱建立的 issue 才算事件；留空接受任何人"
+              "actorsHint": "只有這些登入名稱建立的 issue 才算事件；留空接受任何人",
+              "duplicateHint": "該倉庫已在監視清單中：同一倉庫只輪詢一次，只保留一行",
+              "cancel": "取消"
             },
             "im": {
               "title": "IM 機器人",
@@ -19011,7 +19013,8 @@
               "senderKind": "傳送者類型",
               "senderValue": "傳送者 ID",
               "project": "專案",
-              "noProjects": "先從存放庫啟動一個工作階段；繫結需要一個專案。"
+              "noProjects": "先從存放庫啟動一個工作階段；繫結需要一個專案。",
+              "duplicateHint": "已有連線使用相同的平台、租戶與機器人：只有第一條會啟動"
             }
           },
           "remote": {

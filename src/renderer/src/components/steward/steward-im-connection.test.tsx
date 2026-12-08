@@ -86,7 +86,7 @@ function renderCard(initial: StewardImConnection, projects?: ProjectOption[]) {
 }
 
 function inputByLabel(container: HTMLElement, label: string): HTMLInputElement {
-  return must(container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`))
+  return must(container.querySelector<HTMLInputElement>(`input[aria-label^="${label}"]`))
 }
 
 beforeEach(() => {
@@ -218,7 +218,7 @@ describe('StewardImConnectionCard bindings', () => {
   it('commits a sender kind', () => {
     const { container } = renderCard(connection())
     const kind = must(
-      container.querySelector<HTMLSelectElement>('select[aria-label="Sender kind"]')
+      container.querySelector<HTMLSelectElement>('select[aria-label^="Sender kind"]')
     )
     fireEvent.change(kind, { target: { value: 'dingtalk-staff-id' } })
     expect(onChange).toHaveBeenCalledWith(
@@ -243,12 +243,14 @@ describe('StewardImConnectionCard bindings', () => {
 
     onChange.mockClear()
     fireEvent.change(
-      must(container.querySelector<HTMLInputElement>('input[aria-label="Sender id"]')),
+      must(container.querySelector<HTMLInputElement>('input[aria-label^="Sender id"]')),
       {
         target: { value: '' }
       }
     )
-    fireEvent.blur(must(container.querySelector<HTMLInputElement>('input[aria-label="Sender id"]')))
+    fireEvent.blur(
+      must(container.querySelector<HTMLInputElement>('input[aria-label^="Sender id"]'))
+    )
     expect(onChange).not.toHaveBeenCalled()
   })
 
@@ -298,7 +300,7 @@ describe('StewardImConnectionCard bindings', () => {
     )
     // Both rows render their own chats; nothing collapses them.
     const chats = Array.from(
-      container.querySelectorAll<HTMLInputElement>('input[aria-label="Chats"]')
+      container.querySelectorAll<HTMLInputElement>('input[aria-label^="Chats"]')
     )
     expect(chats.map((input) => input.value)).toEqual(['C-atlas', 'C-atlas-ops'])
   })

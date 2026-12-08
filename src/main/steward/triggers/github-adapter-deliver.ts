@@ -7,15 +7,13 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
-import type {
-  StewardGithubSettings,
-  StewardGithubWatch
-} from '../../../shared/steward-settings-types'
+import type { StewardGithubSettings } from '../../../shared/steward-settings-types'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import { admitEvent } from './admission'
 import type { AvailablePrerequisites, ExternalEventState } from './trigger-model'
 import {
+  githubRepoRefKey,
   parseGithubRepoRef,
   type GithubPolledEvent,
   type GithubRepoRef
@@ -35,7 +33,7 @@ export type PlannedWatch = {
   repo: GithubRepoRef
   ref: string
   ci: boolean
-  /** Normalized issue-label selection; empty accepts every issue. */
+  /** Normalized (trimmed, lowercased) issue-label selection; empty accepts every issue. */
   labels: string[]
   /** Normalized (trimmed, lowercased) author allow-list; empty accepts anyone. */
   actors: string[]
@@ -64,11 +62,13 @@ function filterListOf(value: unknown, lower: boolean): string[] {
 
 /**
  * Who may drive the steward through this watch (§5.3 #1's allow-list, GitHub flavour): the issue's
- * author must be on the list, compared case-insensitively. Issue events only — a run event's trust
- * is the default branch itself, and it carries no author at all.
+ * author must be on the list, compared case-insensitively. Run events are exempt — their trust is
+ * the default branch itself, and they carry no author at all. The exemption names `run` explicitly:
+ * a future event kind (comment, review) must pass this check by default rather than be grandfathered
+ * in by "everything that is not an issue".
  */
 function senderAllowedOf(watch: PlannedWatch, event: GithubPolledEvent): boolean {
-  if (watch.actors.length === 0 || event.origin.kind !== 'issue') {
+  if (watch.actors.length === 0 || event.origin.kind === 'run') {
     return true
   }
   return event.author !== null && watch.actors.includes(event.author.toLowerCase())
@@ -105,7 +105,10 @@ export function deliverEvent(
     at
   })
   if (admitted.state.kind !== 'accepted') {
-    if (projectKnown) {
+    // Report the refusal only when this poll recorded it. A re-adjudication of an event an earlier
+    // poll already recorded — and possibly dispatched — must not claim "没有派发": the ledger row is
+    // accepted, the work already ran, and the refusal only says the list was tightened afterwards.
+    if (projectKnown && recorded.recorded) {
       reportBlocked(projectId, event, admitted.state, at, input.store)
     }
     return 'blocked'
@@ -154,6 +157,11 @@ function reportBlocked(
   }
 }
 
+/** Whether an untrusted settings value is a list of strings (an absent key is checked separately). */
+function isStringList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
 /**
  * The configured watches, resolved and deduped by repository. A repository named by two projects is
  * polled once and its events belong to the first: one event cannot be work for two projects, and
@@ -173,11 +181,35 @@ export function planWatches(
     if (projectId === '' || repo === null) {
       if (projectId !== '' && !unreported.has(projectId)) {
         unreported.add(projectId)
-        reportConfig(projectId, input, watch)
+        reportConfig(
+          projectId,
+          input,
+          `repo=${JSON.stringify(watch?.repo ?? null)}。仓库应写成 host/owner/repo 或 owner/repo。`
+        )
       }
       continue
     }
-    const ref = repo.host === 'github.com' ? repo.ownerRepo : `${repo.host}/${repo.ownerRepo}`
+    // A malformed filter list must not soften into an empty one: an empty actors list admits
+    // everyone, which is the opposite of what the (typo'd) allow-list meant. The watch is dropped
+    // and reported instead, like an unparseable repo.
+    const brokenField =
+      watch?.labels !== undefined && !isStringList(watch.labels)
+        ? 'labels'
+        : watch?.actors !== undefined && !isStringList(watch.actors)
+          ? 'actors'
+          : null
+    if (brokenField !== null) {
+      if (!unreported.has(projectId)) {
+        unreported.add(projectId)
+        reportConfig(
+          projectId,
+          input,
+          `repo=${JSON.stringify(watch?.repo ?? null)} 的 ${brokenField} 不是字符串数组。`
+        )
+      }
+      continue
+    }
+    const ref = githubRepoRefKey(repo)
     if (seen.has(ref)) {
       continue
     }
@@ -187,7 +219,7 @@ export function planWatches(
       repo,
       ref,
       ci: watch?.ci !== false,
-      labels: filterListOf(watch?.labels, false),
+      labels: filterListOf(watch?.labels, true),
       actors: filterListOf(watch?.actors, true)
     })
   }
@@ -198,14 +230,14 @@ export function planWatches(
 function reportConfig(
   projectId: string,
   input: Pick<DeliverInput, 'store' | 'now'>,
-  watch: StewardGithubWatch | undefined
+  problem: string
 ): void {
   const wrote = input.store.appendProjectEventOnce({
     projectId,
     kind: 'decision-pending',
     dedupeKey: `github-config:${projectId}`,
     payload: JSON.stringify({
-      detail: `GitHub 监视配置无法读取：repo=${JSON.stringify(watch?.repo ?? null)}。仓库应写成 host/owner/repo 或 owner/repo。`
+      detail: `GitHub 监视配置无法读取：${problem}`
     }),
     at: input.now()
   })

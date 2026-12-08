@@ -19277,7 +19277,9 @@
               "labels": "Étiquettes",
               "labelsHint": "Seuls les tickets portant l’une de ces étiquettes comptent ; vide accepte tout",
               "actors": "Auteurs autorisés",
-              "actorsHint": "Seuls les tickets de ces identifiants comptent ; vide accepte tout le monde"
+              "actorsHint": "Seuls les tickets de ces identifiants comptent ; vide accepte tout le monde",
+              "duplicateHint": "Déjà surveillé : chaque dépôt est interrogé une fois et ne possède qu’une seule ligne.",
+              "cancel": "Annuler"
             },
             "im": {
               "title": "Bots IM",
@@ -19306,7 +19308,8 @@
               "senderKind": "Type d’expéditeur",
               "senderValue": "Identifiant de l’expéditeur",
               "project": "Projet",
-              "noProjects": "Lancez d’abord une session depuis un dépôt ; une liaison a besoin d’un projet."
+              "noProjects": "Lancez d’abord une session depuis un dépôt ; une liaison a besoin d’un projet.",
+              "duplicateHint": "Une autre connexion utilise déjà cette plateforme, ce locataire et ce bot ; seule la première démarrerait."
             }
           },
           "remote": {

@@ -18592,7 +18592,9 @@
               "labels": "标签",
               "labelsHint": "只有带这些标签之一的 issue 才算事件；留空接受全部",
               "actors": "允许的作者",
-              "actorsHint": "只有这些登录名创建的 issue 才算事件；留空接受任何人"
+              "actorsHint": "只有这些登录名创建的 issue 才算事件；留空接受任何人",
+              "duplicateHint": "该仓库已在监视列表中：同一仓库只轮询一次，只保留一行",
+              "cancel": "取消"
             },
             "im": {
               "title": "IM 机器人",
@@ -18621,7 +18623,8 @@
               "senderKind": "发送者类型",
               "senderValue": "发送者 ID",
               "project": "项目",
-              "noProjects": "先从仓库启动一个会话；绑定需要一个项目。"
+              "noProjects": "先从仓库启动一个会话；绑定需要一个项目。",
+              "duplicateHint": "已有连接使用相同的平台、租户与机器人：只有第一条会启动"
             }
           }
         },

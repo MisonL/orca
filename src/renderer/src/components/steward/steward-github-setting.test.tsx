@@ -160,12 +160,34 @@ describe('StewardGithubSetting watches', () => {
     fireEvent.click(getByRole('button', { name: 'Add a watch' }))
     // Row 0 is the stored watch; the second field is the draft row.
     const draft = must(repoInputs(container)[1])
-    fireEvent.change(draft, { target: { value: 'acme/app' } })
+    fireEvent.change(draft, { target: { value: 'github.com/acme/app' } })
     fireEvent.keyDown(draft, { key: 'Enter' })
-    // The poller dedupes by repository and gives its events to the first row; a duplicate row would
-    // be a config the runtime can only ignore, so the add closes without a write.
+    // A different spelling, one repository: the runtime dedupes by the parsed ref, so the guard
+    // resolves too. The draft stays open with its hint — closing it would read as "saved".
     expect(onChange).not.toHaveBeenCalled()
+    expect(repoInputs(container)).toHaveLength(2)
+    expect(container.textContent).toContain('Already watched')
+  })
+
+  it('lets a draft be cancelled without writing anything', () => {
+    const { getByRole, container } = renderBlock({
+      enabled: true,
+      watches: [{ projectId: 'p1', repo: 'acme/app' }]
+    })
+    fireEvent.click(getByRole('button', { name: 'Add a watch' }))
+    expect(repoInputs(container)).toHaveLength(2)
+    fireEvent.click(getByRole('button', { name: 'Cancel' }))
     expect(repoInputs(container)).toHaveLength(1)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('does not flag an empty draft before anything was typed', () => {
+    const { getByRole, container } = renderBlock({
+      enabled: true,
+      watches: [{ projectId: 'p1', repo: 'acme/app' }]
+    })
+    fireEvent.click(getByRole('button', { name: 'Add a watch' }))
+    expect(container.textContent).not.toContain('Write the repository as')
   })
 
   it('rewrites one row without dropping the others', () => {
@@ -200,12 +222,31 @@ describe('StewardGithubSetting watches', () => {
     expect(onChange).not.toHaveBeenCalled()
     // The typed value stays visible so the person can correct it; nothing was written.
     expect(must(repoInputs(container)[1]).value).toBe('acme/app')
+    // And the refusal is visible — a row that looks saved but was not is the failure mode this
+    // guards against.
+    expect(container.textContent).toContain('Already watched')
+  })
+
+  it('refuses the same repository under another project, where the runtime ignores the row', () => {
+    const watches = [
+      { projectId: 'p1', repo: 'acme/app' },
+      { projectId: 'p2', repo: 'acme/tools' }
+    ]
+    const { container } = renderBlock({ enabled: true, watches })
+    const second = must(repoInputs(container)[1])
+
+    fireEvent.change(second, { target: { value: 'acme/app' } })
+    fireEvent.blur(second)
+    // planWatches dedupes by repository across all projects and keeps the first row, so a second
+    // project's row for the same repository would never poll; the events would keep going to p1.
+    expect(onChange).not.toHaveBeenCalled()
+    expect(must(repoInputs(container)[1]).value).toBe('acme/app')
   })
 
   it('selects which issues count: labels commit as a trimmed list and clear to nothing', () => {
     const watches = [{ projectId: 'p1', repo: 'acme/app' }]
     const { container } = renderBlock({ enabled: true, watches })
-    const labels = must(container.querySelector<HTMLInputElement>('input[aria-label="Labels"]'))
+    const labels = must(container.querySelector<HTMLInputElement>('input[aria-label^="Labels"]'))
     expect(labels.value).toBe('')
 
     fireEvent.change(labels, { target: { value: ' bug , p1 ,, ' } })
@@ -218,7 +259,7 @@ describe('StewardGithubSetting watches', () => {
     })
 
     onChange.mockClear()
-    const stored = must(container.querySelector<HTMLInputElement>('input[aria-label="Labels"]'))
+    const stored = must(container.querySelector<HTMLInputElement>('input[aria-label^="Labels"]'))
     // The stored list renders back as text; clearing it removes the key, which accepts every issue.
     expect(stored.value).toBe('bug, p1')
     fireEvent.change(stored, { target: { value: '' } })
@@ -233,7 +274,7 @@ describe('StewardGithubSetting watches', () => {
     const watches = [{ projectId: 'p1', repo: 'acme/app', actors: ['alice'] }]
     const { container } = renderBlock({ enabled: true, watches })
     const authors = must(
-      container.querySelector<HTMLInputElement>('input[aria-label="Allowed authors"]')
+      container.querySelector<HTMLInputElement>('input[aria-label^="Allowed authors"]')
     )
     expect(authors.value).toBe('alice')
 
@@ -246,7 +287,7 @@ describe('StewardGithubSetting watches', () => {
 
     onChange.mockClear()
     const stored = must(
-      container.querySelector<HTMLInputElement>('input[aria-label="Allowed authors"]')
+      container.querySelector<HTMLInputElement>('input[aria-label^="Allowed authors"]')
     )
     fireEvent.change(stored, { target: { value: '' } })
     fireEvent.blur(stored)

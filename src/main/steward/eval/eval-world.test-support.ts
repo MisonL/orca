@@ -98,7 +98,6 @@ export function createEvalWorld({
     ...(budget === undefined ? {} : { budget }),
     ...over
   })
-  const dispatched = state.dispatched
   const rateGate = createImChatRateGate()
   const pending: Promise<unknown>[] = []
   const submit = (trigger: RouterTrigger): Promise<unknown> => {
@@ -108,9 +107,15 @@ export function createEvalWorld({
   }
 
   return {
-    store: state.store,
+    // Live bindings, not captured values: a second `createEvalWorld()` in the same file replaces
+    // `state`, and a world holding a stale array would report "no dispatch" for someone else's run.
+    get store(): LedgerStore {
+      return state.store
+    },
     runner,
-    dispatched,
+    get dispatched(): DispatchTaskInput[] {
+      return state.dispatched
+    },
     seedProject() {
       seedProject()
     },

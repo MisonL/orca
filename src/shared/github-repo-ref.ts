@@ -21,3 +21,13 @@ export function parseGithubRepoRef(value: string): GithubRepoRef | null {
   }
   return null
 }
+
+/**
+ * The identity the poller dedupes on: a github.com repository stays bare (`owner/repo`), any other
+ * host keeps its prefix. Settings UIs compare this key, not the typed string, so `acme/app` and
+ * `github.com/acme/app` are refused as the same repository up front instead of silently never
+ * polling.
+ */
+export function githubRepoRefKey(ref: GithubRepoRef): string {
+  return ref.host === 'github.com' ? ref.ownerRepo : `${ref.host}/${ref.ownerRepo}`
+}

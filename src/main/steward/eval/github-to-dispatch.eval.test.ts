@@ -64,6 +64,7 @@ describe('eval: labelled GitHub issues reach dispatch', () => {
     // exactly one dispatch and one run.
     expect(world.dispatched).toHaveLength(1)
     expect(world.dispatched[0]).toMatchObject({ projectId: 'p1' })
+    expect(world.store.listRuns()).toHaveLength(1)
   })
 
   it('selects an unlabelled issue out before anything is recorded', async () => {
@@ -74,7 +75,7 @@ describe('eval: labelled GitHub issues reach dispatch', () => {
         number: 12,
         title: 'flaky build',
         updatedAt: '2026-12-01T10:00:00Z',
-        labels: [{ name: 'chore' }],
+        labels: [],
         author: { login: 'alice' }
       }
     ])
@@ -98,7 +99,8 @@ describe('eval: labelled GitHub issues reach dispatch', () => {
     )
     await Promise.allSettled(submitted)
 
-    // Selection, not admission: there is no skipped row to find, because it never was an event.
+    // Selection, not admission: there is no skipped row to find, because it never was an event. The
+    // issue carries no labels at all — with a label rule configured, "zero labels" must not pass.
     expect(world.dispatched).toEqual([])
     expect(world.store.listTriggersByOrigin('p1', githubOriginKey(ORIGIN))).toEqual([])
   })

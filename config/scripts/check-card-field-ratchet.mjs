@@ -20,12 +20,14 @@ const HEADER = [
   '# Prune after removing reads: pnpm check:card-field-reader-ratchet --prune'
 ]
 
-// Member reads (`x.verdict`, `x?.verdict`) and element reads (`x['verdict']`); object keys,
-// writes and loose identifiers do not match. Element reads after a PascalCase name or `>` are
-// indexed types (`StewardDecision['produced']`), not reads. Destructuring reads are not
-// counted yet; comments that spell a dotted read count too, which biases upward only.
+// Member reads (`x.verdict`, `x?.verdict`) and element reads (`x['verdict']`, ``x[`verdict`]``);
+// object keys and loose identifiers do not match. A dotted write (`x.produced = …`) counts as a
+// read — an upward-only bias. Element reads after a PascalCase name or `>` are treated as indexed
+// types (`StewardDecision['produced']`). Computed-key (`x[k]`) and destructuring reads are not
+// counted yet; comments that spell a dotted read count too.
 const CARD_FIELD_MEMBER_READ = /\??\.\s*(?:verdict|produced)\b/g
-const CARD_FIELD_ELEMENT_READ = /(?<!(?:\b[A-Z][\w$]*|>)\s*)\[\s*['"](?:verdict|produced)['"]\s*\]/g
+const CARD_FIELD_ELEMENT_READ =
+  /(?<!(?:\b[A-Z][\w$]*|>)\s*)\[\s*['"`](?:verdict|produced)['"`]\s*\]/g
 
 // Harnesses and fixtures seed decisions for tests; they never render a card.
 const TEST_SUPPORT_PATH =

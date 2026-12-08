@@ -19057,7 +19057,9 @@
               "labels": "Etiquetas",
               "labelsHint": "Solo los issues con una de estas etiquetas cuentan; vacío acepta todos",
               "actors": "Autores permitidos",
-              "actorsHint": "Solo los issues de estos usuarios cuentan; vacío acepta a cualquiera"
+              "actorsHint": "Solo los issues de estos usuarios cuentan; vacío acepta a cualquiera",
+              "duplicateHint": "Ya vigilado: cada repositorio se consulta una vez y tiene exactamente una fila.",
+              "cancel": "Cancelar"
             },
             "im": {
               "title": "Bots de IM",
@@ -19086,7 +19088,8 @@
               "senderKind": "Tipo de remitente",
               "senderValue": "ID del remitente",
               "project": "Proyecto",
-              "noProjects": "Inicia primero una sesión desde un repositorio; una vinculación necesita un proyecto."
+              "noProjects": "Inicia primero una sesión desde un repositorio; una vinculación necesita un proyecto.",
+              "duplicateHint": "Otra conexión ya usa esta plataforma, inquilino y bot; solo la primera se iniciaría."
             }
           },
           "remote": {

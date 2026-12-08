@@ -14,15 +14,21 @@ describe('eval: an allowed IM message reaches dispatch', () => {
     const world = createEvalWorld()
     world.seedProject()
 
-    const delivery = await world.deliverIm({ text: 'fix the build' })
+    // The text differs from the fake draftPlan's constant goal on purpose: the goal assertion can
+    // only prove the dispatch happened, while the summary proves the message text itself travelled.
+    const delivery = await world.deliverIm({ text: 'fix the flaky build' })
     expect(delivery.ack).toBe('accepted')
     await world.drain()
 
     expect(world.dispatched).toHaveLength(1)
     expect(world.dispatched[0]).toMatchObject({ projectId: 'p1' })
-    expect(world.dispatched[0]?.goal).toContain('fix the build')
-    // The pending row is the durability the ack promised; the router taking it is what advances it.
-    expect(world.store.getTrigger(delivery.externalId)?.state).toBe('accepted')
+    // One dispatch request is not one run: the request is recorded before the ledger claim, so the
+    // run row is what says the work actually started.
+    expect(world.store.listRuns()).toHaveLength(1)
+    expect(world.store.getTrigger(delivery.externalId)).toMatchObject({
+      state: 'accepted',
+      summary: expect.stringContaining('fix the flaky build')
+    })
   })
 
   it('answers a platform replay as duplicate and never dispatches twice', async () => {

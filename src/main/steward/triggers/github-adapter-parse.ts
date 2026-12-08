@@ -13,7 +13,11 @@ import type { GithubRepoRef } from '../../../shared/github-repo-ref'
 
 // The reference parser is shared with the settings UI; re-exported here so the poller's imports keep
 // addressing the module that consumes it.
-export { parseGithubRepoRef, type GithubRepoRef } from '../../../shared/github-repo-ref'
+export {
+  githubRepoRefKey,
+  parseGithubRepoRef,
+  type GithubRepoRef
+} from '../../../shared/github-repo-ref'
 
 /**
  * One event as the parsers produce it: the trigger engine's input plus the two derived keys, so the

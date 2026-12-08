@@ -309,13 +309,15 @@ describe('runGithubPass', () => {
   it('compares authors case-insensitively and trims the configured list', async () => {
     const store = makeStore()
     bootProject(store)
+    // The configured login needs both the trim and the lowercase, and the event's login needs its
+    // own lowercase: removing any one normalization turns this case red.
     const byAlice = JSON.stringify([
-      { number: 12, title: 't', updatedAt: '2026-12-01T10:00:00Z', author: { login: 'alice' } }
+      { number: 12, title: 't', updatedAt: '2026-12-01T10:00:00Z', author: { login: 'ALICE' } }
     ])
     const input = passInput(store, {
       settings: () =>
         settings({
-          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false, actors: [' Alice ', 'alice'] }]
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false, actors: [' Alice '] }]
         }),
       runGh: gh({ issues: byAlice })
     })
@@ -349,6 +351,87 @@ describe('runGithubPass', () => {
     await runGithubPass(input, NOW)
 
     expect(input.submitted).toHaveLength(1)
+  })
+
+  it('matches labels case-insensitively, as GitHub itself matches label names', async () => {
+    const store = makeStore()
+    bootProject(store)
+    const labelled = JSON.stringify([
+      {
+        number: 12,
+        title: 't',
+        updatedAt: '2026-12-01T10:00:00Z',
+        labels: [{ name: 'bug' }],
+        author: { login: 'alice' }
+      }
+    ])
+    const input = passInput(store, {
+      settings: () =>
+        settings({
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false, labels: ['Bug'] }]
+        }),
+      runGh: gh({ issues: labelled })
+    })
+
+    await runGithubPass(input, NOW)
+
+    // GitHub labels are case-insensitively unique and matched case-insensitively, so an exact-case
+    // comparison would silently select nothing for a watch whose label is typed differently.
+    expect(input.submitted).toHaveLength(1)
+  })
+
+  it('does not claim "没有派发" when re-adjudicating an event an earlier poll delivered', async () => {
+    const store = makeStore()
+    bootProject(store)
+    const byAlice = JSON.stringify([
+      { number: 12, title: 't', updatedAt: '2026-12-01T10:00:00Z', author: { login: 'alice' } }
+    ])
+    const first = passInput(store, {
+      settings: () =>
+        settings({
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false, actors: ['alice'] }]
+        }),
+      runGh: gh({ issues: byAlice })
+    })
+    await runGithubPass(first, NOW)
+    expect(first.submitted).toHaveLength(1)
+
+    // The allow-list is tightened; the same issue (same updatedAt, same externalId) re-poll returns
+    // not-authorized. The refusal must not write a "没有派发" card: that work already ran, and the
+    // ledger row still says accepted.
+    const second = passInput(store, {
+      settings: () =>
+        settings({
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false, actors: ['bob'] }]
+        }),
+      runGh: gh({ issues: byAlice })
+    })
+    await runGithubPass(second, NOW)
+
+    expect(second.submitted).toEqual([])
+    expect(store.listProjectEvents('p1')).toEqual([])
+  })
+
+  it('treats a malformed filter list as a broken watch and reports it, never as "accept everyone"', async () => {
+    const store = makeStore()
+    bootProject(store)
+    // A hand-edited profile can hold any JSON; `actors` as a bare string used to normalize to an
+    // empty allow-list, silently admitting everyone.
+    const malformed = JSON.parse(
+      '{"enabled":true,"watches":[{"projectId":"p1","repo":"acme/app","ci":false,"actors":"mallory"}]}'
+    )
+    const input = passInput(store, {
+      settings: () => malformed,
+      runGh: gh({ issues: ISSUE })
+    })
+
+    await runGithubPass(input, NOW)
+
+    expect(input.submitted).toEqual([])
+    expect(store.listTriggersByOrigin('p1', githubOriginKey(origin('issue', 12)))).toEqual([])
+    const events = store.listProjectEvents('p1')
+    expect(events).toHaveLength(1)
+    expect(events[0]?.payload).toContain('actors')
   })
 
   it('waits when the shared PR-refresh budget says to wait, and polls nothing', async () => {

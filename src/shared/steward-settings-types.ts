@@ -44,9 +44,11 @@ export type StewardGithubWatch = {
   /** Whether failures on the default branch count as events. Defaults to true. */
   ci?: boolean
   /**
-   * Which issues count as events: an issue must carry at least one of these labels. Absent or empty
-   * accepts every issue the queries already address to the account. Labels are issue rules; CI
-   * events carry none.
+   * Which issues count as events: an issue must carry at least one of these labels, compared
+   * case-insensitively like GitHub's own label matching (a repository cannot hold two labels that
+   * differ only by case). Absent or empty accepts every issue the queries already address to the
+   * account. Labels are issue rules; CI events carry none. The rule runs on the poller's window
+   * (each query's newest fifty), not inside the platform query.
    */
   labels?: string[]
   /**
@@ -54,6 +56,8 @@ export type StewardGithubWatch = {
    * (compared case-insensitively). Absent or empty accepts anyone the queries address to the
    * account. This is the GitHub half of §5.3 #1's allow-list, so a refused event is recorded and
    * visible, not silently dropped. CI events are exempt — their trust is the default branch itself.
+   * Widening the list does not retroactively admit an event an earlier poll already recorded as
+   * refused: a refusal stands until the issue itself changes (its updatedAt moves).
    */
   actors?: string[]
 }

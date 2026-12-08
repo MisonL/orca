@@ -55,6 +55,9 @@ export function StewardGithubWatchRow({
   const [repoDraft, setRepoDraft] = useState<string | null>(null)
   const [labelsDraft, setLabelsDraft] = useState<string | null>(null)
   const [actorsDraft, setActorsDraft] = useState<string | null>(null)
+  // A refused rewrite (the repository is another row's) keeps the draft and says why, instead of
+  // looking identical to a saved row.
+  const [repoRefused, setRepoRefused] = useState(false)
   const shown = repoDraft ?? watch.repo
   const projectKnown = projects.some((project) => project.id === watch.projectId)
 
@@ -67,6 +70,10 @@ export function StewardGithubWatchRow({
     }
     if (onChange({ ...watch, repo: trimmed })) {
       setRepoDraft(null)
+      setRepoRefused(false)
+    } else {
+      setRepoDraft(shown)
+      setRepoRefused(true)
     }
   }
 
@@ -123,7 +130,10 @@ export function StewardGithubWatchRow({
             'auto.components.steward.steward.settings.github.repoPlaceholder',
             'owner/repo or host/owner/repo'
           )}
-          onChange={(event) => setRepoDraft(event.target.value)}
+          onChange={(event) => {
+            setRepoDraft(event.target.value)
+            setRepoRefused(false)
+          }}
           onBlur={commitRepo}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
@@ -174,7 +184,7 @@ export function StewardGithubWatchRow({
         <Input
           type="text"
           className="w-48"
-          aria-label={translate('auto.components.steward.steward.settings.github.labels', 'Labels')}
+          aria-label={`${translate('auto.components.steward.steward.settings.github.labels', 'Labels')} ${index + 1}`}
           value={labelsDraft ?? (watch.labels ?? []).join(', ')}
           placeholder={translate(
             'auto.components.steward.steward.settings.github.labelsHint',
@@ -191,10 +201,10 @@ export function StewardGithubWatchRow({
         <Input
           type="text"
           className="w-48"
-          aria-label={translate(
+          aria-label={`${translate(
             'auto.components.steward.steward.settings.github.actors',
             'Allowed authors'
-          )}
+          )} ${index + 1}`}
           value={actorsDraft ?? (watch.actors ?? []).join(', ')}
           placeholder={translate(
             'auto.components.steward.steward.settings.github.actorsHint',
@@ -214,6 +224,14 @@ export function StewardGithubWatchRow({
           {translate(
             'auto.components.steward.steward.settings.github.repoInvalid',
             'Write the repository as owner/repo or host/owner/repo.'
+          )}
+        </p>
+      ) : null}
+      {repoRefused ? (
+        <p className="text-[11px] text-destructive">
+          {translate(
+            'auto.components.steward.steward.settings.github.duplicateHint',
+            'Already watched: each repository is polled once, and it has exactly one row.'
           )}
         </p>
       ) : null}

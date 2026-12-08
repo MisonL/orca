@@ -19227,7 +19227,9 @@
               "labels": "Etiketler",
               "labelsHint": "Yalnızca bu etiketlerden birini taşıyan issue’lar sayılır; boş hepsini kabul eder",
               "actors": "İzin verilen yazarlar",
-              "actorsHint": "Yalnızca bu hesapların açtığı issue’lar sayılır; boş herkesi kabul eder"
+              "actorsHint": "Yalnızca bu hesapların açtığı issue’lar sayılır; boş herkesi kabul eder",
+              "duplicateHint": "Zaten izleniyor: her depo bir kez yoklanır ve tam olarak bir satırı olur.",
+              "cancel": "İptal"
             },
             "im": {
               "title": "IM botları",
@@ -19256,7 +19258,8 @@
               "senderKind": "Gönderici türü",
               "senderValue": "Gönderici kimliği",
               "project": "Proje",
-              "noProjects": "Önce bir depodan oturum başlatın; bağ bir proje gerektirir."
+              "noProjects": "Önce bir depodan oturum başlatın; bağ bir proje gerektirir.",
+              "duplicateHint": "Bu platform, kiracı ve botu kullanan başka bir bağlantı zaten var; yalnızca ilki başlatılır."
             }
           },
           "remote": {
