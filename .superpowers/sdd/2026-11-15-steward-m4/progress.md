@@ -2941,3 +2941,18 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **测试**：组件 TDD 12 例先红后绿（默认关/开启只写 enabled；开关翻转保留 watches+interval；间隔默认显示 5、blur 提交 7、清空=删键、'0' 不写回弹；添加行只在校验通过后落 profile（' acme/app '→'acme/app'）；改写单行不动其他行且保留 ci:false；ci 仅 off 落键往返；手改坏 repo 保留可见+警告；stored 未知项目可见选中；项目 select 写；行删除；无项目时 Add 禁用）。页面测试：预算勾选框改按名定位（面板出现两个 checkbox），新增 GitHub 写入用例。4 个渲染文件 63/63；GitHub adapter 2 文件 19/19（parser 移动回归）。
 
 **验证**：localization 复合门 **exit 0**——10 个语言目录逐一 Verified（14 新键各语言就位、StewardRemoteRead 键移除后无 extra）；runtime catalog 不变。**tc:node 19,874 文件 0 错；tc:web 16,040 文件 0 错**（首跑 tc:web 2 错——未跟踪 dev fixture `steward-budget-setting.fixture.tsx` 未随 `StewardSettingsPane` 新 props 更新；同步补齐后复跑全绿，fixture 维持未跟踪）。完整 41 步 lint 闸门首跑 40/41——`check:code-quality:changed` 30 条（27 条 consistent-type-assertions + 3 条 React Doctor）。修复（零豁免）：测试文件的 `as` 全部换成 `querySelectorAll<T>` 泛型 + `must()` 类型守卫；两个页面测试 mock 的 `{} as {...}` 改为类型标注局部变量；组件删掉整段「props 变化同步草稿」的 effect 与 `JSON.parse(...) as`（间隔草稿 `string | null` 派生、仓库草稿按存储 repo 键控——props 变化天然失效，不再需要同步），行 key 改 `projectId::repo`（手改 JSON 的重复对用出现序号后缀兜底），并新增精确重复守卫（添加与改写两路：`planWatches` 本就按仓库去重、事件归第一行，重复行只能是 runtime 忽略的配置）。新守卫 TDD 2 红 → 绿，组件 **14/14**；受影响的 3 个渲染文件 57/57。修复后 changed-quality 单独复跑 **exit 0（九路 0 发现）**；tc:node 19,874 / tc:web 16,040 重跑 0 错。完整 41 步 lint 闸门重跑 **41/41 通过**（3,393.5s，日志 /tmp/i18n-work/full-gate-86b.log）。未 push、未提 PR。
+
+### 第八十七批（2026-12-08，IM 连接设置界面）
+
+**背景**：用户「继续推进」。设置界面缺口的最后一块：IM 连接（§5.3）此前只能改 profile JSON（台账 2158 行）。关键前提核实：密钥在独立 0600 文件（`im-credentials.json`），profile 只存 `credentialRef` 名字——UI 纯配置编辑，无密钥进界面的问题；此前「需凭据」的挂起只影响真租户连通性验证，不影响界面本身。
+
+**改动**：
+
+- **新组件**：`steward-im-setting.tsx`（总开关、连接列表、生成新本地名的「添加连接」）与 `steward-im-connection.tsx`（单连接卡：名称/平台/租户/机器人/凭据条目 + 项目绑定：项目下拉、chats 逗号分隔输入、发送者 kind+id 行）。纯 props、页面持 store，与预算/GitHub 块同模式。
+- **设计裁决**（写入代码注释）：①transport 不是可选项——本构建每个 source 恰好一种可用 transport（`wecom-callback` 在 im-runtime 明文档 deferred、返回 null），显示为只读文本、换平台时重写为该平台默认；手存的 callback 值原样可见不改写。②文本字段 blur 提交、空值回退——runtime 现读 profile，意外清空会让在线平台静默断连；chats 例外，空 = 不接受任何会话。③「添加连接」写入完整形状的空行（id `connection-N` 取第一个空闲），runtime 对缺凭据条目本就跳过并告警，空行只能通过刻意填写变活。④身份 `source|tenant|appId` 精确重复在写入路径拒绝（runtime 只启动第一条，重复只能是静默死掉的平台），草稿保留可见。⑤同一连接内同 project 多绑定合法（`resolveBinding` 按 chats 命中取第一条，分辨率是会话级），不合并、不拦。⑥发送者 kind 五种全列（不过滤 source——跨平台 kind 命中不了，属于可见的配置事实）；添加行的默认 kind 按平台取（feishu-open-id/slack-user-id/wecom-userid/dingtalk-staff-id）。
+- **接线**：`StewardSettingsPane` 增 im/onImChange；`StewardPage` 读写 `settings.stewardIm`；dev fixture 同步新 props。
+- **i18n**：27 新键 × 11 语言（zh 监听/会话/发送者；zh-Hant 監聽/會話/傳送者/租用戶；ja リッスン/チャット/送信者；ko 수신/채팅/발신자；de Mandant/Verbindung；es Inquilino；fr Expéditeur；pt Remetente；ru Тенант/отправитель；tr Kiracı/gönderici）。
+
+**测试**：TDD 红（模块缺失）→ **24/24**（连接卡 17 例：字段渲染/提交/空值回退、换平台重写 transport、legacy callback 显示不改写、绑定增删、chats 解析与清空、发送者增删改、同项目双绑定不合并、移除按钮；总块 7 例：默认关且可编辑、开关往返保留连接、空行添加与 id 生成、按卡移除、多卡渲染、身份重复拒绝且草稿保留）。6 个受影响渲染文件 **90/90**。
+
+**验证**：localization 复合门 **exit 0**——10 个语言目录逐一 Verified（27 新键各语言就位）；**tc:node 19,874 文件 0 错；tc:web 16,044 文件 0 错**（首跑一处未使用变量，修后复跑全绿）；changed-quality since `0581fb7566` **exit 0（九路 0 发现）**。完整 41 步 lint 闸门首跑 40/41——`oxlint` 的 max-lines 判连接卡 494>400；把项目绑定编辑拆成 `steward-im-binding.tsx`（纯重构，24/24 与 tc:web 复跑不变）后 changed-quality 复检 0 发现，完整 41 步 lint 闸门重跑 **41/41 通过**（884.2s，日志 /tmp/i18n-work/full-gate-87b.log）。未 push、未提 PR。
