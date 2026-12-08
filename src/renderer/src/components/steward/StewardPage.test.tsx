@@ -25,6 +25,7 @@ const storeMock = vi.hoisted(() => {
   const settings: {
     stewardBudget?: Record<string, unknown>
     stewardGithub?: Record<string, unknown>
+    stewardIm?: Record<string, unknown>
   } = {}
   return {
     state: {
@@ -735,6 +736,16 @@ describe('StewardPage settings (§9)', () => {
     fireEvent.click(getByRole('checkbox', { name: 'Watch GitHub' }))
     expect(storeMock.updateSettings).toHaveBeenCalledWith({
       stewardGithub: { enabled: true }
+    })
+  })
+
+  it('writes the IM block through the store', async () => {
+    const { getByRole } = await renderPage()
+    fireEvent.click(getByRole('button', { name: 'Steward settings' }))
+
+    fireEvent.click(getByRole('checkbox', { name: 'Listen on IM' }))
+    expect(storeMock.updateSettings).toHaveBeenCalledWith({
+      stewardIm: { enabled: true }
     })
   })
 

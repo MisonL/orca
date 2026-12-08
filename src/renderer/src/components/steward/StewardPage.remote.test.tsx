@@ -12,6 +12,7 @@ const storeMock = vi.hoisted(() => {
   const settings: {
     stewardBudget?: Record<string, unknown>
     stewardGithub?: Record<string, unknown>
+    stewardIm?: Record<string, unknown>
   } = {}
   return {
     state: {

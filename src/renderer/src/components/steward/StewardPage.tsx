@@ -62,6 +62,8 @@ export default function StewardPage(): React.JSX.Element {
   const budget = useAppStore((s) => s.settings?.stewardBudget)
   // §5.2's watches live in the profile the same way; the ledger supplies the project choices.
   const github = useAppStore((s) => s.settings?.stewardGithub)
+  // §5.3's IM connections are profile settings too; their secret entries live in a separate file.
+  const im = useAppStore((s) => s.settings?.stewardIm)
   const updateSettings = useAppStore((s) => s.updateSettings)
   // Settings are global, so they are a pane over the view rather than a fourth persisted tab.
   const [showSettings, setShowSettings] = useState(false)
@@ -302,6 +304,8 @@ export default function StewardPage(): React.JSX.Element {
                   displayName: projectDisplayName(project.worktreeId)
                 }))}
                 onGithubChange={(next) => updateSettings({ stewardGithub: next })}
+                im={im}
+                onImChange={(next) => updateSettings({ stewardIm: next })}
               />
             ) : (
               <>

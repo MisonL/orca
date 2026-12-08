@@ -5,9 +5,11 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type React from 'react'
 import type {
   StewardBudgetSettings,
-  StewardGithubSettings
+  StewardGithubSettings,
+  StewardImSettings
 } from '../../../../shared/steward-settings-types'
 import { StewardGithubSetting } from './steward-github-setting'
+import { StewardImSetting } from './steward-im-setting'
 
 /**
  * 预算 (§9), as a person configures it. Pure props on purpose: the page owns the settings store,
@@ -329,13 +331,17 @@ export function StewardSettingsPane({
   onBudgetChange,
   github,
   projects,
-  onGithubChange
+  onGithubChange,
+  im,
+  onImChange
 }: {
   budget: StewardBudgetSettings | undefined
   onBudgetChange: (next: StewardBudgetSettings) => Promise<void> | void
   github: StewardGithubSettings | undefined
   projects: readonly { id: string; displayName: string }[]
   onGithubChange: (next: StewardGithubSettings) => Promise<void> | void
+  im: StewardImSettings | undefined
+  onImChange: (next: StewardImSettings) => Promise<void> | void
 }): React.JSX.Element {
   const headingId = useId()
   return (
@@ -345,6 +351,7 @@ export function StewardSettingsPane({
       </h2>
       <StewardBudgetSetting budget={budget} onChange={onBudgetChange} />
       <StewardGithubSetting github={github} projects={projects} onChange={onGithubChange} />
+      <StewardImSetting im={im} projects={projects} onChange={onImChange} />
     </section>
   )
 }
