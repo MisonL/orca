@@ -2985,3 +2985,18 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **测试与判别力**：eval 套件 4 文件 **6/6**。变异（cp+sha256 逐字节还原）：M1 把 `deliverImEvent` 的 `senderAllowed` 固定 true → 仅 stranger 旅程红（1 红 2 绿）；M2 把 `passesLabelFilter` 固定 true → 仅「不带标签」旅程红（1 红 1 绿）；还原后套件复跑 6/6。断言口径修正一处：dispatch double 在预算 claim 前就记录尝试（`state.dispatched` 不是预算拒绝的信号，run 行才是）、派发目标文本来自假 draftPlan 而非 issue 摘要——两处都在断言注释里写明原因。
 
 **验证**：tc:node 19,879 / tc:web 16,046 文件 0 错；changed-quality since `331a2141b2` exit 0（首跑 1 条 no-duplicates，合并后复跑 0）。完整 41 步 lint 闸门 **41/41 通过**（3,586.7s，日志 /tmp/i18n-work/full-gate-89.log）。未 push、未提 PR。
+
+### 第九十批（2026-12-08，决策卡字段读取 ratchet 守卫）
+
+**背景**：用户「继续推进」。决策卡的渲染走 `StewardDecisionView`——`src/shared/steward-decision-view.ts` 的 `toDecisionView` 是 §5 掩码规则的唯一实现（`produced` 字符串经 `ALLOWED_PRODUCED_PATHS` 白名单掩码，未投影路径一律占位）。但渲染层仍有若干处直接读载荷字段；新 UI 特性若再就地读 `decision.produced?.…`，会绕过共享投影、长出未投影的形状依赖。本批按仓库既有先例（focus-read / host-list-render / workspace-record-read）加一道只减不增的计数闸门，钉住现有读取点。
+
+**改动**：
+
+- **`config/scripts/check-card-field-ratchet.mjs`**：扫 `src/renderer/src/components/steward` 下已跟踪的非测试源文件（test/spec/fixture/test-support 按 focus-read 同款正则排除），计数 `verdict`/`produced` 的成员读（`x.verdict`、`x?.produced`）与元素读（`x['verdict']`；PascalCase 或 `>` 前的索引类型除外）。复用 `ratchet-baseline.mjs` 的 `runCountRatchet`——增长/缩水/`--prune`/退出码全在共享助手内。对象键（`{ verdict: … }`）、写入、松散标识符（`verdictless`）不计；解构读取暂不计入（写进基线头注释与 fix 文案，扩展时连同测试一起改）；注释里拼出的点读会计入，只向上偏置。
+- **`config/card-field-reader-baseline.txt`**：现树 3 文件 8 处——`steward-decisions-log.ts` 5（`verdict.kind` 的 narrate/folded 分支）、`steward-task-model.ts` 2（`produced.dispatch` 的 run 权限标签）、`steward-decisions-cards.ts` 1（`produced.escalation.projectEventId` 的卡-决策关联）。三处都消费 `StewardDecisionView` 且只读白名单事实路径（kind/runId/projectEventId）；基线钉住这些读取点，新读取须先扩共享投影再加。
+- **注册**：`package.json` 增 `check:card-field-reader-ratchet`；`run-lint.mjs` LINT_STEPS 显式清单（本地 lint 41→42 步）；聚合 `check:ratchets` 按文件名自动发现（已用 `listRatchetScripts` 验证进入清单，共 18 个）。
+- **`config/scripts/check-card-field-ratchet.test.mjs`**：3 例——成员/可选链/元素读计数（6 处样例）；对象键、松散标识符、索引类型不计（0 处样例）；`isScannedPath` 扫 steward 源码、不扫 test/fixture/test-support/目录外。
+
+**测试与判别力**：TDD 红（模块缺失，import 解析失败）→ 3/3 绿。守卫本体对现树 OK（8 处，RC=0）；`pnpm check:card-field-reader-ratchet` 走通；`--prune` 重写后基线不变（8）。变异（cp+sha256 逐字节还原）：M1 往 `steward-task-model.ts` 追加一处 `decision.produced` 读取 → 红（3>2，点名文件），还原 sha 一致后复绿；M2 基线临时抬高一行（log 5→6）→ 缩水报错并要求 `--prune`，还原后复绿。
+
+**验证**：changed-quality since `350d3fe004` **exit 0（九路 0 发现）**。完整 42 步 lint 闸门 **42/42 通过**（3,493.6s，日志 /tmp/full-gate-90.log）。未 push、未提 PR。
