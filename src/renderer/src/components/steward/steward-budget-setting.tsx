@@ -3,7 +3,11 @@ import { Input } from '@/components/ui/input'
 import { translate } from '@/i18n/i18n'
 import { useEffect, useId, useRef, useState } from 'react'
 import type React from 'react'
-import type { StewardBudgetSettings } from '../../../../shared/steward-settings-types'
+import type {
+  StewardBudgetSettings,
+  StewardGithubSettings
+} from '../../../../shared/steward-settings-types'
+import { StewardGithubSetting } from './steward-github-setting'
 
 /**
  * 预算 (§9), as a person configures it. Pure props on purpose: the page owns the settings store,
@@ -322,10 +326,16 @@ function NoCapRow({
  */
 export function StewardSettingsPane({
   budget,
-  onBudgetChange
+  onBudgetChange,
+  github,
+  projects,
+  onGithubChange
 }: {
   budget: StewardBudgetSettings | undefined
   onBudgetChange: (next: StewardBudgetSettings) => Promise<void> | void
+  github: StewardGithubSettings | undefined
+  projects: readonly { id: string; displayName: string }[]
+  onGithubChange: (next: StewardGithubSettings) => Promise<void> | void
 }): React.JSX.Element {
   const headingId = useId()
   return (
@@ -334,6 +344,7 @@ export function StewardSettingsPane({
         {translate('auto.components.steward.steward.settings.title', 'Steward settings')}
       </h2>
       <StewardBudgetSetting budget={budget} onChange={onBudgetChange} />
+      <StewardGithubSetting github={github} projects={projects} onChange={onGithubChange} />
     </section>
   )
 }

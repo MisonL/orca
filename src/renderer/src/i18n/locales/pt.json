@@ -20247,6 +20247,22 @@
               "globalCap": "Limite diário total (USD)",
               "globalCapHint": "Padrão: 60.",
               "globalNoCap": "Sem limite diário total"
+            },
+            "github": {
+              "title": "Vigilância do GitHub",
+              "enable": "Vigiar o GitHub",
+              "enableHint": "Desativado por padrão: nada é consultado. Quando ativado, cada vigilância pede ao GitHub as issues atribuídas a você, as que mencionam você e as falhas do branch padrão.",
+              "interval": "Intervalo de consulta (minutos)",
+              "intervalHint": "Padrão 5; nunca abaixo de 1. A consulta compartilha o orçamento em segundo plano com as atualizações de PR.",
+              "watches": "Repositórios vigiados",
+              "empty": "Ainda não há vigilância.",
+              "repo": "Repositório",
+              "repoPlaceholder": "owner/repo ou host/owner/repo",
+              "repoInvalid": "Escreva o repositório como owner/repo ou host/owner/repo.",
+              "ci": "Contar falhas do branch padrão",
+              "remove": "Remover vigilância",
+              "add": "Adicionar vigilância",
+              "noProjects": "Inicie primeiro uma sessão a partir de um repositório; a vigilância precisa de um projeto."
             }
           },
           "remote": {
@@ -20282,9 +20298,6 @@
           "saveFailed": "Não foi possível salvar o nível de permissão.",
           "saveUnavailable": "O livro-razão não está aberto nesta máquina, então o nível não foi salvo.",
           "saveProjectMissing": "O livro-razão não conhece mais este projeto, então o nível não foi salvo."
-        },
-        "StewardRemoteRead": {
-          "title": "Histórico estável"
         },
         "outcomes": {
           "accepted": "Aceito",

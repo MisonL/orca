@@ -22,11 +22,15 @@ import type {
 const storeMock = vi.hoisted(() => {
   const clearPendingStewardDecisionFocus = vi.fn()
   const updateSettings = vi.fn(async () => {})
+  const settings: {
+    stewardBudget?: Record<string, unknown>
+    stewardGithub?: Record<string, unknown>
+  } = {}
   return {
     state: {
       pendingStewardDecisionFocus: false,
       clearPendingStewardDecisionFocus,
-      settings: {} as { stewardBudget?: Record<string, unknown> },
+      settings,
       updateSettings,
       // §6.4: the page offers a remote source only for paired environments; the shell tests run local.
       runtimeEnvironments: [] as { id: string; name: string }[]
@@ -717,10 +721,20 @@ describe('StewardPage settings (§9)', () => {
     const { getByRole } = await renderPage()
     fireEvent.click(getByRole('button', { name: 'Steward settings' }))
 
-    // The gear pane's only checkbox is the master switch on a profile with no block yet.
-    fireEvent.click(getByRole('checkbox'))
+    // The pane now holds one master switch per settings block; the budget one is named by its label.
+    fireEvent.click(getByRole('checkbox', { name: 'Enable dollar budget' }))
     expect(storeMock.updateSettings).toHaveBeenCalledWith({
       stewardBudget: { enabled: true }
+    })
+  })
+
+  it('writes the GitHub watch block through the store', async () => {
+    const { getByRole } = await renderPage()
+    fireEvent.click(getByRole('button', { name: 'Steward settings' }))
+
+    fireEvent.click(getByRole('checkbox', { name: 'Watch GitHub' }))
+    expect(storeMock.updateSettings).toHaveBeenCalledWith({
+      stewardGithub: { enabled: true }
     })
   })
 

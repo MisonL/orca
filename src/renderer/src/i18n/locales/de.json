@@ -19222,6 +19222,22 @@
               "globalCap": "Tagesobergrenze insgesamt (USD)",
               "globalCapHint": "Standard 60.",
               "globalNoCap": "Keine Tagesobergrenze insgesamt"
+            },
+            "github": {
+              "title": "GitHub-Überwachung",
+              "enable": "GitHub überwachen",
+              "enableHint": "Standardmäßig aus: nichts wird abgefragt. Wenn an, fragt jede Überwachung GitHub nach dir zugewiesenen Issues, Issues, die dich erwähnen, und Fehlern auf dem Standardbranch ab.",
+              "interval": "Abfrageintervall (Minuten)",
+              "intervalHint": "Standard 5; nie unter 1. Die Abfrage teilt sich das Hintergrundbudget mit den PR-Aktualisierungen.",
+              "watches": "Überwachte Repositories",
+              "empty": "Noch keine Überwachung.",
+              "repo": "Repository",
+              "repoPlaceholder": "owner/repo oder host/owner/repo",
+              "repoInvalid": "Das Repository als owner/repo oder host/owner/repo angeben.",
+              "ci": "Fehler auf dem Standardbranch zählen",
+              "remove": "Überwachung entfernen",
+              "add": "Überwachung hinzufügen",
+              "noProjects": "Zuerst eine Sitzung aus einem Repository starten; eine Überwachung braucht ein Projekt."
             }
           },
           "remote": {
@@ -19257,9 +19273,6 @@
           "saveFailed": "Die Berechtigungsstufe konnte nicht gespeichert werden.",
           "saveUnavailable": "Das Hauptbuch ist auf diesem Rechner nicht geöffnet, daher wurde die Stufe nicht gespeichert.",
           "saveProjectMissing": "Das Hauptbuch kennt dieses Projekt nicht mehr, daher wurde die Stufe nicht gespeichert."
-        },
-        "StewardRemoteRead": {
-          "title": "Stabile Historie"
         },
         "outcomes": {
           "accepted": "Angenommen",

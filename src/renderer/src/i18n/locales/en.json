@@ -19543,6 +19543,22 @@
               "globalCap": "Daily cap in total (USD)",
               "globalCapHint": "Default 60.",
               "globalNoCap": "No daily cap in total"
+            },
+            "github": {
+              "title": "GitHub watches",
+              "enable": "Watch GitHub",
+              "enableHint": "Off by default: nothing is polled. When on, each watch asks GitHub for issues assigned to you, issues that mention you, and default-branch failures.",
+              "interval": "Poll every (minutes)",
+              "intervalHint": "Default 5; never below 1. The poll shares the background budget with PR refreshes.",
+              "watches": "Watched repositories",
+              "empty": "No watch yet.",
+              "repo": "Repository",
+              "repoPlaceholder": "owner/repo or host/owner/repo",
+              "ci": "Count default-branch failures",
+              "remove": "Remove watch",
+              "repoInvalid": "Write the repository as owner/repo or host/owner/repo.",
+              "add": "Add a watch",
+              "noProjects": "Add a session from a repository first; a watch needs a project."
             }
           },
           "remote": {
@@ -19578,9 +19594,6 @@
           "saveFailed": "The permission level could not be saved.",
           "saveUnavailable": "The ledger is not open on this machine, so the level was not saved.",
           "saveProjectMissing": "The ledger no longer knows this project, so the level was not saved."
-        },
-        "StewardRemoteRead": {
-          "title": "Stable history"
         },
         "outcomes": {
           "accepted": "Accepted",

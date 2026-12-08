@@ -8,18 +8,24 @@ import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StewardProjectView } from '../../../../shared/steward-view-types'
 
-const storeMock = vi.hoisted(() => ({
-  state: {
-    pendingStewardDecisionFocus: false,
-    clearPendingStewardDecisionFocus: vi.fn(),
-    settings: {} as { stewardBudget?: Record<string, unknown> },
-    updateSettings: vi.fn(async () => {}),
-    runtimeEnvironments: [] as {
-      id: string
-      name: string
-    }[]
+const storeMock = vi.hoisted(() => {
+  const settings: {
+    stewardBudget?: Record<string, unknown>
+    stewardGithub?: Record<string, unknown>
+  } = {}
+  return {
+    state: {
+      pendingStewardDecisionFocus: false,
+      clearPendingStewardDecisionFocus: vi.fn(),
+      settings,
+      updateSettings: vi.fn(async () => {}),
+      runtimeEnvironments: [] as {
+        id: string
+        name: string
+      }[]
+    }
   }
-}))
+})
 
 vi.mock('@/store', () => ({
   useAppStore: (selector: (state: typeof storeMock.state) => unknown) => selector(storeMock.state)

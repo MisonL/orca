@@ -18963,6 +18963,22 @@
               "globalCap": "每日總額上限（美元）",
               "globalCapHint": "預設 60。",
               "globalNoCap": "不設每日總額上限"
+            },
+            "github": {
+              "title": "GitHub 監視",
+              "enable": "監視 GitHub",
+              "enableHint": "預設關閉：不輪詢任何內容。開啟後，每個監視會向 GitHub 查詢指派給你的議題、提到你的議題，以及預設分支上的失敗。",
+              "interval": "輪詢間隔（分鐘）",
+              "intervalHint": "預設 5；不得低於 1。輪詢與 PR 重新整理共用背景預算。",
+              "watches": "監視的存放庫",
+              "empty": "還沒有監視。",
+              "repo": "存放庫",
+              "repoPlaceholder": "owner/repo 或 host/owner/repo",
+              "repoInvalid": "存放庫要寫成 owner/repo 或 host/owner/repo。",
+              "ci": "計入預設分支失敗",
+              "remove": "移除監視",
+              "add": "新增監視",
+              "noProjects": "先從存放庫啟動一個工作階段；監視需要一個專案。"
             }
           },
           "remote": {
@@ -18998,9 +19014,6 @@
           "saveFailed": "權限層級儲存失敗。",
           "saveUnavailable": "本機沒有開啟台賬，權限層級未儲存。",
           "saveProjectMissing": "台賬已不認識這個專案，權限層級未儲存。"
-        },
-        "StewardRemoteRead": {
-          "title": "穩定的歷史"
         },
         "outcomes": {
           "accepted": "已驗收",

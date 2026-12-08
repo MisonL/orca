@@ -18564,6 +18564,22 @@
               "globalCap": "1 日の合計上限（USD）",
               "globalCapHint": "デフォルトは 60。",
               "globalNoCap": "1 日の合計上限なし"
+            },
+            "github": {
+              "title": "GitHub 監視",
+              "enable": "GitHub を監視",
+              "enableHint": "デフォルトはオフで、何もポーリングしません。オンにすると、各監視はあなたに割り当てられた Issue、あなたへのメンション、デフォルトブランチの失敗を GitHub に問い合わせます。",
+              "interval": "ポーリング間隔（分）",
+              "intervalHint": "デフォルトは 5。1 未満は不可。ポーリングは PR 更新とバックグラウンド予算を共有します。",
+              "watches": "監視するリポジトリ",
+              "empty": "まだ監視がありません。",
+              "repo": "リポジトリ",
+              "repoPlaceholder": "owner/repo または host/owner/repo",
+              "repoInvalid": "リポジトリは owner/repo または host/owner/repo の形式で入力してください。",
+              "ci": "デフォルトブランチの失敗を数える",
+              "remove": "監視を削除",
+              "add": "監視を追加",
+              "noProjects": "先にリポジトリからセッションを開始してください。監視にはプロジェクトが必要です。"
             }
           },
           "remote": {
@@ -18599,9 +18615,6 @@
           "saveFailed": "権限レベルを保存できませんでした。",
           "saveUnavailable": "このマシンで台帳が開かれていないため、権限レベルは保存されませんでした。",
           "saveProjectMissing": "台帳がこのプロジェクトを認識しなくなったため、権限レベルは保存されませんでした。"
-        },
-        "StewardRemoteRead": {
-          "title": "安定した履歴"
         },
         "outcomes": {
           "accepted": "受け入れ済み",

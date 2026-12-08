@@ -9,9 +9,11 @@
  */
 import { githubExternalId, githubOriginKey, type GithubOrigin } from './origin-keys'
 import type { GithubEventInput } from './trigger-model'
+import type { GithubRepoRef } from '../../../shared/github-repo-ref'
 
-/** `gh`'s `[host/]owner/repo` reference, with the host kept because it is part of the repository's identity. */
-export type GithubRepoRef = { host: string; ownerRepo: string }
+// The reference parser is shared with the settings UI; re-exported here so the poller's imports keep
+// addressing the module that consumes it.
+export { parseGithubRepoRef, type GithubRepoRef } from '../../../shared/github-repo-ref'
 
 /**
  * One event as the parsers produce it: the trigger engine's input plus the two derived keys, so the
@@ -21,23 +23,6 @@ export type GithubPolledEvent = GithubEventInput & {
   originKey: string
   externalId: string
   summary: string
-}
-
-export function parseGithubRepoRef(value: string): GithubRepoRef | null {
-  const parts = value
-    .trim()
-    .split('/')
-    .map((part) => part.trim())
-  if (parts.some((part) => part === '')) {
-    return null
-  }
-  if (parts.length === 2) {
-    return { host: 'github.com', ownerRepo: parts.join('/') }
-  }
-  if (parts.length === 3) {
-    return { host: parts[0] as string, ownerRepo: parts.slice(1).join('/') }
-  }
-  return null
 }
 
 /**

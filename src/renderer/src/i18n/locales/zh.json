@@ -18573,6 +18573,22 @@
               "globalCap": "每日总额上限（美元）",
               "globalCapHint": "默认 60。",
               "globalNoCap": "不设每日总额上限"
+            },
+            "github": {
+              "title": "GitHub 监视",
+              "enable": "监视 GitHub",
+              "enableHint": "默认关闭：不轮询任何内容。开启后，每个监视会向 GitHub 查询指派给你的议题、提到你的议题，以及默认分支上的失败。",
+              "interval": "轮询间隔（分钟）",
+              "intervalHint": "默认 5；不得低于 1。轮询与 PR 刷新共用后台预算。",
+              "watches": "监视的仓库",
+              "empty": "还没有监视。",
+              "repo": "仓库",
+              "repoPlaceholder": "owner/repo 或 host/owner/repo",
+              "repoInvalid": "仓库要写成 owner/repo 或 host/owner/repo。",
+              "ci": "计入默认分支失败",
+              "remove": "移除监视",
+              "add": "添加监视",
+              "noProjects": "先从仓库启动一个会话；监视需要一个项目。"
             }
           }
         },
@@ -18614,9 +18630,6 @@
           "saveFailed": "权限级别保存失败。",
           "saveUnavailable": "本机没有打开台账，权限级别未保存。",
           "saveProjectMissing": "台账已不认识这个项目，权限级别未保存。"
-        },
-        "StewardRemoteRead": {
-          "title": "稳定的历史"
         }
       }
     },

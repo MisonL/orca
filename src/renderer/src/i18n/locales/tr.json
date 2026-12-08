@@ -19208,6 +19208,22 @@
               "globalCap": "Günlük toplam üst sınır (USD)",
               "globalCapHint": "Varsayılan 60.",
               "globalNoCap": "Günlük toplam üst sınır yok"
+            },
+            "github": {
+              "title": "GitHub izleme",
+              "enable": "GitHub’ı izle",
+              "enableHint": "Varsayılan olarak kapalı: hiçbir şey yoklanmaz. Açıldığında her izleme GitHub’dan size atanan issue’ları, sizden bahseden issue’ları ve varsayılan daldaki başarısızlıkları ister.",
+              "interval": "Yoklama aralığı (dakika)",
+              "intervalHint": "Varsayılan 5; 1’in altına inmez. Yoklama, PR yenilemeleriyle arka plan bütçesini paylaşır.",
+              "watches": "İzlenen depolar",
+              "empty": "Henüz izleme yok.",
+              "repo": "Depo",
+              "repoPlaceholder": "owner/repo veya host/owner/repo",
+              "repoInvalid": "Depoyu owner/repo veya host/owner/repo olarak yazın.",
+              "ci": "Varsayılan dal başarısızlıklarını say",
+              "remove": "İzlemeyi kaldır",
+              "add": "İzleme ekle",
+              "noProjects": "Önce bir depodan oturum başlatın; izleme bir proje gerektirir."
             }
           },
           "remote": {
@@ -19243,9 +19259,6 @@
           "saveFailed": "İzin düzeyi kaydedilemedi.",
           "saveUnavailable": "Defter bu makinede açık değil, bu yüzden düzey kaydedilmedi.",
           "saveProjectMissing": "Defter bu projeyi artık tanımıyor, bu yüzden düzey kaydedilmedi."
-        },
-        "StewardRemoteRead": {
-          "title": "Kararlı geçmiş"
         },
         "outcomes": {
           "accepted": "Kabul edildi",

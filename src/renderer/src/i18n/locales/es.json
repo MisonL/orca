@@ -19038,6 +19038,22 @@
               "globalCap": "Tope diario total (USD)",
               "globalCapHint": "Predeterminado: 60.",
               "globalNoCap": "Sin tope diario total"
+            },
+            "github": {
+              "title": "Vigilancia de GitHub",
+              "enable": "Vigilar GitHub",
+              "enableHint": "Desactivado por defecto: no se consulta nada. Al activarlo, cada vigilancia pide a GitHub los issues asignados a ti, los que te mencionan y los fallos de la rama predeterminada.",
+              "interval": "Intervalo de consulta (minutos)",
+              "intervalHint": "Predeterminado: 5; nunca menos de 1. La consulta comparte el presupuesto en segundo plano con las actualizaciones de PR.",
+              "watches": "Repositorios vigilados",
+              "empty": "Aún no hay vigilancia.",
+              "repo": "Repositorio",
+              "repoPlaceholder": "owner/repo o host/owner/repo",
+              "repoInvalid": "Escribe el repositorio como owner/repo o host/owner/repo.",
+              "ci": "Contar fallos de la rama predeterminada",
+              "remove": "Quitar vigilancia",
+              "add": "Añadir vigilancia",
+              "noProjects": "Inicia primero una sesión desde un repositorio; la vigilancia necesita un proyecto."
             }
           },
           "remote": {
@@ -19073,9 +19089,6 @@
           "saveFailed": "No se pudo guardar el nivel de permiso.",
           "saveUnavailable": "El libro mayor no está abierto en esta máquina, así que el nivel no se guardó.",
           "saveProjectMissing": "El libro mayor ya no conoce este proyecto, así que el nivel no se guardó."
-        },
-        "StewardRemoteRead": {
-          "title": "Historial estable"
         },
         "outcomes": {
           "accepted": "Aceptado",

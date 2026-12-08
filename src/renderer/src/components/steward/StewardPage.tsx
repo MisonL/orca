@@ -16,6 +16,7 @@ import {
 import { STEWARD_TAB_PANEL_ID, StewardTabs, stewardTabId } from './steward-tabs'
 import { countPending, isStewardTab, type StewardTab } from './steward-view-types'
 import { StewardBody } from './steward-page-body'
+import { projectDisplayName } from './steward-ledger-model'
 import { useStewardLedger } from './use-steward-ledger'
 import { useStewardTabCycleKeys } from './use-steward-keyboard'
 
@@ -59,6 +60,8 @@ export default function StewardPage(): React.JSX.Element {
   const [tab, setTab] = useState<StewardTab>('briefing')
   // §9's budget lives in the profile; this view only reads and writes that block (no ledger write).
   const budget = useAppStore((s) => s.settings?.stewardBudget)
+  // §5.2's watches live in the profile the same way; the ledger supplies the project choices.
+  const github = useAppStore((s) => s.settings?.stewardGithub)
   const updateSettings = useAppStore((s) => s.updateSettings)
   // Settings are global, so they are a pane over the view rather than a fourth persisted tab.
   const [showSettings, setShowSettings] = useState(false)
@@ -293,6 +296,12 @@ export default function StewardPage(): React.JSX.Element {
               <StewardSettingsPane
                 budget={budget}
                 onBudgetChange={(next) => updateSettings({ stewardBudget: next })}
+                github={github}
+                projects={ledger.projects.map((project) => ({
+                  id: project.id,
+                  displayName: projectDisplayName(project.worktreeId)
+                }))}
+                onGithubChange={(next) => updateSettings({ stewardGithub: next })}
               />
             ) : (
               <>

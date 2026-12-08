@@ -18564,6 +18564,22 @@
               "globalCap": "일일 총 상한(USD)",
               "globalCapHint": "기본값 60.",
               "globalNoCap": "일일 총 상한 없음"
+            },
+            "github": {
+              "title": "GitHub 감시",
+              "enable": "GitHub 감시",
+              "enableHint": "기본값은 꺼짐이며 아무것도 폴링하지 않습니다. 켜면 각 감시가 나에게 할당된 이슈, 나를 언급한 이슈, 기본 브랜치의 실패를 GitHub에 조회합니다.",
+              "interval": "폴링 간격(분)",
+              "intervalHint": "기본값 5, 1 미만은 안 됩니다. 폴링은 PR 새로 고침과 백그라운드 예산을 공유합니다.",
+              "watches": "감시할 저장소",
+              "empty": "아직 감시가 없습니다.",
+              "repo": "저장소",
+              "repoPlaceholder": "owner/repo 또는 host/owner/repo",
+              "repoInvalid": "저장소는 owner/repo 또는 host/owner/repo 형식으로 입력하세요.",
+              "ci": "기본 브랜치 실패 집계",
+              "remove": "감시 삭제",
+              "add": "감시 추가",
+              "noProjects": "먼저 저장소에서 세션을 시작하세요. 감시에는 프로젝트가 필요합니다."
             }
           },
           "remote": {
@@ -18599,9 +18615,6 @@
           "saveFailed": "권한 수준을 저장할 수 없습니다.",
           "saveUnavailable": "이 기기에서 원장이 열려 있지 않아 권한 수준이 저장되지 않았습니다.",
           "saveProjectMissing": "원장이 이 프로젝트를 더 이상 알지 못해 권한 수준이 저장되지 않았습니다."
-        },
-        "StewardRemoteRead": {
-          "title": "안정된 기록"
         },
         "outcomes": {
           "accepted": "수락됨",

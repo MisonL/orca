@@ -19258,6 +19258,22 @@
               "globalCap": "Plafond quotidien total (USD)",
               "globalCapHint": "Par défaut : 60.",
               "globalNoCap": "Aucun plafond quotidien total"
+            },
+            "github": {
+              "title": "Surveillance GitHub",
+              "enable": "Surveiller GitHub",
+              "enableHint": "Désactivé par défaut : rien n'est interrogé. Une fois activé, chaque surveillance demande à GitHub les tickets qui vous sont assignés, ceux qui vous mentionnent et les échecs de la branche par défaut.",
+              "interval": "Intervalle de consultation (minutes)",
+              "intervalHint": "Par défaut : 5 ; jamais moins de 1. La consultation partage le budget d'arrière-plan avec les actualisations de PR.",
+              "watches": "Dépôts surveillés",
+              "empty": "Aucune surveillance pour l'instant.",
+              "repo": "Dépôt",
+              "repoPlaceholder": "owner/repo ou host/owner/repo",
+              "repoInvalid": "Écrivez le dépôt sous la forme owner/repo ou host/owner/repo.",
+              "ci": "Compter les échecs de la branche par défaut",
+              "remove": "Retirer la surveillance",
+              "add": "Ajouter une surveillance",
+              "noProjects": "Lancez d'abord une session depuis un dépôt ; une surveillance a besoin d'un projet."
             }
           },
           "remote": {
@@ -19293,9 +19309,6 @@
           "saveFailed": "Le niveau d'autorisation n'a pas pu être enregistré.",
           "saveUnavailable": "Le registre n'est pas ouvert sur cette machine, le niveau n'a donc pas été enregistré.",
           "saveProjectMissing": "Le registre ne connaît plus ce projet, le niveau n'a donc pas été enregistré."
-        },
-        "StewardRemoteRead": {
-          "title": "Historique stable"
         },
         "outcomes": {
           "accepted": "Accepté",
