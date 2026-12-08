@@ -2956,3 +2956,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **测试**：TDD 红（模块缺失）→ **24/24**（连接卡 17 例：字段渲染/提交/空值回退、换平台重写 transport、legacy callback 显示不改写、绑定增删、chats 解析与清空、发送者增删改、同项目双绑定不合并、移除按钮；总块 7 例：默认关且可编辑、开关往返保留连接、空行添加与 id 生成、按卡移除、多卡渲染、身份重复拒绝且草稿保留）。6 个受影响渲染文件 **90/90**。
 
 **验证**：localization 复合门 **exit 0**——10 个语言目录逐一 Verified（27 新键各语言就位）；**tc:node 19,874 文件 0 错；tc:web 16,044 文件 0 错**（首跑一处未使用变量，修后复跑全绿）；changed-quality since `0581fb7566` **exit 0（九路 0 发现）**。完整 41 步 lint 闸门首跑 40/41——`oxlint` 的 max-lines 判连接卡 494>400；把项目绑定编辑拆成 `steward-im-binding.tsx`（纯重构，24/24 与 tc:web 复跑不变）后 changed-quality 复检 0 发现，完整 41 步 lint 闸门重跑 **41/41 通过**（884.2s，日志 /tmp/i18n-work/full-gate-87b.log）。未 push、未提 PR。
+
+### 第八十八批（2026-12-08，GitHub 监视收窄：labels 选择 + actors 白名单）
+
+**背景**：用户「继续推进」。台账第 774 行 Ruling 把事件 filter DSL 挂到「适配器批次再定」，且第 48 批 Ruling 4 明言「如需收紧，后续给 watch 增加 actors 白名单（不改契约）」；适配器与设置界面均已就位。本批取上游收敛经验里的最小交集：**labels**（哪些 issue 算事件）与 **actors**（谁能驱动管家），不做 21 种事件类型的通用 DSL。
+
+**改动**：
+
+- **类型**（`steward-settings-types.ts`）：`StewardGithubWatch` 增 `labels?: string[]`、`actors?: string[]`；顺带修掉 StewardGithubSettings 上「no settings UI yet」的过时注释（批次 86 已建界面）。
+- **解析**（`github-adapter-parse.ts`）：issue 事件携带 `author`（`author.login`，缺失为 null）与 `labels`（`labels[].name`，缺失为 `[]`），均为防御式读取；run 事件 author=null、labels=[]。两条 issue 查询的 `--json` 字段加 `labels,author`（gh issue list / gh search issues 均支持）。
+- **裁决：labels 是选择、actors 是准入**：labels 命不中的 issue 事件在轮询循环里**直接丢弃、不记账本**——watch 语义是「哪些 issue 算我的事件」，与查询本身同层；actors 命不中走既有 `senderAllowed` 契约，事件**记为 skipped/not-authorized 并按 (project, reason) 出一次卡**（可审计，Ruling 4 的「不改契约」）。两者都只作用于 issue 事件：CI 事件的信任来自默认分支本身，且 run 无 author。actor 比较大小写不敏感（两侧 lowercase），labels 精确比较；配置列表在 planWatches 统一 trim/去重。
+- **UI**：行内新增「标签」「允许的作者」两个逗号分隔输入（blur/Enter 提交；空 = 删键接受全部；与 chats 同模式）；行组件拆到 `steward-github-watch-row.tsx`（父组件瘦身，重复目标守卫上移到 `applyWatch`）。
+- **i18n**：4 新键 × 11 语言。
+
+**测试**：解析 3 例（author/labels 提取、缺失形状回落、run 无元数据）；适配器 5 例（label 不中不记录不派发、命中放行、actors 陌生人记 not-authorized 不派发、大小写/trim、CI 不受 actors 约束）；UI 2 例（labels 提交/清空删键、actors 提交/清空），既有 14 例全保持。受影响 4 文件 **78/78**。
+
+**验证**：localization 复合门 **exit 0**（4 新键 × 10 语言就位）；tc:node 19,874 / tc:web 16,046 文件 0 错；changed-quality since `bc7b58ddc0` **exit 0**。完整 41 步 lint 闸门 **41/41 通过**（3,898.5s，日志 /tmp/i18n-work/full-gate-88.log）。未 push、未提 PR。
