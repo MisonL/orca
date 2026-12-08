@@ -2925,3 +2925,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - **测试**：im-runtime 既有断言从 `stringContaining('批准')` 升级为整句双语精确钉住（先红后绿）；im 目录 19 文件 **148/148**。
 
 **验证**：localization 复合门 **exit 0**——10 个语言目录逐一 Verified；管家 292 键各语言全覆盖（zh-Hant 18,073→18,365，其余各 +292；zh-Hant missing 1,011→719）；占位符 0 不一致；CLDR 复数形态齐全（无需 `--fix`）；en 引用 21,342 项、runtime catalog 1,752/19,084 不变。字符集启发式：zh-Hant 值全部可映射 Big5、ja 全部可映射 Shift_JIS（0 异常）；zh/zh-Hant 逐值比对 26 条相同项均为共享字形（命令/停止/成果/管家…），无漏转。剩余缺口（de 401 / es 374 / fr 374 / ja 679 / ko 679 / pt 395 / ru 403 / tr 404 / zh-Hant 719 / zh 678 missing）全部位于 steward 之外的上游模块存量，不在本批范围；复合门本来就只守 en 完整性（既有口径），不因此变红。完整 41 步 lint 闸门 **41/41 通过**（1,023.3s，日志 /tmp/i18n-work/full-gate.log；重写后的 10 个 19k 键目录令各扫描步变慢）。**未 push、未提 PR**。
+
+### 第八十六批（2026-12-08，管家设置界面补 GitHub 监视 + 死代码清理）
+
+**背景**：用户「继续优化好」。A 档待办的设置界面缺口（IM 连接 + GitHub 监视此前只能改 profile JSON，台账第 745/2158 行）中，GitHub 监视可离线验证、无需真实凭据，先做；IM 设置界面仍挂起（需凭据 spike / 真租户验证）。附带清理零生产引用的死组件 StewardRemoteRead。
+
+**改动**：
+
+- **GitHub 监视设置块**（新组件 `steward-github-setting.tsx`，纯 props、页面持 store，与预算块同模式）：Watch GitHub 总开关默认关，开启后显示轮询间隔与监视行。行内仓库输入 commit-on-blur/Enter，不可解析的草稿留在本地并显示行内警告（poll 侧把坏 repo 当配置问题写卡，半成品不能进 profile）；`ci` 只在关闭时落键（缺省 = 计入默认分支失败，写出默认值会冻结没人做过的选择）；间隔清空 = 删键取默认 5，非整数/<1 不写并回弹；stored 但 ledger 已无的项目仍在 select 中可见保持选中；无项目时添加行禁用并提示。
+- **接线**：`StewardSettingsPane` 新增 github/projects/onGithubChange props，渲染于预算块之下；`StewardPage` 从 `settings.stewardGithub` 读、`updateSettings({ stewardGithub })` 写，项目选项来自 `ledger.projects` 经 `projectDisplayName`。
+- **解析器共享**：`parseGithubRepoRef`/`GithubRepoRef` 从 `github-adapter-parse.ts` 移到 `src/shared/github-repo-ref.ts`（UI 与 poller 接受完全相同的字符串），原模块 re-export 保持既有 import 不动。
+- **死代码清理**：`StewardRemoteRead.tsx` + 测试删除（零生产引用；`stewardRemoteRead` RPC 类型与 main 侧实现是活契约，不动）；11 个语言目录同步删除其 key。
+- **i18n**：14 个新键先入 en（首跑 `--fix` 加 0 键——组件初版用 `${KEY}.title` 模板字面量，AST 扫描器只认字符串字面量键；改为静态键后加 14 键），再按各语言术语（zh 监视/轮询；zh-Hant 監視/存放庫/工作階段；ja 監視/ポーリング；ko 감시/폴링；de Überwachung/Abfrageintervall；es Vigilancia；pt Vigilância；fr Surveillance；ru Наблюдение；tr izleme/yoklama）经合并脚本（键集校验）写入其余 10 个目录。
+
+**测试**：组件 TDD 12 例先红后绿（默认关/开启只写 enabled；开关翻转保留 watches+interval；间隔默认显示 5、blur 提交 7、清空=删键、'0' 不写回弹；添加行只在校验通过后落 profile（' acme/app '→'acme/app'）；改写单行不动其他行且保留 ci:false；ci 仅 off 落键往返；手改坏 repo 保留可见+警告；stored 未知项目可见选中；项目 select 写；行删除；无项目时 Add 禁用）。页面测试：预算勾选框改按名定位（面板出现两个 checkbox），新增 GitHub 写入用例。4 个渲染文件 63/63；GitHub adapter 2 文件 19/19（parser 移动回归）。
+
+**验证**：localization 复合门 **exit 0**——10 个语言目录逐一 Verified（14 新键各语言就位、StewardRemoteRead 键移除后无 extra）；runtime catalog 不变。**tc:node 19,874 文件 0 错；tc:web 16,040 文件 0 错**（首跑 tc:web 2 错——未跟踪 dev fixture `steward-budget-setting.fixture.tsx` 未随 `StewardSettingsPane` 新 props 更新；同步补齐后复跑全绿，fixture 维持未跟踪）。完整 41 步 lint 闸门首跑 40/41——`check:code-quality:changed` 30 条（27 条 consistent-type-assertions + 3 条 React Doctor）。修复（零豁免）：测试文件的 `as` 全部换成 `querySelectorAll<T>` 泛型 + `must()` 类型守卫；两个页面测试 mock 的 `{} as {...}` 改为类型标注局部变量；组件删掉整段「props 变化同步草稿」的 effect 与 `JSON.parse(...) as`（间隔草稿 `string | null` 派生、仓库草稿按存储 repo 键控——props 变化天然失效，不再需要同步），行 key 改 `projectId::repo`（手改 JSON 的重复对用出现序号后缀兜底），并新增精确重复守卫（添加与改写两路：`planWatches` 本就按仓库去重、事件归第一行，重复行只能是 runtime 忽略的配置）。新守卫 TDD 2 红 → 绿，组件 **14/14**；受影响的 3 个渲染文件 57/57。修复后 changed-quality 单独复跑 **exit 0（九路 0 发现）**；tc:node 19,874 / tc:web 16,040 重跑 0 错。完整 41 步 lint 闸门重跑 **41/41 通过**（3,393.5s，日志 /tmp/i18n-work/full-gate-86b.log）。未 push、未提 PR。
