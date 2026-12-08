@@ -3000,3 +3000,23 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **测试与判别力**：TDD 红（模块缺失，import 解析失败）→ 3/3 绿。守卫本体对现树 OK（8 处，RC=0）；`pnpm check:card-field-reader-ratchet` 走通；`--prune` 重写后基线不变（8）。变异（cp+sha256 逐字节还原）：M1 往 `steward-task-model.ts` 追加一处 `decision.produced` 读取 → 红（3>2，点名文件），还原 sha 一致后复绿；M2 基线临时抬高一行（log 5→6）→ 缩水报错并要求 `--prune`，还原后复绿。
 
 **验证**：changed-quality since `350d3fe004` **exit 0（九路 0 发现）**。完整 42 步 lint 闸门 **42/42 通过**（3,493.6s，日志 /tmp/full-gate-90.log）。未 push、未提 PR。
+
+### 第九十一批（2026-12-08，86–90 窗口三路独立评审 + 修复轮）
+
+**背景**：批次 86–90 交付后按仓库纪律做独立评审核对：三路只读 subagent 分面（渲染层设置 UI / 主进程契约与安全 / eval 与守卫判别力），各自出报告后逐条核实、TDD 修复。P0 无；P2 六条、P3 十余条——P2 全部修掉，P3 修经济的、其余记档。
+
+**P2 评审发现与处置**：
+
+- **labels 大小写（三路独立撞车）**：labels 选择原为精确比较，而 GitHub 平台标签匹配大小写不敏感（标签名仅大小写不同算同一标签、API 按任意大小写可查——两处外部来源核实）。用户写 `Bug`、仓库是 `bug` 时该 watch 静默零事件且不记账，完全不可见。修复：`planWatches` 两侧 lowercase + `passesLabelFilter` 事件侧 lowercase；类型注释写明与平台一致。批次 88「labels 精确比较」裁决作废（Ruling：平台事实 + 静默漏事件代价 > 精确匹配的严格性；代价：旧配置匹配面变大——但平台不允许仅大小写不同的标签，不引入歧义）。
+- **UI 去重口径与运行时不一致**：`planWatches` 按解析后 ref 全局去重（先到先得），UI 却按「同 project + 原字符串」比较——同仓库不同拼写（`acme/app` vs `github.com/acme/app`）或跨项目重复都会被 UI 接受，运行时静默忽略或事件错派项目。修复：新增共享 `githubRepoRefKey`（运行时与 UI 共用同一规则），UI 两处守卫改为按解析键全局比较。
+- **重复拒绝零反馈**：IM 身份重复 / GitHub 仓库重复被拒时静默回弹。修复：连接卡与监视行加行内提示（3 个新 i18n 键 ×11 语言）；草稿行重复保持打开并显示提示（原为静默关闭）。
+- **草稿监视行无取消路径 + 空值即报红**：修复——取消按钮；错误提示只在非空后显示；blur 提交用 relatedTarget 跳过草稿行内部焦点转移（原会吞掉项目选择，把监视建到第一个项目下）。
+- **IM 面板缺成功路径测试**：补成功编辑、身份三要素组合、手写重复对仍可改名三例——原测试只钉拒绝路径，整个文件对「write 从未被调」类变异全绿。
+
+**P3（修）**：①翻转型重评误导卡——已派发事件在收紧 actors 后被重评拒绝时不再写「没有派发」卡（以 `recordTrigger` 冲突返回的既有行状态为准，只在本次新记账时出卡）；②畸形 labels/actors 配置（字符串而非数组）不再软化为空列表（= 全放行），改为丢弃该 watch 并出一次配置卡（fail closed）；③actors 豁免从「非 issue 一律放行」改为显式 `run` 白名单（未来 comment/review 默认受检）；④`SOURCE_DEFAULT_KIND` 未知平台回退（防 `kind: undefined` 序列化丢键）；⑤binding 行内 Chats/Sender kind/Sender id 的 aria 名加行号；⑥守卫正则元素读补反引号（模板字符串元素读原漏计），注释改正（点写会计入，偏多安全）；⑦actors 大小写测试夹具改为判别式（`[' Alice ']` vs `ALICE`，删任一规范化都红）；⑧eval 断言补 run 行（dispatched 是请求、非 run）、消息文本与假 draft 常量区分（summary 断言钉「消息文本→账本」）、unlabelled 夹具改成零标签（原带 `chore` 标签，「零标签必须被排除」从未验证）、eval-world 的 store/dispatched 改为活绑定 getter（同文件双 world 不串账）。
+
+**P3（记档不修）**：①放宽 actors 不追溯已拒事件——拒绝在 issue 更新（updatedAt 变化）前保持，已写进类型注释；②labels 选择在每查询 newest-50 窗口内执行（非平台查询下推）——文档化；③isScannedPath 对未来 `.mock.ts`/`-fixtures/` 类命名有假红缺口（方向安全）；④gh 测试替身对 issue list/search 返回同一夹具，mention 查询形状与 GHES `--mentions` 未经真机冒烟（真机项挂账）；⑤repo 大小写（`Acme/App` vs `acme/app`）预存在重复轮询问题（不在本窗口）。
+
+**测试与判别力**：新增/改动测试——主进程 5 例（labels 大小写、翻转型无卡、畸形配置 fail-closed、actors 判别夹具重写、既有断言收紧）；UI 8 例（ref 去重跨项目、不同拼写、拒绝提示×2、取消、空草稿不报红、IM 成功编辑、身份组合、手写重复可改名）；eval 4 处断言收紧 + harness getter。受影响套件：node 6 文件 29/29；渲染层 3 文件 46/46；页面 2 文件 44/44。变异：①M1 去重退回旧口径（字符串+project）→ 仅跨项目用例红，cp+sha256 还原（`77808790…`）；②三个 node 修复按 TDD 先红（labels 大小写零派发、翻转型出卡、畸形配置全放行）后绿。
+
+**验证**：localization 复合门 exit 0（3 新键 ×11 语言）；tc:node 19,879 / tc:web 16,046 文件 0 错；changed-quality since `86e28caa16` 九路 0 发现（23 文件）；完整 42 步 lint 闸门 **42/42 通过**（825.0s，日志 /tmp/full-gate-91.log）。守卫本体复跑 8 处 OK。未 push、未提 PR。
