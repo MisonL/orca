@@ -1,0 +1,11 @@
+# Raw member/element reads of decision card payload fields (verdict, produced), per file,
+# under src/renderer/src/components/steward (tests, fixtures and test support excluded).
+# This is a RATCHET: counts may only go DOWN. The cards render StewardDecisionView; the
+# strings under produced are masked in src/shared/steward-decision-view.ts through
+# ALLOWED_PRODUCED_PATHS, and that projection is the one place the masking rule lives.
+# A new raw payload read needs review: extend the shared view first, then lower this
+# baseline — never raise it for a new read.
+# Prune after removing reads: pnpm check:card-field-reader-ratchet --prune
+1 src/renderer/src/components/steward/steward-decisions-cards.ts
+5 src/renderer/src/components/steward/steward-decisions-log.ts
+2 src/renderer/src/components/steward/steward-task-model.ts
