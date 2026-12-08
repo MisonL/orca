@@ -2972,3 +2972,16 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **测试**：解析 3 例（author/labels 提取、缺失形状回落、run 无元数据）；适配器 5 例（label 不中不记录不派发、命中放行、actors 陌生人记 not-authorized 不派发、大小写/trim、CI 不受 actors 约束）；UI 2 例（labels 提交/清空删键、actors 提交/清空），既有 14 例全保持。受影响 4 文件 **78/78**。
 
 **验证**：localization 复合门 **exit 0**（4 新键 × 10 语言就位）；tc:node 19,874 / tc:web 16,046 文件 0 错；changed-quality since `bc7b58ddc0` **exit 0**。完整 41 步 lint 闸门 **41/41 通过**（3,898.5s，日志 /tmp/i18n-work/full-gate-88.log）。未 push、未提 PR。
+
+### 第八十九批（2026-12-08，router 端到端 eval 首刀：旅程场景套件）
+
+**背景**：用户「继续推进」。台账第七批把「真 agent eval」列为远期最大缺口：单测在各自层内都很厚（runner 41+ 例、adapter 两层、IM 投递），但**适配器 → 路由器 → 账本**这条缝没有旅程级断言。本批建一个小而诚实的 eval 套件：假外部世界驱动真实入口，场景读起来是产品行为。
+
+**改动**（纯测试增量，不动生产代码）：
+
+- **`src/main/steward/eval/eval-world.test-support.ts`**：eval 世界。真实 `deliverImEvent`（绑定/白名单/份额/准入全在内）+ 真实 runner（`makeRunner` 的 ledger/快照/规则与真实预算/对象占用语义的 dispatch double）；`deliverIm()` 构造平台事件（imExternalId/imOriginKey 同源），`drain()` 等待所有 submit（`submitPending` 的 ack 先于 router 落账，场景必须先排水再读账本）；`budgetOf()` 把 §9 设置编译成 router 的 budget reader；`EVAL_NOW` 固定时钟，场景不碰墙钟。
+- **四个旅程文件**：①`im-to-dispatch`（放行消息 → 一次派发、行变 accepted；平台重投 → duplicate 不二次派发）；②`im-stranger-blocked`（陌生人 → ack blocked、记 skipped/not-authorized、零派发零 run）；③`github-to-dispatch`（真 poller + gh double + 真 router：带标签 issue 恰好一次派发；不带标签的**不记录不派发**——选择先于记账，与作者白名单的准入语义相反）；④`budget-refusal`（今日已占满 $5 项目上限 → 无 run、决策 reason 含 'budget is spent' 与 '$5.00'）。
+
+**测试与判别力**：eval 套件 4 文件 **6/6**。变异（cp+sha256 逐字节还原）：M1 把 `deliverImEvent` 的 `senderAllowed` 固定 true → 仅 stranger 旅程红（1 红 2 绿）；M2 把 `passesLabelFilter` 固定 true → 仅「不带标签」旅程红（1 红 1 绿）；还原后套件复跑 6/6。断言口径修正一处：dispatch double 在预算 claim 前就记录尝试（`state.dispatched` 不是预算拒绝的信号，run 行才是）、派发目标文本来自假 draftPlan 而非 issue 摘要——两处都在断言注释里写明原因。
+
+**验证**：tc:node 19,879 / tc:web 16,046 文件 0 错；changed-quality since `331a2141b2` exit 0（首跑 1 条 no-duplicates，合并后复跑 0）。完整 41 步 lint 闸门 **41/41 通过**（3,586.7s，日志 /tmp/i18n-work/full-gate-89.log）。未 push、未提 PR。
