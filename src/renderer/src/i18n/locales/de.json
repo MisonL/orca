@@ -19237,7 +19237,11 @@
               "ci": "Fehler auf dem Standardbranch zählen",
               "remove": "Überwachung entfernen",
               "add": "Überwachung hinzufügen",
-              "noProjects": "Zuerst eine Sitzung aus einem Repository starten; eine Überwachung braucht ein Projekt."
+              "noProjects": "Zuerst eine Sitzung aus einem Repository starten; eine Überwachung braucht ein Projekt.",
+              "labels": "Labels",
+              "labelsHint": "Nur Issues mit einem dieser Labels zählen; leer akzeptiert alle",
+              "actors": "Erlaubte Autoren",
+              "actorsHint": "Nur Issues dieser Logins zählen; leer akzeptiert jeden"
             },
             "im": {
               "title": "IM-Bots",

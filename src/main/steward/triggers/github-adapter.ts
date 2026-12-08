@@ -115,7 +115,12 @@ export async function runGithubPass(
         continue
       }
       seen.add(event.externalId)
-      const fate = deliverEvent(input, watch.projectId, known.has(watch.projectId), event, now)
+      if (!passesLabelFilter(watch, event)) {
+        // Selection, not admission: the watch said which issues are its events, so a label miss is
+        // never recorded — unlike an author miss, which the gate records as not-authorized.
+        continue
+      }
+      const fate = deliverEvent(input, watch, known.has(watch.projectId), event, now)
       if (fate === 'recorded') {
         summary.recorded.push(event.externalId)
       } else if (fate === 'blocked') {
@@ -146,7 +151,7 @@ async function pollWatch(
       '--limit',
       '50',
       '--json',
-      'number,title,updatedAt'
+      'number,title,updatedAt,labels,author'
     ])
     events.push(...issueEventsFrom(assigned.stdout, watch.repo, 'assigned'))
     const mentioned = await input.runGh([
@@ -159,7 +164,7 @@ async function pollWatch(
       '--limit',
       '50',
       '--json',
-      'number,title,updatedAt'
+      'number,title,updatedAt,labels,author'
     ])
     events.push(...issueEventsFrom(mentioned.stdout, watch.repo, 'mention'))
   } catch (error) {
@@ -203,6 +208,14 @@ async function pollWatch(
     console.error(`[steward] github CI poll failed for ${watch.ref}:`, error)
   }
   return events
+}
+
+/** Issue events must carry a watched label when the watch names any; CI events carry no labels. */
+function passesLabelFilter(watch: PlannedWatch, event: GithubPolledEvent): boolean {
+  if (watch.labels.length === 0 || event.origin.kind !== 'issue') {
+    return true
+  }
+  return event.labels.some((label) => watch.labels.includes(label))
 }
 
 /** The configured cadence in whole minutes, never below one: `0` would mean "poll every tick". */

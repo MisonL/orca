@@ -19273,7 +19273,11 @@
               "ci": "Compter les échecs de la branche par défaut",
               "remove": "Retirer la surveillance",
               "add": "Ajouter une surveillance",
-              "noProjects": "Lancez d'abord une session depuis un dépôt ; une surveillance a besoin d'un projet."
+              "noProjects": "Lancez d'abord une session depuis un dépôt ; une surveillance a besoin d'un projet.",
+              "labels": "Étiquettes",
+              "labelsHint": "Seuls les tickets portant l’une de ces étiquettes comptent ; vide accepte tout",
+              "actors": "Auteurs autorisés",
+              "actorsHint": "Seuls les tickets de ces identifiants comptent ; vide accepte tout le monde"
             },
             "im": {
               "title": "Bots IM",

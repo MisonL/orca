@@ -22,7 +22,7 @@ export type StewardSettings = {
   stewardIm?: StewardImSettings
 }
 
-/** The GitHub poll as a person configures it; no settings UI yet, so this is edited in the profile. */
+/** The GitHub poll as a person configures it; the settings pane edits it (§5.2). */
 export type StewardGithubSettings = {
   /** The master switch: only this value turns polling on. */
   enabled?: boolean
@@ -43,6 +43,19 @@ export type StewardGithubWatch = {
   repo: string
   /** Whether failures on the default branch count as events. Defaults to true. */
   ci?: boolean
+  /**
+   * Which issues count as events: an issue must carry at least one of these labels. Absent or empty
+   * accepts every issue the queries already address to the account. Labels are issue rules; CI
+   * events carry none.
+   */
+  labels?: string[]
+  /**
+   * Who may drive the steward through this watch: an issue's author must be one of these logins
+   * (compared case-insensitively). Absent or empty accepts anyone the queries address to the
+   * account. This is the GitHub half of §5.3 #1's allow-list, so a refused event is recorded and
+   * visible, not silently dropped. CI events are exempt — their trust is the default branch itself.
+   */
+  actors?: string[]
 }
 
 /** The platform's own account id shape; the kind is part of the identity, never inferred from value. */

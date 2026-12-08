@@ -61,7 +61,8 @@ function checkboxes(container: HTMLElement): HTMLElement[] {
 }
 
 function repoInputs(container: HTMLElement): HTMLInputElement[] {
-  return Array.from(container.querySelectorAll<HTMLInputElement>('input[type="text"]'))
+  // A row now holds three text fields; only the repository one is named "Repository …".
+  return Array.from(container.querySelectorAll<HTMLInputElement>('input[aria-label^="Repository"]'))
 }
 
 function numberInputs(container: HTMLElement): HTMLInputElement[] {
@@ -199,6 +200,60 @@ describe('StewardGithubSetting watches', () => {
     expect(onChange).not.toHaveBeenCalled()
     // The typed value stays visible so the person can correct it; nothing was written.
     expect(must(repoInputs(container)[1]).value).toBe('acme/app')
+  })
+
+  it('selects which issues count: labels commit as a trimmed list and clear to nothing', () => {
+    const watches = [{ projectId: 'p1', repo: 'acme/app' }]
+    const { container } = renderBlock({ enabled: true, watches })
+    const labels = must(container.querySelector<HTMLInputElement>('input[aria-label="Labels"]'))
+    expect(labels.value).toBe('')
+
+    fireEvent.change(labels, { target: { value: ' bug , p1 ,, ' } })
+    // Typing alone writes nothing.
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.blur(labels)
+    expect(onChange).toHaveBeenCalledWith({
+      enabled: true,
+      watches: [{ projectId: 'p1', repo: 'acme/app', labels: ['bug', 'p1'] }]
+    })
+
+    onChange.mockClear()
+    const stored = must(container.querySelector<HTMLInputElement>('input[aria-label="Labels"]'))
+    // The stored list renders back as text; clearing it removes the key, which accepts every issue.
+    expect(stored.value).toBe('bug, p1')
+    fireEvent.change(stored, { target: { value: '' } })
+    fireEvent.blur(stored)
+    expect(onChange).toHaveBeenCalledWith({
+      enabled: true,
+      watches: [{ projectId: 'p1', repo: 'acme/app' }]
+    })
+  })
+
+  it('narrows who may drive it: authors commit as a list and clear to anyone', () => {
+    const watches = [{ projectId: 'p1', repo: 'acme/app', actors: ['alice'] }]
+    const { container } = renderBlock({ enabled: true, watches })
+    const authors = must(
+      container.querySelector<HTMLInputElement>('input[aria-label="Allowed authors"]')
+    )
+    expect(authors.value).toBe('alice')
+
+    fireEvent.change(authors, { target: { value: 'alice, bob' } })
+    fireEvent.blur(authors)
+    expect(onChange).toHaveBeenCalledWith({
+      enabled: true,
+      watches: [{ projectId: 'p1', repo: 'acme/app', actors: ['alice', 'bob'] }]
+    })
+
+    onChange.mockClear()
+    const stored = must(
+      container.querySelector<HTMLInputElement>('input[aria-label="Allowed authors"]')
+    )
+    fireEvent.change(stored, { target: { value: '' } })
+    fireEvent.blur(stored)
+    expect(onChange).toHaveBeenCalledWith({
+      enabled: true,
+      watches: [{ projectId: 'p1', repo: 'acme/app' }]
+    })
   })
 
   it('stores ci only when it is off, so the default stays the absent key', () => {

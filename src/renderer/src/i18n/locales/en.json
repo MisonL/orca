@@ -19558,7 +19558,11 @@
               "remove": "Remove watch",
               "repoInvalid": "Write the repository as owner/repo or host/owner/repo.",
               "add": "Add a watch",
-              "noProjects": "Add a session from a repository first; a watch needs a project."
+              "noProjects": "Add a session from a repository first; a watch needs a project.",
+              "labels": "Labels",
+              "labelsHint": "Only issues carrying one of these labels; empty accepts all",
+              "actors": "Allowed authors",
+              "actorsHint": "Only issues authored by these logins; empty accepts anyone"
             },
             "im": {
               "id": "Name",

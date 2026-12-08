@@ -52,6 +52,27 @@ describe('issueEventsFrom', () => {
     expect(mentionEvent?.originKey).toBe(assignedEvent?.originKey)
   })
 
+  it('carries the author and labels the watch filters read', () => {
+    const withMetadata = JSON.stringify([
+      {
+        number: 12,
+        title: 'flaky build',
+        updatedAt: '2026-12-01T10:00:00Z',
+        author: { login: 'Alice', id: 1 },
+        labels: [{ name: 'bug', color: 'f00' }, { name: 'p1' }, 'nope']
+      }
+    ])
+    const [event] = issueEventsFrom(withMetadata, repo, 'assigned')
+    expect(event?.author).toBe('Alice')
+    expect(event?.labels).toEqual(['bug', 'p1'])
+  })
+
+  it('leaves the author unknown and the labels empty when the answer does not carry them', () => {
+    const [event] = issueEventsFrom(assigned, repo, 'assigned')
+    expect(event?.author).toBeNull()
+    expect(event?.labels).toEqual([])
+  })
+
   it('skips entries that do not carry what the key needs, and unreadable output is no events', () => {
     expect(
       issueEventsFrom(
@@ -78,6 +99,12 @@ describe('runEventsFrom', () => {
       url: 'u'
     }
   ])
+
+  it('carries no author or labels: the filters are issue rules', () => {
+    const [event] = runEventsFrom(failures, repo, 'main')
+    expect(event?.author).toBeNull()
+    expect(event?.labels).toEqual([])
+  })
 
   it('reads a failed run as an event about its branch, distinct per run attempt', () => {
     const [event] = runEventsFrom(failures, repo, 'main')

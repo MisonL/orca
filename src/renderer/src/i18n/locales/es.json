@@ -19053,7 +19053,11 @@
               "ci": "Contar fallos de la rama predeterminada",
               "remove": "Quitar vigilancia",
               "add": "Añadir vigilancia",
-              "noProjects": "Inicia primero una sesión desde un repositorio; la vigilancia necesita un proyecto."
+              "noProjects": "Inicia primero una sesión desde un repositorio; la vigilancia necesita un proyecto.",
+              "labels": "Etiquetas",
+              "labelsHint": "Solo los issues con una de estas etiquetas cuentan; vacío acepta todos",
+              "actors": "Autores permitidos",
+              "actorsHint": "Solo los issues de estos usuarios cuentan; vacío acepta a cualquiera"
             },
             "im": {
               "title": "Bots de IM",

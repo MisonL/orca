@@ -20262,7 +20262,11 @@
               "ci": "Contar falhas do branch padrão",
               "remove": "Remover vigilância",
               "add": "Adicionar vigilância",
-              "noProjects": "Inicie primeiro uma sessão a partir de um repositório; a vigilância precisa de um projeto."
+              "noProjects": "Inicie primeiro uma sessão a partir de um repositório; a vigilância precisa de um projeto.",
+              "labels": "Rótulos",
+              "labelsHint": "Somente issues com um destes rótulos contam; vazio aceita todos",
+              "actors": "Autores permitidos",
+              "actorsHint": "Somente issues destes logins contam; vazio aceita qualquer pessoa"
             },
             "im": {
               "title": "Bots de IM",

@@ -19223,7 +19223,11 @@
               "ci": "Varsayılan dal başarısızlıklarını say",
               "remove": "İzlemeyi kaldır",
               "add": "İzleme ekle",
-              "noProjects": "Önce bir depodan oturum başlatın; izleme bir proje gerektirir."
+              "noProjects": "Önce bir depodan oturum başlatın; izleme bir proje gerektirir.",
+              "labels": "Etiketler",
+              "labelsHint": "Yalnızca bu etiketlerden birini taşıyan issue’lar sayılır; boş hepsini kabul eder",
+              "actors": "İzin verilen yazarlar",
+              "actorsHint": "Yalnızca bu hesapların açtığı issue’lar sayılır; boş herkesi kabul eder"
             },
             "im": {
               "title": "IM botları",

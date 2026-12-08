@@ -23,6 +23,35 @@ export type GithubPolledEvent = GithubEventInput & {
   originKey: string
   externalId: string
   summary: string
+  /** The account that authored the issue; `null` when the answer carried none (or for runs). */
+  author: string | null
+  /** The issue's labels, as the platform spells them; empty for runs and when unreadable. */
+  labels: string[]
+}
+
+/** The `login` of a gh `author` object, or null: a shape the CLI never promised is not an error. */
+function authorOf(row: Record<string, unknown>): string | null {
+  const author = row.author
+  if (typeof author !== 'object' || author === null) {
+    return null
+  }
+  const login = 'login' in author ? author.login : undefined
+  return typeof login === 'string' && login !== '' ? login : null
+}
+
+/** The `name` of each gh label object, dropping entries without one. */
+function labelsOf(row: Record<string, unknown>): string[] {
+  const labels = row.labels
+  if (!Array.isArray(labels)) {
+    return []
+  }
+  return labels.flatMap((label) => {
+    if (typeof label !== 'object' || label === null) {
+      return []
+    }
+    const name = 'name' in label ? label.name : undefined
+    return typeof name === 'string' && name !== '' ? [name] : []
+  })
 }
 
 /**
@@ -53,7 +82,9 @@ export function issueEventsFrom(
         summary:
           via === 'assigned'
             ? `GitHub issue ${repo.ownerRepo}#${String(number)}（指派给你）：${title}`
-            : `GitHub 提到了你：${repo.ownerRepo}#${String(number)} ${title}`
+            : `GitHub 提到了你：${repo.ownerRepo}#${String(number)} ${title}`,
+        author: authorOf(row),
+        labels: labelsOf(row)
       }
     ]
   })
@@ -97,7 +128,9 @@ export function runEventsFrom(
         externalId: githubExternalId(origin, distinct),
         summary: `GitHub CI 失败：${repo.ownerRepo} 分支 ${branch} 的 ${workflow}${
           title === '' ? '' : `（${title}）`
-        }`
+        }`,
+        author: null,
+        labels: []
       }
     ]
   })

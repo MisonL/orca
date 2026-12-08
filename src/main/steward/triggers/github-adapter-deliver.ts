@@ -30,22 +30,64 @@ export type DeliverInput = {
 }
 
 /** One watched repository, already resolved to the reference `gh` takes. */
-export type PlannedWatch = { projectId: string; repo: GithubRepoRef; ref: string; ci: boolean }
+export type PlannedWatch = {
+  projectId: string
+  repo: GithubRepoRef
+  ref: string
+  ci: boolean
+  /** Normalized issue-label selection; empty accepts every issue. */
+  labels: string[]
+  /** Normalized (trimmed, lowercased) author allow-list; empty accepts anyone. */
+  actors: string[]
+}
+
+/** A string list out of an untrusted settings value: trimmed, deduped, optionally lowercased. */
+function filterListOf(value: unknown, lower: boolean): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      continue
+    }
+    const normalized = lower ? item.trim().toLowerCase() : item.trim()
+    if (normalized === '' || seen.has(normalized)) {
+      continue
+    }
+    seen.add(normalized)
+    out.push(normalized)
+  }
+  return out
+}
+
+/**
+ * Who may drive the steward through this watch (§5.3 #1's allow-list, GitHub flavour): the issue's
+ * author must be on the list, compared case-insensitively. Issue events only — a run event's trust
+ * is the default branch itself, and it carries no author at all.
+ */
+function senderAllowedOf(watch: PlannedWatch, event: GithubPolledEvent): boolean {
+  if (watch.actors.length === 0 || event.origin.kind !== 'issue') {
+    return true
+  }
+  return event.author !== null && watch.actors.includes(event.author.toLowerCase())
+}
 
 /** Record one event with the gate's verdict, and hand an admitted delivery to the router. */
 export function deliverEvent(
   input: DeliverInput,
-  projectId: string,
+  watch: PlannedWatch,
   projectKnown: boolean,
   event: GithubPolledEvent,
   at: number
 ): 'recorded' | 'blocked' | 'replayed' {
+  const projectId = watch.projectId
   const admitted = admitEvent({
     projectKnown,
-    // The platform addressed this event to the account itself (assigned, mentioned): "was this
-    // meant for me" is what `gh`'s query already answered — unlike IM, there is no message body to
-    // distrust (§5.3's allow-list is the IM rule).
-    senderAllowed: true,
+    // The platform addressed this event to the account itself (assigned, mentioned): that answers
+    // whether it was *meant for me*; a configured author list is the one narrowing on top of it.
+    senderAllowed: senderAllowedOf(watch, event),
     chatEventsThisMinute: 0,
     available: input.capabilities(),
     // Merging is the router's decision (its snapshot reads the origin claims); answering it here
@@ -140,7 +182,14 @@ export function planWatches(
       continue
     }
     seen.add(ref)
-    plan.push({ projectId, repo, ref, ci: watch?.ci !== false })
+    plan.push({
+      projectId,
+      repo,
+      ref,
+      ci: watch?.ci !== false,
+      labels: filterListOf(watch?.labels, false),
+      actors: filterListOf(watch?.actors, true)
+    })
   }
   return plan
 }

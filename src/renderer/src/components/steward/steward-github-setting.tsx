@@ -9,31 +9,33 @@ import type {
   StewardGithubSettings,
   StewardGithubWatch
 } from '../../../../shared/steward-settings-types'
+import { StewardGithubWatchRow } from './steward-github-watch-row'
 
 /**
  * GitHub watches (§5.2), as a person configures them. Pure props on purpose, like the budget block:
- * the page owns the settings store, this block owns only the draft-while-typing rules.
+ * the page owns the settings store, this block owns the switch, the interval, the add-draft, and the
+ * one rule a per-row write can break — two rows never name the same repository for the same project
+ * (`planWatches` dedupes by repository and gives its events to the first row, so a duplicate could
+ * only be config the runtime ignores).
  *
- * Three rules a write must never break. A watch row reaches the profile only once its repository
- * parses — the poller treats an unparsable repo as a config problem and writes a card about it, so a
- * half-typed draft must stay local. `ci` is stored only when it is off: absent means "count
- * default-branch failures", and writing the default out would freeze a choice nobody made. And two
- * rows never name the same repository for the same project — `planWatches` dedupes by repository and
- * gives its events to the first row, so a duplicate could only be config the runtime ignores.
- *
- * Drafts live beside the profile keyed by what the row stores, not by row position: our own writes
- * replace the profile object (the budget slider and every other settings write do too), and a
- * position-keyed draft would re-label a different row's typing after an unrelated change. Nothing
- * is copied from props in an effect; a derived value cannot go stale.
+ * `ci` is stored only when it is off: absent means "count default-branch failures", and writing the
+ * default out would freeze a choice nobody made. Labels and authors are stored only when non-empty
+ * for the same reason. Nothing is copied from props in an effect; a row keeps its drafts itself.
  */
 
 const DEFAULT_POLL_MINUTES = 5
 
-/** Only the keys this block owns, with `ci` present only when it is off. */
+/** Only the keys this block owns, with absent-means-default keys present only when set. */
 function strippedWatch(watch: StewardGithubWatch): StewardGithubWatch {
   const next: StewardGithubWatch = { projectId: watch.projectId, repo: watch.repo }
   if (watch.ci === false) {
     next.ci = false
+  }
+  if (Array.isArray(watch.labels) && watch.labels.length > 0) {
+    next.labels = [...watch.labels]
+  }
+  if (Array.isArray(watch.actors) && watch.actors.length > 0) {
+    next.actors = [...watch.actors]
   }
   return next
 }
@@ -78,9 +80,6 @@ export function StewardGithubSetting({
   const current = pending ?? github ?? {}
   const enabled = current.enabled === true
   const watches = current.watches ?? []
-  // Repository drafts, keyed by the repository the row stores. A row whose stored value changes
-  // simply stops finding its draft; there is nothing to reset and nothing to sync.
-  const [repoDrafts, setRepoDrafts] = useState<Record<string, string>>({})
   const [draftWatch, setDraftWatch] = useState<{ projectId: string; repo: string } | null>(null)
   // The interval while it is being typed; while null the field shows what the profile stores.
   const [intervalDraft, setIntervalDraft] = useState<string | null>(null)
@@ -130,42 +129,20 @@ export function StewardGithubSetting({
     write({ ...current, pollMinutes: value })
   }
 
-  const patchWatch = (index: number, patch: Partial<StewardGithubWatch>): void => {
+  const applyWatch = (index: number, next: StewardGithubWatch): boolean => {
+    const duplicated = watches.some(
+      (other, at) => at !== index && other.projectId === next.projectId && other.repo === next.repo
+    )
+    if (duplicated) {
+      // The runtime dedupes by repository and hands its events to the first row; a second row for
+      // the same target could only be config it ignores, so it is never written.
+      return false
+    }
     write({
       ...current,
-      watches: watches.map((watch, at) => (at === index ? { ...watch, ...patch } : watch))
+      watches: watches.map((watch, at) => (at === index ? next : watch))
     })
-  }
-
-  /** Would `trimmed` make row `index` a duplicate of another row? The runtime can only ignore it. */
-  const duplicatesAnotherRow = (index: number, projectId: string, trimmed: string): boolean =>
-    watches.some(
-      (other, at) => at !== index && other.projectId === projectId && other.repo === trimmed
-    )
-
-  const commitRepo = (index: number): void => {
-    const watch = watches[index]
-    if (watch === undefined) {
-      return
-    }
-    const shown = repoDrafts[watch.repo] ?? watch.repo
-    const trimmed = shown.trim()
-    if (parseGithubRepoRef(shown) === null) {
-      // The draft stays on screen with the inline warning; nothing unparsable is written.
-      setRepoDrafts((drafts) => ({ ...drafts, [watch.repo]: shown }))
-      return
-    }
-    if (duplicatesAnotherRow(index, watch.projectId, trimmed)) {
-      // The typed value stays visible for the person to correct; a duplicate is never written.
-      setRepoDrafts((drafts) => ({ ...drafts, [watch.repo]: shown }))
-      return
-    }
-    patchWatch(index, { repo: trimmed })
-    setRepoDrafts((drafts) => {
-      const next = { ...drafts }
-      delete next[watch.repo]
-      return next
-    })
+    return true
   }
 
   const commitDraftWatch = (): void => {
@@ -263,95 +240,23 @@ export function StewardGithubSetting({
               </p>
             ) : null}
             {watches.map((watch, index) => {
-              const shown = repoDrafts[watch.repo] ?? watch.repo
-              const projectKnown = projects.some((project) => project.id === watch.projectId)
               const identity = watchIdentity(watch)
               const occurrence = (seenIdentities.get(identity) ?? 0) + 1
               seenIdentities.set(identity, occurrence)
               return (
-                <div
+                <StewardGithubWatchRow
                   key={occurrence === 1 ? identity : `${identity}#${occurrence}`}
-                  className="space-y-1"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      type="text"
-                      className="w-56"
-                      aria-label={`${translate('auto.components.steward.steward.settings.github.repo', 'Repository')} ${index + 1}`}
-                      value={shown}
-                      placeholder={translate(
-                        'auto.components.steward.steward.settings.github.repoPlaceholder',
-                        'owner/repo or host/owner/repo'
-                      )}
-                      onChange={(event) =>
-                        setRepoDrafts((drafts) => ({
-                          ...drafts,
-                          [watch.repo]: event.target.value
-                        }))
-                      }
-                      onBlur={() => commitRepo(index)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
-                          commitRepo(index)
-                        }
-                      }}
-                    />
-                    <select
-                      aria-label={translate(
-                        'auto.components.steward.steward.composer.projectLabel',
-                        'Project'
-                      )}
-                      className="h-8 rounded-md border border-input bg-transparent px-2 text-xs"
-                      value={watch.projectId}
-                      onChange={(event) => patchWatch(index, { projectId: event.target.value })}
-                    >
-                      {projects.map((project) => (
-                        <option key={project.id} value={project.id}>
-                          {project.displayName}
-                        </option>
-                      ))}
-                      {projectKnown ? null : (
-                        // A stored project the ledger no longer holds stays visible and selected;
-                        // silently rewriting it would hide the person's own config from them.
-                        <option value={watch.projectId}>{watch.projectId}</option>
-                      )}
-                    </select>
-                    <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <Checkbox
-                        checked={watch.ci !== false}
-                        onCheckedChange={(value) =>
-                          patchWatch(index, value === true ? { ci: undefined } : { ci: false })
-                        }
-                      />
-                      {translate(
-                        'auto.components.steward.steward.settings.github.ci',
-                        'Count default-branch failures'
-                      )}
-                    </label>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`${translate('auto.components.steward.steward.settings.github.remove', 'Remove watch')}: ${watch.repo}`}
-                      onClick={() =>
-                        write({
-                          ...current,
-                          watches: watches.filter((_, at) => at !== index)
-                        })
-                      }
-                    >
-                      ×
-                    </Button>
-                  </div>
-                  {parseGithubRepoRef(shown) === null ? (
-                    <p className="text-[11px] text-destructive">
-                      {translate(
-                        'auto.components.steward.steward.settings.github.repoInvalid',
-                        'Write the repository as owner/repo or host/owner/repo.'
-                      )}
-                    </p>
-                  ) : null}
-                </div>
+                  watch={watch}
+                  index={index}
+                  projects={projects}
+                  onChange={(next) => applyWatch(index, next)}
+                  onRemove={() =>
+                    write({
+                      ...current,
+                      watches: watches.filter((_, at) => at !== index)
+                    })
+                  }
+                />
               )
             })}
             {draftWatch === null ? null : (

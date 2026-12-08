@@ -227,6 +227,130 @@ describe('runGithubPass', () => {
     expect(input.submitted).toHaveLength(1)
   })
 
+  it('selects issue events by the watch labels, without recording what it drops', async () => {
+    const store = makeStore()
+    bootProject(store)
+    const labelled = JSON.stringify([
+      {
+        number: 12,
+        title: 't',
+        updatedAt: '2026-12-01T10:00:00Z',
+        labels: [{ name: 'bug' }],
+        author: { login: 'alice' }
+      }
+    ])
+    const input = passInput(store, {
+      settings: () =>
+        settings({
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false, labels: ['p1'] }]
+        }),
+      runGh: gh({ issues: labelled })
+    })
+
+    await runGithubPass(input, NOW)
+
+    // Selection, not admission: a label miss is never an event of this watch, so nothing is recorded
+    // and nothing is dispatched — unlike an author miss, which is the allow-list and is recorded.
+    expect(store.listTriggersByOrigin('p1', githubOriginKey(origin('issue', 12)))).toEqual([])
+    expect(input.submitted).toEqual([])
+  })
+
+  it('lets a labelled issue through when it carries a watched label', async () => {
+    const store = makeStore()
+    bootProject(store)
+    const labelled = JSON.stringify([
+      {
+        number: 12,
+        title: 't',
+        updatedAt: '2026-12-01T10:00:00Z',
+        labels: [{ name: 'bug' }, { name: 'later' }],
+        author: { login: 'alice' }
+      }
+    ])
+    const input = passInput(store, {
+      settings: () =>
+        settings({
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false, labels: ['bug', 'p1'] }]
+        }),
+      runGh: gh({ issues: labelled })
+    })
+
+    await runGithubPass(input, NOW)
+
+    expect(input.submitted).toHaveLength(1)
+  })
+
+  it('treats the authors list as an allow-list: a stranger’s issue is recorded not-authorized', async () => {
+    const store = makeStore()
+    bootProject(store)
+    const byBob = JSON.stringify([
+      { number: 12, title: 't', updatedAt: '2026-12-01T10:00:00Z', author: { login: 'bob' } }
+    ])
+    const input = passInput(store, {
+      settings: () =>
+        settings({
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false, actors: ['alice'] }]
+        }),
+      runGh: gh({ issues: byBob })
+    })
+
+    await runGithubPass(input, NOW)
+
+    // The allow-list reuses the admission contract (§5.3 #1's rule, GitHub flavour): the row exists,
+    // says why it was skipped, and the router is never handed the event.
+    const externalId = githubExternalId(origin('issue', 12), '2026-12-01T10:00:00Z')
+    expect(store.getTrigger(externalId)).toMatchObject({
+      state: 'skipped',
+      skipReason: 'not-authorized'
+    })
+    expect(input.submitted).toEqual([])
+  })
+
+  it('compares authors case-insensitively and trims the configured list', async () => {
+    const store = makeStore()
+    bootProject(store)
+    const byAlice = JSON.stringify([
+      { number: 12, title: 't', updatedAt: '2026-12-01T10:00:00Z', author: { login: 'alice' } }
+    ])
+    const input = passInput(store, {
+      settings: () =>
+        settings({
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: false, actors: [' Alice ', 'alice'] }]
+        }),
+      runGh: gh({ issues: byAlice })
+    })
+
+    await runGithubPass(input, NOW)
+
+    expect(input.submitted).toHaveLength(1)
+  })
+
+  it('applies no author rule to CI events: their trust is the default branch itself', async () => {
+    const store = makeStore()
+    bootProject(store)
+    const runs = JSON.stringify([
+      {
+        databaseId: 9001,
+        attempt: 1,
+        displayTitle: 'unit',
+        workflowName: 'CI',
+        updatedAt: '2026-12-01T11:00:00Z',
+        conclusion: 'failure'
+      }
+    ])
+    const input = passInput(store, {
+      settings: () =>
+        settings({
+          watches: [{ projectId: 'p1', repo: 'acme/app', ci: true, actors: ['alice'] }]
+        }),
+      runGh: gh({ branch: 'main\n', runs })
+    })
+
+    await runGithubPass(input, NOW)
+
+    expect(input.submitted).toHaveLength(1)
+  })
+
   it('waits when the shared PR-refresh budget says to wait, and polls nothing', async () => {
     const store = makeStore()
     bootProject(store)
