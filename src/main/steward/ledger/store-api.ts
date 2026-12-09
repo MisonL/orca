@@ -256,6 +256,12 @@ export type LedgerStore = StewardImReplyStore &
     getOutcome(runId: string): StewardRunOutcome | null
     /** Whether any of the task's runs is `accepted` — the only meaning of "done". */
     isTaskAccepted(taskId: string): boolean
+    /**
+     * Delete the origin claim a run holds (M5 §4.8). The ending set (`accepted`/`failed`/
+     * `not-verified`) releases by itself; this is for a settlement that ends the object's work
+     * without being one of those — a look that passed its evidence and owes nobody an answer.
+     */
+    releaseOriginClaimForRun(runId: string): void
     /** One commit: the run's outcome and the decision that produced it. Forward-only. */
     settleAcceptance(input: {
       decisionId: number

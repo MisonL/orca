@@ -1,4 +1,5 @@
 import type { StewardRunOutcome } from '../../../shared/steward-m3-types'
+import { LOOK_AROUND_SOURCE } from '../../../shared/steward-m3-types'
 import type { StewardRunSummary, StewardTask } from '../ledger/types'
 import { assessReport, validateAcceptance } from './completion'
 import {
@@ -108,7 +109,10 @@ async function refuse(
 ): Promise<SubmitOutcome> {
   const detail = reasons.join('; ')
   const outcome = outcomeOf(judge.run, 'rejected', 'auto', detail)
-  if (!attemptsRemain(judge.task)) {
+  // A refused look is terminal on the spot (M5 §4.6, A-M5-8): a look has no automatic replacement,
+  // so the attempt budget a plain task would retry within says nothing here. The card this writes
+  // as a look's is exempted by Task 6's writeCard.
+  if (judge.task.source === LOOK_AROUND_SOURCE || !attemptsRemain(judge.task)) {
     const card = ctx.card({
       kind: 'router-error',
       taskId: judge.task.id,
@@ -290,6 +294,12 @@ function recordEvidencePassed(
     produced: { outcome: 'evidence-passed' },
     outcome: outcomeOf(judge.run, 'evidence-passed', 'auto', reason)
   })
+  if (judge.task.source === LOOK_AROUND_SOURCE) {
+    // A passing look ends its object's work although `evidence-passed` keeps claims for the person
+    // a plain task still waits on (M5 §4.8): nobody owes a look an answer, so its day slot releases
+    // here — after the conclusion, so a settlement that failed to record never frees the object.
+    ctx.deps.store.releaseOriginClaimForRun(judge.run.id)
+  }
   return { handled: true, decisionId: ctx.decisionId, rule: 'accept-report', stage: 'applied' }
 }
 

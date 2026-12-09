@@ -247,3 +247,45 @@ describe('settleConclusion', () => {
     expect(s.getOutcome('r1')).toBeNull()
   })
 })
+
+describe('releaseOriginClaimForRun (M5 §4.8)', () => {
+  it('drops the claim the run holds and leaves every other claim alone', () => {
+    const s = makeStore()
+    const lookDecision = claim(s, 'm-look')
+    const look = s.beginAttemptRun({
+      decisionId: lookDecision.id,
+      taskId: 't-look',
+      projectId: 'p1',
+      goal: 'g',
+      acceptanceJson: '{}',
+      attemptOf: null,
+      worktreeId: 'w1',
+      cwd: '/w',
+      agentArgs: '',
+      agentEnv: '{}',
+      launchCommand: 'claude',
+      originKey: 'look:p1:2026-12-09'
+    })
+    const githubDecision = claim(s, 'm-github')
+    s.beginAttemptRun({
+      decisionId: githubDecision.id,
+      taskId: 't-github',
+      projectId: 'p1',
+      goal: 'g',
+      acceptanceJson: '{}',
+      attemptOf: null,
+      worktreeId: 'w1',
+      cwd: '/w',
+      agentArgs: '',
+      agentEnv: '{}',
+      launchCommand: 'claude',
+      originKey: 'gh:github.com:acme/app:issue:12'
+    })
+    expect(s.hasOriginClaim('p1', 'look:p1:2026-12-09')).toBe(true)
+
+    s.releaseOriginClaimForRun(look.runId)
+
+    expect(s.hasOriginClaim('p1', 'look:p1:2026-12-09')).toBe(false)
+    expect(s.hasOriginClaim('p1', 'gh:github.com:acme/app:issue:12')).toBe(true)
+  })
+})

@@ -207,6 +207,9 @@ export const makeRunner = (over: Partial<RouterDeps> = {}) => {
           attemptOf: input.attemptOf ?? null,
           worktreeId: input.worktreeId,
           cwd: input.cwd,
+          // The real dispatch records the base SHA the same way (`dispatch-task.ts`): evidence is
+          // judged against it, so a case about settlement needs it written here too.
+          baseSha: input.baseSha ?? null,
           agentArgs: '',
           agentEnv: '{}',
           launchCommand: 'claude',

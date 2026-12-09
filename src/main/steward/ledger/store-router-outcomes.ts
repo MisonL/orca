@@ -48,6 +48,18 @@ export abstract class SerializedRouterOutcomeWriter extends SerializedDecisionWr
   }
 
   /**
+   * Delete the origin claim a run holds, in its own transaction (M5 §4.8). A look that passed its
+   * evidence ends its object's work, but `evidence-passed` is not in the ending set (M4 §5.1 keeps
+   * the claim for the person who still owes an answer there) — and changing that set would release
+   * for every non-look task too. The caller decides which settlements release this way.
+   */
+  releaseOriginClaimForRun(runId: string): void {
+    this.runSerializedWrite(() => {
+      releaseOriginClaimsOfRun(this.db, runId)
+    })
+  }
+
+  /**
    * Set a task's attempt count, stamping the row for the remote cursor (§6.4). Tests and the
    * recovery path use it; the router's own increments go through its dispatch and rollback writes.
    */
