@@ -211,7 +211,10 @@ export const makeRunner = (over: Partial<RouterDeps> = {}) => {
           agentEnv: '{}',
           launchCommand: 'claude',
           ...(input.budget === undefined ? {} : { budget: input.budget }),
-          ...(input.originKey === undefined ? {} : { originKey: input.originKey })
+          ...(input.originKey === undefined ? {} : { originKey: input.originKey }),
+          // The real dispatch forwards the task's provenance the same way (`dispatch-task.ts`): the
+          // double must record it, or a case about look identity would pass here and fail live.
+          ...(input.taskSource === undefined ? {} : { taskSource: input.taskSource })
         }))
       } catch (error) {
         if (error instanceof BudgetRefusedError) {

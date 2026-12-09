@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { RouterRule, RouterTrigger, StewardRunOutcome } from '../../../shared/steward-m3-types'
+import { LOOK_AROUND_SOURCE } from '../../../shared/steward-m3-types'
 import type { LedgerStore } from '../ledger/store'
 import { ensureTaskWorkspace } from '../worktree/per-task-worktree'
 import { readGitText, readResultSha } from './git-evidence'
-import { planOf, type DispatchIntent } from './rules'
+import { isLookAroundTrigger, planOf, type DispatchIntent } from './rules'
 import type { ActionContext, SubmitOutcome } from './runner-context'
 import { queueRetry } from './runner-queue-retry'
 import { recordDispatch, type PlannedDispatch } from './runner-dispatch-records'
@@ -120,6 +121,9 @@ async function planDispatch(
   if (goal === null || acceptance === null) {
     return null
   }
+  // A look task's dispatch is always restricted (M5 §4.8): the retry a person can still ask for from
+  // a system card must not quietly run with the project's level.
+  const permission = task?.source === LOOK_AROUND_SOURCE ? 'restricted' : intent.permission
   const taskId = task?.id ?? intent.taskId ?? randomUUID()
   const where = await workspaceOf(ctx, intent, taskId, rule)
   if (where === null) {
@@ -144,9 +148,13 @@ async function planDispatch(
       goal,
       acceptance,
       agent: 'claude',
-      permission: intent.permission,
+      permission,
       worktreeId: where.worktreeId,
       cwd: where.cwd,
+      // The task this dispatch creates is a look (M5 §4.2): identity rides the task row, and every
+      // later judgement — the retry exemption, the refusal, the permission above — reads it back
+      // from there. A retry reuses its task and does not restate it (D-M5-3).
+      ...(isLookAroundTrigger(ctx.trigger) ? { taskSource: LOOK_AROUND_SOURCE } : {}),
       ...(intent.attemptOf === null ? {} : { attemptOf: intent.attemptOf }),
       // Read before anything spawns, so the run's change set has a base even if HEAD moves later.
       baseSha: await baseShaOf(where.cwd),
@@ -219,6 +227,10 @@ function actionOf(payload: string): string | null {
  * a task gets a per-task workspace, created on demand: its own `git worktree` on its own branch for a
  * git project, a directory in `runs/<taskId>/` otherwise. Two tasks of one project therefore never
  * share a cwd, and a task's own retries never fight over the project's checkout.
+ *
+ * A look is the one exception (M5 §4.2): it reads the project's own checkout. A per-task worktree is
+ * pristine by construction, so it would show the worker a clean tree instead of the workspace a
+ * person actually has — the opposite of looking around. No workspace is created and no branch named.
  */
 async function workspaceOf(
   ctx: ActionContext,
@@ -226,39 +238,52 @@ async function workspaceOf(
   taskId: string,
   rule: RouterRule
 ): Promise<{ cwd: string; worktreeId: string } | null> {
+  const place = projectPlaceOf(ctx)
+  // A project nobody can place is not a place to run in: refusing beats creating a workspace under
+  // a path made of the id itself.
+  if (place === null) {
+    return null
+  }
+  if (isLookAroundTrigger(ctx.trigger)) {
+    return { cwd: place.path, worktreeId: place.worktreeId }
+  }
   const previous = intent.attemptOf === null ? null : ctx.deps.store.getRun(intent.attemptOf)
   if (previous !== null) {
     return { cwd: previous.cwd, worktreeId: previous.worktreeId }
   }
-  const projectId = ctx.trigger.projectId
-  const projectWorktreeId = ctx.deps.store.getProject(projectId)?.worktreeId ?? projectId
-  const projectPath =
-    ctx.deps.projectDirectory === undefined
-      ? pathOf(projectWorktreeId)
-      : ctx.deps.projectDirectory(projectWorktreeId)
-  // A project nobody can place is not a place to run in: refusing beats creating a workspace under
-  // a path made of the id itself.
-  if (projectPath === null) {
-    return null
-  }
   // A retry with no previous run is a task the ledger holds but has never started here; its own
   // workspace is still the right one, and `taskId` names it.
-  const made = await ensureTaskWorkspace({ projectPath, taskId }, async (cwd, args) => {
+  const made = await ensureTaskWorkspace({ projectPath: place.path, taskId }, async (cwd, args) => {
     const read = await readGitText(cwd, args)
     return read.ok ? read : { ok: false, text: read.text }
   })
   if (made.ok) {
     // The terminal selector still names the project's workspace; only the directory moves. The
     // host reads `cwd` from the create options (it allows a cwd outside the workspace, #7685).
-    return { cwd: made.workspace.cwd, worktreeId: projectWorktreeId }
+    return { cwd: made.workspace.cwd, worktreeId: place.worktreeId }
   }
   // A workspace that could not be created is not a place to run in: fall back to the project's own
   // directory only when the failure is a plain directory (a project with no repository can still
   // run in place), and refuse otherwise — two attempts on one checkout is what §7 exists to stop.
   if (made.reason === 'directory-failed' && rule !== 'retry-run') {
-    return { cwd: projectPath, worktreeId: projectWorktreeId }
+    return { cwd: place.path, worktreeId: place.worktreeId }
   }
   return null
+}
+
+/**
+ * The project's own checkout: the directory a person's workspace is, and where a look reads (M5
+ * §4.2). Null when nobody can place it (a folder id carries no path, and its host is the only one
+ * who can answer).
+ */
+function projectPlaceOf(ctx: ActionContext): { path: string; worktreeId: string } | null {
+  const projectId = ctx.trigger.projectId
+  const worktreeId = ctx.deps.store.getProject(projectId)?.worktreeId ?? projectId
+  const path =
+    ctx.deps.projectDirectory === undefined
+      ? pathOf(worktreeId)
+      : ctx.deps.projectDirectory(worktreeId)
+  return path === null ? null : { path, worktreeId }
 }
 
 /**
