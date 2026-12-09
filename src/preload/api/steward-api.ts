@@ -28,6 +28,14 @@ import type {
   StewardListSchedulesArgs,
   StewardListSchedulesResult
 } from '../../shared/steward-view-types'
+import type {
+  StewardClearLookAroundPauseArgs,
+  StewardListSuggestionsArgs,
+  StewardListSuggestionsResult,
+  StewardLookStatusResult,
+  StewardStartSuggestionResult,
+  StewardSuggestionTargetArgs
+} from '../../shared/steward-look-view-types'
 import type { StewardRemoteControlArg } from '../../shared/steward-remote-types'
 
 // The renderer's steward surface. The view shapes live in `shared/steward-view-types` so main,
@@ -84,6 +92,18 @@ export type StewardApi = {
    * dialect does not read) and `steward_schedule_no_acceptance` (no task or no stated bar).
    */
   createSchedule: (args: StewardCreateScheduleArgs) => Promise<StewardCreateScheduleResult>
+  /**
+   * M5 §4.7: the open suggestions, newest first; `projectId` omitted lists every project's.
+   */
+  listSuggestions: (args?: StewardListSuggestionsArgs) => Promise<StewardListSuggestionsResult>
+  /** M5 §4.7: dismiss one open suggestion; a row that is not open answers `steward_suggestion_not_found`. */
+  dismissSuggestion: (args: StewardSuggestionTargetArgs) => Promise<StewardWriteResult>
+  /** M5 §4.7: start one open suggestion — the store answers the `ask` the compose pre-fills. */
+  startSuggestion: (args: StewardSuggestionTargetArgs) => Promise<StewardStartSuggestionResult>
+  /** M5 §4.6: every project's look facts (last look, streak, the pause the streak earned). */
+  lookStatus: () => Promise<StewardLookStatusResult>
+  /** M5 §4.6: a person re-opens a paused look; the pause and the streak it earned reset together. */
+  clearLookAroundPause: (args: StewardClearLookAroundPauseArgs) => Promise<StewardWriteResult>
   /**
    * Daemon shape (§6.2/§6.4): read orcad's ledger through the paired connection. Only the four
    * `steward.read.*` methods are accepted; anything else answers `reachable: false`.

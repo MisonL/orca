@@ -187,6 +187,8 @@ export type StewardErrorCode =
   | 'steward_schedule_unreadable'
   /** M4 §5.4 / C-M4-3: no task text or no acceptance — a timer that would ask what "done" means. */
   | 'steward_schedule_no_acceptance'
+  /** M5 §4.7: the suggestion is gone, or was already dismissed/started (both writes are open-only). */
+  | 'steward_suggestion_not_found'
 
 export type StewardError = {
   error: { code: StewardErrorCode }

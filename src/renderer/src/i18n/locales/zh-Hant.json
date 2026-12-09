@@ -19015,6 +19015,12 @@
               "project": "專案",
               "noProjects": "先從存放庫啟動一個工作階段；繫結需要一個專案。",
               "duplicateHint": "已有連線使用相同的平台、租戶與機器人：只有第一條會啟動"
+            },
+            "look": {
+              "enabled": "每天四處看看一次（唯讀）",
+              "enabledHint": "每個專案每天看一次：這次執行只讀取檢出內容，不寫入任何檔案，最多留下三條建議。",
+              "paused": "連續 10 次查看失敗，已暫停",
+              "resume": "重新開啟"
             }
           },
           "remote": {
@@ -19042,6 +19048,13 @@
             "projectPauseLabel": "暫停 {{value0}} 到明天",
             "projectResumeLabel": "立即恢復 {{value0}}",
             "invalidResponse": "那個 Orca 回傳了此版本無法解讀的資料；兩端的 Orca 版本可能不一致。"
+          },
+          "suggestions": {
+            "title": "建議",
+            "unread": "{{count}} 則新建議",
+            "empty": "目前沒有建議。",
+            "start": "開始",
+            "dismiss": "忽略"
           }
         },
         "StewardPermissionSelect": {

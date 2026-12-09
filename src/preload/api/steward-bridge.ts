@@ -27,6 +27,14 @@ import type {
   StewardListSchedulesArgs,
   StewardListSchedulesResult
 } from '../../shared/steward-view-types'
+import type {
+  StewardClearLookAroundPauseArgs,
+  StewardListSuggestionsArgs,
+  StewardListSuggestionsResult,
+  StewardLookStatusResult,
+  StewardStartSuggestionResult,
+  StewardSuggestionTargetArgs
+} from '../../shared/steward-look-view-types'
 
 export const stewardApi = {
   listProjects: (): Promise<StewardListProjectsResult> =>
@@ -69,6 +77,16 @@ export const stewardApi = {
   /** M4 §5.4: create one timer. Desktop-local, per §6.2's two-remote-writes rule. */
   createSchedule: (args: StewardCreateScheduleArgs): Promise<StewardCreateScheduleResult> =>
     ipcRenderer.invoke('steward:createSchedule', args),
+  // M5 §4.6/§4.7: the suggestions' lifecycle and the look's per-project state, desktop-local.
+  listSuggestions: (args?: StewardListSuggestionsArgs): Promise<StewardListSuggestionsResult> =>
+    ipcRenderer.invoke('steward:listSuggestions', args),
+  dismissSuggestion: (args: StewardSuggestionTargetArgs): Promise<StewardWriteResult> =>
+    ipcRenderer.invoke('steward:dismissSuggestion', args),
+  startSuggestion: (args: StewardSuggestionTargetArgs): Promise<StewardStartSuggestionResult> =>
+    ipcRenderer.invoke('steward:startSuggestion', args),
+  lookStatus: (): Promise<StewardLookStatusResult> => ipcRenderer.invoke('steward:lookStatus'),
+  clearLookAroundPause: (args: StewardClearLookAroundPauseArgs): Promise<StewardWriteResult> =>
+    ipcRenderer.invoke('steward:clearLookAroundPause', args),
   remoteRead: (args) => ipcRenderer.invoke('steward:remote:read', args),
   remoteAnswer: (args) => ipcRenderer.invoke('steward:remote:answer', args),
   remoteControl: (args) => ipcRenderer.invoke('steward:remote:control', args),

@@ -131,6 +131,8 @@ export const UiUpdateFields = z
     // field read back by every client; the page resolves it against the catalog before showing it.
     stewardRemoteSource: z.union([z.literal('local'), z.string().min(1).max(256)]).optional(),
     lastSeenStewardAt: z.number().finite().optional(),
+    // M5 §4.7: the suggestions pane's unread anchor — when the list was last on screen.
+    stewardSuggestionsSeenAt: z.number().finite().optional(),
     sidebarWidth: z.number().finite().optional(),
     sidebarOpen: z.boolean().optional(),
     rightSidebarOpen: z.boolean().optional(),

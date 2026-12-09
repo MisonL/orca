@@ -77,6 +77,12 @@ function createHarness() {
       addNote: vi.fn(),
       setDecisionHandled: vi.fn(),
       listDecisions: vi.fn().mockResolvedValue({ decisions: [] }),
+      // M5 §4.6/§4.7: the suggestions pane and the look block read on mount.
+      listSuggestions: vi.fn(async () => ({ suggestions: [] })),
+      dismissSuggestion: vi.fn(async () => ({ ok: true })),
+      startSuggestion: vi.fn(async () => ({ goal: '' })),
+      lookStatus: vi.fn(async () => ({ statuses: [] })),
+      clearLookAroundPause: vi.fn(async () => ({ ok: true })),
       submitMessage: vi.fn(),
       humanAction: vi.fn(),
       onChanged: vi.fn((callback: (payload: StewardChangedPayload) => void) => {

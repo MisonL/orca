@@ -19274,6 +19274,12 @@
               "project": "Projekt",
               "noProjects": "Zuerst eine Sitzung aus einem Repository starten; eine Zuordnung braucht ein Projekt.",
               "duplicateHint": "Eine andere Verbindung nutzt bereits Plattform, Mandant und Bot; nur die erste würde starten."
+            },
+            "look": {
+              "enabled": "Einmal täglich umsehen (schreibgeschützt)",
+              "enabledHint": "Jedes Projekt bekommt einen Blick pro Tag: Der Lauf liest das Checkout, schreibt keine Datei und hinterlässt höchstens drei Vorschläge.",
+              "paused": "Nach 10 aufeinanderfolgenden fehlgeschlagenen Blicken pausiert",
+              "resume": "Wieder öffnen"
             }
           },
           "remote": {
@@ -19301,6 +19307,13 @@
             "projectPauseLabel": "{{value0}} bis morgen pausieren",
             "projectResumeLabel": "{{value0}} jetzt fortsetzen",
             "invalidResponse": "Jenes Orca hat Daten zurückgegeben, die dieser Build nicht lesen kann; die beiden Instanzen könnten unterschiedliche Orca-Versionen verwenden."
+          },
+          "suggestions": {
+            "title": "Vorschläge",
+            "unread": "{{count}} neu",
+            "empty": "Derzeit keine Vorschläge.",
+            "start": "Starten",
+            "dismiss": "Verwerfen"
           }
         },
         "StewardPermissionSelect": {

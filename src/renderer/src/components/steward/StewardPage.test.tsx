@@ -111,6 +111,12 @@ function createHarness() {
       addNote: vi.fn(),
       setDecisionHandled: vi.fn(),
       listDecisions: vi.fn().mockResolvedValue({ decisions: [] }),
+      // M5 §4.6/§4.7: the suggestions pane and the look block read on mount.
+      listSuggestions: vi.fn(async () => ({ suggestions: [] })),
+      dismissSuggestion: vi.fn(async () => ({ ok: true })),
+      startSuggestion: vi.fn(async () => ({ goal: '' })),
+      lookStatus: vi.fn(async () => ({ statuses: [] })),
+      clearLookAroundPause: vi.fn(async () => ({ ok: true })),
       submitMessage: vi.fn(),
       humanAction: vi.fn(),
       onChanged: vi.fn((callback: (payload: StewardChangedPayload) => void) => {
@@ -490,7 +496,11 @@ describe('StewardPage tab keyboard (§7.3)', () => {
     await act(async () => {})
 
     expect(getByRole('tab', { name: 'Briefing' }).getAttribute('aria-selected')).toBe('true')
-    expect(harness.api.ui.set).not.toHaveBeenCalled()
+    // Not "no write at all": the suggestions pane advances its seen anchor on its own read. What a
+    // plain arrow must not do is persist a different tab.
+    expect(harness.api.ui.set).not.toHaveBeenCalledWith(
+      expect.objectContaining({ stewardActiveTab: expect.anything() })
+    )
   })
 })
 

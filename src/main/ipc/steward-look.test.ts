@@ -1,0 +1,198 @@
+import { describe, expect, it } from 'vitest'
+import { makeStore, type Store } from '../steward/ledger/store-router-fixtures.test-support'
+import { getLedgerMock, handlerFor, loadHandlers } from './steward-test-support'
+
+/**
+ * The look channels (M5 §4.6/§4.7): the suggestion list and its two lifecycle writes, the per-project
+ * look status, and the person's re-open. Run against the real in-memory ledger — the lifecycle rules
+ * (open-only dismissal, the returned ask, the pause write) live in the store, so a mocked store
+ * would prove only that a call happened.
+ */
+function seededStore(): Store {
+  const store = makeStore()
+  store.upsertProject({
+    id: 'p1',
+    worktreeId: 'repo::/work',
+    kind: 'git',
+    permissionLevel: 'standard'
+  })
+  store.upsertProject({
+    id: 'p2',
+    worktreeId: 'repo::/other',
+    kind: 'git',
+    permissionLevel: 'standard'
+  })
+  for (const id of ['p1', 'p2']) {
+    store.createTask({
+      id: `t-${id}`,
+      projectId: id,
+      goal: 'the daily read-only look',
+      acceptance: '{}',
+      source: 'look-around'
+    })
+    store.startRun({
+      id: `r-${id}`,
+      taskId: `t-${id}`,
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/w',
+      environmentId: '/w'
+    })
+  }
+  return store
+}
+
+async function withLedger(store: Store): Promise<void> {
+  getLedgerMock.mockReturnValue(store)
+  await loadHandlers()
+}
+
+function seedSuggestion(store: Store, projectId: string, title: string, now: number): void {
+  const written = store.suggestForRun({
+    taskId: `t-${projectId}`,
+    runId: `r-${projectId}`,
+    title,
+    why: 'because',
+    ask: `do ${title}`,
+    link: null,
+    now
+  })
+  if (!written.written) {
+    throw new Error('the seed suggestion was refused')
+  }
+}
+
+describe('steward:listSuggestions', () => {
+  it('lists open suggestions newest first, across projects when none is named', async () => {
+    const store = seededStore()
+    await withLedger(store)
+    seedSuggestion(store, 'p1', 'first', 1_000)
+    seedSuggestion(store, 'p2', 'second', 2_000)
+
+    const all = (await handlerFor('steward:listSuggestions')(null, {})) as {
+      suggestions: Record<string, unknown>[]
+    }
+    expect(all.suggestions.map((row) => row.title)).toEqual(['second', 'first'])
+    // The exact key set: a field added to the view is a test change on purpose.
+    expect(Object.keys(all.suggestions[0] ?? {}).sort()).toEqual([
+      'ask',
+      'createdAt',
+      'id',
+      'link',
+      'projectId',
+      'runId',
+      'status',
+      'title',
+      'why'
+    ])
+
+    const one = (await handlerFor('steward:listSuggestions')(null, { projectId: 'p1' })) as {
+      suggestions: { title: string }[]
+    }
+    expect(one.suggestions.map((row) => row.title)).toEqual(['first'])
+  })
+
+  it('answers invalid input for a malformed project filter', async () => {
+    await withLedger(seededStore())
+    expect(await handlerFor('steward:listSuggestions')(null, { projectId: 7 })).toEqual({
+      error: { code: 'steward_invalid_input' }
+    })
+  })
+})
+
+describe('steward:dismissSuggestion', () => {
+  it('dismisses once and refuses the second time', async () => {
+    const store = seededStore()
+    await withLedger(store)
+    seedSuggestion(store, 'p1', 'dismiss me', 1_000)
+    const id = store.listSuggestions('p1')[0]?.id ?? 0
+
+    expect(await handlerFor('steward:dismissSuggestion')(null, { projectId: 'p1', id })).toEqual({
+      ok: true
+    })
+    expect(await handlerFor('steward:dismissSuggestion')(null, { projectId: 'p1', id })).toEqual({
+      error: { code: 'steward_suggestion_not_found' }
+    })
+    expect(store.listSuggestions('p1')).toEqual([])
+  })
+})
+
+describe('steward:startSuggestion', () => {
+  it('answers the ask once and marks the row started', async () => {
+    const store = seededStore()
+    await withLedger(store)
+    seedSuggestion(store, 'p1', 'start me', 1_000)
+    const id = store.listSuggestions('p1')[0]?.id ?? 0
+
+    expect(await handlerFor('steward:startSuggestion')(null, { projectId: 'p1', id })).toEqual({
+      goal: 'do start me'
+    })
+    expect(store.listSuggestions('p1')).toEqual([])
+    expect(await handlerFor('steward:startSuggestion')(null, { projectId: 'p1', id })).toEqual({
+      error: { code: 'steward_suggestion_not_found' }
+    })
+  })
+})
+
+describe('steward:lookStatus', () => {
+  it('answers one row per project, paused facts included', async () => {
+    const store = seededStore()
+    await withLedger(store)
+    store.noteLookRun('p1', 5_000)
+    // Ten failures pause p1; p2 keeps its zeros.
+    for (let index = 0; index < 10; index += 1) {
+      store.recordLookClassification({
+        projectId: 'p1',
+        runId: `failure-${String(index)}`,
+        now: 9_000,
+        failure: true
+      })
+    }
+
+    const answer = (await handlerFor('steward:lookStatus')(null)) as {
+      statuses: {
+        projectId: string
+        lastLookAt: number | null
+        failureStreak: number
+        pausedAt: number | null
+        pausedReason: string | null
+      }[]
+    }
+    expect(answer.statuses).toHaveLength(2)
+    expect(answer.statuses.find((row) => row.projectId === 'p1')).toMatchObject({
+      lastLookAt: 5_000,
+      failureStreak: 10,
+      pausedAt: 9_000,
+      pausedReason: 'consecutive-failures'
+    })
+    expect(answer.statuses.find((row) => row.projectId === 'p2')).toMatchObject({
+      lastLookAt: null,
+      failureStreak: 0,
+      pausedAt: null
+    })
+  })
+})
+
+describe('steward:clearLookAroundPause', () => {
+  it('re-opens a paused look and answers an unknown project with its own code', async () => {
+    const store = seededStore()
+    await withLedger(store)
+    for (let index = 0; index < 10; index += 1) {
+      store.recordLookClassification({
+        projectId: 'p1',
+        runId: `failure-${String(index)}`,
+        now: 9_000,
+        failure: true
+      })
+    }
+
+    expect(await handlerFor('steward:clearLookAroundPause')(null, { projectId: 'p1' })).toEqual({
+      ok: true
+    })
+    expect(store.getLookState('p1')).toMatchObject({ pausedAt: null, failureStreak: 0 })
+    expect(await handlerFor('steward:clearLookAroundPause')(null, { projectId: 'gone' })).toEqual({
+      error: { code: 'steward_project_not_found' }
+    })
+  })
+})

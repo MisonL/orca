@@ -19595,6 +19595,12 @@
               "empty": "No connection yet.",
               "add": "Add connection",
               "duplicateHint": "Another connection already uses this platform, tenant and bot; only the first would start."
+            },
+            "look": {
+              "enabled": "Look around once a day, read-only",
+              "enabledHint": "Each project gets one look a day: the run reads the checkout, writes no file and leaves at most three suggestions.",
+              "paused": "Paused after 10 consecutive failed looks",
+              "resume": "Reopen"
             }
           },
           "remote": {
@@ -19622,6 +19628,13 @@
             "projectPauseLabel": "Pause {{value0}} until tomorrow",
             "projectResumeLabel": "Resume {{value0}} now",
             "invalidResponse": "That Orca answered with data this build cannot read; the two instances may be on different Orca versions."
+          },
+          "suggestions": {
+            "title": "Suggestions",
+            "unread": "{{count}} new",
+            "empty": "No suggestions right now.",
+            "start": "Start",
+            "dismiss": "Dismiss"
           }
         },
         "StewardPermissionSelect": {

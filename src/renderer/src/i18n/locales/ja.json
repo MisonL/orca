@@ -18616,6 +18616,12 @@
               "project": "プロジェクト",
               "noProjects": "先にリポジトリからセッションを開始してください。紐付けにはプロジェクトが必要です。",
               "duplicateHint": "同じプラットフォーム・テナント・ボットを使う接続が既にあります。起動するのは最初の 1 件だけです"
+            },
+            "look": {
+              "enabled": "1 日 1 回、読み取り専用で見て回る",
+              "enabledHint": "プロジェクトごとに 1 日 1 回見て回ります。実行はチェックアウトを読むだけで、ファイルは書き込まず、提案は最大 3 件残します。",
+              "paused": "10 回連続で失敗したため一時停止中",
+              "resume": "再度開く"
             }
           },
           "remote": {
@@ -18643,6 +18649,13 @@
             "projectPauseLabel": "{{value0}} を明日まで一時停止",
             "projectResumeLabel": "{{value0}} を今すぐ再開",
             "invalidResponse": "その Orca はこのビルドでは解釈できないデータを返しました。2 つのインスタンスの Orca バージョンが異なる可能性があります。"
+          },
+          "suggestions": {
+            "title": "提案",
+            "unread": "新着 {{count}} 件",
+            "empty": "現在、提案はありません。",
+            "start": "開始",
+            "dismiss": "閉じる"
           }
         },
         "StewardPermissionSelect": {

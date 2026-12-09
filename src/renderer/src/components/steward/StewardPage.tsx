@@ -64,6 +64,8 @@ export default function StewardPage(): React.JSX.Element {
   const github = useAppStore((s) => s.settings?.stewardGithub)
   // §5.3's IM connections are profile settings too; their secret entries live in a separate file.
   const im = useAppStore((s) => s.settings?.stewardIm)
+  // M5 §4.4: 四处看看's block; the paused-project half is read from the ledger, not from here.
+  const lookAround = useAppStore((s) => s.settings?.stewardLookAround)
   const updateSettings = useAppStore((s) => s.updateSettings)
   // Settings are global, so they are a pane over the view rather than a fourth persisted tab.
   const [showSettings, setShowSettings] = useState(false)
@@ -217,6 +219,25 @@ export default function StewardPage(): React.JSX.Element {
     window.api.ui.set({ stewardActiveTab: next }).catch(() => undefined)
   }, [])
 
+  // M5 §4.7: 开始 on a suggestion pre-fills the compose and brings it into view; the suggestion
+  // becomes work only when the person sends the words, so nothing is dispatched from here.
+  const startSuggestion = useCallback(
+    (goal: string) => {
+      setMessageDraft(goal)
+      selectTab('briefing')
+    },
+    [selectTab]
+  )
+
+  // The look block names a paused project the way the rest of the view does.
+  const projectNameOf = useCallback(
+    (projectId: string): string => {
+      const project = ledger.projects.find((row) => row.id === projectId)
+      return project === undefined ? projectId : projectDisplayName(project.worktreeId)
+    },
+    [ledger.projects]
+  )
+
   // §7.3: ⌥←/→ cycle the three tabs from anywhere in the view, and the pick persists like a click.
   const onTabCycleKeys = useStewardTabCycleKeys(tab, selectTab)
 
@@ -306,6 +327,10 @@ export default function StewardPage(): React.JSX.Element {
                 onGithubChange={(next) => updateSettings({ stewardGithub: next })}
                 im={im}
                 onImChange={(next) => updateSettings({ stewardIm: next })}
+                lookAround={lookAround}
+                onLookAroundChange={(next) => updateSettings({ stewardLookAround: next })}
+                refreshKey={ledger.refreshing}
+                projectName={projectNameOf}
               />
             ) : (
               <>
@@ -343,6 +368,7 @@ export default function StewardPage(): React.JSX.Element {
                   highlightFirstDecision={highlightFirstDecision}
                   onChanged={refresh}
                   refreshKey={ledger.refreshing}
+                  onStartSuggestion={startSuggestion}
                 />
               </>
             )}

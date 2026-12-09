@@ -80,6 +80,7 @@ export const UI_STATE_GLOBAL_FIELDS = [
   'stewardActiveTab',
   'stewardRemoteSource',
   'lastSeenStewardAt',
+  'stewardSuggestionsSeenAt',
   'sidebarWidth',
   'sidebarOpen',
   'rightSidebarOpen',

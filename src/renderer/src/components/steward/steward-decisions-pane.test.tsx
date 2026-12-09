@@ -100,6 +100,12 @@ function createHarness(initial: Partial<LedgerState> = {}) {
       addNote: vi.fn(),
       setDecisionHandled: vi.fn(async (): Promise<StewardWriteResult> => ({ ok: true as const })),
       listDecisions: vi.fn(async () => ({ decisions: [] })),
+      // M5 §4.6/§4.7: the suggestions pane and the look block read on mount.
+      listSuggestions: vi.fn(async () => ({ suggestions: [] })),
+      dismissSuggestion: vi.fn(async () => ({ ok: true })),
+      startSuggestion: vi.fn(async () => ({ goal: '' })),
+      lookStatus: vi.fn(async () => ({ statuses: [] })),
+      clearLookAroundPause: vi.fn(async () => ({ ok: true })),
       humanAction: vi.fn(async (): Promise<StewardWriteResult> => ({ ok: true as const })),
       onChanged: vi.fn((callback: (payload: StewardChangedPayload) => void) => {
         changeListener = callback

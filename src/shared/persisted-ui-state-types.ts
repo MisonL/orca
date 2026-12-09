@@ -48,6 +48,8 @@ export type PersistedUIState = {
   stewardRemoteSource?: string
   /** Last time the user looked at Steward; optional so older builds ignore it. */
   lastSeenStewardAt?: number
+  /** M5 §4.7: when the suggestions list was last on screen; the unread count is newer than this. */
+  stewardSuggestionsSeenAt?: number
   sidebarWidth: number
   sidebarOpen?: boolean
   rightSidebarOpen: boolean

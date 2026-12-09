@@ -60,6 +60,12 @@ function createApi(overrides: Record<string, unknown> = {}): void {
     listOutcomes: vi.fn(async () => ({ outcomes: [] })),
     listOutcomeRows: vi.fn(async () => ({ rows: [] })),
     listDecisions: vi.fn(async () => ({ decisions: [] })),
+    // M5 §4.6/§4.7: the suggestions pane and the look block read on mount.
+    listSuggestions: vi.fn(async () => ({ suggestions: [] })),
+    dismissSuggestion: vi.fn(async () => ({ ok: true })),
+    startSuggestion: vi.fn(async () => ({ goal: '' })),
+    lookStatus: vi.fn(async () => ({ statuses: [] })),
+    clearLookAroundPause: vi.fn(async () => ({ ok: true })),
     onChanged: vi.fn(() => () => {}),
     remoteRead: vi.fn(async () => ({
       reachable: true as const,

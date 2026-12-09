@@ -58,7 +58,13 @@ export const CHANNELS = [
   'steward:listOutcomeRows',
   // §5.4: the timers read and the desktop-local create.
   'steward:listSchedules',
-  'steward:createSchedule'
+  'steward:createSchedule',
+  // M5 §4.6/§4.7: the suggestions' list, their two lifecycle writes, the look status, the re-open.
+  'steward:listSuggestions',
+  'steward:dismissSuggestion',
+  'steward:startSuggestion',
+  'steward:lookStatus',
+  'steward:clearLookAroundPause'
 ]
 
 export function runSummary(overrides: Partial<StewardRunSummary> = {}): StewardRunSummary {

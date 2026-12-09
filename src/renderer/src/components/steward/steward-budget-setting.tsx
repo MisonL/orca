@@ -6,10 +6,12 @@ import type React from 'react'
 import type {
   StewardBudgetSettings,
   StewardGithubSettings,
-  StewardImSettings
+  StewardImSettings,
+  StewardLookAroundSettings
 } from '../../../../shared/steward-settings-types'
 import { StewardGithubSetting } from './steward-github-setting'
 import { StewardImSetting } from './steward-im-setting'
+import { StewardLookAroundSetting } from './steward-look-around-setting'
 
 /**
  * 预算 (§9), as a person configures it. Pure props on purpose: the page owns the settings store,
@@ -333,7 +335,11 @@ export function StewardSettingsPane({
   projects,
   onGithubChange,
   im,
-  onImChange
+  onImChange,
+  lookAround,
+  onLookAroundChange,
+  refreshKey,
+  projectName
 }: {
   budget: StewardBudgetSettings | undefined
   onBudgetChange: (next: StewardBudgetSettings) => Promise<void> | void
@@ -342,6 +348,12 @@ export function StewardSettingsPane({
   onGithubChange: (next: StewardGithubSettings) => Promise<void> | void
   im: StewardImSettings | undefined
   onImChange: (next: StewardImSettings) => Promise<void> | void
+  /** M5 §4.4's block; omitted (a composition without the feature) renders no look section. */
+  lookAround?: StewardLookAroundSettings
+  onLookAroundChange?: (next: StewardLookAroundSettings) => Promise<void> | void
+  /** The ledger's change signal, so the look block re-reads which projects are paused. */
+  refreshKey?: unknown
+  projectName?: (projectId: string) => string
 }): React.JSX.Element {
   const headingId = useId()
   return (
@@ -350,6 +362,14 @@ export function StewardSettingsPane({
         {translate('auto.components.steward.steward.settings.title', 'Steward settings')}
       </h2>
       <StewardBudgetSetting budget={budget} onChange={onBudgetChange} />
+      {onLookAroundChange === undefined ? null : (
+        <StewardLookAroundSetting
+          lookAround={lookAround}
+          onChange={onLookAroundChange}
+          refreshKey={refreshKey}
+          projectName={projectName ?? ((id) => id)}
+        />
+      )}
       <StewardGithubSetting github={github} projects={projects} onChange={onGithubChange} />
       <StewardImSetting im={im} projects={projects} onChange={onImChange} />
     </section>

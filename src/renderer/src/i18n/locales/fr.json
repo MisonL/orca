@@ -19310,6 +19310,12 @@
               "project": "Projet",
               "noProjects": "Lancez d’abord une session depuis un dépôt ; une liaison a besoin d’un projet.",
               "duplicateHint": "Une autre connexion utilise déjà cette plateforme, ce locataire et ce bot ; seule la première démarrerait."
+            },
+            "look": {
+              "enabled": "Un tour d’horizon par jour, en lecture seule",
+              "enabledHint": "Chaque projet reçoit un tour par jour : l’exécution lit le checkout, n’écrit aucun fichier et laisse au plus trois suggestions.",
+              "paused": "En pause après 10 tours consécutifs en échec",
+              "resume": "Rouvrir"
             }
           },
           "remote": {
@@ -19337,6 +19343,13 @@
             "projectPauseLabel": "Mettre {{value0}} en pause jusqu'à demain",
             "projectResumeLabel": "Reprendre {{value0}} maintenant",
             "invalidResponse": "Cet Orca a répondu avec des données que cette version ne sait pas lire ; les deux instances n'utilisent peut-être pas la même version d'Orca."
+          },
+          "suggestions": {
+            "title": "Suggestions",
+            "unread": "Nouvelles : {{count}}",
+            "empty": "Aucune suggestion pour le moment.",
+            "start": "Démarrer",
+            "dismiss": "Ignorer"
           }
         },
         "StewardPermissionSelect": {

@@ -19260,6 +19260,12 @@
               "project": "Proje",
               "noProjects": "Önce bir depodan oturum başlatın; bağ bir proje gerektirir.",
               "duplicateHint": "Bu platform, kiracı ve botu kullanan başka bir bağlantı zaten var; yalnızca ilki başlatılır."
+            },
+            "look": {
+              "enabled": "Günde bir kez, salt okunur göz at",
+              "enabledHint": "Her proje günde bir kez göz atılır: çalışma checkout'u okur, hiçbir dosya yazmaz ve en fazla üç öneri bırakır.",
+              "paused": "Art arda 10 başarısız bakıştan sonra duraklatıldı",
+              "resume": "Yeniden aç"
             }
           },
           "remote": {
@@ -19287,6 +19293,13 @@
             "projectPauseLabel": "{{value0}} projesini yarına kadar duraklat",
             "projectResumeLabel": "{{value0}} projesini şimdi devam ettir",
             "invalidResponse": "O Orca bu derlemenin okuyamadığı verilerle yanıt verdi; iki örnek farklı Orca sürümlerinde olabilir."
+          },
+          "suggestions": {
+            "title": "Öneriler",
+            "unread": "{{count}} yeni",
+            "empty": "Şu anda öneri yok.",
+            "start": "Başlat",
+            "dismiss": "Yoksay"
           }
         },
         "StewardPermissionSelect": {

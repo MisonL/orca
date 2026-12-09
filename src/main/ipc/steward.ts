@@ -34,6 +34,7 @@ import { registerStewardObserverHandlers } from './steward-remote-observer'
 import { installDesktopStewardRpcBridge } from './steward-desktop-rpc-bridge'
 import { registerStewardM3Handlers } from './steward-m3'
 import { registerStewardScheduleHandlers } from './steward-schedules'
+import { registerStewardLookHandlers } from './steward-look'
 import { unpricedEndedOf } from '../steward/budget/unpriced-ended'
 import {
   INVALID_INPUT,
@@ -275,6 +276,7 @@ export function registerStewardHandlers(userDataPath?: string): void {
 
   registerStewardM3Handlers()
   registerStewardScheduleHandlers()
+  registerStewardLookHandlers()
 }
 
 function isPermissionLevel(value: unknown): value is StewardPermissionLevel {

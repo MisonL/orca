@@ -18,6 +18,7 @@ import { StewardBriefingPane } from './steward-briefing-pane'
 import { StewardDecisionsPane } from './steward-decisions-pane'
 import { StewardLedgerPane } from './steward-ledger-pane'
 import { StewardOutcomesPane } from './StewardOutcomesPane'
+import { StewardSuggestionsPane } from './steward-suggestions-pane'
 import { StewardLedgerEmptyState } from './steward-states'
 import { buildLedgerProjects } from './steward-ledger-model'
 import { mergePendingProjectEvents, mergePendingRuns, RUNS_LIMIT } from './steward-ledger-read'
@@ -45,7 +46,8 @@ export function StewardBody({
   decisionsReadFailed,
   highlightFirstDecision,
   onChanged,
-  refreshKey
+  refreshKey,
+  onStartSuggestion
 }: {
   tab: StewardTab
   hasData: boolean
@@ -73,6 +75,8 @@ export function StewardBody({
   onChanged: () => void
   /** The ledger's change signal, so 成果段 re-reads with everything else. */
   refreshKey: unknown
+  /** M5 §4.7: 开始 on a suggestion — the page pre-fills the compose with the store's ask. */
+  onStartSuggestion: (goal: string) => void
 }): React.JSX.Element {
   if (tab === 'ledger') {
     return hasData ? (
@@ -123,6 +127,11 @@ export function StewardBody({
   return (
     <>
       <StewardOutcomesPane refreshKey={refreshKey} projectName={projectName} />
+      <StewardSuggestionsPane
+        refreshKey={refreshKey}
+        projectName={projectName}
+        onStart={onStartSuggestion}
+      />
       <StewardBriefingPane
         runs={runs}
         projectEvents={projectEvents}
