@@ -1,8 +1,5 @@
-import {
-  SerializedRunWriter,
-  type FinishRunResult,
-  type WatchdogSettleInput
-} from './store-run-writes'
+import type { FinishRunResult, WatchdogSettleInput } from './store-run-writes'
+import { SerializedSuggestionWriter } from './store-suggestions'
 import { insertProjectEventRow } from './project-event-insert'
 
 /**
@@ -12,7 +9,7 @@ import { insertProjectEventRow } from './project-event-insert'
  * broken twice — the exit callback could settle the run `finished` in the gap, and a terminal state
  * cannot be corrected afterwards.
  */
-export abstract class SerializedWatchdogWriter extends SerializedRunWriter {
+export abstract class SerializedWatchdogWriter extends SerializedSuggestionWriter {
   /**
    * Record that a watchdog is ending this run, and settle it when the host has proven the kill.
    *
