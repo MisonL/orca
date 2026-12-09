@@ -186,7 +186,7 @@ class SqliteLedgerStore extends SerializedScheduleWriter implements LedgerStore 
     const row = this.db
       .prepare(
         `SELECT id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
-                parentTaskId, handledAt
+                parentTaskId, handledAt, source
            FROM steward_tasks
           WHERE projectId = ? AND goal = ?
           ORDER BY createdAt ASC, id ASC
@@ -199,13 +199,30 @@ class SqliteLedgerStore extends SerializedScheduleWriter implements LedgerStore 
     return toStewardTask(row)
   }
 
+  /** One task by id, or null when there is none: look identity reads here, never by scanning. */
+  getTask(id: string): StewardTask | null {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        `SELECT id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
+                parentTaskId, handledAt, source
+           FROM steward_tasks
+          WHERE id = ?`
+      )
+      .get(id)
+    if (!row) {
+      return null
+    }
+    return toStewardTask(row)
+  }
+
   /** Every task, oldest first: what `beginAttemptRun` counts against and the router reads whole. */
   listTasks(): StewardTask[] {
     this.assertOpen()
     const rows = this.db
       .prepare(
         `SELECT id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
-                parentTaskId, handledAt
+                parentTaskId, handledAt, source
            FROM steward_tasks
           ORDER BY createdAt ASC, id ASC`
       )

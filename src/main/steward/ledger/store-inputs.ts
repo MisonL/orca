@@ -7,9 +7,17 @@ import type { StewardProjectEvent, StewardTask } from './types'
 /** What `createTask` accepts: the columns a caller names, plus the v8 fields only when it has them. */
 export type TaskCreateInput = Omit<
   StewardTask,
-  'createdAt' | 'state' | 'attemptCount' | 'acceptanceJson' | 'parentTaskId' | 'handledAt'
+  | 'createdAt'
+  | 'state'
+  | 'attemptCount'
+  | 'acceptanceJson'
+  | 'parentTaskId'
+  | 'handledAt'
+  | 'source'
 > &
-  Partial<Pick<StewardTask, 'attemptCount' | 'acceptanceJson' | 'parentTaskId' | 'handledAt'>>
+  Partial<
+    Pick<StewardTask, 'attemptCount' | 'acceptanceJson' | 'parentTaskId' | 'handledAt' | 'source'>
+  >
 
 /**
  * What `insertProjectEvent` accepts. `handled` is never set at insert (the marker means a person

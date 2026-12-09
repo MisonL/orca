@@ -21,6 +21,7 @@ const LEDGER_TABLE_NAMES = [
   'steward_events',
   'steward_im_replies',
   'steward_lease',
+  'steward_look_state',
   'steward_origin_claims',
   'steward_project_events',
   'steward_projects',
@@ -31,6 +32,7 @@ const LEDGER_TABLE_NAMES = [
   'steward_runs',
   'steward_schedule_occurrences',
   'steward_schedules',
+  'steward_suggestions',
   'steward_tasks',
   'steward_triggers'
 ]

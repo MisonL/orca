@@ -22,14 +22,15 @@ export abstract class SerializedTaskWriter extends SerializedControlStateWriter 
       attemptCount: input.attemptCount ?? 0,
       acceptanceJson: input.acceptanceJson ?? null,
       parentTaskId: input.parentTaskId ?? null,
-      handledAt: input.handledAt ?? null
+      handledAt: input.handledAt ?? null,
+      source: input.source ?? ''
     }
     this.db
       .prepare(
         `INSERT INTO steward_tasks
            (id, projectId, goal, acceptance, state, createdAt, attemptCount, acceptanceJson,
-            parentTaskId, handledAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            parentTaskId, handledAt, source, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         task.id,
@@ -42,6 +43,7 @@ export abstract class SerializedTaskWriter extends SerializedControlStateWriter 
         task.acceptanceJson,
         task.parentTaskId,
         task.handledAt,
+        task.source,
         nextUpdatedAt(this.db)
       )
     return task

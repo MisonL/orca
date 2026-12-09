@@ -107,7 +107,8 @@ export function toStewardTask(row: SqliteRow): StewardTask {
     attemptCount: Number(row.attemptCount ?? 0),
     acceptanceJson: toNullableString(row.acceptanceJson),
     parentTaskId: toNullableString(row.parentTaskId),
-    handledAt: toNullableNumber(row.handledAt)
+    handledAt: toNullableNumber(row.handledAt),
+    source: String(row.source ?? '')
   }
 }
 

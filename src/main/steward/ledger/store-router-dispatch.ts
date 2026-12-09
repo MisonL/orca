@@ -50,6 +50,8 @@ export type BeginAttemptRunInput = {
    * means the attempt has no external identity (a message, a tick) and claims nothing.
    */
   originKey?: string
+  /** Why this task exists (M5 §4.2): `'look-around'` for a look, omitted for everything else. */
+  taskSource?: string
 }
 
 export { BudgetRefusedError } from './dispatch-budget-reservation'
@@ -126,7 +128,8 @@ export abstract class SerializedRouterDispatchWriter extends SerializedRouterOve
           goal: input.goal,
           acceptance: acceptanceText,
           attemptCount: 1,
-          acceptanceJson
+          acceptanceJson,
+          source: input.taskSource
         })
       } else {
         // The count comes from the row, never from a literal: a retry of a task something else has

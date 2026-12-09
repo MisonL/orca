@@ -1,11 +1,12 @@
 import { V10_TABLES_ADDED_IN, V10_TABLE_DDL } from './schema-v10-tables'
 import { V12_TABLES_ADDED_IN, V12_TABLE_DDL } from './schema-v12-tables'
 import { V13_TABLES_ADDED_IN, V13_TABLE_DDL } from './schema-v13-tables'
+import { V14_TABLES_ADDED_IN, V14_TABLE_DDL } from './schema-v14-tables'
 import { V9_TABLES_ADDED_IN, V9_TABLE_DDL } from './schema-v9-tables'
 
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 13
+export const LEDGER_SCHEMA_VERSION = 14
 
 /** One column a migration adds: enough to rebuild `ADD COLUMN x TYPE [NOT NULL] [DEFAULT v]` exactly. */
 export type LedgerColumn = {
@@ -35,7 +36,8 @@ export const LEDGER_TABLES_ADDED_IN = {
   ...V9_TABLES_ADDED_IN,
   ...V10_TABLES_ADDED_IN,
   ...V12_TABLES_ADDED_IN,
-  ...V13_TABLES_ADDED_IN
+  ...V13_TABLES_ADDED_IN,
+  ...V14_TABLES_ADDED_IN
 } as const satisfies Record<string, number>
 
 type VersionedLedgerTable = keyof typeof LEDGER_TABLES_ADDED_IN
@@ -85,6 +87,7 @@ CREATE TABLE IF NOT EXISTS steward_tasks (
   handledAt INTEGER,
   attemptCount INTEGER NOT NULL DEFAULT 0,
   acceptanceJson TEXT,
+  source TEXT NOT NULL DEFAULT '',
   updatedAt INTEGER
 );
 
@@ -186,6 +189,7 @@ ${V9_TABLE_DDL}
 ${V10_TABLE_DDL}
 ${V12_TABLE_DDL}
 ${V13_TABLE_DDL}
+${V14_TABLE_DDL}
 `
 
 /** v1 -> v2. In-place ALTERs only: an existing ledger is never rebuilt, dropped or truncated. */

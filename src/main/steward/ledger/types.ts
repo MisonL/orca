@@ -35,6 +35,11 @@ export type StewardTask = {
   parentTaskId: string | null
   /** Schema v8: reserved (schema §3 keeps M3's pending set on run and project-event rows). Never written yet. */
   handledAt: number | null
+  /**
+   * Schema v14: who created the task. `''` for everything that predates M5; `'look-around'` marks a
+   * look (design §4.2). Written once at creation; retries inherit it from this row.
+   */
+  source: string
 }
 
 export type StewardRun = {

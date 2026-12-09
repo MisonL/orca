@@ -172,7 +172,8 @@ export async function dispatchTask(args: DispatchArguments): Promise<DispatchRes
       // Recorded before anything spawns, so the run's change set has a base even if HEAD moves later.
       baseSha: args.baseSha ?? null,
       ...(args.budget === undefined ? {} : { budget: args.budget }),
-      ...(args.originKey === undefined ? {} : { originKey: args.originKey })
+      ...(args.originKey === undefined ? {} : { originKey: args.originKey }),
+      ...(args.taskSource === undefined ? {} : { taskSource: args.taskSource })
     }))
   } catch (error) {
     if (error instanceof BudgetRefusedError) {

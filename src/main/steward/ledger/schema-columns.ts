@@ -31,6 +31,30 @@ export const LEDGER_TABLE_COLUMNS: Readonly<
     'handledAt',
     'attemptCount',
     'acceptanceJson',
+    'source',
+    'updatedAt'
+  ],
+  steward_look_state: [
+    'projectId',
+    'lastLookAt',
+    'failureStreak',
+    'pausedAt',
+    'pausedReason',
+    'lastClassifiedRunId',
+    'updatedAt'
+  ],
+  steward_suggestions: [
+    'id',
+    'projectId',
+    'runId',
+    'key',
+    'title',
+    'why',
+    'ask',
+    'link',
+    'status',
+    'createdAt',
+    'resolvedAt',
     'updatedAt'
   ],
   steward_runs: [

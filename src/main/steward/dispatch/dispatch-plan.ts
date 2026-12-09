@@ -48,6 +48,11 @@ export type DispatchTaskInput = {
    * already owns the object.
    */
   originKey?: string
+  /**
+   * Why this task exists (M5 §4.2): `'look-around'` marks a look, omitted everything else. Written
+   * onto the task row at creation; a retry inherits it from the row, never from here.
+   */
+  taskSource?: string
 }
 
 /** What the argv actually asked for, read back from it rather than assumed (design §2.2 step 5). */

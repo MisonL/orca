@@ -130,6 +130,8 @@ export type LedgerStore = StewardImReplyStore &
     createTask(input: TaskCreateInput): StewardTask
     /** The project's task with this exact goal: find the one just created, not create another. */
     findTaskByGoal(projectId: string, goal: string): StewardTask | null
+    /** One task by id, or null when there is none: look identity reads here, never by scanning. */
+    getTask(id: string): StewardTask | null
     /** When a global pause ends, or null when none is set (the queue's retry time after a pause). */
     globalPauseUntil(): number | null
     isGloballyPaused(midnight: number): boolean
