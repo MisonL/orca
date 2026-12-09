@@ -1,5 +1,7 @@
 import { snapshotDigestOf } from '../../../shared/steward-m3-digest'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
+import { LOOK_AROUND_SOURCE } from '../../../shared/steward-m3-types'
+import { LOOK_AROUND_CRITERIA, LOOK_AROUND_GOAL } from '../look/look-template'
 import type {
   DeferralIntent,
   DraftPlan,
@@ -162,6 +164,25 @@ export const ROUTER_RULE_TABLE: readonly RouterRuleEntry[] = [
     decide: ({ snapshot, trigger, draft }) => {
       if (trigger.kind !== 'external') {
         throw new Error('external-task decided a non-external trigger')
+      }
+      if (trigger.source === LOOK_AROUND_SOURCE) {
+        // v3 (M5 §4.1): a look runs the fixed template — restricted, read-only acceptance, no
+        // draft (the runner does not even ask for one). Not a new rule name: the position and the
+        // budget stop above it stay exactly as v2 had them.
+        return {
+          rule: 'external-task',
+          kind: 'dispatch',
+          reason: 'the daily read-only look',
+          dispatch: {
+            taskId: null,
+            goal: LOOK_AROUND_GOAL,
+            acceptance: { criteria: [...LOOK_AROUND_CRITERIA], readonly: true },
+            agent: 'claude',
+            permission: 'restricted',
+            attemptOf: null
+          },
+          origin: { source: trigger.source, externalId: trigger.rawRef.externalId }
+        }
       }
       const task = taskOf(snapshot)
       return {

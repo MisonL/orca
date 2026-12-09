@@ -98,6 +98,9 @@ export function isStewardRouterVerdictKind(value: unknown): value is RouterVerdi
  * and `run-ended` is `run:<runId>:<ptyId>:<exit:code|cause:cause>` — an exit event
  * carries no time field, so the PTY identity is the stable key.
  */
+/** The external source M5's look rides on (design §4.1): a fourth source beside github/im/schedule. */
+export const LOOK_AROUND_SOURCE = 'look-around' as const
+
 export type RouterTrigger =
   | { kind: 'message'; id: string; projectId: string; text: string }
   | {
@@ -122,7 +125,7 @@ export type RouterTrigger =
       /** Globally unique, minted per event: see design §5.1 for the naming. */
       id: string
       projectId: string
-      source: 'github' | 'im' | 'schedule'
+      source: 'github' | 'im' | 'schedule' | typeof LOOK_AROUND_SOURCE
       /** One sentence for the card and the briefing; never the raw payload. */
       summary: string
       /** A pointer to the raw payload, which never crosses IPC. */

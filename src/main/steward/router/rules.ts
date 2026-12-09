@@ -4,6 +4,7 @@ import type {
   RouterTrigger,
   WorkerReport
 } from '../../../shared/steward-m3-types'
+import { LOOK_AROUND_SOURCE } from '../../../shared/steward-m3-types'
 import type { RunState, StewardRun, StewardTask } from '../ledger/types'
 import type { RunEvidence } from './evidence'
 
@@ -77,9 +78,14 @@ export type RouterSnapshot = {
 /** The external trigger's shape, as the rule needs to see it (design §5.1). */
 export type ExternalTriggerFacts = {
   kind: 'external'
-  source: 'github' | 'im' | 'schedule'
+  source: 'github' | 'im' | 'schedule' | typeof LOOK_AROUND_SOURCE
   summary: string
   originKey: string
+}
+
+/** Whether this trigger is M5's look (design §4.1): the fourth external source, judged by v3. */
+export function isLookAroundTrigger(trigger: RouterTrigger): boolean {
+  return trigger.kind === 'external' && trigger.source === LOOK_AROUND_SOURCE
 }
 
 export type DeferredDispatch = {
@@ -386,6 +392,9 @@ export function retryWanted(snapshot: RouterSnapshot, trigger: RouterTrigger): b
     hasEnded(snapshot.targetRun) &&
     reportOf(snapshot) === null &&
     task !== null &&
+    // M5 §4.6: a look has no retry path. Its rejections settle failed (runner-settlement), and no
+    // rule-layer retry may revive one — the next look is tomorrow's slot, not this run again.
+    task.source !== LOOK_AROUND_SOURCE &&
     planOf(task) !== null &&
     attemptsRemain(task)
   )

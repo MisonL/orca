@@ -1,4 +1,5 @@
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
+import { LOOK_AROUND_SOURCE } from '../../../shared/steward-m3-types'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
 import { permissionEffectiveFromArgv } from '../dispatch/dispatch-plan'
@@ -158,6 +159,11 @@ function decisionInputOf(
  * change what they approved.
  */
 async function draftOf(deps: RouterDeps, trigger: RouterTrigger): Promise<DraftPlan | null> {
+  // A look is never drafted (M5 §4.1): its goal and acceptance are fixed in the template, and a
+  // model call here would spend up to two minutes replacing words the rule already chose.
+  if (trigger.kind === 'external' && trigger.source === LOOK_AROUND_SOURCE) {
+    return null
+  }
   // A message and an external event both say what to do; C-M4-10 gives them the same drafter so a
   // GitHub failure and a typed request cannot produce two different kinds of plan.
   if (trigger.kind === 'message' || trigger.kind === 'external') {

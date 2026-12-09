@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import { buildSnapshot } from './snapshot'
 import * as s from './runner.test-support'
+import { draftPlan } from './evaluate.test-support'
 import { runEnded } from './runner-runs.test-support'
 
 const { NOW, makeRunner } = s
@@ -216,5 +217,35 @@ describe('external events and their object claim', () => {
     const decision = s.state.store.listDecisions().at(-1)
     expect(decision).toMatchObject({ rule: 'retry-run', verdict: { kind: 'escalate' } })
     expect(s.state.store.listProjectEvents('p1').some((e) => e.kind === 'router-error')).toBe(true)
+  })
+})
+
+describe('look-around drafting (M5 §4.1)', () => {
+  it('skips the drafted plan for a look and keeps it for every other external source', async () => {
+    const drafted: string[] = []
+    const r = makeRunner({
+      draftPlan: async (trigger) => {
+        drafted.push(trigger.kind === 'external' ? trigger.source : trigger.kind)
+        return draftPlan()
+      }
+    })
+    s.seedProject()
+    const look: RouterTrigger = {
+      kind: 'external',
+      id: 'external:look:p1:d1',
+      projectId: 'p1',
+      source: 'look-around',
+      summary: 'the daily read-only look',
+      rawRef: { source: 'look-around', externalId: 'look:p1:d1' },
+      plannedAt: null,
+      originKey: 'look:p1:d1'
+    }
+    await r.submit(look)
+    record(s.state, 'g1')
+    await r.submit(event('g1'))
+
+    // Mutation: let `draftOf` hand a look to the drafter → the spy sees 'look-around', and the
+    // template intent's fixed goal would be replaced by whatever the model drafted.
+    expect(drafted).toEqual(['github'])
   })
 })
