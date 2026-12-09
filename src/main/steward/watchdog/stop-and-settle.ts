@@ -1,6 +1,7 @@
 import { isLookRun } from '../look/look-identity'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
+import type { ProjectEventInsert } from '../ledger/store-inputs'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
 
@@ -42,12 +43,21 @@ export type StopAndSettleInput = {
   store: LedgerStore
   run: StewardRunSummary
   at: number
-  reason: 'silent' | 'no-progress'
+  reason: 'silent' | 'no-progress' | 'look-timeout'
   detail: string
   /** The runtime's stop, answering whether the process it closed is proven dead. */
   stop(runId: string): Promise<StopAdmission>
+  /**
+   * The card that asks a person to look, when the host could not prove the kill. Undefined keeps the
+   * default interrupted card (never written for a look, M5 §4.8); `null` writes none; an object
+   * replaces it — the look pass's note card is the one caller that overrides.
+   */
+  card?: Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'> | null
   /** The card that asks a person to look, when the host could not prove the kill. */
-  cardKey(kind: 'silent' | 'no-progress' | 'stop-unconfirmed', runId: string): string
+  cardKey(
+    kind: 'silent' | 'no-progress' | 'stop-unconfirmed' | 'look-timeout',
+    runId: string
+  ): string
 }
 
 /** Whether a run's own state still says it may be settled — read before the kill, never after it. */
@@ -92,20 +102,22 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     return { kind: answer }
   }
   const admission = answer
-  // A look owes nobody an answer (M5 §4.8): its stop writes no card — the look pass owns the note.
+  // A look owes nobody an answer (M5 §4.8): its stop writes no default card — the look pass owns the
+  // note, which it hands over through `card`.
   const look = isLookRun(input.store, input.run.id)
   if (admission.ptyKilled) {
     // The settlement writes the termination record itself: the one recorded before the stop has done
     // its work (any exit that raced the stop saw it), and a second copy would leave a run with two
     // records for one kill — every reader that counts them would count a kill that never happened.
     input.store.retractWatchdogTermination(input.run.id)
+    const settlementCard = cardChoice(input, look)
     input.store.terminateRunForWatchdog({
       run: { id: input.run.id, projectId: input.run.projectId },
       at: input.at,
       reason: input.reason,
       detail: input.detail,
       settle: 'failed',
-      ...(look ? {} : { card: interruptCard(input) })
+      ...(settlementCard === null ? {} : { card: settlementCard })
     })
     // One pass writes the run's ending and its card; nothing after this announces either.
     emitStewardChanged('decision', input.run.projectId)
@@ -118,8 +130,8 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     // opposite of "the steward ended it", and keeping it would settle the alive run as `failed`
     // whenever it finishes normally.
     input.store.retractWatchdogTermination(input.run.id)
-    if (look) {
-      // A look's note is written by its own pass, not here (M5 §4.8).
+    if (look || input.card === null) {
+      // A look's note is written by its own pass, not here (M5 §4.8); `card: null` says the same.
       return { kind: 'still-live', card: 'stop-unconfirmed' }
     }
     const wrote = input.store.appendProjectEventOnce({
@@ -162,6 +174,17 @@ async function askToStop(input: StopAndSettleInput): Promise<StopAnswer> {
     console.error(`[steward] watchdog could not stop run ${input.run.id}:`, error)
     return 'refused'
   }
+}
+
+/** The settlement's card: the caller's override when it gave one, the default interrupted card otherwise. */
+function cardChoice(
+  input: StopAndSettleInput,
+  look: boolean
+): Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'> | null {
+  if (input.card !== undefined) {
+    return input.card
+  }
+  return look ? null : interruptCard(input)
 }
 
 /** The card that says the watchdog stopped this run, written with the settlement. */

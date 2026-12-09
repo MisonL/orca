@@ -7,8 +7,11 @@ import type { StewardRun } from '../ledger/types'
  * run?" has to be read from the ledger's own record, not guessed from the exit code.
  */
 
-/** The two watchdogs, by the reason they record: idle too long, or alive but making no progress. */
-export type WatchdogReason = 'silent' | 'no-progress'
+/**
+ * The reasons a run's termination can record: the two watchdogs (idle too long, alive but making no
+ * progress), and the look pass's own awake cap (M5 §4.5).
+ */
+export type WatchdogReason = 'silent' | 'no-progress' | 'look-timeout'
 
 /**
  * The reason a `watchdog-terminated` payload names, when the payload is one. A payload that does not
@@ -17,7 +20,9 @@ export type WatchdogReason = 'silent' | 'no-progress'
 export function reasonOfWatchdogPayload(payload: string): WatchdogReason {
   try {
     const reason = (JSON.parse(payload) as { reason?: unknown }).reason
-    return reason === 'silent' || reason === 'no-progress' ? reason : 'silent'
+    return reason === 'silent' || reason === 'no-progress' || reason === 'look-timeout'
+      ? reason
+      : 'silent'
   } catch {
     return 'silent'
   }

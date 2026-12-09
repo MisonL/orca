@@ -53,3 +53,12 @@ describe('settledStateFor', () => {
     expect(settledStateFor(store, { id: 'r1' }, 'failed')).toBe('failed')
   })
 })
+
+describe('the look-timeout reason (M5 §4.5)', () => {
+  it('reads a look-timeout record as itself, and anything unknown as the silent watchdog', () => {
+    // Mutation: drop 'look-timeout' from the recognised set → the look pass reads its own kill as a
+    // silence and counts the wrong ending.
+    expect(reasonOfWatchdogPayload(JSON.stringify({ reason: 'look-timeout' }))).toBe('look-timeout')
+    expect(reasonOfWatchdogPayload(JSON.stringify({ reason: 'something-else' }))).toBe('silent')
+  })
+})

@@ -1,4 +1,5 @@
 import type { LedgerStore } from '../ledger/store'
+import type { ProjectEventInsert } from '../ledger/store-inputs'
 import type { StewardRunSummary } from '../ledger/types'
 import type { StopAdmission, StopAndSettleOutcome } from './stop-and-settle'
 import { stopAndSettle } from './stop-and-settle'
@@ -59,21 +60,23 @@ export function silenceOf(input: WatchdogScanInput, plate: number): number {
  *
  * Keyed by run alone, not by the reason: the two watchdogs can both find the same run in one pass
  * (a silent run whose last commands also failed), and a person needs one card saying the watchdog
- * stopped it — not two saying it for two reasons.
+ * stopped it — not two saying it for two reasons. The look's own timeout is the exception (M5 §4.5):
+ * its note is the look pass's record of one cap, keyed by the reason it names.
  */
 export function watchdogCardKey(
-  _kind: 'silent' | 'no-progress' | 'stop-unconfirmed',
+  kind: 'silent' | 'no-progress' | 'stop-unconfirmed' | 'look-timeout',
   runId: string
 ): string {
-  return `watchdog:${runId}`
+  return kind === 'look-timeout' ? `look-timeout:${runId}` : `watchdog:${runId}`
 }
 
 /** One run's decision, through the settlement that owns C-M4-22's four outcomes. */
 export function act(
   input: WatchdogScanInput,
   run: StewardRunSummary,
-  reason: 'silent' | 'no-progress',
-  detail: string
+  reason: 'silent' | 'no-progress' | 'look-timeout',
+  detail: string,
+  card?: Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'> | null
 ): Promise<StopAndSettleOutcome> {
   return stopAndSettle({
     store: input.store,
@@ -82,6 +85,7 @@ export function act(
     reason,
     detail,
     cardKey: watchdogCardKey,
+    ...(card === undefined ? {} : { card }),
     stop: async (runId) => normaliseAdmission(await input.stopRun(runId))
   })
 }
