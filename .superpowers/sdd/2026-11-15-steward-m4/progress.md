@@ -3036,3 +3036,13 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 第五轮（v0.5）：**P0/P1/P2 全清，确认可冻结**；2 条 P3 勘误在冻结时改掉（滞留阈值实为 10 分钟非 30；屏障例外改按年龄判定、不依赖 boot 副作用）。
 
 **验证**：设计稿引用的代码事实（行号、常量、调用链）由控制器逐条对现树 grep/read 核实（escalate 三分支、escalationOutcome、failClaim 的 owned/endedFailed、预算拒绝事务回滚顺序、retryOnce 入口、planDispatch 位置、STALLED_CLAIM_MINUTES 等）；docs-only，无代码改动、未跑测试闸门。§9 存各轮处置表 + 冻结勘误记录。**未 push、未提 PR**。
+
+### 第九十三批（2026-12-09，M5 实现计划起草）
+
+**背景**：用户「同意」——在冻结设计稿 v0.5 之后按 writing-plans 起草实现计划（不是实现授权；本地 main 起止均未 push、未提 PR）。产出 `docs/superpowers/plans/2026-12-09-steward-m5-look-around.md`（`docs/**` 被忽略，`git add -f` 纳入跟踪，与 M4 计划同例）。
+
+**做法**：三路只读 Explore 并行摸清真实接口面（账本/迁移、router/runner、UI/IPC/CLI），每条结论带文件:行号与逐字签名；关键差异在计划里钉死（生产入口是 `createRouterRunner`、`RouterVerdict` 而非 Verdict、`WatchdogSettleInput.card` 本就是覆盖点、`getTask` 不存在需新增、`RELEASING_OUTCOMES` 只含 accepted/failed/not-verified、`STALLED_CLAIM_MINUTES = 10`、v2 冻结需复制 evaluate+谓词+escalation 三件、`beginAttemptRun` 无 permission 字段需在 planDispatch 收口）。
+
+**计划结构**：13 个任务（T1 冻结 v2 升 v3 → T2 账本 v14 → T3 look 源与分支/跳过草拟/retry 豁免 → T4 工作区与权限收口 → T5 refuse 终局与 claim 释放 → T6 卡豁免与直写旁路 → T7 look-timeout 停路 → T8 look_state/建议事务 → T9 look pass → T10 CLI suggest → T11 RPC/UI/i18n → T12 eval 旅程 → T13 收尾验证与交付），每任务带 TDD 红用例、判别点（删哪行对应用例红）、精确文件/签名与提交步骤；Global Constraints、Review Focus（五类风险输入）与 A-M5-1..9 覆盖映射在文内。实现批次号顺延为第九十四批。
+
+**验证**：docs-only，无代码改动；计划中的接口签名均来自三路只读探查并抽查核实；行号标注以 2026-12-09 现树为准。**未 push、未提 PR**。
