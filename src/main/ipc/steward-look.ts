@@ -55,22 +55,22 @@ function isListSuggestionsArgs(value: unknown): value is StewardListSuggestionsA
   if (typeof value !== 'object' || value === null) {
     return false
   }
-  return isOptionalNonBlankString((value as { projectId?: unknown }).projectId)
+  return !('projectId' in value) || isOptionalNonBlankString(value.projectId)
 }
 
 function isTargetArgs(value: unknown): value is StewardSuggestionTargetArgs {
-  if (typeof value !== 'object' || value === null) {
+  if (typeof value !== 'object' || value === null || !('projectId' in value) || !('id' in value)) {
     return false
   }
-  const candidate = value as { projectId?: unknown; id?: unknown }
-  return isNonBlankString(candidate.projectId) && isEventId(candidate.id)
+  return isNonBlankString(value.projectId) && isEventId(value.id)
 }
 
 function isClearPauseArgs(value: unknown): value is StewardClearLookAroundPauseArgs {
   return (
     typeof value === 'object' &&
     value !== null &&
-    isNonBlankString((value as { projectId?: unknown }).projectId)
+    'projectId' in value &&
+    isNonBlankString(value.projectId)
   )
 }
 

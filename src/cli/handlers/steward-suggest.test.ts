@@ -17,6 +17,7 @@ vi.mock('../runtime-client', async () => {
 })
 
 import type { HandlerContext } from '../dispatch'
+import { RuntimeClient } from '../runtime-client'
 import { LEDGER_FILE_NAME, openLedger, type LedgerStore } from '../../main/steward/ledger/store'
 import { STEWARD_RUN_ENV, STEWARD_TASK_ENV } from '../../main/steward/ledger/record-launch'
 import { STEWARD_HANDLERS } from './steward'
@@ -97,12 +98,15 @@ async function runSuggest(
   over: { json?: boolean } = {}
 ): Promise<number | undefined> {
   process.exitCode = undefined
-  await STEWARD_HANDLERS['steward suggest']({
+  const ctx: HandlerContext = {
     flags,
+    // The mocked class: the suggest command never calls the runtime, the type just must line up.
+    client: new RuntimeClient(userDataPath),
     cwd: userDataPath,
     json: over.json ?? false,
     rawArgs: []
-  } as unknown as HandlerContext)
+  }
+  await STEWARD_HANDLERS['steward suggest'](ctx)
   return process.exitCode
 }
 

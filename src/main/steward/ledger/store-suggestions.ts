@@ -275,6 +275,19 @@ function normalizedLink(link: string): string | null {
   }
 }
 
+/** The status column as the type reads it; a value this build cannot read is corruption, not a row. */
+function statusOf(value: unknown): SuggestionRow['status'] {
+  switch (value) {
+    case 'open':
+    case 'dismissed':
+    case 'expired':
+    case 'started':
+      return value
+    default:
+      throw new Error(`a suggestion row carries an unknown status: ${String(value)}`)
+  }
+}
+
 function toSuggestionRow(row: Record<string, unknown>): SuggestionRow {
   return {
     id: Number(row.id),
@@ -285,7 +298,7 @@ function toSuggestionRow(row: Record<string, unknown>): SuggestionRow {
     why: String(row.why),
     ask: String(row.ask),
     link: row.link == null ? null : String(row.link),
-    status: String(row.status) as SuggestionRow['status'],
+    status: statusOf(row.status),
     createdAt: Number(row.createdAt),
     resolvedAt: row.resolvedAt == null ? null : Number(row.resolvedAt),
     updatedAt: Number(row.updatedAt)

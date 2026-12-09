@@ -291,7 +291,11 @@ function isExemptEnding(store: LedgerStore, runId: string): boolean {
       return false
     }
     try {
-      const reason = (JSON.parse(event.payload) as { reason?: unknown }).reason
+      const parsed: unknown = JSON.parse(event.payload)
+      if (typeof parsed !== 'object' || parsed === null || !('reason' in parsed)) {
+        return false
+      }
+      const reason = parsed.reason
       if (typeof reason !== 'string') {
         return false
       }

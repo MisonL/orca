@@ -8,8 +8,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import { ensureRunOwnsACard } from '../dispatch/dispatch-failure'
-import type { DispatchArguments } from '../dispatch/dispatch-task'
-import type { StewardDispatchRuntime } from '../dispatch/dispatch-task'
+import type { DispatchArguments, StewardDispatchRuntime } from '../dispatch/dispatch-task'
 import { recordSpawnedAgentLaunch, STEWARD_RUN_ENV } from '../ledger/record-launch'
 import { setLedger } from '../ledger/ledger-singleton'
 import type { LedgerStore } from '../ledger/store'
@@ -40,6 +39,15 @@ import {
 const killed = (): Promise<StopAdmission> => Promise.resolve({ stopped: true, ptyKilled: true })
 const stillLive = (): Promise<StopAdmission> =>
   Promise.resolve({ stopped: true, ptyKilled: false, ptyStopVerdict: 'live' })
+
+/** The real store with its one launch write failing: the crash window the record must survive. */
+function failingTakeover(base: LedgerStore): LedgerStore {
+  const failing: LedgerStore = Object.create(base)
+  failing.takeoverLaunch = (): never => {
+    throw new Error('the write kept failing')
+  }
+  return failing
+}
 
 /** The deps a direct `writeCard`/`failClaim` call needs; every other door throws if reached. */
 function depsFor(store: LedgerStore): RouterDeps {
@@ -503,10 +511,7 @@ describe('the launch writers skip look runs (M5 §4.8)', () => {
         launchCommand: 'claude',
         taskSource: 'look-around'
       })
-      const failing = Object.create(store) as LedgerStore
-      failing.takeoverLaunch = () => {
-        throw new Error('the write kept failing')
-      }
+      const failing = failingTakeover(store)
       setLedger(failing)
       try {
         recordSpawnedAgentLaunch({
@@ -549,10 +554,7 @@ describe('the launch writers skip look runs (M5 §4.8)', () => {
         agentEnv: '{}',
         launchCommand: 'claude'
       })
-      const failing = Object.create(store) as LedgerStore
-      failing.takeoverLaunch = () => {
-        throw new Error('the write kept failing')
-      }
+      const failing = failingTakeover(store)
       setLedger(failing)
       try {
         recordSpawnedAgentLaunch({

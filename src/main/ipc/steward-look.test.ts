@@ -48,6 +48,18 @@ async function withLedger(store: Store): Promise<void> {
   await loadHandlers()
 }
 
+function isRow(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/** The channel's answer, checked rather than cast: the cases read rows untyped. */
+function rowsIn(value: unknown, field: 'suggestions' | 'statuses'): Record<string, unknown>[] {
+  if (!isRow(value) || !(field in value) || !Array.isArray(value[field])) {
+    throw new Error(`the channel did not answer a ${field} list`)
+  }
+  return value[field].filter(isRow)
+}
+
 function seedSuggestion(store: Store, projectId: string, title: string, now: number): void {
   const written = store.suggestForRun({
     taskId: `t-${projectId}`,
@@ -70,12 +82,10 @@ describe('steward:listSuggestions', () => {
     seedSuggestion(store, 'p1', 'first', 1_000)
     seedSuggestion(store, 'p2', 'second', 2_000)
 
-    const all = (await handlerFor('steward:listSuggestions')(null, {})) as {
-      suggestions: Record<string, unknown>[]
-    }
-    expect(all.suggestions.map((row) => row.title)).toEqual(['second', 'first'])
+    const all = rowsIn(await handlerFor('steward:listSuggestions')(null, {}), 'suggestions')
+    expect(all.map((row) => row.title)).toEqual(['second', 'first'])
     // The exact key set: a field added to the view is a test change on purpose.
-    expect(Object.keys(all.suggestions[0] ?? {}).sort()).toEqual([
+    expect(Object.keys(all[0] ?? {}).sort()).toEqual([
       'ask',
       'createdAt',
       'id',
@@ -87,10 +97,11 @@ describe('steward:listSuggestions', () => {
       'why'
     ])
 
-    const one = (await handlerFor('steward:listSuggestions')(null, { projectId: 'p1' })) as {
-      suggestions: { title: string }[]
-    }
-    expect(one.suggestions.map((row) => row.title)).toEqual(['first'])
+    const one = rowsIn(
+      await handlerFor('steward:listSuggestions')(null, { projectId: 'p1' }),
+      'suggestions'
+    )
+    expect(one.map((row) => row.title)).toEqual(['first'])
   })
 
   it('answers invalid input for a malformed project filter', async () => {
@@ -150,23 +161,15 @@ describe('steward:lookStatus', () => {
       })
     }
 
-    const answer = (await handlerFor('steward:lookStatus')(null)) as {
-      statuses: {
-        projectId: string
-        lastLookAt: number | null
-        failureStreak: number
-        pausedAt: number | null
-        pausedReason: string | null
-      }[]
-    }
-    expect(answer.statuses).toHaveLength(2)
-    expect(answer.statuses.find((row) => row.projectId === 'p1')).toMatchObject({
+    const statuses = rowsIn(await handlerFor('steward:lookStatus')(null), 'statuses')
+    expect(statuses).toHaveLength(2)
+    expect(statuses.find((row) => row.projectId === 'p1')).toMatchObject({
       lastLookAt: 5_000,
       failureStreak: 10,
       pausedAt: 9_000,
       pausedReason: 'consecutive-failures'
     })
-    expect(answer.statuses.find((row) => row.projectId === 'p2')).toMatchObject({
+    expect(statuses.find((row) => row.projectId === 'p2')).toMatchObject({
       lastLookAt: null,
       failureStreak: 0,
       pausedAt: null
