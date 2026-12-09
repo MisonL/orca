@@ -60,6 +60,21 @@ export const STEWARD_COMMAND_SPECS: CommandSpec[] = [
     ]
   },
   {
+    path: ['steward', 'suggest'],
+    summary: 'Record one suggestion from a look (only inside a dispatched look run)',
+    usage: 'orca steward suggest --title <text> --why <text> --ask <text> [--link <url>]',
+    allowedFlags: [...LOCAL_COMMAND_FLAGS, 'title', 'why', 'ask', 'link'],
+    examples: [
+      'orca steward suggest --title "flake in build" --why "the build failed twice today" --ask "fix the retry loop" --link https://github.com/acme/app/issues/7'
+    ],
+    notes: [
+      'Writes: this records one suggestion in the ledger, as part of a look that is still in flight.',
+      'Only inside a dispatched look run: ORCA_STEWARD_RUN names the run and ORCA_STEWARD_TASK the task. Anything else exits 2 and writes nothing.',
+      'The store refuses (exit 2, one reason line on stderr) a task that is not a look, a run that already has an outcome, the fourth suggestion of one run, a key already suggested by the same run, a key inside a 30-day dismissal window, and text that looks like a secret. `—link` is normalized (host case, trailing slash, fragment) so two spellings of one page collide.',
+      'Exit codes: 0 written (the suggestion id on stdout); 2 refused, nothing written; 1 the ledger could not be read or written.'
+    ]
+  },
+  {
     path: ['steward', 'migrate'],
     summary: 'Upgrade the steward ledger to this build’s schema once nothing is running',
     usage: 'orca steward migrate [--json]',

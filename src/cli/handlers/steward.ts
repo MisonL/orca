@@ -31,6 +31,7 @@ import {
 } from './steward-decision-format'
 import { verifyRules } from './steward-verify-rules'
 import { migrateCommand } from './steward-migrate'
+import { runSuggestCommand } from './steward-suggest'
 import { runVerifyCommand } from './steward-verify'
 
 /** How many of a run's most recent events `show` prints; the ledger keeps every one of them. */
@@ -165,9 +166,10 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
     const views = decisions.map((decision) => toDecisionView(decision, includeSensitive))
     console.log(json ? JSON.stringify(views, null, 2) : formatDecisions(views, ledgerPath))
   },
-  // The only steward subcommands that write: verify records one command event; migrate upgrades the
-  // file at the drain point. Everything else in this group reads a snapshot copy.
+  // The only steward subcommands that write: verify records one command event, suggest one
+  // suggestion, and migrate upgrades the file at the drain point. Everything else reads a snapshot.
   'steward verify': runVerifyCommand,
+  'steward suggest': runSuggestCommand,
   'steward migrate': migrateCommand
 }
 

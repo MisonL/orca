@@ -9,6 +9,7 @@ export const STEWARD_HANDLER_GROUP: HandlerGroup = {
     'steward ledger show',
     'steward ledger decisions',
     'steward verify',
+    'steward suggest',
     'steward migrate'
   ],
   load: async () => (await import('./handlers/steward.js')).STEWARD_HANDLERS
