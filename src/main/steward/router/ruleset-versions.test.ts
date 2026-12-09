@@ -20,6 +20,7 @@ import {
   tickTrigger
 } from './evaluate.test-support'
 import { RULESET_V1_TABLE } from './ruleset-v1-evaluate'
+import { RULESET_V2_TABLE } from './ruleset-v2-evaluate'
 import {
   CURRENT_RULESET_VERSION,
   RULESET_VERSIONS,
@@ -53,11 +54,22 @@ function hashOf(file: string): string {
     .digest('hex')
 }
 
-const VERSIONS: RulesetVersion[] = [1, 2]
+/**
+ * The sha256 of every frozen v2 source file, stamped in the commit that froze them (the same rule as
+ * v1: a new meaning goes in new files). Mutation: any edit to a `ruleset-v2-*` file turns this red.
+ */
+const FROZEN_V2_FILES: Record<string, string> = {
+  'ruleset-v2-rules.ts': '43607d04ba62e915344e7ceef6861091e33ad5afcf838643d8eaa13ec1b94287',
+  'ruleset-v2-evaluate.ts': '6348176935c2ac77f96d79b586a8c24a40465a2092256d6cd45943e74910b036',
+  'ruleset-v2-evaluate-escalation.ts':
+    '4fa82ffaef18e367f6baac4242716d32b2518fc84b0ecf0fd2d9c7913cc18dae'
+}
+
+const VERSIONS: RulesetVersion[] = [1, 2, 3]
 
 describe('RULESET_VERSIONS', () => {
   it('keeps v1 at M3’s seven rules while the live table grows to eight', () => {
-    expect(CURRENT_RULESET_VERSION).toBe(2)
+    expect(CURRENT_RULESET_VERSION).toBe(3)
     expect(RULESET_V1_TABLE).toHaveLength(7)
     expect(ROUTER_RULE_TABLE).toHaveLength(8)
     expect(RULESET_V1_TABLE.map((entry) => entry.rule)).toEqual([
@@ -74,8 +86,22 @@ describe('RULESET_VERSIONS', () => {
     expect(RULESET_V1_TABLE).not.toBe(ROUTER_RULE_TABLE)
   })
 
+  it('froze v2 at the eight rules the live table held when v3 opened', () => {
+    // Same names, same order: v3 may change meanings, never the table's shape.
+    expect(RULESET_V2_TABLE.map((entry) => entry.rule)).toEqual(
+      ROUTER_RULE_TABLE.map((entry) => entry.rule)
+    )
+    expect(RULESET_V2_TABLE).not.toBe(ROUTER_RULE_TABLE)
+  })
+
   it('never changes a frozen v1 source file', () => {
     for (const [file, expected] of Object.entries(FROZEN_V1_FILES)) {
+      expect({ file, hash: hashOf(file) }).toEqual({ file, hash: expected })
+    }
+  })
+
+  it('never changes a frozen v2 source file', () => {
+    for (const [file, expected] of Object.entries(FROZEN_V2_FILES)) {
       expect({ file, hash: hashOf(file) }).toEqual({ file, hash: expected })
     }
   })

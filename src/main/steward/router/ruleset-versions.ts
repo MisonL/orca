@@ -19,14 +19,15 @@
 import type { RouterTrigger, RouterVerdictKind } from '../../../shared/steward-m3-types'
 import { judgeV1 } from './ruleset-v1-evaluate'
 import type { DraftPlan } from './ruleset-v1-rules'
+import { evaluateV2 } from './ruleset-v2-evaluate'
 import { evaluate } from './evaluate'
-import type { DraftPlan as DraftPlanV2, RouterSnapshot } from './rules'
+import type { RouterSnapshot } from './rules'
 import { canonicalJson } from './rules'
 
-export type RulesetVersion = 1 | 2
+export type RulesetVersion = 1 | 2 | 3
 
 /** Which version this build judges with — the value new decisions record. */
-export const CURRENT_RULESET_VERSION: RulesetVersion = 2
+export const CURRENT_RULESET_VERSION: RulesetVersion = 3
 
 export type RuleVerdict = { rule: string; kind: RouterVerdictKind }
 
@@ -47,7 +48,11 @@ function judgementOf(verdict: RuleVerdict): RuleJudgement {
 }
 
 function judgeV2(input: JudgeInput): RuleJudgement {
-  return judgementOf(evaluate(input.snapshot, input.trigger, input.draft as DraftPlanV2 | null))
+  return judgementOf(evaluateV2(input.snapshot, input.trigger, input.draft))
+}
+
+function judgeV3(input: JudgeInput): RuleJudgement {
+  return judgementOf(evaluate(input.snapshot, input.trigger, input.draft))
 }
 
 export type RulesetEntry = {
@@ -62,7 +67,8 @@ export type RulesetEntry = {
  */
 export const RULESET_VERSIONS: Record<RulesetVersion, RulesetEntry> = {
   1: { version: 1, judge: judgeV1 as (input: JudgeInput) => RuleJudgement },
-  2: { version: 2, judge: judgeV2 }
+  2: { version: 2, judge: judgeV2 },
+  3: { version: 3, judge: judgeV3 }
 }
 
 /**
