@@ -28,6 +28,7 @@ function task(overrides: Partial<StewardTask> = {}): StewardTask {
     acceptanceJson: null,
     parentTaskId: null,
     handledAt: null,
+    source: '',
     ...overrides
   }
 }
