@@ -20,7 +20,7 @@ function writeCardFor(
   input: { kind: 'router-error' | 'stalled'; taskId: string | null },
   projectId = 'p1'
 ): number {
-  return writeCard(
+  const id = writeCard(
     {
       deps: { store } as unknown as RouterDeps,
       decisionId,
@@ -30,6 +30,10 @@ function writeCardFor(
     },
     { kind: input.kind, taskId: input.taskId, runId: null, detail: 'the router said so' }
   )
+  if (id === null) {
+    throw new Error('the fixture claim is not a look; it must write a card')
+  }
+  return id
 }
 
 describe('router runner: cards for the spent day and the broken ledger', () => {

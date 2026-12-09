@@ -82,7 +82,8 @@ function recordEscalation(
     verdictKind: 'escalate',
     reason,
     produced: {
-      escalation: { projectEventId: card, kind: escalation.card },
+      // A look's escalation names no card: the ledger holds none for it (M5 §4.8).
+      ...(card === null ? {} : { escalation: { projectEventId: card, kind: escalation.card } }),
       ...(escalation.taskId === null ? {} : { taskId: escalation.taskId }),
       ...(escalation.consumesQueue === undefined || escalation.consumesQueue === null
         ? {}
@@ -132,7 +133,9 @@ function recordBudget(ctx: ActionContext, reason: string): SubmitOutcome {
     rule: 'budget-stop',
     verdictKind: 'budget',
     reason,
-    produced: { escalation: { projectEventId: card, kind: 'budget-stop' } }
+    // The day budget is the project's question, so the writeCard whitelist keeps this card even for
+    // a look's claim (M5 §4.8); the conditional is the type's, not an expected absence.
+    produced: card === null ? {} : { escalation: { projectEventId: card, kind: 'budget-stop' } }
   })
   return applied(ctx, 'budget-stop')
 }

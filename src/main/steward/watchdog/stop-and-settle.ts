@@ -1,3 +1,4 @@
+import { isLookRun } from '../look/look-identity'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { LedgerStore } from '../ledger/store'
@@ -91,6 +92,8 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     return { kind: answer }
   }
   const admission = answer
+  // A look owes nobody an answer (M5 §4.8): its stop writes no card — the look pass owns the note.
+  const look = isLookRun(input.store, input.run.id)
   if (admission.ptyKilled) {
     // The settlement writes the termination record itself: the one recorded before the stop has done
     // its work (any exit that raced the stop saw it), and a second copy would leave a run with two
@@ -102,7 +105,7 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
       reason: input.reason,
       detail: input.detail,
       settle: 'failed',
-      card: interruptCard(input)
+      ...(look ? {} : { card: interruptCard(input) })
     })
     // One pass writes the run's ending and its card; nothing after this announces either.
     emitStewardChanged('decision', input.run.projectId)
@@ -115,6 +118,10 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     // opposite of "the steward ended it", and keeping it would settle the alive run as `failed`
     // whenever it finishes normally.
     input.store.retractWatchdogTermination(input.run.id)
+    if (look) {
+      // A look's note is written by its own pass, not here (M5 §4.8).
+      return { kind: 'still-live', card: 'stop-unconfirmed' }
+    }
     const wrote = input.store.appendProjectEventOnce({
       projectId: input.run.projectId,
       kind: 'interrupted',

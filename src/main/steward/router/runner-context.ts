@@ -174,8 +174,12 @@ export type ActionContext = {
   /** The plan the judgement was made with; the card carries it, so an approval need not re-draft. */
   draft: DraftPlan | null
   conclude(conclusion: Conclusion): void
-  /** Write an escalation card at most once per dedupe key; returns the project event row id. */
-  card(input: CardInput): number
+  /**
+   * Write an escalation card at most once per dedupe key; returns the project event row id, or null
+   * when the claim was a look's and no card is owed (M5 §4.8). A conclusion then carries no
+   * `produced.escalation`: it must never name a card the ledger does not hold.
+   */
+  card(input: CardInput): number | null
   /** The silent queue event a deferred dispatch writes (`admission:<taskId>`). */
   silentDeferral(input: { taskId: string; retryAt: number | null; runId: string | null }): void
   /** Escalate a failed judgement or action, without a second card for a run that already has one. */

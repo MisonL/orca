@@ -1,3 +1,4 @@
+import { isLookRun } from '../look/look-identity'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import { runPlate } from './run-silence'
 import {
@@ -24,6 +25,11 @@ export async function startWatchdogScan(input: WatchdogScanInput): Promise<strin
   const kill = alert + (input.alertMinutes ?? STALL_STOP_DELAY_MINUTES)
   const killed: string[] = []
   for (const run of input.store.listRuns({ onlyOpen: true })) {
+    // A look owes nobody an answer (M5 §4.8): no alert, no kill — the day slot is bounded by the
+    // look pass's awake cap, not by a watchdog card a person would have to answer.
+    if (isLookRun(input.store, run.id)) {
+      continue
+    }
     if (!judgeable(input.store, run.id)) {
       continue
     }

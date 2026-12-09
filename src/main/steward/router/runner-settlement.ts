@@ -123,7 +123,11 @@ async function refuse(
       rule: 'accept-report',
       verdictKind: 'accept',
       reason: detail,
-      produced: { escalation: { projectEventId: card, kind: 'router-error' }, outcome: 'failed' },
+      produced: {
+        // A refused look owes nobody a card (M5 §4.8): the conclusion names one only when written.
+        ...(card === null ? {} : { escalation: { projectEventId: card, kind: 'router-error' } }),
+        outcome: 'failed'
+      },
       outcome: outcomeOf(judge.run, 'failed', 'auto', detail)
     })
     return { handled: true, decisionId: ctx.decisionId, rule: 'accept-report', stage: 'applied' }
@@ -183,7 +187,7 @@ function escalateVetoedRetry(
     verdictKind: 'accept',
     reason: `${detail}; the replacement waits for a person because retry-run is vetoed`,
     produced: {
-      escalation: { projectEventId: card, kind: 'decision-pending' },
+      ...(card === null ? {} : { escalation: { projectEventId: card, kind: 'decision-pending' } }),
       outcome: 'rejected',
       taskId: judge.task.id
     },
@@ -228,7 +232,10 @@ function escalateUnjudged(
     rule: 'escalate-ambiguous',
     verdictKind: 'escalate',
     reason: 'the acceptance judge could not answer, so the report is left for a person',
-    produced: { escalation: { projectEventId: card, kind: 'decision-pending' }, taskId: task.id }
+    produced: {
+      ...(card === null ? {} : { escalation: { projectEventId: card, kind: 'decision-pending' } }),
+      taskId: task.id
+    }
   })
   return { handled: true, decisionId: ctx.decisionId, rule: 'escalate-ambiguous', stage: 'applied' }
 }
@@ -253,7 +260,10 @@ function escalateUnplanned(
     rule: 'escalate-ambiguous',
     verdictKind: 'escalate',
     reason: 'the task carries no acceptance plan, so the report cannot be settled automatically',
-    produced: { escalation: { projectEventId: card, kind: 'decision-pending' }, taskId: task.id }
+    produced: {
+      ...(card === null ? {} : { escalation: { projectEventId: card, kind: 'decision-pending' } }),
+      taskId: task.id
+    }
   })
   return { handled: true, decisionId: ctx.decisionId, rule: 'escalate-ambiguous', stage: 'applied' }
 }
@@ -320,7 +330,7 @@ export function recordNotVerified(
     verdictKind: 'escalate',
     reason: detail,
     produced: {
-      escalation: { projectEventId: card, kind: 'router-error' },
+      ...(card === null ? {} : { escalation: { projectEventId: card, kind: 'router-error' } }),
       outcome: 'not-verified'
     },
     outcome: outcomeOf(run, 'not-verified', 'auto', detail)

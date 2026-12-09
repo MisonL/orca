@@ -6,6 +6,7 @@ import { workspaceKindForWorktreeId } from '../../../shared/workspace-launch-kin
 import { emitStewardChanged } from './change-notifier'
 import { getLedger } from './ledger-singleton'
 import { permissionLevelForRecipe } from './permission-level'
+import { isLookTask } from '../look/look-identity'
 import type { LedgerStore } from './store'
 import type { StewardRun } from './types'
 
@@ -234,17 +235,21 @@ function retireUnclaimableDispatch(ledger: LedgerStore, runId: string, failure: 
       payload: JSON.stringify({ reason: 'launch-unclaimed', detail: errorMessage(failure) }),
       at
     })
-    ledger.appendProjectEventOnce({
-      projectId: run.projectId,
-      kind: 'router-error',
-      // Same key the router's `cardKeyForFailure` builds for a run: `runId` is always a UUID (no `:`
-      // or `/`), so its `encodeURIComponent` is the id itself. If run ids ever gain other characters,
-      // both halves must encode together or the two writers stop sharing one card.
-      dedupeKey: `failure:${runId}`,
-      payload: JSON.stringify({ reason: 'launch-unclaimed' }),
-      runId,
-      taskId: run.taskId
-    })
+    // A look owes nobody an answer (M5 §4.8): its launch failure pauses the look instead of asking.
+    const owner = ledger.getRun(runId)?.taskId ?? null
+    if (owner !== null && !isLookTask(ledger, owner)) {
+      ledger.appendProjectEventOnce({
+        projectId: run.projectId,
+        kind: 'router-error',
+        // Same key the router's `cardKeyForFailure` builds for a run: `runId` is always a UUID (no `:`
+        // or `/`), so its `encodeURIComponent` is the id itself. If run ids ever gain other characters,
+        // both halves must encode together or the two writers stop sharing one card.
+        dedupeKey: `failure:${runId}`,
+        payload: JSON.stringify({ reason: 'launch-unclaimed' }),
+        runId,
+        taskId: run.taskId
+      })
+    }
     emitStewardChanged('run')
   } catch (error) {
     console.error(`[steward] run ${runId} could not be retired after a failed takeover:`, error)

@@ -1,3 +1,4 @@
+import { isLookRun } from '../look/look-identity'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import { notProgressing, recentCommands } from './progress-streak'
 import { runPlate } from './run-silence'
@@ -24,6 +25,10 @@ export async function startProgressScan(input: WatchdogScanInput): Promise<strin
   const delay = input.progressMinutes ?? PROGRESS_STOP_DELAY_MINUTES
   const killed: string[] = []
   for (const run of input.store.listRuns({ onlyOpen: true })) {
+    // A look's failing commands are data for its classification, not a progress alert (M5 §4.8).
+    if (isLookRun(input.store, run.id)) {
+      continue
+    }
     if (!judgeable(input.store, run.id)) {
       continue
     }

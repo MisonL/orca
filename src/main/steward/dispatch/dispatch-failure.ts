@@ -2,6 +2,7 @@ import { isPendingProjectEventKind, isPendingRunState } from '../../../shared/st
 import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
+import { isLookRun } from '../look/look-identity'
 import type { DispatchArguments } from './dispatch-task'
 
 /** One attempt's run and the name its terminal was allocated: what a card and a close both need. */
@@ -129,8 +130,7 @@ export function ensureRunOwnsACard(plan: LaunchPlan, run: StewardRunSummary | nu
   if (owns) {
     return false
   }
-  writeLaunchFailedCard(plan, 'ended-before-launch')
-  return true
+  return writeLaunchFailedCard(plan, 'ended-before-launch')
 }
 
 /** Why a run is not the one this launch is waiting for: its state, or that nothing could be read. */
@@ -193,8 +193,12 @@ function keepUnreleased(store: LedgerStore, plan: LaunchPlan, cause: string): vo
 }
 
 /** The one visible card a launch failure writes; `launch-failed` is a pending project event kind. */
-function writeLaunchFailedCard(plan: LaunchPlan, reason: string): void {
+function writeLaunchFailedCard(plan: LaunchPlan, reason: string): boolean {
   const { args, runId } = plan
+  // A look owes nobody an answer (M5 §4.8): its launch failure pauses the day's look instead.
+  if (isLookRun(plan.store, runId)) {
+    return false
+  }
   plan.store.appendProjectEventOnce({
     projectId: args.projectId,
     kind: 'launch-failed',
@@ -204,4 +208,5 @@ function writeLaunchFailedCard(plan: LaunchPlan, reason: string): void {
     taskId: args.taskId
   })
   emitStewardChanged('project', args.projectId)
+  return true
 }

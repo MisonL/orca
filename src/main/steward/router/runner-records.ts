@@ -21,6 +21,7 @@ import type {
   SubmitOutcome
 } from './runner-context'
 import { outcomeOf } from './runner-context'
+import { isLookClaim } from './look-source'
 
 /**
  * The writes one judgement leaves behind (design §2.4, §5): the conclusion a decision settles with,
@@ -139,10 +140,16 @@ function rewriteMarker(
  * Write one escalation card, at most once per dedupe key. The key is what makes one card for one
  * thing however often the loop is redelivered; a failure with neither a run nor a task falls back to
  * its project, so `failure-project:<id>` can never let two projects' failures swallow each other.
+ *
+ * A look's claim writes no card at all (M5 §4.8) — except the day's budget card, which is the
+ * project's own question. The caller must then record a conclusion without `produced.escalation`.
  */
-export function writeCard(claim: ClaimFacts, input: CardInput): number {
+export function writeCard(claim: ClaimFacts, input: CardInput): number | null {
   const { deps, decisionId, trigger, draft, snapshot } = claim
   const taskId = input.taskId ?? (input.runId === null ? null : taskOfRun(deps.store, input.runId))
+  if (input.kind !== 'budget-stop' && isLookClaim(claim, input.runId, taskId)) {
+    return null
+  }
   const now = snapshot?.now ?? Date.now()
   const baseKey = dedupeKeyOf(input, { decisionId, trigger, taskId, now })
   // A person answering a failure card answers *that* failure, not the next one: appending onto the

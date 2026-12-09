@@ -29,6 +29,9 @@ function writeCardFor(
     },
     { kind: input.kind, taskId: input.taskId, runId: input.runId, detail: 'commands keep failing' }
   )
+  if (id === null) {
+    throw new Error('the fixture claim is not a look; it must write a card')
+  }
   const card = store.listProjectEvents('p1').find((event) => event.id === id)
   return card === undefined ? { id } : { id, dedupeKey: card.dedupeKey }
 }

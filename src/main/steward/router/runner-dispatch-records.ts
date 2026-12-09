@@ -113,7 +113,8 @@ function recordMerged(
       rule,
       verdictKind: 'escalate',
       reason: detail,
-      produced: { escalation: { projectEventId: card, kind: 'router-error' } },
+      // A look's claim writes no card (M5 §4.8); the refusal is still the conclusion.
+      produced: card === null ? {} : { escalation: { projectEventId: card, kind: 'router-error' } },
       ...(outcome === undefined ? {} : { outcome })
     })
     return { handled: true, decisionId: ctx.decisionId, rule, stage: 'applied' }
