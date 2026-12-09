@@ -1,5 +1,9 @@
 import SyncDatabase from '../sqlite/sync-database'
-import type { StewardBudgetSettings, StewardImSettings } from '../../shared/steward-settings-types'
+import type {
+  StewardBudgetSettings,
+  StewardImSettings,
+  StewardLookAroundSettings
+} from '../../shared/steward-settings-types'
 import { openStewardLedger, recoverStewardRuns, type StewardBootOptions } from '../steward/boot'
 import type { StewardDispatchRuntime } from '../steward/dispatch/dispatch-task'
 import type { RunUsageLookup } from '../steward/budget/run-cost-from-usage'
@@ -83,6 +87,8 @@ type RouterInputs = {
   github?: GithubPollHost
   /** The IM block (M4 §5.3); absent means this host runs no platform connection. */
   im?: () => StewardImSettings | undefined
+  /** The look block (M5 §4.4); absent means this host never looks around on its own. */
+  lookAround?: () => StewardLookAroundSettings | null | undefined
 }
 
 /** What a viewer keeps so it can take the ledger over: the store and the wiring to judge with. */
@@ -134,7 +140,8 @@ export async function bootStewardLedgerAndRouter(
   runUsage?: RunUsageLookup,
   folderPathOf?: FolderPathLookup,
   github?: GithubPollHost,
-  im?: () => StewardImSettings | undefined
+  im?: () => StewardImSettings | undefined,
+  lookAround?: () => StewardLookAroundSettings | null | undefined
 ): Promise<void> {
   const store = await bootStewardLedgerAfterProviderReady(providerReady)
   // Any earlier boot's mode — judging, or watching with a retry timer — ends here: this call is the
@@ -152,7 +159,8 @@ export async function bootStewardLedgerAndRouter(
       ...(runUsage === undefined ? {} : { runUsage }),
       ...(folderPathOf === undefined ? {} : { folderPathOf }),
       ...(github === undefined ? {} : { github }),
-      ...(im === undefined ? {} : { im })
+      ...(im === undefined ? {} : { im }),
+      ...(lookAround === undefined ? {} : { lookAround })
     }
   }
   try {
@@ -211,7 +219,8 @@ async function becomeOwner(
     ...(inputs.runUsage === undefined ? {} : { runUsage: inputs.runUsage }),
     ...(inputs.folderPathOf === undefined ? {} : { folderPathOf: inputs.folderPathOf }),
     ...(inputs.github === undefined ? {} : { github: inputs.github }),
-    ...(inputs.im === undefined ? {} : { im: im.host })
+    ...(inputs.im === undefined ? {} : { im: im.host }),
+    ...(inputs.lookAround === undefined ? {} : { lookAround: inputs.lookAround })
   }).dispose
   // IM starts after the router so an inbound message has a submit to reach. The forwarder lets the
   // router's dispose stop it; a lease lost during the start keeps the new handle closed.

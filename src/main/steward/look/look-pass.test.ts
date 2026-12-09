@@ -1,0 +1,303 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RouterTrigger, StewardRunOutcome } from '../../../shared/steward-m3-types'
+import { makeStore } from '../router/runner.test-support'
+import type { LedgerStore } from '../ledger/store'
+import { runLookPassOnce, startLookScan } from './look-pass'
+
+const NOW = new Date(2026, 11, 9, 12).getTime()
+const MINUTE = 60_000
+
+function project(store: LedgerStore): void {
+  store.upsertProject({ id: 'p1', kind: 'git', worktreeId: '/w', permissionLevel: 'standard' })
+}
+
+function run(
+  store: LedgerStore,
+  id: string,
+  state: 'running' | 'finished' | 'failed' = 'finished'
+): void {
+  store.createTask({
+    id: `task:${id}`,
+    projectId: 'p1',
+    goal: 'look',
+    acceptance: '{}',
+    source: 'look-around'
+  })
+  store.startRun({
+    id,
+    taskId: `task:${id}`,
+    agent: 'claude',
+    providerSessionId: null,
+    launchCommand: 'claude',
+    cwd: '/w',
+    environmentId: '/w'
+  })
+  if (state !== 'running') {
+    store.finishRun(id, state, Date.now())
+  }
+}
+
+function pending(store: LedgerStore, id: string): number {
+  return store.claimTrigger({
+    projectId: 'p1',
+    taskId: `task:${id}`,
+    runId: id,
+    triggerId: `ending:${id}`,
+    inputJson: '{}'
+  }).id
+}
+
+function outcome(
+  store: LedgerStore,
+  id: string,
+  value: StewardRunOutcome['outcome'],
+  decisionId = pending(store, id)
+): void {
+  store.settleAcceptance({
+    decisionId,
+    outcome: {
+      runId: id,
+      taskId: `task:${id}`,
+      outcome: value,
+      evidenceJson: '{}',
+      decidedBy: 'auto',
+      at: Date.now()
+    }
+  })
+}
+
+function inputFor(store: LedgerStore, over: Partial<Parameters<typeof runLookPassOnce>[0]> = {}) {
+  const submitted: RouterTrigger[] = []
+  const input: Parameters<typeof runLookPassOnce>[0] = {
+    store,
+    settings: () => ({ enabled: true }),
+    now: Date.now,
+    awakeSince: (wall) => Date.now() - wall,
+    stopRun: async () => ({ stopped: true, ptyKilled: true }),
+    submit: async (trigger) => {
+      submitted.push(trigger)
+    },
+    ...over
+  }
+  return { input, submitted }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(NOW)
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('look pass', () => {
+  it('records one trigger per day even when the budget refuses without creating a run', async () => {
+    const store = makeStore()
+    project(store)
+    const { input, submitted } = inputFor(store)
+    await runLookPassOnce(input)
+    await runLookPassOnce(input)
+    expect(submitted).toMatchObject([{ source: 'look-around', originKey: 'look:p1:2026-12-09' }])
+    expect(store.listTriggersByOrigin('p1', 'look:p1:2026-12-09')).toHaveLength(1)
+    expect(store.listRuns()).toEqual([])
+    expect(store.getLookState('p1')?.failureStreak ?? 0).toBe(0)
+    vi.setSystemTime(new Date(2026, 11, 12, 12))
+    await runLookPassOnce(input)
+    expect(submitted.map((trigger) => trigger.id)).toEqual([
+      'look:p1:2026-12-09',
+      'look:p1:2026-12-12'
+    ])
+  })
+
+  it('waits for slow acceptance and then clears rather than latching a false failure', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'older', 'failed')
+    outcome(store, 'older', 'failed')
+    const { input } = inputFor(store)
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')?.failureStreak).toBe(1)
+    run(store, 'slow')
+    const decision = pending(store, 'slow')
+    vi.setSystemTime(NOW + MINUTE)
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({
+      failureStreak: 1,
+      lastClassifiedRunId: 'older'
+    })
+    outcome(store, 'slow', 'evidence-passed', decision)
+    await runLookPassOnce(input)
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({
+      failureStreak: 0,
+      lastClassifiedRunId: 'slow'
+    })
+  })
+
+  it('counts a stalled acceptance once at ten minutes, never replays older classified runs', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'old', 'failed')
+    run(store, 'stalled')
+    pending(store, 'stalled')
+    const { input } = inputFor(store)
+    await runLookPassOnce(input)
+    vi.setSystemTime(NOW + 10 * MINUTE)
+    await runLookPassOnce(input)
+    await runLookPassOnce(input)
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({
+      failureStreak: 2,
+      lastClassifiedRunId: 'stalled'
+    })
+  })
+
+  it('caps a look by awake time since start even when it keeps writing events', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'timeout', 'running')
+    const { input } = inputFor(store)
+    vi.setSystemTime(NOW + 10 * MINUTE)
+    await runLookPassOnce(input)
+    expect(store.getRun('timeout')?.state).toBe('running')
+    vi.setSystemTime(NOW + 11 * MINUTE)
+    store.appendEvent({ runId: 'timeout', kind: 'tool', payload: '{}', at: Date.now() })
+    await runLookPassOnce(input)
+    await runLookPassOnce(input)
+    expect(store.getRun('timeout')?.state).toBe('failed')
+    expect(store.getLookState('p1')?.failureStreak).toBe(1)
+    expect(store.listProjectEvents('p1')).toMatchObject([
+      { kind: 'note', dedupeKey: 'look-timeout:timeout' }
+    ])
+    outcome(store, 'timeout', 'failed')
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')?.failureStreak).toBe(1)
+  })
+
+  it('subtracts sleep and never turns a pending stop into a second kill', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'sleeper', 'running')
+    vi.setSystemTime(NOW + 24 * 60 * MINUTE)
+    const { input } = inputFor(store, { awakeSince: () => 9 * MINUTE })
+    await runLookPassOnce(input)
+    expect(store.getRun('sleeper')?.state).toBe('running')
+    input.awakeSince = () => 11 * MINUTE
+    let stopped = false
+    input.stopRun = async () => {
+      if (stopped) {
+        throw new Error('duplicate stop')
+      }
+      stopped = true
+      return { stopped: true, ptyKilled: false, ptyStopVerdict: 'unverifiable' }
+    }
+    await runLookPassOnce(input)
+    await runLookPassOnce(input)
+    expect(
+      store.listEvents('sleeper').filter((event) => event.kind === 'watchdog-terminated')
+    ).toHaveLength(1)
+    expect(store.getRun('sleeper')?.state).toBe('running')
+    expect(store.getLookState('p1')?.lastClassifiedRunId ?? null).toBeNull()
+  })
+
+  it('pauses after ten failures and records one note without changing the enabled setting', async () => {
+    const store = makeStore()
+    project(store)
+    store.noteLookRun('p1', NOW)
+    const { input, submitted } = inputFor(store)
+    for (let i = 0; i < 10; i++) {
+      run(store, `failure:${i}`, 'failed')
+      await runLookPassOnce(input)
+    }
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({ failureStreak: 10, pausedAt: NOW })
+    expect(store.listProjectEvents('p1')).toMatchObject([
+      { kind: 'note', dedupeKey: `look-paused:${NOW}` }
+    ])
+    expect(input.settings()?.enabled).toBe(true)
+    expect(submitted).toEqual([])
+  })
+
+  it.each(['project', 'global'] as const)(
+    'does not spend a slot during a %s pause',
+    async (kind) => {
+      const store = makeStore()
+      project(store)
+      if (kind === 'project') {
+        store.setProjectAutoPauseUntil('p1', NOW + MINUTE, 'person')
+      } else {
+        store.setGlobalPauseUntil(new Date(2026, 11, 10).getTime(), NOW)
+      }
+      const { input, submitted } = inputFor(store)
+      await runLookPassOnce(input)
+      expect(submitted).toEqual([])
+      expect(store.getLookState('p1')?.lastLookAt ?? null).toBeNull()
+      if (kind === 'project') {
+        store.setProjectAutoPauseUntil('p1', null, null)
+      } else {
+        store.setGlobalPauseUntil(null, NOW)
+      }
+      await runLookPassOnce(input)
+      expect(submitted).toHaveLength(1)
+    }
+  )
+
+  it('advances past an admission deferral without changing the failure streak', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'deferred')
+    store.appendEvent({
+      runId: 'deferred',
+      kind: 'failed',
+      payload: '{"reason":"admission-deferred"}',
+      at: NOW
+    })
+    run(store, 'next', 'failed')
+    const { input } = inputFor(store)
+    await runLookPassOnce(input)
+    await runLookPassOnce(input)
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({
+      failureStreak: 1,
+      lastClassifiedRunId: 'next'
+    })
+  })
+
+  it('expires suggestions even while scheduling is disabled', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'suggesting', 'running')
+    store.suggestForRun({
+      taskId: 'task:suggesting',
+      runId: 'suggesting',
+      title: 'fix build',
+      why: 'build fails',
+      ask: 'repair it',
+      link: null,
+      now: NOW - 4 * 24 * 60 * MINUTE
+    })
+    const { input } = inputFor(store, { settings: () => undefined })
+    await runLookPassOnce(input)
+    expect(store.listSuggestions('p1')).toEqual([])
+  })
+
+  it('waits out a dark wake, uses the live setting, and stops scheduling after disposal', async () => {
+    const store = makeStore()
+    project(store)
+    let settled = false
+    const { input, submitted } = inputFor(store, { settled: () => settled })
+    const stop = startLookScan(input)
+    try {
+      await vi.advanceTimersByTimeAsync(MINUTE)
+      expect(submitted).toEqual([])
+      settled = true
+      await vi.advanceTimersByTimeAsync(MINUTE)
+      expect(submitted).toHaveLength(1)
+    } finally {
+      stop()
+    }
+    vi.setSystemTime(new Date(2026, 11, 10, 12))
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(submitted).toHaveLength(1)
+  })
+})

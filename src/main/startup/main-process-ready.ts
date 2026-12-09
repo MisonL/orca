@@ -75,7 +75,10 @@ export async function initializeMainProcessReady(
         },
         // M4 §5.3: the IM block from the same profile; a profile that never mentions `stewardIm`
         // starts no platform connection. Credentials sit beside the ledger, not in the profile.
-        () => state.store?.getSettings().stewardIm
+        () => state.store?.getSettings().stewardIm,
+        // M5 §4.4: the look block, read on every pass. A profile that never mentions
+        // `stewardLookAround` schedules no look at all.
+        () => state.store?.getSettings().stewardLookAround
       )
     } catch (error) {
       console.error('[steward] ledger boot failed; startup continues without it:', error)

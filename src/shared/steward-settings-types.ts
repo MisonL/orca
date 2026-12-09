@@ -20,6 +20,19 @@ export type StewardSettings = {
    * a connection names its entry by `credentialRef`.
    */
   stewardIm?: StewardImSettings
+  /**
+   * The daily read-only look (M5 §4.4). Absent, or present without `enabled: true`, means no look is
+   * ever scheduled — a profile that never mentions it must not start runs on its own.
+   */
+  stewardLookAround?: StewardLookAroundSettings
+}
+
+/** The look-around block as a person configures it; the settings pane edits it (M5 §4.4). */
+export type StewardLookAroundSettings = {
+  /** The master switch: only this value schedules a look. */
+  enabled?: boolean
+  /** One look a day for now; `hourly6` is reserved and not implemented (§4.4). */
+  cadence?: 'daily' | 'hourly6'
 }
 
 /** The GitHub poll as a person configures it; the settings pane edits it (§5.2). */

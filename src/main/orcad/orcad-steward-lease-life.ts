@@ -201,7 +201,9 @@ export async function hostOverLedger(
             github: {
               settings: () => input.settings?.getSettings().stewardGithub,
               runGh: (args: readonly string[]) => ghExecFileAsync([...args], { idempotent: true })
-            }
+            },
+            // M5 §4.4: the look block from the same profile block the window reads.
+            lookAround: () => input.settings?.getSettings().stewardLookAround
           }),
       ...(input.folderPathOf === undefined ? {} : { folderPathOf: input.folderPathOf })
     })

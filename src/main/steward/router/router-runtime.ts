@@ -1,14 +1,14 @@
 import { addAgentToolCallObserver } from '../../agent-hooks/agent-tool-call-observer'
-import { ptyPaneKey } from '../../ipc/pty/pane/key-state'
-import type { RuntimeTerminalClose } from '../../../shared/runtime-terminal-contracts'
 import { dispatchTask, type StewardDispatchRuntime } from '../dispatch/dispatch-task'
 import { budgetBasisFor } from '../budget/dollar-gate'
 import { budgetPlanOf } from '../budget/budget-plan'
 import type { RunUsageLookup } from '../budget/run-cost-from-usage'
 import { reclaimDeadReservations } from '../budget/reclaim-reservations'
-import type { StewardBudgetSettings } from '../../../shared/steward-settings-types'
+import type {
+  StewardBudgetSettings,
+  StewardLookAroundSettings
+} from '../../../shared/steward-settings-types'
 import type { LedgerStore } from '../ledger/store'
-import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import { buildRunEndedTrigger, setRunExitNotifier } from '../run-lifecycle'
 import { notifyPreToolUse } from './pre-tool-use-wiring'
 import { reconcileUnjudgedRuns, reportStalledClaims } from './reconcile-unjudged'
@@ -19,14 +19,19 @@ import { projectCwdOf, projectDirectoryOf, type FolderPathLookup } from './proje
 import { recordRunCostAtEnd } from './run-end-cost'
 import { createRouterSession } from './router-session'
 import { buildSnapshot } from './snapshot'
-import type { StopAdmission } from '../watchdog/stop-and-settle'
+import { createStopRun, detailedStopOf, handleLookupOf } from './router-stop-run'
 import { startProgressScan } from '../watchdog/progress-watchdog'
 import { startWatchdogScan } from '../watchdog/stall-watchdog'
 import { startTick } from './tick'
 import type { GithubPollHost } from '../triggers/github-adapter'
 import { startTriggerScans } from './router-runtime-trigger-scans'
+import { startLookScan } from '../look/look-pass'
 import { recoverPendingImDeliveries } from '../triggers/im/im-deliver'
 import { getSystemAwakeClock, WAKE_SETTLE_MS, type AwakeClock } from '../../power/awake-clock'
+
+export type { StopRuntime } from './router-stop-run'
+// The stop channel moved out for size (`router-stop-run.ts`); the surface stays here for importers.
+export { createStopRun }
 
 /**
  * How old a claim must be before boot treats it as a dead process's leftover (§5.1「崩溃后孤儿占位」).
@@ -82,28 +87,12 @@ export type RouterRuntimeInput = {
   github?: GithubPollHost
   /** M4 §5.3 7H: the IM write-back half the host started; absent means this host has no IM. */
   im?: ImWriteBackHost
-}
-
-/** What a stop asks of the runtime: the pane's handle, and the close that takes it back. */
-export type StopRuntime = Pick<
-  StewardDispatchRuntime,
-  'closeTerminal' | 'getTerminalHandleForPaneKey'
-> & {
-  getTerminalHandleForPaneKey(paneKey: string): string | null
-}
-
-/**
- * The handle lookup the stop needs, refused loudly when the runtime has none: a runtime without it
- * could never stop a run, and swallowing that would turn every stop into an unexplained failure.
- */
-function handleLookupOf(
-  runtime: StewardDispatchRuntime
-): StopRuntime['getTerminalHandleForPaneKey'] {
-  const lookup = runtime.getTerminalHandleForPaneKey
-  if (lookup === undefined) {
-    throw new Error('steward router needs the runtime’s getTerminalHandleForPaneKey to stop runs')
-  }
-  return (paneKey) => lookup.call(runtime, paneKey)
+  /**
+   * The daily read-only look (M5 §4.4), the profile block read afresh on every pass. Absent means
+   * this host never looks around: a host that does not say where its settings are must not start
+   * runs on its own.
+   */
+  lookAround?: () => StewardLookAroundSettings | null | undefined
 }
 
 /** A minute is also the tick's unit, so one timer serves both the clock pass and the stall scan. */
@@ -115,105 +104,6 @@ const STALL_SCAN_INTERVAL_MS = 60_000
  */
 export function projectWorkingDirectory(store: LedgerStore, projectId: string): string | null {
   return projectCwdOf(store, projectId)
-}
-
-/**
- * The runtime's stop channel, by run id. A run records a pty and never a handle, so the handle is
- * found the way the view finds one — pty → pane key → the runtime's terminal — and a run that cannot
- * be mapped answers `failed` rather than closing something that happens to be named like its pty.
- *
- * The close's own answer is kept (M4 C-M4-22): `closeTerminal` returning does not prove the process
- * died, so `stopRunDetailed` hands back whatever the host said, and `createStopRun` folds it into the
- * three-way answer `stop-run` has always used (`finished` unless the host proved a kill).
- *
- * No handle does not prove the run is still there: the terminal the run held can be gone already,
- * and then reading the run again is what says so. Only a run still in flight after that read is a
- * stop the runtime refused.
- */
-export type RuntimeStop =
-  | { stopped: true; close: RuntimeTerminalClose }
-  | { stopped: false; kind: 'already-ended' | 'failed' }
-
-export function createStopRunDetailed(
-  store: LedgerStore,
-  runtime: StopRuntime
-): (runId: string) => Promise<RuntimeStop> {
-  return async (runId) => {
-    const run = store.getRun(runId)
-    if (run === null || !IN_FLIGHT_RUN_STATES.has(run.state)) {
-      return { stopped: false, kind: 'already-ended' }
-    }
-    const paneKey = run.ptyId === '' ? undefined : ptyPaneKey.get(run.ptyId)
-    const handle = paneKey === undefined ? null : runtime.getTerminalHandleForPaneKey(paneKey)
-    if (handle === null) {
-      if (!inFlight(store, runId)) {
-        return { stopped: false, kind: 'already-ended' }
-      }
-      console.error(
-        `[steward] stop-run ${runId}: pty ${run.ptyId} maps to no terminal handle, and the run is still in flight`
-      )
-      return { stopped: false, kind: 'failed' }
-    }
-    try {
-      const closed = await runtime.closeTerminal(handle)
-      return { stopped: true, close: closeOf(handle, closed) }
-    } catch (error) {
-      // A terminal that left the layout between the lookup and the close is the run being gone, not
-      // the runtime refusing; anything else is a stop that did not happen.
-      if (
-        error instanceof Error &&
-        error.message === STALE_HANDLE_MESSAGE &&
-        !inFlight(store, runId)
-      ) {
-        return { stopped: false, kind: 'already-ended' }
-      }
-      console.error(`[steward] stop-run ${runId}: closing ${handle} failed:`, error)
-      return { stopped: false, kind: 'failed' }
-    }
-  }
-}
-
-/**
- * The close a runtime answered with, in the contract's shape. A host that answers nothing at all
- * cannot be read as a kill: the verdict is left unset, which the settlement treats as unverifiable.
- */
-function closeOf(handle: string, closed: unknown): RuntimeTerminalClose {
-  if (typeof closed === 'object' && closed !== null && 'ptyKilled' in closed) {
-    return closed as RuntimeTerminalClose
-  }
-  return { handle, tabId: '', ptyKilled: false }
-}
-
-/** The three-way answer `stop-run` has always used, computed from the detailed one. */
-export function createStopRun(
-  store: LedgerStore,
-  runtime: StopRuntime
-): (runId: string) => Promise<'stopped' | 'already-ended' | 'failed'> {
-  const detailed = createStopRunDetailed(store, runtime)
-  return async (runId) => {
-    const answer = await detailed(runId)
-    return answer.stopped ? 'stopped' : answer.kind
-  }
-}
-
-/** The host's close, in the terms the settlement reads: whether a kill was proven, and its verdict. */
-function admissionOf(close: RuntimeTerminalClose): StopAdmission {
-  if (close.ptyKilled) {
-    return { stopped: true, ptyKilled: true }
-  }
-  return {
-    stopped: true,
-    ptyKilled: false,
-    ...(close.ptyStopVerdict === undefined ? {} : { ptyStopVerdict: close.ptyStopVerdict })
-  }
-}
-
-/** The runtime's error for a handle whose pane left the layout (`session-tabs/main-handle-close.ts`). */
-const STALE_HANDLE_MESSAGE = 'terminal_handle_stale'
-
-/** Whether the ledger still holds the run open; a run it no longer holds is not in flight either. */
-function inFlight(store: LedgerStore, runId: string): boolean {
-  return IN_FLIGHT_RUN_STATES.has(store.getRun(runId)?.state ?? 'finished')
 }
 
 /** Wire the router to the ledger and the host; the returned handle stops every subscription. */
@@ -327,6 +217,22 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         ...(input.im === undefined ? {} : { notifyScheduleFired: input.im.notifyScheduleFired })
       })
     )
+    // M5 §4.4: the daily look rides the same minute as the other clock work, reading its profile
+    // block afresh each pass. Its stop reuses the watchdogs' detailed adapter (C-M4-22) — a look
+    // past its awake cap is stopped the same way a silent run is, and one kill gets one record.
+    if (input.lookAround !== undefined) {
+      undo.push(
+        startLookScan({
+          store,
+          settings: input.lookAround,
+          now: Date.now,
+          awakeSince: (wall) => awakeClock.awakeSince(wall),
+          stopRun: detailedStopOf(store, stopRuntime),
+          submit: (trigger) => runner.submit(trigger),
+          settled: () => awakeClock.settled(WAKE_SETTLE_MS)
+        })
+      )
+    }
     const stallTimer = setInterval(() => {
       try {
         // One minute, one pass: the silent judge and the stuck judge decide from the same instant,
@@ -346,11 +252,7 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
         reclaimDeadReservations(store, now)
         // The detailed stop is what the watchdogs need: "the close returned" is not "the process
         // died" (C-M4-22), so the host's own verdict is what decides whether anything is written.
-        const detailed = createStopRunDetailed(store, stopRuntime)
-        const stopRun = async (runId: string): Promise<StopAdmission> => {
-          const answer = await detailed(runId)
-          return answer.stopped ? admissionOf(answer.close) : { stopped: false, kind: answer.kind }
-        }
+        const stopRun = detailedStopOf(store, stopRuntime)
         for (const scan of [startWatchdogScan, startProgressScan]) {
           // The silence each scan judges is awake milliseconds between a plate and now (M4 §8.1
           // ruling): a laptop's overnight sleep neither alerts nor kills a run that was in flight
