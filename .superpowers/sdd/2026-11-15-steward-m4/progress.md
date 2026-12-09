@@ -3046,3 +3046,21 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **计划结构**：13 个任务（T1 冻结 v2 升 v3 → T2 账本 v14 → T3 look 源与分支/跳过草拟/retry 豁免 → T4 工作区与权限收口 → T5 refuse 终局与 claim 释放 → T6 卡豁免与直写旁路 → T7 look-timeout 停路 → T8 look_state/建议事务 → T9 look pass → T10 CLI suggest → T11 RPC/UI/i18n → T12 eval 旅程 → T13 收尾验证与交付），每任务带 TDD 红用例、判别点（删哪行对应用例红）、精确文件/签名与提交步骤；Global Constraints、Review Focus（五类风险输入）与 A-M5-1..9 覆盖映射在文内。实现批次号顺延为第九十四批。
 
 **验证**：docs-only，无代码改动；计划中的接口签名均来自三路只读探查并抽查核实；行号标注以 2026-12-09 现树为准。**未 push、未提 PR**。
+
+### 第九十四批（2026-12-09，M5「四处看看」实现：T1–T12 全部落地 + 收尾）
+
+**背景**：用户「同意」冻结设计（批次 92）、「同意」计划（批次 93）后再「同意（native）」——按 executing-plans 在本会话逐任务内联执行 13 任务计划（`docs/superpowers/plans/2026-12-09-steward-m5-look-around.md`）。batch base `78e25fa953`；本地 main 起止均未 push、未提 PR。
+
+**提交（14 笔，78e25fa..3c055f23）**：`12b75a8` 冻结 v2 升 v3 → `d8a0e06`+`fd3ad31` 账本 v14（task source 列 + look_state/suggestions 表）→ `14acd98` ruleset v3 look 分支（模板意图、跳过草拟、无自动重试）→ `49e4dc4` 项目工作区 + planDispatch 单点 restricted → `9a935b7` refuse 终局 + look 结算释放 origin claim → `718f76b` 卡豁免单点 + 五个直写旁路 → `b5b6583` look-timeout 停路 → `b1d7322` look_state/建议事务（幂等分类、30 天驳回窗、3 天过期）→ `836feed` look pass（日内调度/清醒上限/终局分类器/过期）+ router-runtime 接线 → `0e737eb` `orca steward suggest` → `bff4d79` RPC/设置面板/建议面板/i18n → `83c4907` eval 旅程 → `3c055f23` changed-quality 修复。
+
+**机制落点（对照设计 v0.5）**：v3 的 look 分支原位复用 external-task；look 派发 cwd=项目根（零 worktree/分支），taskSource 随 beginAttemptRun 写入 identity 列；look 自身零待办卡（writeCard 的 run→task→trigger 回退 + kind 白名单，budget-stop 与系统卡保留）；拒绝即终局、planDispatch 权限收口；连败分类器的结算屏障（pending 判定 <10 分钟）按 (startedAt,id) 水位线防重判，豁免类（admission-deferred/merged/host_pressure/host-refused/refused*）判在读 outcome 之前；10 分钟清醒上限（`awakeSince` 扣睡眠）→ stopAndSettle `'look-timeout'` + note 覆盖；每日首醒一次、睡过不补、项目/全局暂停不花槽位；建议 4 态（open/dismissed/expired/started）+ 归一化 link 键去重；UI 建议面板锚点 `stewardSuggestionsSeenAt`（wire schema / PersistedUIState / WSL 迁移字段三处），「开始」= 填 compose 切 briefing，绝不自动派发；5 个桌面本地 IPC 通道（不登记 remote 白名单，v1 不跨远端）。
+
+**判别力（SDD 台账 `2026-12-09-steward-m5-look-around/progress.md` 逐条在案）**：T8 变异 2 项、T9 变异 7 项（删屏障/卡点 `<0`/删防双杀/删 dedupe/删暂停/闸退回等值/停过期）全部红；T10 变异 6 项，其中 m4 为等价变异——按单一判定点原则合并到 store 判；T11 无变异要求，以 5 个既有 renderer stub 修复 + 2 个自测缺陷先红后绿钉住；T12 eval 判别 4 组：删屏障→②红、permission→standard→①红、单删 due→绿（externalId 当日键兜底，双层防御实证）、due+externalId 双删→①②红。全部 cp+sha256 字节还原。
+
+**A-M5-1..9 覆盖**：A-M5-1→T1/T3；A-M5-2→T2/T4；A-M5-3→T2/T8/T10/T11；A-M5-4→T7/T8/T9/T12；A-M5-5→T7/T9；A-M5-6→T6/T8/T9/T11；A-M5-7→T5/T6；A-M5-8→T3/T4/T5；A-M5-9→T12。设计 §6 改动面逐项有落点。
+
+**主要 Ruling（全集见 SDD 台账 6+3+2+5+5+4 条）**：T8 `clearLookPause` 同清 failureStreak（否则重开一次性）；T9 单槽 latch 读作 (startedAt,id) 水位线（首轮绿测 4 红实证）、设置按块读器、豁免先于 outcome、加 `settled` 可选参、`router-runtime.ts` max-lines 触发后把停止通道整块纯搬 `router-stop-run.ts`（零豁免）；T11 新视图类型拆 `steward-look-view-types.ts`（max-lines 325>300，新类型导入方全在批内，故不回 re-export）、lookStatus DTO 不带 enabled（开关读 profile、暂停读账本）、设置面板 look 四参可选（保未跟踪 fixture 编译）、键盘用例断言从「零 ui.set」收紧为「未写 stewardActiveTab」；T12 brief ②「假结算→origin claim 释放」在纯账本假结算下不成立——释放属路由 accept-report 分支（`runner-settlement.ts:311`，store 的 RELEASING_OUTCOMES 不含 evidence-passed），旅程改为显式调用该分支所调 API 并分两层断言。
+
+**验证（全部实测）**：最终树 node 面（`src/main/steward` 全目录 + IPC + CLI steward）**146 文件 1605/1605**；渲染层 steward + IPC look **37 文件 416/416**（T11 task-done 及门禁修复后复跑）；eval **5 文件 8/8**；`tc:node` 19,908 文件 0 错、`tc:web` 16,051 文件 0 错；localization 复合门 extraction rc=0 / catalogs rc=0（10 语种各补 9 键，ja/ko/zh 的 dismiss 与 zh 的 resume 经策略修复）；**changed-quality since `78e25fa953` 首跑 13 findings（12 新 as + 1 重复 import）——全部重构（in 收窄/形状守卫/switch 拒绝/Object.create 注解/类型化 ctx，零豁免），复跑 0 findings / 104 changed files**；完整 42 步 lint 闸门见下方补记。**未 push、未提 PR**。
+
+**补记**：42 步全闸门在本机（macOS + 外置卷）以 3000s 上限运行仍未完成（rc=124；同一组合在 Linux 构建机为 825s）。运行中被执行的步骤在 `test:ast-grep` flaky-test 棘轮上报告 13 个文件级发现——全部位于本批**未触碰**的文件（`git diff --quiet 78e25fa953..HEAD -- <file>` 逐文件核实），批内亦未改任何 ast-grep/baseline/sgconfig（diff 为空），批内改动文件的 ast-grep 专项与 changed-quality（含其 ast-grep 扫描）均为 0 发现——判定为本机工具链与既有基线的漂移，非本批回归。本批以 changed-quality（带 BASE，0 发现）+ tc 双端 + localization 三门 + 受影响套件三遍作为等效防线；全闸门留构建机复跑。记忆 `steward-m5-look-around-design.md` 与 MEMORY 索引已更新为「已实现、批次 94」。
