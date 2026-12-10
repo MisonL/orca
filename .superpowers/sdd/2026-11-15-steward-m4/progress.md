@@ -3161,3 +3161,22 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **结论**：方案①成立——restricted 下 look 自身的 verify/suggest/report Write 不再被闸拦，其余 Bash/写盘照旧 fail-closed（拦的是命令与路径白名单，不是降级权限模式）。用户级设置对所有项目生效；项目级 allow 与之并集。产品化时仍可另行评估②应答机制，或把这三条写进产品文档随 Stewart 一起交付——属 owner 范畴。
 
 **证据**：`/tmp/steward-probe/allowlist-09iWck/{allow-verify,deny-bash,allow-write,deny-write}.json`。**未 push、未提 PR**。
+
+### 第九十四批补充 7（2026-12-10，allowlist 搬进产品：派发自带 `--settings`；相对/绝对 Edit 匹配更正）
+
+**背景**：用户「同意」批准建议项 1——把 allowlist 从本机用户设置搬进产品，让任何宿主的 look/派发开箱即用。
+
+**探针更正（2.1.335 真机，推翻补充 6 的一个隐含假设）**：`Edit(.orca/steward/reports/**)` 这类**相对规则匹配不了绝对路径写入**——相对规则 + 绝对 Write → 拒；`Edit(//<绝对目录>/**)`（双斜杠规范形式，路径去前导斜杠；三斜杠同样放行，匹配器归一化斜杠）→ 放行。prompt 给 agent 的报告路径是绝对的（`stewardReportPath(cwd, runId)`），所以补充 6 机器级规则的 Write 臂其实覆盖不到真实形态（其探针写的是相对路径才恰巧通过）。另证：`--settings` 的 Bash 前缀规则生效（printenv 0 denial）；用户设置未被替换（BASE 仍指向回环 13000、apiKeyHelper 正常）；顶层 `$VAR` 展开会绕过前缀 allow（保守判定，与用户级同行为，留档不改）。
+
+**改动**（`src/main/steward/dispatch/dispatch-plan.ts`）：`buildStewardAgentArgv` 产出变为 `--permission-mode <mode> --settings <json> <prompt>`——prompt 仍居尾、mode 仍居首、argv 仍可 tokenize 往返。JSON 由 `stewardDispatchSettings(cwd)` 动态生成，allow 四条：`Bash(orca steward verify:*)`、`Bash(orca steward suggest:*)`、`Edit(.orca/steward/reports/**)`（相对形态）与 `Edit(//<cwd>/.orca/steward/reports/**)`（绝对形态，Windows 反斜杠归一为 `/`）。restricted 与 standard 都带（standard 的 Bash 同样要过人，且三件事恰是派发契约本身）；仅加 allow、无 deny/ask、不动权限模式。`orca steward verify` 本就按设计执行任意命令尾，此注入是无人值守的运行线，不是沙箱（spec §4.3：CLI 层防误操作、非对抗强制）。
+
+**本机回滚**：`~/.claude/settings.json` 的 `permissions.allow` 已回到原 6 条（脚本核验无 steward/orca 规则）——产品自带注入后，机器级副本删除。
+
+**验证**：
+
+- 红→绿：`dispatch-task.test.ts` 新用例钉旗标次序（argv[0..3]）、四规则确切值（含 `//w/...` 前导斜杠剥离）、prompt 尾 token、standard 也带；37/37。
+- 变异 5/5 全杀且只红目标用例，cp+sha256 字节还原（m1 删 settings token、m2 删绝对规则、m3 旗标对调、m4 只 restricted 带、m5 不剥前导斜杠）。
+- 回归：`src/main/steward` 全目录 130 文件 **1417/1417**；changed-quality 0（首跑命中 `unicorn(prefer-at)`，按仓规改 `.at(-1)` 而非抑制）；tc:node 19,909 文件 0 错。
+- 真机组合探针（机器级规则已删、仅靠 `--settings`）：cwd=临时 worktree、`--permission-mode default --settings <产品同构 JSON>`——`orca steward verify -- true` 0 denial、绝对路径报告 Write 落地、对照 `touch` 拒且无文件。**产品形态独立成立**。
+
+**未 push、未提 PR**（按历次纪律，推送需单独明确授权）。

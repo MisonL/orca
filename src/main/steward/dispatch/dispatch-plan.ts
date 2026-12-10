@@ -94,7 +94,36 @@ export type StewardCreatePlan = StewardCreateOptions & {
 const STEWARD_AGENT_COMMAND = 'claude'
 
 const PERMISSION_MODE_FLAG = '--permission-mode'
+const SETTINGS_FLAG = '--settings'
 const FULL_ACCESS_FLAG = '--dangerously-skip-permissions'
+
+/**
+ * The settings every dispatch carries on its own launch line (M5 §4.3): an unattended run has
+ * nobody to answer the permission gate, and its contract requires exactly three operations — the two
+ * ledger CLIs and the report write. Allow-only: no deny, no ask; everything else stays behind the
+ * permission mode. `orca steward verify` runs whatever command tail it is given by design, so this
+ * is an operational line for unattended runs, not a sandbox (spec §4.3: the CLI layer guards
+ * against mistakes, not adversaries).
+ *
+ * The report rule comes in both forms because they are not interchangeable: a relative pattern does
+ * not match an absolute write path (probed on 2.1.335), and the prompt names the report in absolute
+ * form while an agent may echo it either way.
+ */
+function stewardDispatchSettings(cwd: string): string {
+  const reports = join(cwd, '.orca', 'steward', 'reports')
+  // `//` marks the path absolute; the path itself carries no leading slash (`//Users/...` form).
+  const absolute = reports.split('\\').join('/').replace(/^\//, '')
+  return JSON.stringify({
+    permissions: {
+      allow: [
+        'Bash(orca steward verify:*)',
+        'Bash(orca steward suggest:*)',
+        'Edit(.orca/steward/reports/**)',
+        `Edit(//${absolute}/**)`
+      ]
+    }
+  })
+}
 
 /** The one CLI form the evidence chain trusts: an acceptance command run through the ledger. */
 export const VERIFY_COMMAND = 'orca steward verify -- <cmd>'
@@ -151,9 +180,9 @@ function stewardPrompt(input: DispatchTaskInput, runId: string): string {
 }
 
 /**
- * The arguments a dispatched claude starts with: the permission flag first, then the task prompt as
- * one token. Returned as tokens, not as a string — the string form is what the ledger keeps, and the
- * two must not be confused (§0 #34).
+ * The arguments a dispatched claude starts with: the permission flag first, then the run's own
+ * settings allowlist, then the task prompt as one token. Returned as tokens, not as a string — the
+ * string form is what the ledger keeps, and the two must not be confused (§0 #34).
  */
 export function buildStewardAgentArgv(input: DispatchTaskInput, runId: string): string[] {
   const mode = permissionModeFor(input.permission)
@@ -162,7 +191,13 @@ export function buildStewardAgentArgv(input: DispatchTaskInput, runId: string): 
       `steward dispatch cannot map permission ${String(input.permission)} to claude arguments`
     )
   }
-  return [PERMISSION_MODE_FLAG, mode, stewardPrompt(input, runId)]
+  return [
+    PERMISSION_MODE_FLAG,
+    mode,
+    SETTINGS_FLAG,
+    stewardDispatchSettings(input.cwd),
+    stewardPrompt(input, runId)
+  ]
 }
 
 /** The recipe's string form: each token quoted for this host's shell, so `splitAgentArgs` restores it. */

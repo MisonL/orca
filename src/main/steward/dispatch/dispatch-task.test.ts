@@ -491,6 +491,40 @@ describe('dispatchTask: 先记账再启动', () => {
     // --permission-mode 必须在第一位，往返不丢 token
     expect(parsed.ok && parsed.tokens).toEqual(argv)
   })
+
+  it('carries a scoped --settings allowlist so an unattended run clears its own gates', () => {
+    const argv = buildStewardAgentArgv({ ...base, permission: 'restricted' }, RUN_ID)
+    // --permission-mode 仍居首，--settings 紧随其后，prompt 仍是尾 token
+    expect(argv[0]).toBe('--permission-mode')
+    expect(argv[1]).toBe('default')
+    expect(argv[2]).toBe('--settings')
+    const settings: { permissions?: { allow?: unknown } } = JSON.parse(argv[3])
+    expect(settings.permissions?.allow).toEqual([
+      'Bash(orca steward verify:*)',
+      'Bash(orca steward suggest:*)',
+      'Edit(.orca/steward/reports/**)',
+      // 相对规则匹配不了绝对路径写入（真机探针），prompt 给的是绝对路径 —— 两种形态都要带
+      'Edit(//w/.orca/steward/reports/**)'
+    ])
+    expect(argv.at(-1)).toContain('目标：')
+    // standard 也是无人值守派发：同样三件事要能过自己的闸，而不是指望每台宿主手配
+    const standardArgv = buildStewardAgentArgv({ ...base, permission: 'standard' }, RUN_ID)
+    expect(standardArgv[1]).toBe('acceptEdits')
+    expect(standardArgv[2]).toBe('--settings')
+  })
+
+  it('reads the permission mode back from argv that carries --settings', () => {
+    expect(
+      permissionEffectiveFromArgv([
+        'claude',
+        '--permission-mode',
+        'default',
+        '--settings',
+        '{"x":1}',
+        'prompt'
+      ])
+    ).toBe('default')
+  })
 })
 
 describe('dispatchTask: 准入', () => {
