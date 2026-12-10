@@ -50,7 +50,8 @@ export type StopAndSettleInput = {
   /**
    * The card that asks a person to look, when the host could not prove the kill. Undefined keeps the
    * default interrupted card (never written for a look, M5 §4.8); `null` writes none; an object
-   * replaces it — the look pass's note card is the one caller that overrides.
+   * replaces it — the look pass's note card is the one caller that overrides, and it is written on
+   * every path where the stop did not conclude, not only on a proven kill.
    */
   card?: Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'> | null
   /** The card that asks a person to look, when the host could not prove the kill. */
@@ -130,8 +131,11 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     // opposite of "the steward ended it", and keeping it would settle the alive run as `failed`
     // whenever it finishes normally.
     input.store.retractWatchdogTermination(input.run.id)
-    if (look || input.card === null) {
-      // A look's note is written by its own pass, not here (M5 §4.8); `card: null` says the same.
+    // The caller's own note still lands: the stop did not conclude, and the look pass's note is the
+    // only trace a person gets before the in-flight run gates every later day (final review F1).
+    writeStopNote(input)
+    if (look || input.card !== undefined) {
+      // A look owes nobody a default card (M5 §4.8); its pass's note was the override, just written.
       return { kind: 'still-live', card: 'stop-unconfirmed' }
     }
     const wrote = input.store.appendProjectEventOnce({
@@ -153,7 +157,9 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     return { kind: 'still-live', card: 'stop-unconfirmed' }
   }
   // Unverifiable (or no verdict at all): the kill was asked for and the process may already be gone.
-  // The record stays; the exit that follows is what settles the run.
+  // The record stays; the exit that follows is what settles the run. The caller's note lands here
+  // too — a stop that never concludes must not leave the reason unsaid (final review F1).
+  writeStopNote(input)
   return { kind: 'await-exit' }
 }
 
@@ -185,6 +191,29 @@ function cardChoice(
     return input.card
   }
   return look ? null : interruptCard(input)
+}
+
+/**
+ * The caller's own card (a look's note), written whenever the stop did not conclude. The note's own
+ * dedupe key keeps it to one row across the passes that keep retrying (final review F1).
+ */
+function writeStopNote(input: StopAndSettleInput): void {
+  const card = input.card
+  if (card === undefined || card === null) {
+    return
+  }
+  const wrote = input.store.appendProjectEventOnce({
+    projectId: input.run.projectId,
+    kind: card.kind,
+    dedupeKey: card.dedupeKey,
+    payload: card.payload,
+    runId: input.run.id,
+    taskId: card.taskId ?? input.run.taskId,
+    at: input.at
+  })
+  if (wrote) {
+    emitStewardChanged('decision', input.run.projectId)
+  }
 }
 
 /** The card that says the watchdog stopped this run, written with the settlement. */

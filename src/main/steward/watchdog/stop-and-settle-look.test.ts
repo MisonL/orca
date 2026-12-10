@@ -15,6 +15,29 @@ import { watchdogCardKey } from './watchdog-scan'
 /** A host that proved the process died: the only answer that lets a run be settled `failed`. */
 const killed = (): Promise<StopAdmission> => Promise.resolve({ stopped: true, ptyKilled: true })
 
+/** A host that proved the process is still alive: no state may be written, but the note still must be. */
+const live = (): Promise<StopAdmission> =>
+  Promise.resolve({ stopped: true, ptyKilled: false, ptyStopVerdict: 'live' })
+
+/** A host that could not tell whether the process died: the exit owns the ending. */
+const unverifiable = (): Promise<StopAdmission> =>
+  Promise.resolve({ stopped: true, ptyKilled: false, ptyStopVerdict: 'unverifiable' })
+
+/** The note the look pass hands the stop; the same shape `lookTimeoutNote` builds. */
+function timeoutNote(): {
+  kind: 'note'
+  taskId: string
+  dedupeKey: string
+  payload: string
+} {
+  return {
+    kind: 'note',
+    taskId: 't1',
+    dedupeKey: watchdogCardKey('look-timeout', 'r1'),
+    payload: JSON.stringify({ reason: 'look-timeout', runId: 'r1' })
+  }
+}
+
 /** A running run on a fresh project; `look` writes the task row with the look's source. */
 function seedRunning(store: LedgerStore, input: { runId: string; look?: boolean }): void {
   store.upsertProject({ id: 'p1', worktreeId: '/w', kind: 'git', permissionLevel: 'standard' })
@@ -112,5 +135,74 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     expect(outcome.kind).toBe('settled-failed')
     expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['interrupted'])
     expect(watchdogOf(store, 'r1')).toBe('silent')
+  })
+
+  // Final review F1: the note only landed in the ptyKilled branch, so a host that kept answering
+  // `live` left the look stalled in `running` forever — the in-flight run gates every later day and
+  // no card ever reached a person.
+  it("writes the caller's note when the host says the process is still alive, once across retries", async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    const run = store.listRuns()[0]
+    const input = {
+      store,
+      run,
+      at: NOW,
+      reason: 'look-timeout' as const,
+      detail: 'the look used its awake window',
+      cardKey: watchdogCardKey,
+      card: timeoutNote(),
+      stop: live
+    }
+
+    const first = await stopAndSettle(input)
+    // Every later pass asks the host again; the note's own dedupe key keeps it to one row.
+    const second = await stopAndSettle(input)
+
+    expect(first.kind).toBe('still-live')
+    expect(second.kind).toBe('still-live')
+    expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['note'])
+    expect(store.getRun('r1')?.state).not.toBe('failed')
+  })
+
+  it("writes the caller's note when the host could not say whether the process died", async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    const run = store.listRuns()[0]
+
+    const outcome = await stopAndSettle({
+      store,
+      run,
+      at: NOW,
+      reason: 'look-timeout',
+      detail: 'the look used its awake window',
+      cardKey: watchdogCardKey,
+      card: timeoutNote(),
+      stop: unverifiable
+    })
+
+    expect(outcome.kind).toBe('await-exit')
+    expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['note'])
+  })
+
+  // The branch being restructured around F1 keeps its own default: a non-look run that is still alive
+  // asks a person through the stop-unconfirmed card.
+  it('keeps the default stop-unconfirmed card for a non-look run that is still alive', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1' })
+    const run = store.listRuns()[0]
+
+    const outcome = await stopAndSettle({
+      store,
+      run,
+      at: NOW,
+      reason: 'silent',
+      detail: 'the run went quiet',
+      cardKey: watchdogCardKey,
+      stop: live
+    })
+
+    expect(outcome).toEqual({ kind: 'still-live', card: 'stop-unconfirmed' })
+    expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['interrupted'])
   })
 })
