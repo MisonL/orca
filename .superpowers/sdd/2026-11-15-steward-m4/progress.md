@@ -3138,3 +3138,26 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **启用前注意（本次新发现，需 owner 决策）**：同一闸也拦 look 自己的 Bash（`orca steward verify` / `orca steward suggest` 均经 Bash）与报告 Write；宿主没有任何应答者（steward 无 auto-answer 机制，本机设置也无 steward 命令的 allow 规则）。因此当前形态下真实 look 会停在第一个权限对话框直到 10 分钟清醒上限被杀，连续 10 次后项目自动暂停——fail-safe 但零产出。启用 look-around 前需二选一：①宿主 claude 设置加最小 allowlist（`Bash(orca steward verify:*)`、`Bash(orca steward suggest:*)`、报告路径的 Edit 规则）；②提供应答权限提示的机制。属宿主配置/产品口径，留 owner。
 
 **过程与清理**：探针为两次匿名 print 会话 + 一次 TUI 会话（本机 claude 真实用量，量小）；结束后进程已收，restricted 两个写目标核验未创建、acceptEdits 对照文件存在。证据：`/tmp/probe-r.json`（Bash 拒）、`/tmp/probe-r2.json`（Write 拒）、`/tmp/probe-s.json`（对照落地）、`/tmp/probe-tui.log`（交互对话框）。**未 push、未提 PR**。
+
+### 第九十四批补充 6（2026-12-10，restricted 最小 allowlist 落地与四探针验证——用户「直接执行」授权）
+
+**背景**：补充 5 遗留的启用前二选一。用户就该项答「你直接执行bash命令就好了」→ 按方案①（宿主 claude 设置加最小 allowlist）直接落地；push 不在授权内，未动。
+
+**改动**：`~/.claude/settings.json` 的 `permissions.allow` 追加三条，原有 6 条 allow 与 `defaultMode: acceptEdits` 原样保留（合并非替换）：
+
+- `Bash(orca steward verify:*)`
+- `Bash(orca steward suggest:*)`
+- `Edit(.orca/steward/reports/**)`（路径规则以 Edit 表记写盘类工具；cwd 相对，匹配 `<worktree>/.orca/steward/reports/**`）
+
+路径与命令依据：报告落盘 `<cwd>/.orca/steward/reports/<runId>.json`（`src/main/steward/router/evidence.ts:66`、`src/shared/steward-m3-types.ts:142`）；look 自己的两条 CLI 调用为 `orca steward verify [--run <runId>] -- <cmd…>`（`src/cli/handlers/steward-verify.ts:20`）与 `orca steward suggest --title … --why … --ask …`（`src/cli/specs/steward.ts:65`）。JSON 写后经 python `json.load` 校验通过（顶层 16 键，permissions 块合并结果 9 条 allow）。
+
+**验证（新开进程才加载新设置；同探针手法 `claude --permission-mode default --output-format json -p`，cwd 为临时 worktree）**：
+
+1. allow-verify：指令 run `orca steward verify -- true` → `permission_denials` **0**（闸放行。命令自身在无 `ORCA_STEWARD_RUN` 下的执行结果不在本探针范围——真实 look 里该 env 由宿主注入）。
+2. deny-bash 对照：`touch <base>/denied-control.txt` → **1 denial**、文件未创建。
+3. allow-write：Write `.orca/steward/reports/probe-run.json` → **0 denials**、文件落地（2 字节）。
+4. deny-write 对照：Write `probe-outside.txt`（cwd 根）→ **1 denial**、文件未创建。
+
+**结论**：方案①成立——restricted 下 look 自身的 verify/suggest/report Write 不再被闸拦，其余 Bash/写盘照旧 fail-closed（拦的是命令与路径白名单，不是降级权限模式）。用户级设置对所有项目生效；项目级 allow 与之并集。产品化时仍可另行评估②应答机制，或把这三条写进产品文档随 Stewart 一起交付——属 owner 范畴。
+
+**证据**：`/tmp/steward-probe/allowlist-09iWck/{allow-verify,deny-bash,allow-write,deny-write}.json`。**未 push、未提 PR**。
