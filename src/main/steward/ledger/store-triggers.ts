@@ -48,6 +48,8 @@ export type StewardTriggerStore = {
   markTriggerDelivered(externalId: string): boolean
   /** Rows recorded but not yet handed to the router, oldest first (boot/recovery sweep). */
   listUndeliveredTriggers(source?: string): StewardTriggerRow[]
+  /** Close one source's unresolved deliveries older than `before` as skipped/expired (§4.1 hygiene). */
+  expireStaleDeliveries(source: string, before: number): number
   /** Reclaim claims whose work died with the process (§5.1), older than `cutoff`. */
   reclaimOriginClaims(cutoff: number): number
   /**
@@ -180,6 +182,22 @@ export abstract class SerializedTriggerWriter extends SerializedRouterDecisionWr
     const rows =
       source === undefined ? this.db.prepare(sql).all() : this.db.prepare(sql).all(source)
     return rows.map(toTriggerRow)
+  }
+
+  /**
+   * Close the deliveries of one source that never resolved before `before` (M5 §4.1 hygiene): a
+   * slot that outlived its day is never replayed, so its `delivery-pending` row would otherwise sit
+   * in the ledger for ever claiming a handoff is still on its way.
+   */
+  expireStaleDeliveries(source: string, before: number): number {
+    return this.runSerializedWrite(() => {
+      const { changes } = this.db
+        .prepare(
+          "UPDATE steward_triggers SET state = 'skipped', skipReason = 'expired' WHERE source = ? AND state = 'delivery-pending' AND at < ?"
+        )
+        .run(source, before)
+      return Number(changes)
+    })
   }
 
   /** Reclaim the claims a dead process left behind (§5.1「崩溃后孤儿占位」). */

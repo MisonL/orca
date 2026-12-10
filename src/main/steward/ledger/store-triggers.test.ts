@@ -93,3 +93,46 @@ describe('recordTrigger', () => {
     expect(s.getTrigger(base.externalId)).toMatchObject({ state: 'merged', skipReason: null })
   })
 })
+
+describe('expireStaleDeliveries', () => {
+  it("expires only the named source's pending rows older than the cutoff", () => {
+    const s = makeStore()
+    s.recordTrigger({
+      ...base,
+      id: 'look-old',
+      source: 'look-around',
+      externalId: 'look:p1:2026-12-08',
+      originKey: 'look:p1:2026-12-08',
+      state: { kind: 'delivery-pending' },
+      at: 100
+    })
+    s.recordTrigger({
+      ...base,
+      id: 'look-today',
+      source: 'look-around',
+      externalId: 'look:p1:2026-12-09',
+      originKey: 'look:p1:2026-12-09',
+      state: { kind: 'delivery-pending' },
+      at: 900
+    })
+    s.recordTrigger({
+      ...base,
+      id: 'im-old',
+      source: 'im',
+      externalId: 'im:old',
+      originKey: 'im:old',
+      state: { kind: 'delivery-pending' },
+      at: 100
+    })
+    // Mutation: drop the state predicate → a delivered row is rewritten as skipped and the audit
+    // says the router never took an event it took. Mutation: drop the source predicate → IM's
+    // recovery sweep loses its pending rows to the look pass.
+    expect(s.expireStaleDeliveries('look-around', 500)).toBe(1)
+    expect(s.getTrigger('look:p1:2026-12-08')).toMatchObject({
+      state: 'skipped',
+      skipReason: 'expired'
+    })
+    expect(s.getTrigger('look:p1:2026-12-09')?.state).toBe('delivery-pending')
+    expect(s.getTrigger('im:old')?.state).toBe('delivery-pending')
+  })
+})

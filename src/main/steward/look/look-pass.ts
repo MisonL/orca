@@ -1,5 +1,6 @@
 import { LOOK_AROUND_SOURCE, type RouterTrigger } from '../../../shared/steward-m3-types'
 import type { StewardLookAroundSettings } from '../../../shared/steward-settings-types'
+import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import { IN_FLIGHT_RUN_STATES, TERMINAL_RUN_STATES } from '../ledger/run-states'
 import type { StewardRunSummary } from '../ledger/types'
@@ -22,6 +23,12 @@ import { startOfLocalDay, lookDueOf, lookOriginKeyOf } from './look-schedule'
 
 /** How long one look may stay awake before the pass stops it (§4.5). */
 export const LOOK_AWAKE_CAP_MINUTES = 10
+/**
+ * How long past the cap a stop may keep failing to conclude before the pass says so. A refusal is
+ * transient by contract (the next minute retries); ten minutes of refusals — the same window the
+ * stalled-claim report uses — means the stop is not coming back.
+ */
+export const LOOK_STOP_STALLED_MARGIN_MINUTES = 10
 /** The tick's period, the same minute the stall scan runs on. */
 export const LOOK_SCAN_INTERVAL_MS = 60_000
 /** The bounded run scan (§4.6): looks are at most one a day, so the recent window is enough. */
@@ -73,6 +80,10 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
   const lookTaskIds = lookTaskIdsOf(store)
   const projects = store.listProjects()
 
+  // §4.1 hygiene: a slot whose handoff never resolved before today is closed as expired, not
+  // replayed — a stale `delivery-pending` row otherwise claims a handoff is still on its way.
+  store.expireStaleDeliveries(LOOK_AROUND_SOURCE, startOfLocalDay(now))
+
   // ③ The awake cap, before anything decides the day: a paused feature still has a live run to
   // bound, and `watchdogOf` makes this and the stall watchdog share one kill per run (§4.5).
   for (const run of store.listRuns({ limit: LOOK_RUN_SCAN_LIMIT })) {
@@ -89,13 +100,24 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
     if (input.awakeSince(run.startedAt) <= LOOK_AWAKE_CAP_MINUTES * 60_000) {
       continue
     }
-    await act(
+    const outcome = await act(
       { store, now, awakeSince: input.awakeSince, stopRun: input.stopRun },
       run,
       'look-timeout',
       `the look was still running after ${String(LOOK_AWAKE_CAP_MINUTES)} minutes awake`,
       lookTimeoutNote(run)
     )
+    // A stop that keeps failing to conclude past the margin is a permanent stall, not a transient
+    // refusal: the run stays in flight, the day slot never frees, and nothing else will move it —
+    // so the pass asks a person, once (§4.8's system-card class).
+    if (
+      outcome.kind !== 'settled-failed' &&
+      outcome.kind !== 'already-ended' &&
+      input.awakeSince(run.startedAt) >
+        (LOOK_AWAKE_CAP_MINUTES + LOOK_STOP_STALLED_MARGIN_MINUTES) * 60_000
+    ) {
+      reportStalledStop(store, run, now)
+    }
     summary.stopped.push(run.id)
   }
 
@@ -342,6 +364,30 @@ function lookTimeoutNote(run: StewardRunSummary): {
     taskId: run.taskId,
     dedupeKey: watchdogCardKey('look-timeout', run.id),
     payload: JSON.stringify({ reason: 'look-timeout', runId: run.id })
+  }
+}
+
+/**
+ * The card that says a look's stop did not conclude even after the margin (§4.8's system-card
+ * class): one per run however many passes keep retrying, and whichever way the stop failed — the
+ * note explains the timeout (F1), this asks a person, because nothing in the pass ever will.
+ */
+function reportStalledStop(store: LedgerStore, run: StewardRunSummary, now: number): void {
+  const wrote = store.appendProjectEventOnce({
+    projectId: run.projectId,
+    kind: 'stalled',
+    dedupeKey: `look-stop-refused:${run.id}`,
+    payload: JSON.stringify({
+      detail: `the look has been past its ${String(LOOK_AWAKE_CAP_MINUTES)}-minute awake cap and every stop attempt failed to conclude`,
+      reason: 'look-timeout',
+      runId: run.id
+    }),
+    runId: run.id,
+    taskId: run.taskId,
+    at: now
+  })
+  if (wrote) {
+    emitStewardChanged('decision', run.projectId)
   }
 }
 

@@ -160,6 +160,78 @@ describe('look pass', () => {
     expect(submitted).toEqual([])
   })
 
+  it('expires a day slot left delivery-pending after its day, never replaying it', async () => {
+    const store = makeStore()
+    project(store)
+    store.recordTrigger({
+      id: 'look:p1:2026-12-08',
+      projectId: 'p1',
+      source: 'look-around',
+      externalId: 'look:p1:2026-12-08',
+      originKey: 'look:p1:2026-12-08',
+      summary: 'look',
+      state: { kind: 'delivery-pending' },
+      at: NOW - 24 * 60 * MINUTE
+    })
+    const { input, submitted } = inputFor(store)
+
+    await runLookPassOnce(input)
+
+    // Yesterday's slot is hygiene, not work: it is closed as expired, never replayed.
+    expect(store.getTrigger('look:p1:2026-12-08')).toMatchObject({
+      state: 'skipped',
+      skipReason: 'expired'
+    })
+    expect(submitted.map((trigger) => trigger.id)).toEqual(['look:p1:2026-12-09'])
+  })
+
+  // The silent-stall hardening: a stop that never concludes past the cap must surface as a system
+  // health card once the margin passes — refused stays transient, a permanent refusal does not.
+  it('reports a look whose stop keeps being refused past the cap, once', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'stuck', 'running')
+    const { input } = inputFor(store, {
+      stopRun: async () => ({ stopped: false, kind: 'failed' })
+    })
+
+    vi.setSystemTime(NOW + 11 * MINUTE)
+    await runLookPassOnce(input)
+    // One refusal inside the margin is still transient: nothing is said yet.
+    expect(store.listProjectEvents('p1')).toEqual([])
+
+    vi.setSystemTime(NOW + 21 * MINUTE)
+    await runLookPassOnce(input)
+    expect(store.listProjectEvents('p1')).toMatchObject([
+      { kind: 'stalled', dedupeKey: 'look-stop-refused:stuck' }
+    ])
+
+    await runLookPassOnce(input)
+    expect(store.listProjectEvents('p1')).toHaveLength(1)
+    expect(store.getLookState('p1')?.failureStreak ?? 0).toBe(0)
+  })
+
+  it('composes the look-timeout note with the stalled card when the host keeps answering alive', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'alive', 'running')
+    const { input } = inputFor(store, {
+      stopRun: async () => ({ stopped: true, ptyKilled: false, ptyStopVerdict: 'live' })
+    })
+
+    vi.setSystemTime(NOW + 21 * MINUTE)
+    await runLookPassOnce(input)
+
+    // The note explains the timeout (F1); the card asks a person, because nothing else will move it.
+    expect(
+      store
+        .listProjectEvents('p1')
+        .map((event) => event.kind)
+        .sort()
+    ).toEqual(['note', 'stalled'])
+    expect(store.getRun('alive')?.state).toBe('running')
+  })
+
   it('waits for slow acceptance and then clears rather than latching a false failure', async () => {
     const store = makeStore()
     project(store)
