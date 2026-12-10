@@ -3108,3 +3108,17 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证**：2 红→全绿（look-pass 18/18）；受影响八目录（look/router/eval/watchdog/ledger/cli-steward/ipc-look）**84 文件 1000/1000**；changed-quality since `78e25fa953` **0 findings / 106 files**；tc:node 19,908 文件 0 错。**未 push、未提 PR**。
 
 **过程记录**：首版提交被 pre-commit 的 eslint max-lines 拦下（look-pass.ts 306>300）——按仓规零豁免、纯搬结构：卡件三件套（lookTimeoutNote/reportStalledStop/pastStallMargin）与两个常量移入新文件 `look-stall.ts`（pass 是唯一调用方；`LOOK_AWAKE_CAP_MINUTES` 无外部引用者，不 re-export），look-pass 减至门内；拆分后 tc:node 19,909 文件 0 错（新增一文件）、changed-quality 复跑 0 findings。
+
+### 第九十四批补充 4（2026-12-10，独立审计收口：测试强度 ×4 + 两项裁定）
+
+**背景**：用户「继续」。对四笔修复提交（`0b96757305..HEAD`）派全新上下文只读审查：**Important 0**；6 条 Minor（4 条测试钉不住、1 条审计语义、1 条信任模型残留）。逐条核实（其 file:line 引用全部复核属实）后处理。
+
+**测试强度（提交 `71c83e2640`；每条配变异自检，cp+sha256 字节还原、5/5 restore=OK）**：
+
+- ①store 过期测试补「过 cutoff 的**已投递** look 行」夹具——删 `AND state='delivery-pending'` 的变异此前不被杀、现在必红（否则已投递行被改写成 skipped/expired，审计谎报）。
+- ②新增「settled-failed / already-ended 的 21 分钟迟停不写 stalled 卡」用例——删两条 outcome 排除变异必红（此前零覆盖）。
+- ③新增「skipped 行不重投」用例——把重投守卫放宽成「非 accepted 就重投」的变异必红（此前只钉了 accepted 不重投）。
+- ④`writeStopNote` 与 `reportStalledStop` 的 emit 各加监听器断言（此前仅 pause emit 被钉）；refused 卡用例同时断言 decision 域推送恰一次、后续轮不重复。
+- 5 个变异全部只红预期用例；受影响三目录 44 文件 **492/492**；changed-quality 0；tc:node 19,909 文件 0 错。
+
+**裁定（不改）**：⑥**审计语义 Minor**——submit 已成功但 `markTriggerDelivered` 丢失且跨过午夜的行，次日被 expire 记成 skipped/expired，账本对一次真实投递误报「从未送达」。仅审计面、不会重放旧日槽；生产 pass 为单定时器串行，跨午夜同分钟的并行 pass 在生产不存在，实际窗口 = submit 落定到 mark 落盘之间进程恰好死亡。要修的代价是在清扫里 join decisions 换回「accepted 且无 decision」启发式，成本大于收益，维持现状。⑦**`ORCA_STEWARD_RUN` 信任模型残留**——worker 仍可借同项目另一 open look run 的 runId 落建议；与 spec §4.3「CLI 层是误操作防线、非对抗性强制」同类，F2 只收紧了 task 半边（账本裁定），维持。**未 push、未提 PR**。
