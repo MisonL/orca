@@ -3096,3 +3096,15 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **② 跨日 delivery-pending 残留清理**：新 store 方法 `expireStaleDeliveries(source, before)`；pass 每轮开头把过日（cutoff = 本地零点）的 look `delivery-pending` 行标 `skipped/expired`——永不重放（重放昨天的 look 无意义），也不再假装投递在途。按 source 过滤，IM 的待投递行不受影响（其恢复扫描仍归 IM）。红测：昨日 pending → skipped/expired 且今日槽照常 fire；store 级测试钉住「只动指定 source、只动过 cutoff 的 pending 行」。
 
 **验证**：4 红→全绿（look-pass 17/17、store-triggers 5/5；提交后复跑一致）；受影响七目录（look/router/eval/watchdog/ledger/cli-steward）**83 文件 992/992**；changed-quality since `78e25fa953` **0 findings / 106 files**；tc:node 19,908 文件 0 错。**未 push、未提 PR**。
+
+### 第九十四批补充 3（2026-12-10，加固收尾——await-exit 臂 + 暂停播报）
+
+**背景**：用户再次「全部优化好」。两项都是上一轮加固自查出的洞，各先红后绿，同一提交 `9315a9a22f`。
+
+**① await-exit 臂的卡永远不出（真洞，已核实代码链）**：await-exit 保留终止记录，而清醒循环第一道闸 `watchdogOf !== null → continue` 让后续 pass 连 margin 复检都到不了；首次 stop 通常发生在 cap+1 分钟（margin 未到），于是「进程实际不死」时 note 有（F1 修的层）、pending 卡永远没有。修法：skip 分支里对「在飞 + 有记录 + 清醒过 cap+margin」的 run 也报同一张 `look-stop-refused:<runId>` 卡（只报卡、绝不二次 kill），抽出 `pastStallMargin` 两处共用；顺带覆盖「stall watchdog 停了 look、退出没来」的形态。红测：11 分钟 await-exit → 仅 note；21 分钟 → note+卡；再一轮 → 仍两张（watchdog-terminated 恒 1 次）。
+
+**② look-paused note 不播报（推断转实证）**：渲染层 `use-steward-ledger` 明确「The view never polls」，而 pause note 是 look-pass 唯一不 emit 的写点——暂停在人眼前要等无关事件碰巧发生才出现。修法：note 真正写入（wrote === true）时 `emitStewardChanged('project', project.id)`；dedupe 保证每暂停世代只推一次。红测：10 连败触发暂停后恰一次 project 域推送，再跑一轮不重复。
+
+**验证**：2 红→全绿（look-pass 18/18）；受影响八目录（look/router/eval/watchdog/ledger/cli-steward/ipc-look）**84 文件 1000/1000**；changed-quality since `78e25fa953` **0 findings / 106 files**；tc:node 19,908 文件 0 错。**未 push、未提 PR**。
+
+**过程记录**：首版提交被 pre-commit 的 eslint max-lines 拦下（look-pass.ts 306>300）——按仓规零豁免、纯搬结构：卡件三件套（lookTimeoutNote/reportStalledStop/pastStallMargin）与两个常量移入新文件 `look-stall.ts`（pass 是唯一调用方；`LOOK_AWAKE_CAP_MINUTES` 无外部引用者，不 re-export），look-pass 减至门内；拆分后 tc:node 19,909 文件 0 错（新增一文件）、changed-quality 复跑 0 findings。
