@@ -3064,3 +3064,15 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证（全部实测）**：最终树 node 面（`src/main/steward` 全目录 + IPC + CLI steward）**146 文件 1605/1605**；渲染层 steward + IPC look **37 文件 416/416**（T11 task-done 及门禁修复后复跑）；eval **5 文件 8/8**；`tc:node` 19,908 文件 0 错、`tc:web` 16,051 文件 0 错；localization 复合门 extraction rc=0 / catalogs rc=0（10 语种各补 9 键，ja/ko/zh 的 dismiss 与 zh 的 resume 经策略修复）；**changed-quality since `78e25fa953` 首跑 13 findings（12 新 as + 1 重复 import）——全部重构（in 收窄/形状守卫/switch 拒绝/Object.create 注解/类型化 ctx，零豁免），复跑 0 findings / 104 changed files**；完整 42 步 lint 闸门见下方补记。**未 push、未提 PR**。
 
 **补记**：42 步全闸门在本机（macOS + 外置卷）以 3000s 上限运行仍未完成（rc=124；同一组合在 Linux 构建机为 825s）。运行中被执行的步骤在 `test:ast-grep` flaky-test 棘轮上报告 13 个文件级发现——全部位于本批**未触碰**的文件（`git diff --quiet 78e25fa953..HEAD -- <file>` 逐文件核实），批内亦未改任何 ast-grep/baseline/sgconfig（diff 为空），批内改动文件的 ast-grep 专项与 changed-quality（含其 ast-grep 扫描）均为 0 发现——判定为本机工具链与既有基线的漂移，非本批回归。本批以 changed-quality（带 BASE，0 发现）+ tc 双端 + localization 三门 + 受影响套件三遍作为等效防线；全闸门留构建机复跑。记忆 `steward-m5-look-around-design.md` 与 MEMORY 索引已更新为「已实现、批次 94」。
+
+### 第九十四批补记（2026-12-10，终审收口：F1 修复 + F2/F3 延期 + 工作区清理）
+
+**背景**：批次 94 提交后按 executing-plans 派独立终审（fresh context，最强调用模型；范围 `78e25fa953..0b96757305`，评审包 15 提交 / 112 文件 +6454/−239）。裁决 needs fixes：1 Important + 2 Minor；Review Focus 五项全过；冻结 v2 与 base 源文件逐字等价核实；复核 15 个聚焦套件 97/97。
+
+**F1（Important，已修，提交 `c3382fc536`）**：look-timeout 的 note 只在 `ptyKilled` 分支落账——宿主答 `live` 或「无法确认」时 look 无声永久停摆（run 恒 `running`，`lookDueOf` 的 inFlight 闸让此后每天不再 due，无 note 无连败无暂停，人零提示）。修法：`stopAndSettle` 新增 `writeStopNote`，live 与 await-exit 分支消费调用方 card（`appendProjectEventOnce` + note 自带 dedupeKey 幂等，跨每分钟重试只落一行）；refused/already-ended 不写（临时态由下一轮重试，写 note 会误导）；look 无 card 仍零卡（§4.8 豁免不动，look-card-exemption 原样通过）；非 look 的 live 默认 stop-unconfirmed 卡以特征化用例钉住。两条 RED 用例先红后绿（单文件 6/6）。
+
+**F2/F3（Minor，延期，按规矩不进修复轮）**：F2 `orca steward suggest` 的 `ORCA_STEWARD_TASK` 优先于 run 行 taskId，错配时可把建议归属到别的项目（一行修法：run 行存在时以 run.taskId 为准；未做）；F3 look 触发器先记 accepted 再交给路由，两步之间崩溃/抛错静默烧掉当天槽位（次日自愈；delivery-pending + 重投递属设计级改动，按 IM 先例另行处理）。
+
+**Declined to judge 11 项**：逐条 Ruling 在 SDD 台账 `Final:` 行（真机探针 / spec 显式例外 / 设计决定，全部成立）。
+
+**验证**：受影响 watchdog/look/router/eval 四目录 **457/457**；changed-quality since `78e25fa953` **0 findings / 104 files**；tc:node **19,908 文件 0 错** rc=0（tc:web 无需重跑：修复未触渲染层/shared）。全仓全量 vitest 尝试跑了约 25 分钟仍未完（慢文件 + electron），所见失败（pr-unit-support-routing 11 skipped、IssueTable 1 failed、process-host-dev-rebuild 6、worker-start-card-operations 1、packaged-cli-assets 1、pty-hidden-at-spawn-mark 1、pty-launch-race-parity 5、browser-find-frame-traversal 1）逐文件 `git diff --quiet 78e25fa953..HEAD` 核实均 UNTOUCHED，判环境漂移、非本批回归（同前补记口径）。SDD 计划工作区（`.superpowers/sdd/2026-12-09-steward-m5-look-around/`）按 executing-plans 收尾删除，git 历史即记录。**未 push、未提 PR**。
