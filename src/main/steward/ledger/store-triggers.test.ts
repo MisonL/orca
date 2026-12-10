@@ -124,10 +124,21 @@ describe('expireStaleDeliveries', () => {
       state: { kind: 'delivery-pending' },
       at: 100
     })
-    // Mutation: drop the state predicate → a delivered row is rewritten as skipped and the audit
-    // says the router never took an event it took. Mutation: drop the source predicate → IM's
+    // A delivered look row older than the cutoff: only pending rows may be rewritten.
+    s.recordTrigger({
+      ...base,
+      id: 'look-delivered',
+      source: 'look-around',
+      externalId: 'look:p1:2026-12-07',
+      originKey: 'look:p1:2026-12-07',
+      state: { kind: 'accepted' },
+      at: 100
+    })
+    // Mutation: drop the state predicate → the delivered row (:100) is rewritten as skipped and the
+    // audit says the router never took an event it took. Mutation: drop the source predicate → IM's
     // recovery sweep loses its pending rows to the look pass.
     expect(s.expireStaleDeliveries('look-around', 500)).toBe(1)
+    expect(s.getTrigger('look:p1:2026-12-07')?.state).toBe('accepted')
     expect(s.getTrigger('look:p1:2026-12-08')).toMatchObject({
       state: 'skipped',
       skipReason: 'expired'

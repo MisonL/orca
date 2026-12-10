@@ -5,6 +5,7 @@
  * the caller says so.
  */
 import { describe, expect, it } from 'vitest'
+import { addStewardChangeListener } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import { makeStore, NOW } from '../router/runner.test-support'
 import { watchdogOf } from './watchdog-facts'
@@ -154,15 +155,27 @@ describe('the look-timeout stop (M5 §4.5)', () => {
       card: timeoutNote(),
       stop: live
     }
+    const decisionEmits: string[] = []
+    const unsubscribe = addStewardChangeListener((scope) => {
+      if (scope === 'decision') {
+        decisionEmits.push(scope)
+      }
+    })
 
-    const first = await stopAndSettle(input)
-    // Every later pass asks the host again; the note's own dedupe key keeps it to one row.
-    const second = await stopAndSettle(input)
+    try {
+      const first = await stopAndSettle(input)
+      // Every later pass asks the host again; the note's own dedupe key keeps it to one row.
+      const second = await stopAndSettle(input)
 
-    expect(first.kind).toBe('still-live')
-    expect(second.kind).toBe('still-live')
-    expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['note'])
-    expect(store.getRun('r1')?.state).not.toBe('failed')
+      expect(first.kind).toBe('still-live')
+      expect(second.kind).toBe('still-live')
+      expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['note'])
+      expect(store.getRun('r1')?.state).not.toBe('failed')
+      // The note is pushed when — and only when — it is written: the view never polls.
+      expect(decisionEmits).toHaveLength(1)
+    } finally {
+      unsubscribe()
+    }
   })
 
   it("writes the caller's note when the host could not say whether the process died", async () => {

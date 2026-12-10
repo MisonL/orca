@@ -161,6 +161,28 @@ describe('look pass', () => {
     expect(submitted).toEqual([])
   })
 
+  it('never redelivers a day slot an admission recorded as skipped', async () => {
+    const store = makeStore()
+    project(store)
+    const originKey = 'look:p1:2026-12-09'
+    store.recordTrigger({
+      id: originKey,
+      projectId: 'p1',
+      source: 'look-around',
+      externalId: originKey,
+      originKey,
+      summary: 'look',
+      state: { kind: 'skipped', reason: 'prerequisite-missing' },
+      at: NOW
+    })
+    const { input, submitted } = inputFor(store)
+
+    await runLookPassOnce(input)
+
+    // Only the crash window (delivery-pending) is redelivered; a recorded verdict stands.
+    expect(submitted).toEqual([])
+  })
+
   it('expires a day slot left delivery-pending after its day, never replaying it', async () => {
     const store = makeStore()
     project(store)
@@ -195,21 +217,55 @@ describe('look pass', () => {
     const { input } = inputFor(store, {
       stopRun: async () => ({ stopped: false, kind: 'failed' })
     })
+    const decisionEmits: string[] = []
+    const unsubscribe = addStewardChangeListener((scope) => {
+      if (scope === 'decision') {
+        decisionEmits.push(scope)
+      }
+    })
+    try {
+      vi.setSystemTime(NOW + 11 * MINUTE)
+      await runLookPassOnce(input)
+      // One refusal inside the margin is still transient: nothing is said yet.
+      expect(store.listProjectEvents('p1')).toEqual([])
+      expect(decisionEmits).toEqual([])
 
-    vi.setSystemTime(NOW + 11 * MINUTE)
-    await runLookPassOnce(input)
-    // One refusal inside the margin is still transient: nothing is said yet.
-    expect(store.listProjectEvents('p1')).toEqual([])
+      vi.setSystemTime(NOW + 21 * MINUTE)
+      await runLookPassOnce(input)
+      expect(store.listProjectEvents('p1')).toMatchObject([
+        { kind: 'stalled', dedupeKey: 'look-stop-refused:stuck' }
+      ])
+      // The card is pushed to the view (which never polls); the dedupe keeps later passes silent.
+      expect(decisionEmits).toHaveLength(1)
+
+      await runLookPassOnce(input)
+      expect(store.listProjectEvents('p1')).toHaveLength(1)
+      expect(decisionEmits).toHaveLength(1)
+      expect(store.getLookState('p1')?.failureStreak ?? 0).toBe(0)
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('never reports a settled or self-ended stop as stalled', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'killed-late', 'running')
+    run(store, 'ended-late', 'running')
+    const { input } = inputFor(store, {
+      stopRun: async (runId) =>
+        runId === 'killed-late'
+          ? { stopped: true, ptyKilled: true }
+          : { stopped: false, kind: 'already-ended' }
+    })
 
     vi.setSystemTime(NOW + 21 * MINUTE)
     await runLookPassOnce(input)
-    expect(store.listProjectEvents('p1')).toMatchObject([
-      { kind: 'stalled', dedupeKey: 'look-stop-refused:stuck' }
-    ])
 
-    await runLookPassOnce(input)
-    expect(store.listProjectEvents('p1')).toHaveLength(1)
-    expect(store.getLookState('p1')?.failureStreak ?? 0).toBe(0)
+    // The killed run settled (its note is the whole record); the self-ended run belongs to the
+    // classifier — neither is a stall, so no card may be written for either.
+    expect(store.listProjectEvents('p1').filter((event) => event.kind === 'stalled')).toEqual([])
+    expect(store.getRun('killed-late')?.state).toBe('failed')
   })
 
   it('composes the look-timeout note with the stalled card when the host keeps answering alive', async () => {
