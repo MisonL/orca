@@ -3076,3 +3076,13 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **Declined to judge 11 项**：逐条 Ruling 在 SDD 台账 `Final:` 行（真机探针 / spec 显式例外 / 设计决定，全部成立）。
 
 **验证**：受影响 watchdog/look/router/eval 四目录 **457/457**；changed-quality since `78e25fa953` **0 findings / 104 files**；tc:node **19,908 文件 0 错** rc=0（tc:web 无需重跑：修复未触渲染层/shared）。全仓全量 vitest 尝试跑了约 25 分钟仍未完（慢文件 + electron），所见失败（pr-unit-support-routing 11 skipped、IssueTable 1 failed、process-host-dev-rebuild 6、worker-start-card-operations 1、packaged-cli-assets 1、pty-hidden-at-spawn-mark 1、pty-launch-race-parity 5、browser-find-frame-traversal 1）逐文件 `git diff --quiet 78e25fa953..HEAD` 核实均 UNTOUCHED，判环境漂移、非本批回归（同前补记口径）。SDD 计划工作区（`.superpowers/sdd/2026-12-09-steward-m5-look-around/`）按 executing-plans 收尾删除，git 历史即记录。**未 push、未提 PR**。
+
+### 第九十四批补充（2026-12-10，F2/F3 修复——用户「全部优化好」）
+
+**背景**：用户要求把终审延期项也修掉。两项均按 TDD 先红后绿，同一提交（`9a010237e2`）。
+
+**F2**：`orca steward suggest` 不再读 `ORCA_STEWARD_TASK`——建议身份只取 run 行自身的 taskId（worker 可改写 env，账本才是身份来源）。红测：「env 指向另一项目的 look task → 建议不得跨项目」，修前建议落到 p2（projectId 断言红），修后归属 p1。handler 头注释同步改写；env 常量仍由 dispatch 写入、不受影响。
+
+**F3**：look 日槽投递改为镜像 IM 语义——`recordTrigger` 先记 `delivery-pending`，`submit` 解析后 `markTriggerDelivered` 翻 `accepted`；`recorded === false` 且现存行仍 `delivery-pending` 时重投（崩溃/抛错窗口由下一轮自愈），`accepted` 行（路由器已接走）不重投。红测：「预置今日 pending 行 → 下一轮必须重投且只投一次」（修前 submitted 为空）；对照用例「accepted 行永不重投」修前修后皆绿。选 IM 镜像而非「accepted 且无 decision」启发式：与既有投递机制对齐、trigger 状态语义与 IM 一致；重投与 claim 的幂等由 `claimTrigger`（一 triggerId 一决策行）保证。代价：旧形态 accepted-无-decision 行不会被重投——本特性未发布，实际不存在此类行。
+
+**验证**：suggest 9/9、look-pass 13/13 先红后绿；受影响五目录（look/router/eval/watchdog/cli-steward）**44 文件 563/563**；changed-quality since `78e25fa953` **0 findings / 104 files**；tc:node 19,908 文件 0 错。**未 push、未提 PR**。
