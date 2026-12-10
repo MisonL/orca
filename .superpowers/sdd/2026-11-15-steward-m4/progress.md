@@ -3086,3 +3086,13 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **F3**：look 日槽投递改为镜像 IM 语义——`recordTrigger` 先记 `delivery-pending`，`submit` 解析后 `markTriggerDelivered` 翻 `accepted`；`recorded === false` 且现存行仍 `delivery-pending` 时重投（崩溃/抛错窗口由下一轮自愈），`accepted` 行（路由器已接走）不重投。红测：「预置今日 pending 行 → 下一轮必须重投且只投一次」（修前 submitted 为空）；对照用例「accepted 行永不重投」修前修后皆绿。选 IM 镜像而非「accepted 且无 decision」启发式：与既有投递机制对齐、trigger 状态语义与 IM 一致；重投与 claim 的幂等由 `claimTrigger`（一 triggerId 一决策行）保证。代价：旧形态 accepted-无-decision 行不会被重投——本特性未发布，实际不存在此类行。
 
 **验证**：suggest 9/9、look-pass 13/13 先红后绿；受影响五目录（look/router/eval/watchdog/cli-steward）**44 文件 563/563**；changed-quality since `78e25fa953` **0 findings / 104 files**；tc:node 19,908 文件 0 错。**未 push、未提 PR**。
+
+### 第九十四批补充 2（2026-12-10，二类加固落地——用户「能优化的都优化好」）
+
+**背景**：终审后我列出的两项可选加固，用户要求全部做掉。均按 TDD（4 条红测）落地，同一提交 `259db06da0`。
+
+**① 停不下来的 look 不再无声**：`refused` 按契约是临时态（下一分钟重试），但清醒超过 cap（10 分钟）+ 余量（10 分钟）仍不能收口就是永久停摆——run 恒在飞、日槽永不解、pass 自身再也动不了它。pass 现在为这类 run 写一张 `stalled` 系统健康卡（§4.8 的例外类，`look-stop-refused:<runId>` 幂等键，每 run 一张），覆盖全部三种未收口结局（refused / still-live / await-exit），与 F1 的 `look-timeout` note 组合而非替代（note 解释超时，卡请人介入；kind 在待办白名单内，人可答 stop-run/acknowledge）。红测：cap+1 分钟单次拒绝不写卡；cap+11 分钟写卡且重复 pass 只一张；live 结局 note+卡共存。
+
+**② 跨日 delivery-pending 残留清理**：新 store 方法 `expireStaleDeliveries(source, before)`；pass 每轮开头把过日（cutoff = 本地零点）的 look `delivery-pending` 行标 `skipped/expired`——永不重放（重放昨天的 look 无意义），也不再假装投递在途。按 source 过滤，IM 的待投递行不受影响（其恢复扫描仍归 IM）。红测：昨日 pending → skipped/expired 且今日槽照常 fire；store 级测试钉住「只动指定 source、只动过 cutoff 的 pending 行」。
+
+**验证**：4 红→全绿（look-pass 17/17、store-triggers 5/5；提交后复跑一致）；受影响七目录（look/router/eval/watchdog/ledger/cli-steward）**83 文件 992/992**；changed-quality since `78e25fa953` **0 findings / 106 files**；tc:node 19,908 文件 0 错。**未 push、未提 PR**。
