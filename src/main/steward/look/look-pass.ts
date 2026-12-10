@@ -10,8 +10,14 @@ import { thisBuildPrerequisites } from '../triggers/build-capabilities'
 import type { AvailablePrerequisites } from '../triggers/trigger-model'
 import type { StopAdmission } from '../watchdog/stop-and-settle'
 import { watchdogOf } from '../watchdog/watchdog-facts'
-import { act, watchdogCardKey } from '../watchdog/watchdog-scan'
+import { act } from '../watchdog/watchdog-scan'
 import { startOfLocalDay, lookDueOf, lookOriginKeyOf } from './look-schedule'
+import {
+  LOOK_AWAKE_CAP_MINUTES,
+  lookTimeoutNote,
+  pastStallMargin,
+  reportStalledStop
+} from './look-stall'
 
 /**
  * The look pass (M5 §4.4–§4.7): one minute tick that spends a project's day slot, bounds the run it
@@ -21,14 +27,6 @@ import { startOfLocalDay, lookDueOf, lookOriginKeyOf } from './look-schedule'
  * counts).
  */
 
-/** How long one look may stay awake before the pass stops it (§4.5). */
-export const LOOK_AWAKE_CAP_MINUTES = 10
-/**
- * How long past the cap a stop may keep failing to conclude before the pass says so. A refusal is
- * transient by contract (the next minute retries); ten minutes of refusals — the same window the
- * stalled-claim report uses — means the stop is not coming back.
- */
-export const LOOK_STOP_STALLED_MARGIN_MINUTES = 10
 /** The tick's period, the same minute the stall scan runs on. */
 export const LOOK_SCAN_INTERVAL_MS = 60_000
 /** The bounded run scan (§4.6): looks are at most one a day, so the recent window is enough. */
@@ -95,6 +93,13 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       continue
     }
     if (watchdogOf(store, run.id) !== null) {
+      // A stop already happened, or is still in flight: never a second one. But a look this far
+      // past the margin that still has not ended is the same permanent stall the card exists for —
+      // the kept record is exactly what makes later passes skip the stop, so the report has to
+      // happen here or an exit that never comes stays silent.
+      if (pastStallMargin(input, run)) {
+        reportStalledStop(store, run, now)
+      }
       continue
     }
     if (input.awakeSince(run.startedAt) <= LOOK_AWAKE_CAP_MINUTES * 60_000) {
@@ -113,8 +118,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
     if (
       outcome.kind !== 'settled-failed' &&
       outcome.kind !== 'already-ended' &&
-      input.awakeSince(run.startedAt) >
-        (LOOK_AWAKE_CAP_MINUTES + LOOK_STOP_STALLED_MARGIN_MINUTES) * 60_000
+      pastStallMargin(input, run)
     ) {
       reportStalledStop(store, run, now)
     }
@@ -238,7 +242,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
     if (state?.pausedAt == null) {
       continue
     }
-    store.appendProjectEventOnce({
+    const wrote = store.appendProjectEventOnce({
       projectId: project.id,
       kind: 'note',
       dedupeKey: `look-paused:${String(state.pausedAt)}`,
@@ -249,6 +253,11 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       }),
       at: now
     })
+    if (wrote) {
+      // The view never polls: without this push the pause stays invisible to a person until some
+      // other change happens to move the page.
+      emitStewardChanged('project', project.id)
+    }
   }
 
   // ⑤ Expiry runs every pass, whatever the settings say: an expired suggestion is cleanup, and a
@@ -350,45 +359,6 @@ function isExemptEnding(store: LedgerStore, runId: string): boolean {
 function clearedEnding(store: LedgerStore, runId: string): boolean {
   const outcome = store.getOutcome(runId)?.outcome
   return outcome === 'evidence-passed' || outcome === 'accepted'
-}
-
-/** The note the look pass records when its own cap stopped the run (M5 §4.5, §4.8's override). */
-function lookTimeoutNote(run: StewardRunSummary): {
-  kind: 'note'
-  taskId: string
-  dedupeKey: string
-  payload: string
-} {
-  return {
-    kind: 'note',
-    taskId: run.taskId,
-    dedupeKey: watchdogCardKey('look-timeout', run.id),
-    payload: JSON.stringify({ reason: 'look-timeout', runId: run.id })
-  }
-}
-
-/**
- * The card that says a look's stop did not conclude even after the margin (§4.8's system-card
- * class): one per run however many passes keep retrying, and whichever way the stop failed — the
- * note explains the timeout (F1), this asks a person, because nothing in the pass ever will.
- */
-function reportStalledStop(store: LedgerStore, run: StewardRunSummary, now: number): void {
-  const wrote = store.appendProjectEventOnce({
-    projectId: run.projectId,
-    kind: 'stalled',
-    dedupeKey: `look-stop-refused:${run.id}`,
-    payload: JSON.stringify({
-      detail: `the look has been past its ${String(LOOK_AWAKE_CAP_MINUTES)}-minute awake cap and every stop attempt failed to conclude`,
-      reason: 'look-timeout',
-      runId: run.id
-    }),
-    runId: run.id,
-    taskId: run.taskId,
-    at: now
-  })
-  if (wrote) {
-    emitStewardChanged('decision', run.projectId)
-  }
 }
 
 /** The external trigger a due day slot mints (§4.1): `externalId` is the origin key itself. */

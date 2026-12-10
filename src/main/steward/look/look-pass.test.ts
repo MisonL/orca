@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RouterTrigger, StewardRunOutcome } from '../../../shared/steward-m3-types'
 import { makeStore } from '../router/runner.test-support'
+import { addStewardChangeListener } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import { runLookPassOnce, startLookScan } from './look-pass'
 
@@ -230,6 +231,65 @@ describe('look pass', () => {
         .sort()
     ).toEqual(['note', 'stalled'])
     expect(store.getRun('alive')?.state).toBe('running')
+  })
+
+  it('reports a stop whose exit never came once the margin passes, without a second kill', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'gone', 'running')
+    const { input } = inputFor(store, {
+      stopRun: async () => ({ stopped: true, ptyKilled: false, ptyStopVerdict: 'unverifiable' })
+    })
+
+    vi.setSystemTime(NOW + 11 * MINUTE)
+    await runLookPassOnce(input)
+    expect(
+      store.listEvents('gone').filter((event) => event.kind === 'watchdog-terminated')
+    ).toHaveLength(1)
+    expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['note'])
+
+    vi.setSystemTime(NOW + 21 * MINUTE)
+    await runLookPassOnce(input)
+    // The kept record makes every later pass skip the stop; the stall report must live in that skip.
+    expect(
+      store
+        .listProjectEvents('p1')
+        .map((event) => event.kind)
+        .sort()
+    ).toEqual(['note', 'stalled'])
+    expect(
+      store.listEvents('gone').filter((event) => event.kind === 'watchdog-terminated')
+    ).toHaveLength(1)
+    await runLookPassOnce(input)
+    expect(store.listProjectEvents('p1')).toHaveLength(2)
+  })
+
+  it('announces the pause it writes, once per pause generation', async () => {
+    const store = makeStore()
+    project(store)
+    store.noteLookRun('p1', NOW)
+    const { input } = inputFor(store)
+    const projectEmits: string[] = []
+    const unsubscribe = addStewardChangeListener((scope, projectId) => {
+      if (scope === 'project' && projectId === 'p1') {
+        projectEmits.push(scope)
+      }
+    })
+    try {
+      for (let i = 0; i < 10; i++) {
+        run(store, `failure:${i}`, 'failed')
+        await runLookPassOnce(input)
+      }
+      await runLookPassOnce(input)
+      expect(store.getLookState('p1')).toMatchObject({ failureStreak: 10, pausedAt: NOW })
+      // The view never polls: without this push the pause stays invisible to a person.
+      expect(projectEmits).toHaveLength(1)
+      // A later pass finds the same generation, writes no row, and pushes nothing.
+      await runLookPassOnce(input)
+      expect(projectEmits).toHaveLength(1)
+    } finally {
+      unsubscribe()
+    }
   })
 
   it('waits for slow acceptance and then clears rather than latching a false failure', async () => {
