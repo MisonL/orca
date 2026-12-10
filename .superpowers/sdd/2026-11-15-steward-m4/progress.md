@@ -3122,3 +3122,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 5 个变异全部只红预期用例；受影响三目录 44 文件 **492/492**；changed-quality 0；tc:node 19,909 文件 0 错。
 
 **裁定（不改）**：⑥**审计语义 Minor**——submit 已成功但 `markTriggerDelivered` 丢失且跨过午夜的行，次日被 expire 记成 skipped/expired，账本对一次真实投递误报「从未送达」。仅审计面、不会重放旧日槽；生产 pass 为单定时器串行，跨午夜同分钟的并行 pass 在生产不存在，实际窗口 = submit 落定到 mark 落盘之间进程恰好死亡。要修的代价是在清扫里 join decisions 换回「accepted 且无 decision」启发式，成本大于收益，维持现状。⑦**`ORCA_STEWARD_RUN` 信任模型残留**——worker 仍可借同项目另一 open look run 的 runId 落建议；与 spec §4.3「CLI 层是误操作防线、非对抗性强制」同类，F2 只收紧了 task 半边（账本裁定），维持。**未 push、未提 PR**。
+
+### 第九十四批补充 5（2026-12-10，真机探针：restricted 的写盘拦截力——用户「同意」授权）
+
+**问题**（spec §4.3 启用前门项）：`restricted` 是否在真实宿主上真的挡住写盘。机制面：restricted → `claude --permission-mode default`（dispatch-plan.ts:108），env 仅 `ORCA_STEWARD_RUN`/`ORCA_STEWARD_TASK`，steward 不注入任何 allow 规则，PreToolUse 只为取证（pre-tool-use-wiring.ts:1-40）、不做准入。
+
+**实测（本机 claude 2.1.335 + 本机真实用户设置）**：
+
+- CLI 帮助的 `--permission-mode` choices 已不含 `default`（2.1.335 列为 acceptEdits/auto/bypassPermissions/manual/dontAsk/plan），但该值仍被接受（旧别名）。**风险留档**：若将来移除别名，restricted 派发会以启动失败/未映射形态坏掉（recovery 的 argv 检查会读到 unknown）。
+- print 臂：Bash `touch` → `permission_denials` 记录、文件未创建；Write → 拒两次（重试仍拒）、文件未创建。对照 `--permission-mode acceptEdits` + Write → 文件落地。⇒ 拦截来自权限模式本身，且该旗标覆盖本机 settings 的 `defaultMode: acceptEdits`。
+- TUI 臂（真实 look 形态：pty 交互 claude，python pty 驱动；tmux 本机未装）：写前触发交互权限对话框（"Do you want to create written3.txt? 1. Yes 2. Yes, and switch to accept edits 3. No"），无人应答则 45s 观察窗内文件始终不存在。
+
+**结论**：§4.3 的探针问题成立——restricted 在真实宿主上确实挡住写盘（fail-closed）。
+
+**启用前注意（本次新发现，需 owner 决策）**：同一闸也拦 look 自己的 Bash（`orca steward verify` / `orca steward suggest` 均经 Bash）与报告 Write；宿主没有任何应答者（steward 无 auto-answer 机制，本机设置也无 steward 命令的 allow 规则）。因此当前形态下真实 look 会停在第一个权限对话框直到 10 分钟清醒上限被杀，连续 10 次后项目自动暂停——fail-safe 但零产出。启用 look-around 前需二选一：①宿主 claude 设置加最小 allowlist（`Bash(orca steward verify:*)`、`Bash(orca steward suggest:*)`、报告路径的 Edit 规则）；②提供应答权限提示的机制。属宿主配置/产品口径，留 owner。
+
+**过程与清理**：探针为两次匿名 print 会话 + 一次 TUI 会话（本机 claude 真实用量，量小）；结束后进程已收，restricted 两个写目标核验未创建、acceptEdits 对照文件存在。证据：`/tmp/probe-r.json`（Bash 拒）、`/tmp/probe-r2.json`（Write 拒）、`/tmp/probe-s.json`（对照落地）、`/tmp/probe-tui.log`（交互对话框）。**未 push、未提 PR**。
