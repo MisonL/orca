@@ -168,6 +168,29 @@ describe('orca steward suggest', () => {
     expect(withLedger((store) => store.listSuggestions('p1'))).toHaveLength(1)
   })
 
+  // Final review F2: the run row is the identity. An environment naming another project's look task
+  // must not move the suggestion there — the worker can set any env, and identity comes from the
+  // ledger, not from the process.
+  it("keeps the run row's own task when the environment names another project's look task", async () => {
+    const { runId } = seedLookRun()
+    withLedger((store) => {
+      store.upsertProject({ id: 'p2', worktreeId: 'w2', kind: 'git', permissionLevel: 'standard' })
+      store.createTask({
+        id: 't2',
+        projectId: 'p2',
+        goal: 'the other project’s look',
+        acceptance: '{}',
+        source: 'look-around'
+      })
+    })
+    process.env[STEWARD_RUN_ENV] = runId
+    process.env[STEWARD_TASK_ENV] = 't2'
+
+    expect(await runSuggest(flagsOf())).toBeUndefined()
+    expect(withLedger((store) => store.listSuggestions('p2'))).toEqual([])
+    expect(withLedger((store) => store.listSuggestions('p1'))).toMatchObject([{ runId: 'r1' }])
+  })
+
   it('refuses a task that is not a look, naming the reason on stderr', async () => {
     const { runId, taskId } = seedLookRun({ source: '' })
     process.env[STEWARD_RUN_ENV] = runId

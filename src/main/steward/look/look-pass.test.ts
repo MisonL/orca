@@ -99,6 +99,8 @@ describe('look pass', () => {
     await runLookPassOnce(input)
     expect(submitted).toMatchObject([{ source: 'look-around', originKey: 'look:p1:2026-12-09' }])
     expect(store.listTriggersByOrigin('p1', 'look:p1:2026-12-09')).toHaveLength(1)
+    // The delivered row ends `accepted` (IM's rule): only a resolved handoff turns it over.
+    expect(store.getTrigger('look:p1:2026-12-09')?.state).toBe('accepted')
     expect(store.listRuns()).toEqual([])
     expect(store.getLookState('p1')?.failureStreak ?? 0).toBe(0)
     vi.setSystemTime(new Date(2026, 11, 12, 12))
@@ -107,6 +109,55 @@ describe('look pass', () => {
       'look:p1:2026-12-09',
       'look:p1:2026-12-12'
     ])
+  })
+
+  // Final review F3: the day's row is recorded before the router is asked, so a crash or a throwing
+  // submit between the write and the claim leaves a `delivery-pending` row — the next pass must
+  // redeliver it instead of burning the day silently.
+  it('redelivers a day slot whose handoff never resolved, and only once', async () => {
+    const store = makeStore()
+    project(store)
+    const originKey = 'look:p1:2026-12-09'
+    store.recordTrigger({
+      id: originKey,
+      projectId: 'p1',
+      source: 'look-around',
+      externalId: originKey,
+      originKey,
+      summary: 'look',
+      state: { kind: 'delivery-pending' },
+      at: NOW
+    })
+    const { input, submitted } = inputFor(store)
+
+    await runLookPassOnce(input)
+
+    expect(submitted).toMatchObject([{ source: 'look-around', originKey }])
+    expect(store.getTrigger(originKey)?.state).toBe('accepted')
+    // Delivered now; later passes leave it alone.
+    await runLookPassOnce(input)
+    expect(submitted).toHaveLength(1)
+  })
+
+  it('never redelivers a day slot the router already took', async () => {
+    const store = makeStore()
+    project(store)
+    const originKey = 'look:p1:2026-12-09'
+    store.recordTrigger({
+      id: originKey,
+      projectId: 'p1',
+      source: 'look-around',
+      externalId: originKey,
+      originKey,
+      summary: 'look',
+      state: { kind: 'accepted' },
+      at: NOW
+    })
+    const { input, submitted } = inputFor(store)
+
+    await runLookPassOnce(input)
+
+    expect(submitted).toEqual([])
   })
 
   it('waits for slow acceptance and then clears rather than latching a false failure', async () => {

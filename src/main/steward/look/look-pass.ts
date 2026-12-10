@@ -135,6 +135,23 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       // Merging is the router's own decision: its snapshot reads the origin claims.
       inFlightTaskId: null
     })
+    if (admitted.state.kind !== 'accepted') {
+      store.recordTrigger({
+        id: originKey,
+        projectId: project.id,
+        source: LOOK_AROUND_SOURCE,
+        externalId: originKey,
+        originKey,
+        summary: LOOK_SUMMARY,
+        state: admitted.state,
+        at: now
+      })
+      continue
+    }
+    // IM's delivery rule (§4.1's dedupe, same contract): the row is durably recorded *pending* and
+    // only a resolved handoff turns it `accepted`. A crash or a throwing submit between the write
+    // and the router's claim leaves a `delivery-pending` row the next pass redelivers — recording
+    // `accepted` up front burned the day silently (final review F3).
     const recorded = store.recordTrigger({
       id: originKey,
       projectId: project.id,
@@ -142,14 +159,15 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       externalId: originKey,
       originKey,
       summary: LOOK_SUMMARY,
-      state: admitted.state,
+      state: { kind: 'delivery-pending' },
       at: now
     })
-    if (admitted.state.kind !== 'accepted' || !recorded.recorded) {
+    if (!recorded.recorded && recorded.state !== 'delivery-pending') {
       continue
     }
     summary.fired.push(originKey)
     await input.submit(lookTriggerOf(project.id, originKey))
+    store.markTriggerDelivered(originKey)
   }
 
   // A day slot is spent at the run's own start, not at its end (§4.4): a look that fails still used

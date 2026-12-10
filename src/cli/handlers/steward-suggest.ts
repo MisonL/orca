@@ -1,18 +1,19 @@
 import { existsSync } from 'node:fs'
 import type { HandlerContext } from '../dispatch'
 import { openLedgerDatabase } from '../../main/steward/ledger/open-ledger'
-import { STEWARD_RUN_ENV, STEWARD_TASK_ENV } from '../../main/steward/ledger/record-launch'
+import { STEWARD_RUN_ENV } from '../../main/steward/ledger/record-launch'
 import { ledgerStoreOn } from '../../main/steward/ledger/store'
 import type { SuggestionWriteResult } from '../../main/steward/ledger/store-suggestions'
 import { stewardLedgerPath } from './steward'
 
 /**
- * `orca steward suggest` (M5 §4.7): the worker-side half of a look. The run and the task come from
- * the environment a dispatch writes into the worker's terminal (`ORCA_STEWARD_RUN` /
- * `ORCA_STEWARD_TASK`), the ledger is the owner's own file, and the write is the store's one
- * transaction — identity, the run's open outcome, the per-run budget, the key window and
- * secret-like text are all judged there, so this handler only refuses what it can see and relays
- * the store's reason for the rest.
+ * `orca steward suggest` (M5 §4.7): the worker-side half of a look. The run comes from the
+ * environment a dispatch writes into the worker's terminal (`ORCA_STEWARD_RUN`); the task is read
+ * from the run's own ledger row, never from the process — `ORCA_STEWARD_TASK` is a hint the worker
+ * could rewrite, and identity is the ledger's to say (final review F2). The ledger is the owner's
+ * own file, and the write is the store's one transaction — identity, the run's open outcome, the
+ * per-run budget, the key window and secret-like text are all judged there, so this handler only
+ * refuses what it can see and relays the store's reason for the rest.
  */
 
 /** A refusal exits 2 — nothing was written — and the reason is one line on stderr. */
@@ -46,9 +47,8 @@ export async function runSuggestCommand(ctx: HandlerContext): Promise<void> {
   try {
     const run = store.getRun(runId)
     if (run !== null) {
-      const taskEnv = process.env[STEWARD_TASK_ENV] ?? ''
       result = store.suggestForRun({
-        taskId: taskEnv === '' ? run.taskId : taskEnv,
+        taskId: run.taskId,
         runId,
         ...fields,
         now: Date.now()
