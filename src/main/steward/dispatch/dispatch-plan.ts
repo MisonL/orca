@@ -232,7 +232,11 @@ export function buildStewardCreateOptions(
   const agentArgs = buildStewardAgentArgv(input, input.runId)
   const argv = [STEWARD_AGENT_COMMAND, ...agentArgs]
   const env = { [STEWARD_RUN_ENV]: input.runId, [STEWARD_TASK_ENV]: input.taskId }
-  const command = buildShellCommandFromArgv(argv, shell)
+  // The terminal hosts the agent inside a persistent interactive shell; on a real host the shell
+  // returned to its prompt the moment the agent exited and the pty outlived the run until the
+  // watchdog (measured 2026-12-11). `; exit` ends the shell with the agent, so the pty closes and
+  // the run settles on its own exit. The token recipe stays untouched — recovery still replays argv.
+  const command = `${buildShellCommandFromArgv(argv, shell)} ; exit`
   return {
     cwd: input.cwd,
     env,
