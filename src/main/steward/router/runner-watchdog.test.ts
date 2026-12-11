@@ -17,7 +17,7 @@ const { NOW, makeRunner, seedTask, tick } = s
  * itself in the same write that records why — so its exit that follows carries no cause the router
  * could read as the agent's own.
  */
-function watchdogEnded(runId: string): RouterTrigger {
+function watchdogEnded(runId: string): Extract<RouterTrigger, { kind: 'run-ended' }> {
   seedTask(s.state.store, 1)
   s.state.store.startRun({
     id: runId,
@@ -65,6 +65,29 @@ describe('a run the watchdog stopped', () => {
     expect(s.state.dispatched).toHaveLength(1)
     expect(s.state.dispatched[0]).toMatchObject({ taskId: 't1', attemptOf: 'r1' })
     expect(s.state.store.listTasks()[0].attemptCount).toBe(2)
+  })
+
+  it('reads the kill through the label the host really puts on the exit', async () => {
+    // Stopping a run closes its terminal, so the exit the router is handed is labelled
+    // `operator_close` even though the ledger already holds the watchdog's own record of the kill
+    // (measured on macOS, 2026-12-11). The ledger outranks the label: this is still the failure path,
+    // retried while an attempt remains, not the operator close that ends the task.
+    // Mutation: let the escalation read only the trigger's cause → no retry is dispatched.
+    const r = makeRunner()
+    // The run was stopped, so the host's pty-exit report labels it `operator_close`; the ledger
+    // still holds the watchdog's record of the kill (measured on macOS, 2026-12-11).
+    // Keep the ledger the helper seeds (the watchdog record is the proof the snapshot reads).
+    const seeded = watchdogEnded('r1')
+    const trigger: Extract<RouterTrigger, { kind: 'run-ended' }> = {
+      ...seeded,
+      id: 'run:r1:pty-1:cause:operator_close',
+      cause: 'operator_close',
+      exitCode: 0
+    }
+    await r.submit(trigger)
+    expect(s.state.dispatched).toHaveLength(1)
+    // The operator close ends a task with a person's question; the watchdog's kill must not borrow it.
+    expect(s.state.store.getOutcome('r1')?.outcome).not.toBe('not-verified')
   })
 
   it('records the kill as a failure, never as an operator close', async () => {

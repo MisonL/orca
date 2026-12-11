@@ -65,7 +65,15 @@ export function escalationOf({ snapshot, trigger, draft }: RuleContext): Escalat
         detail: 'the trigger names a run the snapshot does not hold'
       }
     }
-    if (trigger.cause === 'operator_close' && reportOf(snapshot) === null) {
+    // Stopping a run closes its terminal, so a watchdog's kill is reported to the router as an
+    // `operator_close` exit (measured on macOS, 2026-12-11). The ledger's own record of the kill wins
+    // over the exit's label: this is the run the watchdog stopped (C-M4-22), so it keeps the failure
+    // path below — the retry while an attempt remains — rather than the operator's choice.
+    if (
+      trigger.cause === 'operator_close' &&
+      !snapshot.watchdogEnded &&
+      reportOf(snapshot) === null
+    ) {
       return {
         card: 'router-error',
         taskId,
