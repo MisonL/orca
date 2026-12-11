@@ -155,6 +155,31 @@ describe('readWorkerReportRead', () => {
     expect(readWorkerReportRead(store, run).report).toBeNull()
   })
 
+  it('keeps a risks list as the report it is', async () => {
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
+    // A plural key invites a list, and a worker's report whose only list-shaped field is `risks` is
+    // still the delivered report it claims to be: the items become one passage, nothing is dropped.
+    writeReport(run, {
+      runId: run.id,
+      summary: 'ok',
+      commands: [{ command: 'pnpm test', exitCode: 0 }],
+      risks: ['no remote', 'gh unavailable']
+    })
+    expect(readWorkerReportRead(store, run).report).toMatchObject({
+      risks: 'no remote\ngh unavailable'
+    })
+  })
+
+  it('rejects a risks list that is not all text', async () => {
+    const store = openTrackedStore()
+    const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
+    // Tolerating the list form is reading the field the worker wrote, not accepting anything: a list
+    // of non-text is a shape the judge has no way to render, so it stays no report.
+    writeReport(run, { runId: run.id, summary: 'ok', commands: [], risks: ['ok', 42] })
+    expect(readWorkerReportRead(store, run).report).toBeNull()
+  })
+
   it('writes one report event, however often it is read', async () => {
     const store = openTrackedStore()
     const run = seedRun(store, { id: 'r1', cwd: temporaryDirectory('steward-cwd-') })
@@ -404,5 +429,17 @@ describe('commandsMatch', () => {
   it('falls back to exact text when either side does not parse as a shell line', async () => {
     expect(commandsMatch("echo 'unclosed", "echo 'unclosed")).toBe(true)
     expect(commandsMatch("echo 'unclosed", 'echo unclosed')).toBe(false)
+  })
+
+  it('reconciles the mandated verify wrapper with the command the ledger records', () => {
+    // The dispatch asks for every acceptance command to run as `orca steward verify -- <cmd>`, and
+    // verify records the command it ran, without the wrapper. A report quoting the whole line the
+    // worker typed names that same command, so it hits the record.
+    expect(commandsMatch('orca steward verify -- git status', 'git status')).toBe(true)
+    expect(commandsMatch('orca steward verify -- node -e "a b"', "node -e 'a b'")).toBe(true)
+    // The reconciliation is for the mandated wrapper only, and it can never claim a command that was
+    // not recorded: strip first, then match on equal terms.
+    expect(commandsMatch('orca steward lint -- git status', 'git status')).toBe(false)
+    expect(commandsMatch('orca steward verify -- pnpm lint', 'pnpm test')).toBe(false)
   })
 })

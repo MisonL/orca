@@ -6,7 +6,7 @@ import {
 import type { CommandEvent, WorkerReport } from '../../../shared/steward-m3-types'
 import { parseWorkerReportFile } from '../../../shared/steward-m3-types'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
-import { stewardReportPath } from '../dispatch/dispatch-plan'
+import { stewardReportPath, VERIFY_WRAPPER } from '../dispatch/dispatch-plan'
 import type { LedgerReader, LedgerStore } from '../ledger/store'
 import type { StewardEvent, StewardRunSummary } from '../ledger/types'
 import { collectChangedFiles } from './changed-files'
@@ -200,8 +200,27 @@ const BEGIN_SENTINEL = 'steward-begin:'
  * shell-quoted form (`node -e 'process.exit(3)'`) while a report often quotes the raw text, so both
  * are tokenized with the host shell's rules and compared as token vectors; when either does not
  * parse as a shell line, the comparison falls back to exact text.
+ *
+ * A report may also quote the whole line the worker typed, which carries the `VERIFY_WRAPPER` the
+ * dispatch mandates; the ledger records the command behind that wrapper, so stripping it first is
+ * matching one command's two names, not loosening the rule: a report can only match a command that
+ * was actually recorded.
  */
 export function commandsMatch(reported: string, recorded: string): boolean {
+  return (
+    commandsMatchLine(reported, recorded) ||
+    commandsMatchLine(behindVerifyWrapper(reported), recorded)
+  )
+}
+
+/** The command behind `orca steward verify --`, or the report's text when it carries no wrapper. */
+function behindVerifyWrapper(reported: string): string {
+  const trimmed = reported.trim()
+  const prefix = `${VERIFY_WRAPPER.trimEnd()} `
+  return trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : reported
+}
+
+function commandsMatchLine(reported: string, recorded: string): boolean {
   if (reported === recorded) {
     return true
   }

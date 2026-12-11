@@ -125,8 +125,15 @@ function stewardDispatchSettings(cwd: string): string {
   })
 }
 
+/**
+ * The wrapper a dispatched run types in front of every acceptance command. The ledger records the
+ * command behind it, so the two forms name one fact — the evidence side reconciles them (see
+ * `commandsMatch`), and the prompt says which one a report must quote.
+ */
+export const VERIFY_WRAPPER = 'orca steward verify --'
+
 /** The one CLI form the evidence chain trusts: an acceptance command run through the ledger. */
-export const VERIFY_COMMAND = 'orca steward verify -- <cmd>'
+export const VERIFY_COMMAND = `${VERIFY_WRAPPER} <cmd>`
 
 /**
  * The flag each level a dispatch may request maps to. `full` is absent on purpose: a project at full
@@ -173,9 +180,11 @@ function stewardPrompt(input: DispatchTaskInput, runId: string): string {
       ? '这是只读任务：不要求改动文件，但每条验收标准仍然要有命令证据。'
       : '每条验收标准都要有命令证据；只改文档或注释不算产出。',
     `验收命令必须用 \`${VERIFY_COMMAND}\` 执行 —— 绕过它直接跑命令，这次产出会被判为未验证。`,
-    `结束时把报告写到 ${stewardReportPath(input.cwd, runId)}，内容为 ` +
-      '{"runId","summary","commands":[{"command","exitCode"}],"risks"}；' +
-      `runId 必须是 ${runId}，commands 里的每条命令要和实际执行的原串一致。`
+    `结束时把报告写到 ${stewardReportPath(input.cwd, runId)}。报告是一个 JSON 对象：` +
+      '{"runId":"…","summary":"…","commands":[{"command":"…","exitCode":0}],"risks":"…"}；' +
+      `runId 必须是 ${runId}；summary 和 risks 都写成一段字符串（risks 不要用数组）；` +
+      `commands 里的 command 只写你交给 \`${VERIFY_COMMAND}\` 的那条命令本身，不带 \`${VERIFY_WRAPPER}\` 前缀——` +
+      '账本记录的就是去掉前缀后的那一条，带前缀会判为没有记录。'
   ].join('\n\n')
 }
 

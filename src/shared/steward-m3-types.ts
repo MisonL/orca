@@ -153,6 +153,21 @@ export type WorkerReport = {
  */
 export type WorkerReportFile = WorkerReport & { runId: string }
 
+/**
+ * The report's `risks` as the judge reads it: the declared string, or the list an agent reaches for
+ * when a plural key is all the prompt shows it — joined so every risk the worker named survives. A
+ * value that is neither is no text at all, and a report without readable risks text is no report.
+ */
+function risksAsText(value: unknown): string | null {
+  if (typeof value === 'string') {
+    return value
+  }
+  if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+    return value.join('\n')
+  }
+  return null
+}
+
 /** A report file's parsed value when it has the whole declared shape; null for anything else. */
 export function parseWorkerReportFile(value: unknown): WorkerReportFile | null {
   if (typeof value !== 'object' || value === null) {
@@ -160,10 +175,11 @@ export function parseWorkerReportFile(value: unknown): WorkerReportFile | null {
   }
   const file = value as Record<string, unknown>
   const commands = file.commands
+  const risks = risksAsText(file.risks)
   if (
     typeof file.runId !== 'string' ||
     typeof file.summary !== 'string' ||
-    typeof file.risks !== 'string' ||
+    risks === null ||
     !Array.isArray(commands) ||
     !commands.every(
       (entry: unknown) =>
@@ -179,7 +195,7 @@ export function parseWorkerReportFile(value: unknown): WorkerReportFile | null {
     runId: file.runId,
     summary: file.summary,
     commands: commands as { command: string; exitCode: number }[],
-    risks: file.risks
+    risks
   }
 }
 
