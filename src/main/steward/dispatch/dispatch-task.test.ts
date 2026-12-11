@@ -452,11 +452,7 @@ describe('dispatchTask: 先记账再启动', () => {
     })
     const parsed = tokenizeStartupCommand(opts.command, SHELL)
     expect(parsed.ok).toBe(true)
-    // 命令尾的 `; exit` 是发行 shell 的语法、不是 argv：agent 退出后 shell 必须跟着退，
-    // 否则 pty 拖到 watchdog（真机实测）。argv 本身逐 token 不动。
-    const tokens = parsed.ok ? parsed.tokens : []
-    expect(tokens.slice(-2)).toEqual([';', 'exit'])
-    expect(tokens.slice(0, -2)).toEqual(opts.argv)
+    expect(parsed.ok && parsed.tokens).toEqual(opts.argv)
     // 进程要拿到的标记就是账本里那条 run 的 id（不是别的、也不是空）
     expect(opts.env.ORCA_STEWARD_RUN).toBe(s.listRuns()[0].id)
     expect(opts.env.ORCA_STEWARD_TASK).toBe(base.taskId)
@@ -533,7 +529,10 @@ describe('dispatchTask: 先记账再启动', () => {
   it('runs claude one-shot, so a finished run ends by itself', () => {
     // 真机（macOS 10.0.89.120，2026-12-11）：交互式 TUI 答完提示就停在输入框等下一次输入，
     // 每次派发都要等 10 分钟 watchdog 来收尸——已完成的工作全被记成 failed。`-p` 让会话做完
-    // 即退，pty 以 exited 收尾、run 才能以 finished 结算。
+    // 即退。pty 何时退出另说：这台宿主的 wrapped pty 只报 code，零值按设计不可证明
+    // （terminal-exit-cause: zero cannot distinguish a clean exit from a signal），所以 run 仍由
+    // watchdog 以可证明的 operator_close 收口——` ; exit` 会让 shell 先死、留下 unknown 退出，
+    // 实测反而把 run 卡成 in-flight 直到重启，故不用。
     const argv = buildStewardAgentArgv({ ...base, permission: 'restricted' }, RUN_ID)
     expect(argv.at(-2)).toBe('-p')
     expect(argv.at(-1)).toContain('目标：')
@@ -541,21 +540,6 @@ describe('dispatchTask: 先记账再启动', () => {
     expect(argv.slice(0, 4)).toEqual(['--permission-mode', 'default', '--settings', argv[3]])
     const standardArgv = buildStewardAgentArgv({ ...base, permission: 'standard' }, RUN_ID)
     expect(standardArgv.at(-2)).toBe('-p')
-  })
-
-  it('ends the hosting shell with the agent, so the pty does not outlive the run', () => {
-    // 同一台真机：终端是一个驻留的交互 shell 托管 agent（探针实测 claude 34 秒退出后回到
-    // `bash-3.2$` 提示符），pty 不死就永远等 watchdog。命令尾附 `; exit` 让 shell 随 agent
-    // 一起结束；argv 里的 token 不动，recipe 仍逐 token 可回放。
-    const opts = buildStewardCreateOptions({
-      ...input({ permission: 'restricted' }),
-      runId: RUN_ID,
-      preAllocatedHandle: `${PRE_HANDLE}-2`
-    })
-    expect(opts.command.endsWith('; exit')).toBe(true)
-    expect(opts.launchConfig.agentCommand).toBe(opts.command)
-    expect(opts.argv).not.toContain('exit')
-    expect(opts.agentArgs).not.toContain('exit')
   })
 })
 
