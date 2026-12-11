@@ -3180,3 +3180,29 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 真机组合探针（机器级规则已删、仅靠 `--settings`）：cwd=临时 worktree、`--permission-mode default --settings <产品同构 JSON>`——`orca steward verify -- true` 0 denial、绝对路径报告 Write 落地、对照 `touch` 拒且无文件。**产品形态独立成立**。
 
 **未 push、未提 PR**（按历次纪律，推送需单独明确授权）。
+
+### 第九十四批补充 8（2026-12-11，macOS 测试机 10.0.89.120 真机排练：`--settings` 注入端到端验证 + 权限闸根因 + 报告契约缺陷）
+
+**背景**：用户「你的开发构建版本，在macOS测试机10.0.89.120上测试验证」（授权在测试机启停 dev 实例排练 look）。目标：一次完整的 look 成功收敛——报告落地、建议入账、run 结算、连败清零。
+
+**根因 A（此前全部失败的真实原因）**：look 派发以 `--permission-mode default` 交互式 TUI 运行；产品注入的 `--settings` 四条 allow 只覆盖 verify/suggest/报告 Write。模型凡执行其他命令——`orca steward --help`、或自己加的 `; echo "EXIT=$?"` 尾巴——都弹交互式权限对话框（"Do you want to proceed? ❯ 1. Yes"），无人应答，transcript 冻结在该 tool_use 无 tool_result，直到 10 分钟 look-timeout watchdog 停路。另有两小时级误导源：`permissions.disableAutoMode: true` 非法（schema 要字符串 `"disable"`）时 claude 2.1.341 **整份 settings 跳过**；settings 有效时 **settings env 优先于进程 env**。探针证明 `Bash(echo:*)` 补上复合尾巴缺口后，run `9d8e7c68` 13 个 tool_use 全部执行、0 次权限弹窗（该 run 6 分钟处被我 `orca terminal close` 误杀——教训：`connected orphaned` 的终端是活的，不是死终端）。
+
+**根因 B（-p 缺失：每个 run 都拖到 watchdog）**：run `bddd8b46` 契约全走通（19 命令入账、3 建议、报告 4459 字节），但 run 终态 failed。主会话 transcript 实证：模型 20:55:18 已完成并说 Done，之后零 API、零 transcript，pty 却活到 watchdog（21:01:13）。探针（产品同款 recipe、tty stdin）34 秒干净退出后回到 `bash-3.2$`——**派发终端是驻留交互 shell 托管 claude，claude 答完提示即退，shell 回到提示符，pty 不死**。修复：argv 增加 `-p`（一次性模式，做完即退；非白名单工具变成 fail-closed 拒绝——无人应答对话框）。`-p` 下所有 run 完成时间缩到 5-7 分钟。
+
+**根因 C（`; exit` 实验：撤销）**：给 launch 命令加 ` ; exit` 让 shell 随 claude 退出，pty 确实关了（run `f7dd3d30`：21:35:04 session-exited），但**这台宿主 wrapped pty 只报 code 0，而 cause 分类器按设计拒绝零值**（"zero cannot distinguish a clean exit from a signal"）→ `cause=unknown` → `provesTheExit` 判未证明 → 决策 681 "the run ended without a provable cause (unknown)"，run 留 in-flight；watchdog 的二次停止对死会话无法收口，cap+余量后写 **`stalled` 系统健康卡**（21:50:54，id 2，防呆机制按设计运作）；直至重启 boot 恢复（recovery 重放 22:04:24-25 → 超帽 → watchdog 二次停止 → failed 22:04:27）才收口。in-flight 期间该项目的 look 全停。**结论：此宿主唯一可证明的收口是 watchdog 的 operator_close 停止；` ; exit` 撤销（3605e4ea20），`-p` 保留**。
+
+**根因 D（报告契约形状错配）**：`parseWorkerReportFile` 要求 `risks` 为字符串，prompt 只给 `{"runId","summary","commands":[{"command","exitCode"}],"risks"}` 不标类型 → 模型按复数键写数组 → 合法交付被判"没有报告"；同契约第二道墙：报告引用 `orca steward verify -- git status` 而账本记录内层 `git status`，`commandsMatch` 全数判"无记录"。慢模型上周期性把 look 拖进 10 连败自动暂停。修复（92bf2cf05a）：读取器接 `risks` 字符串数组（join `\n`，其余形状照拒）；`commandsMatch` 先剥 `orca steward verify --` 包装再比对（只剥这一种前缀，绝不可能凭空匹配未记录命令）；prompt 明示形状、risks 字符串形态、及"只写 verify 后那条命令本身"。
+
+**根因 E（watchdog 被记成 operator close）**：停路关终端，pty 退出报 `cause operator_close`，escalation 的 operator_close 分支先命中 → watchdog 停的 run 拿到 operator close 的终局（含误导 detail："the operator closed the run and it left no report to verify"——事件明明是 look-timeout、盘上明明有报告）。修复（00eec0ae77）：该分支以 `!snapshot.watchdogEnded` 设闸，账本自己记录的 kill 压过退出标签。
+
+**修复验证（全部本机，提交均在 feat/steward-m4、未 push）**：
+
+- 92bf2cf05a 报告契约（reader/matcher/prompt）+ 测试；00eec0ae77 watchdog 归属 + 测试；9293973650 "写完报告即结束"契约句；72ee550cd6 `-p` 一次性派发 + 测试；5b48ff9799 ` ; exit`（已被 3605e4ea20 撤销，revert 说明了 unknown-cause 的完整实测链）。
+- 红→绿：evidence.test 新增 3 用例（risks 数组接受/非字符串拒绝、wrapper 前缀调和）；runner-watchdog 新增"operator_close 标签下的 watchdog 击杀仍走失败/重试路径"；dispatch 新增 `-p` 旗标次序。变异 4/4 精准击杀（各只红目标用例、cp+sha256 字节还原）：evaluate-escalation 去掉 `!watchdogEnded`、steward-m3-types 去掉数组臂、evidence 的 behindVerifyWrapper 恒等、dispatch-plan 去掉 `-p`。
+- 回归：`src/main/steward` 130 文件 **1423/1423**；tc:node 19,909 文件 0 错；changed-quality 0（基线各自前一笔提交）。真机 dump `agent_args` 实证 `'…"]}}' '-p' '目标：…'` 与新 prompt 句在场。
+
+**最终收敛证据（run 576cc794，修复后第一轮）**：报告解析成功（`report` 事件入账）、26 命令全部命中、risks 为字符串、独立验收会话 `{"verdict":"accept"}`、决策 `accept-report`、**outcome `evidence-passed`**、**零卡片**、**failureStreak 0**、day claim 释放。模型行为差异（91cb58a3）：独立验收判 accept 但第三条 `evidenceRef: null`，机器侧 fail-closed（"cites no command event"）→ outcome failed、streak +1——验收法官的引用纪律属模型方差，机制本身按设计工作。
+
+**环境事实（测试机）**：SASE agent 拦 claude.exe 明文 HTTP（连回环都拦）、TLS 放行 → 本地 TLS 中转（127.0.0.1:18444，自签证书 SAN，截流到 /tmp/relay-req-*.json）→ SSH -R 隧道 18445 → 开发机 new-api 13000；LAN 10.0.90.0/24 间歇 EHOSTUNREACH。dev 实例 `pnpm dev`（qdm，`~/orca`，`~/Downloads/orca-setup/run-dev.sh`，日志 /tmp/orca-dev.log），acceptance 实例 `~/accept` 全程未触碰。日预算：项目 20/日、全局 200。fixture 重置：删当日 trigger/decision 行 + look_state 清 lastLookAt/failureStreak/paused，lastClassifiedRunId 钉到最新已分类 run（置 NULL 会重放历史失败，实测 1→2）。
+
+**遗留（owner 项）**：①此宿主 run 的进程状态必然经 watchdog→failed（wrapped pty 无法证明自然退出），业务结论由 outcome 层承载（evidence-passed）；若要在进程层也变绿，需宿主侧让 wrapped spawn 报告子进程状态，或 router 层改收口口径（C-M4-22 领域，需设计评审）。②验收法官的 evidenceRef 引用纪律（模型方差）是否在 acceptance prompt 里再收紧。③`Bash(echo:*)` 用户级规则仍是排练脚手架：产品 allowlist 不含它（echo 可重定向写盘，放宽即破坏只读面）；模型写复合尾巴时在 -p 下会被拒（不再挂起），属可接受边界。④测试机用户设置里我加的 `Bash(orca steward:*)`/`Bash(echo:*)` 两条排练规则是否回滚，留用户决定。
