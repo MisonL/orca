@@ -95,6 +95,7 @@ const STEWARD_AGENT_COMMAND = 'claude'
 
 const PERMISSION_MODE_FLAG = '--permission-mode'
 const SETTINGS_FLAG = '--settings'
+const PRINT_MODE_FLAG = '-p'
 const FULL_ACCESS_FLAG = '--dangerously-skip-permissions'
 
 /**
@@ -191,8 +192,12 @@ function stewardPrompt(input: DispatchTaskInput, runId: string): string {
 
 /**
  * The arguments a dispatched claude starts with: the permission flag first, then the run's own
- * settings allowlist, then the task prompt as one token. Returned as tokens, not as a string — the
- * string form is what the ledger keeps, and the two must not be confused (§0 #34).
+ * settings allowlist, then `--print` — one-shot, so the session ends by itself when the work does;
+ * an interactive TUI answers the prompt and then waits for the next one, which on a real host left
+ * every finished run to be reaped by the watchdog as a failure (measured 2026-12-11). The task
+ * prompt stays the last token. In print mode an un-allowlisted tool is a fail-closed denial the
+ * agent can read and adapt to — there is nobody to answer a dialog anyway. Returned as tokens, not
+ * as a string — the string form is what the ledger keeps, and the two must not be confused (§0 #34).
  */
 export function buildStewardAgentArgv(input: DispatchTaskInput, runId: string): string[] {
   const mode = permissionModeFor(input.permission)
@@ -206,6 +211,7 @@ export function buildStewardAgentArgv(input: DispatchTaskInput, runId: string): 
     mode,
     SETTINGS_FLAG,
     stewardDispatchSettings(input.cwd),
+    PRINT_MODE_FLAG,
     stewardPrompt(input, runId)
   ]
 }

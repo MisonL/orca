@@ -525,6 +525,19 @@ describe('dispatchTask: 先记账再启动', () => {
       ])
     ).toBe('default')
   })
+
+  it('runs claude one-shot, so a finished run ends by itself', () => {
+    // 真机（macOS 10.0.89.120，2026-12-11）：交互式 TUI 答完提示就停在输入框等下一次输入，
+    // 每次派发都要等 10 分钟 watchdog 来收尸——已完成的工作全被记成 failed。`-p` 让会话做完
+    // 即退，pty 以 exited 收尾、run 才能以 finished 结算。
+    const argv = buildStewardAgentArgv({ ...base, permission: 'restricted' }, RUN_ID)
+    expect(argv.at(-2)).toBe('-p')
+    expect(argv.at(-1)).toContain('目标：')
+    // 旗标次序不变：mode 居首、settings 紧随，-p 只插在 prompt 之前。
+    expect(argv.slice(0, 4)).toEqual(['--permission-mode', 'default', '--settings', argv[3]])
+    const standardArgv = buildStewardAgentArgv({ ...base, permission: 'standard' }, RUN_ID)
+    expect(standardArgv.at(-2)).toBe('-p')
+  })
 })
 
 describe('dispatchTask: 准入', () => {
