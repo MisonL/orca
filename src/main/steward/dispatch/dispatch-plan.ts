@@ -184,7 +184,8 @@ function stewardPrompt(input: DispatchTaskInput, runId: string): string {
       '{"runId":"…","summary":"…","commands":[{"command":"…","exitCode":0}],"risks":"…"}；' +
       `runId 必须是 ${runId}；summary 和 risks 都写成一段字符串（risks 不要用数组）；` +
       `commands 里的 command 只写你交给 \`${VERIFY_COMMAND}\` 的那条命令本身，不带 \`${VERIFY_WRAPPER}\` 前缀——` +
-      '账本记录的就是去掉前缀后的那一条，带前缀会判为没有记录。'
+      '账本记录的就是去掉前缀后的那一条，带前缀会判为没有记录。' +
+      '写完报告就结束：报告落盘后不要再运行任何命令，直接结束本次任务。'
   ].join('\n\n')
 }
 
