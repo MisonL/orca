@@ -3242,3 +3242,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - **两条历史遗留**维持前批裁决（进程态 vs 业务结论、skip 文案等），不变。
 
 **验证汇总**：三笔提交 `f7c0f8af96` / `45b19325ba` / `d0ebb94510`；steward 全目录 1427/1427；tc:node 19,910 文件 0 错；oxfmt 过；changed-quality 0（基线 d0748efd5f，15 文件 0 新发现）。**仍未 push**（累计 13 笔）。
+
+### 第九十四批补充 11（2026-12-14，部署到测试机 + 真机验证收敛 + unknown-cause 死路修复）
+
+**部署（测试机 10.0.89.120，qdm）**：增量 bundle `3605e4ea20..feat/steward-m4` → 测试机仓新建 `deploy-20261214`，HEAD `4f9d68fe`。profile 设置在 app 停止后离线改：`profiles/local-default/profile-state.db` 的 `profile_state_documents`（domain='settings'）payload 为 `{"enabled": true, "cadence": "daily", "awakeCapMinutes": 15}`，按 `content_hash = sha256(payload utf8)` 重算哈希并同时抬升该 domain 的 revision（12）与全局 meta revision（231）；改前整份备份 `/tmp/profile-backup-20261214/`。
+
+**daemon 启动失败（已修）**：重启 app 后 "Daemon startup timed out" → 上一轮 daemon 非正常退出留下的旧 `daemon-v55.sock`（inode 已换）挡住了新 daemon；删 socket 重启，50 秒内起来。记录：痕迹型 socket 残留是这台宿主上 daemon 起不来的第一嫌疑。
+
+**演练里暴露的死路（cfb5aa69，已定性）**：daemon 掉到本地 PTY 回退后，watchdog 停路的退出标签是 `unknown`（daemon 在场时同一动作标签是 `operator_close`，12-11 实测）；`provesTheExit('unknown')` 为假 → 决策 4741 `interrupted`「the run ended without a provable cause (unknown)」→ outcome 永不结算、streak +1、当日 origin claim 被占（决策 4754 合并等待），下一轮 look 无从发起。**修复 `63718f6e01`**：账本自己的 kill 记录（`snapshot.watchdogEnded`）与可证明退出同等对待——escalation 的 unprovable 分支加 `&& !snapshot.watchdogEnded`，`rules.retryWanted` 同口径；新增两例（有报告 → `accept-report`；有剩余尝试 → `retry-run`），红→绿 + 变异击杀。cfb5aa69 本身维持 in-flight（不伪造结算）；排练夹具的当日 claim/trigger/decision 行人工清掉以恢复当日槽位。
+
+**真机收敛证据（run f41da159，部署后第一轮）**：21 条命令**全部**经 `orca steward verify --` 包装（transcript 里 `--help`、ledger、suggest 调用都不例外），全程 bypass=0（30s–960s 每次轮询）；报告 5833 字节（17:51 落盘）；run 在 ~960s 被停（awakeCapMinutes=15 生效，未按默认 10 分钟截断）；决策 4799 `accept-report|accept`；outcome **`evidence-passed`**；零卡片；failureStreak 归 0；`lastLookAt` 推进到 f41da159。
+
+**验证口径（用户 12-14 重申「以后不要在我本地跑了」）**：本轮起 vitest/typecheck 一律在 172.16.81.190 `~/orca-fork` 跑（bundle `d20e079f81..feat/steward-m4` fetch 到 `sync-20261214`，原工作树 110 个未提交改动 `git stash push -u` 暂存、验证后还原）。
+
+**未部署/未推**：`63718f6e01` 已提交未部署到测试机（daemon 在场路径走 `operator_close`，该修复不被这台宿主触发）；累计 16 笔未 push（`620d159f68`..`63718f6e01`），等待用户「同意推送」。
+
+**远端验证结果（172.16.81.190，`sync-20261214` @ `63718f6e01`）**：steward 目录 vitest 单 worker **1429/1429 passed**（208.97s，guard 进程树峰值 826MB、killed=0）——比本机上一轮 1427 多出的正是 `63718f6e01` 新增两例；`tsconfig.node.json`（bun）**19,910 文件 0 类型错**（40.83s）。两段 exit 均 0。验证后构建机已 `git checkout feat/steward-m4` + `git stash pop` 还原（110 个未提交改动原样回来，stash 已 drop）。
