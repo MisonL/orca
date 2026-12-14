@@ -2,6 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { isDurableDaemonScopeSupported } from './daemon-cgroup-scope'
 import { DAEMON_EXIT_ENDPOINT_OCCUPIED } from './daemon-endpoint-ownership'
+import { reclaimProvenDeadEndpoint } from './daemon-endpoint-reclaim'
 import type { DaemonEndpointIdentity } from './daemon-hello-protocol'
 import {
   spawnDaemonChildProcess,
@@ -25,6 +26,12 @@ export class DaemonEndpointUnavailableError extends Error {
     super(`Daemon could not take the endpoint: ${reason}`, options)
   }
 }
+
+/**
+ * The readiness budget expired without an answer. Kept as its own type because it is the one startup
+ * failure the launcher can try to repair: see `reclaimProvenDeadEndpoint`.
+ */
+export class DaemonStartupTimedOutError extends Error {}
 
 /** Startup cleanup failed; the child may still be alive. */
 class DaemonStartupCleanupError extends AggregateError {}
@@ -98,6 +105,29 @@ async function launchDaemonChildInEitherScope(
 }
 
 async function launchDaemonChildAttempt(
+  options: DaemonChildSpawnOptions,
+  useDurableScope: boolean
+): Promise<LaunchedDaemonChild> {
+  try {
+    return await launchDaemonChildAttemptOnce(options, useDurableScope)
+  } catch (error) {
+    if (!(error instanceof DaemonStartupTimedOutError)) {
+      throw error
+    }
+    // A stale endpoint from an unclean exit is the one timeout this side can fix: the daemon could
+    // not take a name nothing serves. Anything else (slow cold start, crash loop) is left alone.
+    if (!(await reclaimProvenDeadEndpoint(options.socketPath))) {
+      throw error
+    }
+    console.warn(
+      '[daemon] startup timed out over a proven-dead endpoint; reclaimed it and retrying once'
+    )
+    // A fresh nonce keeps the retry's pid record distinct from the failed attempt's.
+    return launchDaemonChildAttemptOnce({ ...options, launchNonce: randomUUID() }, useDurableScope)
+  }
+}
+
+async function launchDaemonChildAttemptOnce(
   options: DaemonChildSpawnOptions,
   useDurableScope: boolean
 ): Promise<LaunchedDaemonChild> {
@@ -219,7 +249,7 @@ async function launchDaemonChildAttempt(
     }
 
     timer = setTimeout(() => {
-      void fail(new Error('Daemon startup timed out'))
+      void fail(new DaemonStartupTimedOutError('Daemon startup timed out'))
     }, options.startupTimeoutMs ?? DAEMON_CHILD_STARTUP_TIMEOUT_MS)
 
     child.on('message', onReadyMessage)
