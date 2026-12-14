@@ -76,7 +76,7 @@ const ACCEPTANCE_CONTRACT = [
   'Rules:',
   '- Include exactly one entry per required criterion, using its text verbatim as `criterion`.',
   '- `verdict` is "accept" only when every criterion is met.',
-  '- `evidenceRef` must be the id of a command event listed below, or null when nothing supports it.',
+  '- `evidenceRef` must be the id of a command event listed below. Cite one for every criterion you mark `met`; null is only for `met: false`, where nothing supports it.',
   '- A line that ends in `(fence text removed)` had `UNTRUSTED` stripped out of what it quoted.',
   '',
   ...FENCED_MATERIAL_RULES
