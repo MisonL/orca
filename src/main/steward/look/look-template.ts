@@ -8,8 +8,8 @@ export const LOOK_AROUND_GOAL =
   'Look around the project, read-only: git status and the last day of git log, the open pull ' +
   'request and its checks, failing-test clues in the working tree and in recent run output, and ' +
   'what worktrees exist right now. Do not modify any file. Record at most 3 suggestions worth a ' +
-  "person's next click with `orca steward suggest --title … --why … --ask … [--link …]`; if " +
-  'nothing is worth it, just end.'
+  "person's next click by running `orca steward verify -- orca steward suggest --title … --why … " +
+  '--ask … [--link …]`; if nothing is worth it, just end.'
 
 export const LOOK_AROUND_CRITERIA: readonly string[] = [
   'the run changed no file (`git status` shows no new modifications)',
