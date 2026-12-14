@@ -10,7 +10,7 @@ import type {
 } from '../../../shared/steward-settings-types'
 import type { LedgerStore } from '../ledger/store'
 import { buildRunEndedTrigger, setRunExitNotifier } from '../run-lifecycle'
-import { notifyPreToolUse } from './pre-tool-use-wiring'
+import { notifyToolCallExecuted } from './tool-call-wiring'
 import { reconcileUnjudgedRuns, reportStalledClaims } from './reconcile-unjudged'
 import { clearRouterActions, setRouterActions, stopImHost } from './router-actions'
 import type { ImWriteBackHost } from './router-actions'
@@ -275,7 +275,7 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     // will stop this timer must be in the stack before anything else can fail.
     undo.push(() => clearInterval(stallTimer))
     stallTimer.unref()
-    undo.push(addAgentToolCallObserver(notifyPreToolUse))
+    undo.push(addAgentToolCallObserver(notifyToolCallExecuted))
   } catch (error) {
     teardown()
     session.dispose()

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openLedger, type LedgerStore } from '../ledger/store'
-import { bypassed, recordPreToolUse } from './hook-evidence'
+import { bypassed, recordToolCallBypass } from './hook-evidence'
 
 /**
  * The bypass check (design §2.3): a `Bash` call counts as going through verify only when the shell
@@ -151,12 +151,12 @@ describe('bypassed', () => {
   })
 })
 
-describe('recordPreToolUse', () => {
+describe('recordToolCallBypass', () => {
   it('attributes a bypass event to the run behind the pane', () => {
     const store = makeStore()
     seedRun(store, { id: 'r1', ptyId: 'pty-1' })
 
-    const result = recordPreToolUse({
+    const result = recordToolCallBypass({
       store,
       paneKey: 'pane-1',
       resolvePtyId: () => 'pty-1',
@@ -173,7 +173,7 @@ describe('recordPreToolUse', () => {
     const resolvePtyId = () => 'pty-1'
 
     expect(
-      recordPreToolUse({
+      recordToolCallBypass({
         store,
         paneKey: 'pane-1',
         resolvePtyId,
@@ -181,7 +181,7 @@ describe('recordPreToolUse', () => {
       })
     ).toEqual({ recorded: false })
     expect(
-      recordPreToolUse({
+      recordToolCallBypass({
         store,
         paneKey: 'pane-1',
         resolvePtyId,
@@ -189,7 +189,7 @@ describe('recordPreToolUse', () => {
       })
     ).toEqual({ recorded: false })
     expect(
-      recordPreToolUse({
+      recordToolCallBypass({
         store,
         paneKey: 'pane-unknown',
         resolvePtyId: () => 'pty-unknown',

@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LedgerStore } from '../ledger/store'
 import * as s from './runner.test-support'
-import { notifyPreToolUse } from './pre-tool-use-wiring'
+import { notifyToolCallExecuted } from './tool-call-wiring'
 
-/** The steward side of the tool-call fan-out: a Claude `Bash` call becomes a run's bypass evidence. */
+/**
+ * The steward side of the tool-call fan-out: a Claude `Bash` call that **ran** becomes a run's bypass
+ * evidence. Judged on the after half on purpose (measured 2026-12-14 on the macOS test machine): a
+ * call the permission layer denies fires `PreToolUse` and no Post event at all, so a recorder on the
+ * before half marks commands the run never executed — and the acceptance criterion speaks of
+ * executed commands. The probe hook log for a denied `bash -c 'echo denied-probe'` held exactly one
+ * line, `PreToolUse`.
+ */
 
 const PANE_KEY = 'tab-1:4e2a1f60-0000-4000-8000-000000000007'
 /** A running run on `pty-1`, in the file ledger `s.makeStore()` opens. */
@@ -35,29 +42,29 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('notifyPreToolUse', () => {
+describe('notifyToolCallExecuted', () => {
   it('is silent, not an error, when the ledger has not booted', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     panes.ptyFor.set(PANE_KEY, 'pty-1')
-    notifyPreToolUse({
+    notifyToolCallExecuted({
       source: 'claude',
       paneKey: PANE_KEY,
-      phase: 'before',
+      phase: 'after',
       tool: 'Bash',
       input: { command: 'pnpm test' }
     })
     expect(error).not.toHaveBeenCalled()
   })
 
-  it('records a Bash call that skipped verify as the bypass of the run behind the pane', () => {
+  it('records the call the worker really ran without verify as the bypass of its run', () => {
     const { store, runId } = makeRunningRun()
     const run = { id: runId }
     panes.ptyFor.set(PANE_KEY, 'pty-1')
 
-    notifyPreToolUse({
+    notifyToolCallExecuted({
       source: 'claude',
       paneKey: PANE_KEY,
-      phase: 'before',
+      phase: 'after',
       tool: 'Bash',
       input: { command: 'pnpm test' }
     })
@@ -70,22 +77,40 @@ describe('notifyPreToolUse', () => {
     })
   })
 
+  it('leaves a denied call alone: it never ran, so its line changed nothing', () => {
+    // Mutation: judge the before half again → this case goes red, and every denied attempt a worker
+    // makes (the natural `--help` probe) poisons a run that executed nothing outside verify.
+    const { store, runId } = makeRunningRun()
+    const run = { id: runId }
+    panes.ptyFor.set(PANE_KEY, 'pty-1')
+
+    notifyToolCallExecuted({
+      source: 'claude',
+      paneKey: PANE_KEY,
+      phase: 'before',
+      tool: 'Bash',
+      input: { command: 'orca steward --help' }
+    })
+
+    expect(store.listEvents(run.id).filter((event) => event.kind === 'evidence-bypass')).toEqual([])
+  })
+
   it('writes nothing for a call that went through verify, or for anything but Bash', () => {
     const { store, runId } = makeRunningRun()
     const run = { id: runId }
     panes.ptyFor.set(PANE_KEY, 'pty-1')
 
-    notifyPreToolUse({
+    notifyToolCallExecuted({
       source: 'claude',
       paneKey: PANE_KEY,
-      phase: 'before',
+      phase: 'after',
       tool: 'Bash',
       input: { command: 'orca steward verify -- pnpm test' }
     })
-    notifyPreToolUse({
+    notifyToolCallExecuted({
       source: 'claude',
       paneKey: PANE_KEY,
-      phase: 'before',
+      phase: 'after',
       tool: 'Read',
       input: { file_path: '/w/a.ts' }
     })
@@ -93,20 +118,13 @@ describe('notifyPreToolUse', () => {
     expect(store.listEvents(run.id).filter((event) => event.kind === 'evidence-bypass')).toEqual([])
   })
 
-  it('writes nothing for another agent, or for the after half of a call', () => {
+  it('writes nothing for another agent', () => {
     const { store, runId } = makeRunningRun()
     const run = { id: runId }
     panes.ptyFor.set(PANE_KEY, 'pty-1')
 
-    notifyPreToolUse({
+    notifyToolCallExecuted({
       source: 'codex',
-      paneKey: PANE_KEY,
-      phase: 'before',
-      tool: 'Bash',
-      input: { command: 'pnpm test' }
-    })
-    notifyPreToolUse({
-      source: 'claude',
       paneKey: PANE_KEY,
       phase: 'after',
       tool: 'Bash',
@@ -121,10 +139,10 @@ describe('notifyPreToolUse', () => {
     const run = { id: runId }
     panes.ptyFor.set(PANE_KEY, 'pty-nobody')
 
-    notifyPreToolUse({
+    notifyToolCallExecuted({
       source: 'claude',
       paneKey: PANE_KEY,
-      phase: 'before',
+      phase: 'after',
       tool: 'Bash',
       input: { command: 'pnpm test' }
     })
@@ -141,10 +159,10 @@ describe('notifyPreToolUse', () => {
     })
 
     expect(() =>
-      notifyPreToolUse({
+      notifyToolCallExecuted({
         source: 'claude',
         paneKey: PANE_KEY,
-        phase: 'before',
+        phase: 'after',
         tool: 'Bash',
         input: { command: 'pnpm test' }
       })
@@ -158,10 +176,10 @@ describe('notifyPreToolUse', () => {
     panes.ptyFor.set(PANE_KEY, 'pty-1')
 
     expect(() =>
-      notifyPreToolUse({
+      notifyToolCallExecuted({
         source: 'claude',
         paneKey: PANE_KEY,
-        phase: 'before',
+        phase: 'after',
         tool: 'Bash',
         input: { command: 42 }
       })
