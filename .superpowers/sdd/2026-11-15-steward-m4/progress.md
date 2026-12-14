@@ -3277,3 +3277,15 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证（全部 172.16.81.190，本机未跑任何测试）**：定向 7 文件 **60/60**；steward 全目录 131 文件 **1435/1435**（比上轮 1429 多 6 例，正是本轮新增）；daemon 目录 288 文件 **3008 passed / 37 skipped**（首跑 1 例失败未复现，二跑全绿，判定为既有偶发）；渲染层 steward 目录 36 文件 **414/414**；`tsconfig.node.json` **19,913 文件 0 错**、`tsconfig.tc.web.json` **0 错**；changed-quality **0**（11 文件，基线 `63718f6e01`）；oxfmt 11 文件过；变异 **7/7** 击杀且字节还原。文档：M5 稿 v0.5 补充（`4c1f09b80d`）。
 
 **提交**：`d57248d6a1`、`b0ea3bb585`、`917bf976a1`、`4c1f09b80d`（+本台账），累计未 push 见下笔；本地 main 已快进。
+
+### 第九十四批补充 13（2026-12-14 深夜，用户「全部处理好」：推送、测试机部署与真机验收）
+
+**推送**：`git push origin feat/steward-m4` 成功，远端 tip `86e651b434`（与本地 `main`/分支一致）。
+
+**部署（测试机 10.0.89.120）**：bundle `4f9d68fe..feat/steward-m4` 落到新分支 `deploy-20261214b`（HEAD `86e651b4`）。停 dev 实例时只按路径杀 `~/orca/out/electron-dev` 与 `run-electron-vite-dev.mjs`，accept 实例（pid 84094/84140，`~/accept`）全程未触碰。离线改 profile settings：`cadence: 'daily' → 'hourly6'`（`awakeCapMinutes` 仍 15），payload 10436→10438 字节，写前校验 `sha256(payload)==content_hash` 通过，写后 domain revision 12→13、全局 meta 269→270，备份 `profile-state.db.bak-20261214231009`。重启遇到两个环境事实：macOS 无 `setsid`（第一次启动直接失败），改用 `nohup … & + disown`；启动时存在**上次 daemon 遗留的真实 socket**，app 仍在 55 秒内起来、日志无 "startup timed out"、也无回收告警——说明这次 daemon 自己的 publish 替换了死端点，`reclaimProvenDeadEndpoint` 的触发条件（启动超时）没有发生，**该修复本轮未被真机触发**，证据仍是单测与变异。
+
+**真机验收（hourly6）**：重启后 23:13:33 产生 trigger `look:…:2026-12-14-18`——同一天内第二条 look，槽键带窗口首小时 18，daily 槽键时代不可能出现，排程与 profile 管道端到端成立。该次 look（run `dfe56094`）在 15 分钟上限后 watchdog 停路：24 条命令全部入账、零 bypass、无报告事件；升级走 full-access 分支（decision 5132「a full-access project is never retried automatically」），outcome failed、failureStreak 1、出卡。这是 12-14 已知的排练链路时延问题（模型 16 分钟仍没写完报告），不是本批改动引入的回归；零点 00:00 窗口按排程会自动再触发一次，未在本批观察窗内收口。面板控件未做 GUI 点击验证（单测覆盖），设置管道用 profile 写入 + 槽位触发验到端到端。
+
+**daemon 目录偶发失败**：batch 12 首跑 1 例失败未留测试名（guard 日志截断）；随后 **三次连续全绿**（288 文件 / 3008 passed / 37 skipped），判定为环境偶发，未再复现，不再追。
+
+**构建机收尾**：`~/orca-fork` 已 checkout 回 `feat/steward-m4` 并 `stash pop`（110 个未提交改动原样回来，stash 已 drop）。
