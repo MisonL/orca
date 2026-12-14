@@ -3289,3 +3289,5 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **daemon 目录偶发失败**：batch 12 首跑 1 例失败未留测试名（guard 日志截断）；随后 **三次连续全绿**（288 文件 / 3008 passed / 37 skipped），判定为环境偶发，未再复现，不再追。
 
 **构建机收尾**：`~/orca-fork` 已 checkout 回 `feat/steward-m4` 并 `stash pop`（110 个未提交改动原样回来，stash 已 drop）。
+
+**零点窗口与策略回调（2026-12-15 00:00–00:40）**：`…:2026-12-15-00` 于 00:00:34 触发（hourly6 的第二个窗口，与上一个窗口相隔 6 小时），run `cbd62db1` 22 条命令、零 bypass、无报告，15 分钟上限被停 → decision 5180（full-access 卡）、outcome failed、streak 2。排程与上限行为都符合设计，look 本身仍是排练链路时延问题。据此把该宿主策略调回 `cadence: daily` + `awakeCapMinutes: 30`（domain rev 13→14、meta 301，`.bak-2026121500*` 备份；写前校验旧 hash 通过）：四次/日的慢链路只会让连败更快到 10 次自动暂停，而 30 分钟上限正是给这条链路留的余量。重启 25 秒起 daemon、boot reconciliation 正常；当日槽位已花，下一次 look 为明日 00:00，上限 30 分钟。
