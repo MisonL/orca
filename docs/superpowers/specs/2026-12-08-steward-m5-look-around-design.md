@@ -248,3 +248,9 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 
 - **单轮清醒上限改为可配**：`stewardLookAround.awakeCapMinutes`（可选；默认 10，夹取 5–60，非法值回默认或最近边界；唯一读点 `lookAwakeCapMinutesOf`）。设置面板仍只编辑开关，字段随面板写回时的 spread 保留，可在 profile JSON 里设置。理由：中转链路 + 长系统提示下单轮模型时延 45–90 秒，20+ 工具调用的 look 实测跑满 10 分钟仍没写报告（12-14 两次重跑均如此），固定上限会让慢宿主天天失败并走向 10 连败暂停。上限仍是上限：超时照旧 `look-timeout` + note + 连败 +1。
 - **停滞余量不变**：`LOOK_STOP_STALLED_MARGIN_MINUTES` 仍是 10 分钟，叠加在**生效的**上限之上（`pastStallMargin` 取 cap+margin）。
+
+**v0.5 补充（2026-12-14，第一批「全部优化」收口）**：
+
+- **六小时排程已实现**（原 §4.4 预留 `hourly6`）：槽位是本地日内 0/6/12/18 四个窗口的起点（`lookSlotStartOf`）；槽键 daily 保持 `YYYY-MM-DD` 不变（存量 origin claim 与 trigger dedupe 不受影响），hourly6 为 `YYYY-MM-DD-HH`（窗口首小时）。`lookDueOf` 读 `cadence`（缺省 daily）；「睡过不补」对两种排程都成立——只看当前槽位。设置面板新增「排程」选择（每天一次 / 每 6 小时）。
+- **清醒上限进入设置面板**：原「面板只编辑开关、cap 走 profile JSON」的取舍作废。面板给 10/15/30/45/60 五分钟档，profile 里存了 5–60 内的其它值按原值显示、可改掉；主进程读侧钳制（`lookAwakeCapMinutesOf`）不变。
+- **文案**：开关标签由「每天一次、只读」改为「只读巡查」，说明句改为「每个槽位看一次」，与新排程一致。
