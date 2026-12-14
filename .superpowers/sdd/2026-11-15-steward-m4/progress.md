@@ -3258,3 +3258,22 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **未部署/未推**：`63718f6e01` 已提交未部署到测试机（daemon 在场路径走 `operator_close`，该修复不被这台宿主触发）；累计 16 笔未 push（`620d159f68`..`63718f6e01`），等待用户「同意推送」。
 
 **远端验证结果（172.16.81.190，`sync-20261214` @ `63718f6e01`）**：steward 目录 vitest 单 worker **1429/1429 passed**（208.97s，guard 进程树峰值 826MB、killed=0）——比本机上一轮 1427 多出的正是 `63718f6e01` 新增两例；`tsconfig.node.json`（bun）**19,910 文件 0 类型错**（40.83s）。两段 exit 均 0。验证后构建机已 `git checkout feat/steward-m4` + `git stash pop` 还原（110 个未提交改动原样回来，stash 已 drop）。
+
+### 第九十四批补充 12（2026-12-14，用户「全部优化好」：七条逐项收口，三处代码 + 四条裁决）
+
+**本轮实现（代码，均已提交、未 push）**：
+
+- **① daemon 陈旧端点自愈**（`d57248d6a1`）。`reclaimProvenDeadEndpoint`（`src/main/daemon/daemon-endpoint-reclaim.ts`）在启动超时后探测端点：仅当探测**证明已死**（`refused`/`missing`）且探测前后目录项 dev+ino 未变时删除该文件；`launchDaemonChildAttempt` 捕获新的 `DaemonStartupTimedOutError`，回收成功则用新 launchNonce 重试一次。win32 直接不回收（命名管道随进程消失）。测试：5 例回收单测（真 socket 活着不动、死条目删除、unknown 不动、探测期间出现的新条目不动、无物可删）+ 3 例启动重试（重试恰一次、非死端点不重试、重试成功解析 ready）。变异 m1/m2/m3 全部击杀且字节还原。
+- **⑥ 六小时排程**（`b0ea3bb585`）。`look-schedule.ts` 新增 `lookSlotStartOf/lookSlotKeyOf` 与 `LookCadence`：daily 槽键仍是 `YYYY-MM-DD`（存量 claim 不变），hourly6 为 `YYYY-MM-DD-HH`（窗口首小时，本地 0/6/12/18）；`lookDueOf` 读 `cadence`（缺省 daily），睡过不补仍只看当前槽；`look-pass` 读 settings 的 cadence 并贯穿 due 与 originKey。测试：5 例窗口/到期/槽键 + 1 例 pass（同日 12:00 与 17:30 同槽不重发、18:01 新槽重发）。变异 m4/m5 击杀。
+- **③ 清醒上限与排程进设置面板**（`917bf976a1`）。面板新增「排程」（每天一次 / 每 6 小时）与「清醒上限」（10/15/30/45/60 分钟档；profile 存其它 5–60 值按原值显示）；开关说明改为「每个槽位看一次」。测试：cadence 写入、cap 写入、非档值显示、关闭时隐藏控件。变异 m6/m7 击杀。
+
+**裁决（不动代码，理由与代价）**：
+
+- **② 回退形态的退出标签**：不再改产品级退出分类。事实链是——本地 PTY 对「已请求终止」的退出本就标 `operator_close`（`local-pty-session-activation.ts:165/175`）；cfb5aa69 观测到的 `unknown` 来自回退运行时那次停止没有走到「请求终止」的记录（且 wrapped pty 退出码恒 0 → `cause_unreported`）。`63718f6e01` 已让路由器在账本持有 watchdog 记录时同权结算，这就是需要的收口；改公共退出标签会波及所有终端会话。**代价**：若将来发现回退停止确实漏设 termination mode，那条 run 仍以 `unknown` 入账——但账本记录足以结算（本轮已证）。
+- **④ 进程态 vs 业务结论**：维持 12-10 裁决。进程事实不伪造 `finished`，业务结论由 outcome 层承载（outcomes 面板可见）。**代价**：run 列表的进程态对「已通过验收」的 run 仍显示 failed。
+- **⑤ 永久 in-flight 的 run**：不加运行期清扫。boot 的 `plan-recovery/apply-recovery` 已按 liveness 重放或放弃，运行期留开是设计里的不对称取舍（错误关闭比留开更贵，见 `run-lifecycle.ts` 注释）。**代价**：长时间不重启时，卡住的 run 到下次 boot 才收口。
+- **⑦ 验收引用纪律**：prompt 已收紧（`d0ebb94510`）+ 机器侧 fail-closed，不做「判错重评一次」——重评使验收成本翻倍且不保证更准，失败路径已有卡片交给的人。**代价**：模型偶发误判仍会消耗一次 attempt（91cb58a3 实测一次）。
+
+**验证（全部 172.16.81.190，本机未跑任何测试）**：定向 7 文件 **60/60**；steward 全目录 131 文件 **1435/1435**（比上轮 1429 多 6 例，正是本轮新增）；daemon 目录 288 文件 **3008 passed / 37 skipped**（首跑 1 例失败未复现，二跑全绿，判定为既有偶发）；渲染层 steward 目录 36 文件 **414/414**；`tsconfig.node.json` **19,913 文件 0 错**、`tsconfig.tc.web.json` **0 错**；changed-quality **0**（11 文件，基线 `63718f6e01`）；oxfmt 11 文件过；变异 **7/7** 击杀且字节还原。文档：M5 稿 v0.5 补充（`4c1f09b80d`）。
+
+**提交**：`d57248d6a1`、`b0ea3bb585`、`917bf976a1`、`4c1f09b80d`（+本台账），累计未 push 见下笔；本地 main 已快进。
