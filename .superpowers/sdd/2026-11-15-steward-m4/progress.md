@@ -3230,3 +3230,15 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **新增 owner 项**：①PreToolUse 记录器把「被权限拒绝的尝试」也记成 bypass（今日 bare `orca steward --help` 被拒仍入账；12-13 的 `ledger list` 同）。要么改到 PostToolUse/PostToolUseFailure 只记真正执行的命令，要么维持「意图也 fail-closed」并在设计稿写明——语义决定，未擅改。②10 分钟清醒上限 vs 慢模型单轮延迟：生产若用同样慢的链路会天天 failed→10 连败暂停；是参数化 cap、给 look 独立预算、还是接受，属设计决定。③既有 owner 项仍开放：进程态 vs 业务结论口径、acceptance `evidenceRef` 引用纪律、push 授权（92bf2cf05a…40acf9d54d 加 4a09991c04，共 10 笔未推）。
 
 **环境事实更新**：测试机 relay pid 46906（365 天证书）、Mac 侧隧道 16795、dev 实例在跑；今日槽位已消耗、streak 1；12-14 留下两/三张失败升级卡（decision 3724/4577/4593），未人工清理（诚实记录）。
+
+### 第九十四批补充 10（2026-12-14，用户「根据实际使用场景来选择最合适的方案」：逐项裁决并落地）
+
+**裁决与实测依据**：
+
+- **被拒的尝试不算绕过（执行后才判）**。探针实测（测试机，PreToolUse/PostToolUse/PostToolUseFailure 三事件各挂日志 hook）：被权限层拒绝的 `bash -c 'echo denied-probe'` **只触发 `PreToolUse`**，日志仅一行；真正执行的调用才会走到 Post 两半。验收标准说的是「执行过的命令」，被拒=没执行=没改变任何东西，记账只会把 worker 的 `--help` 习惯变成假阴性（12-13 实例）。落地 `f7c0f8af96`：fan-out 改判 `phase==='after'`（成功与 `PostToolUseFailure` 都算），模块改名 `tool-call-wiring`，纯判定函数与 payload 形状不变；M3 §2.3 勘误同步。验证：新用例「denied call 不记录」+ 既有 8 例；变异（相位翻回 before）杀 3 例、字节还原；steward 全量 1427/1427。
+- **上限可配、默认不变**。真实使用里慢链路（中转 + 长系统提示，单轮 45–90s）× 20+ 工具调用必然超 10 分钟；固定上限让慢宿主天天失败并走向 10 连败暂停。落地 `45b19325ba`：`stewardLookAround.awakeCapMinutes`（默认 10，夹取 5–60，NaN/Infinity/越界回默认或最近边界；唯一读点 `lookAwakeCapMinutesOf`），超时 note 报实际生效的分钟数，停滞余量仍 10 分钟叠加在生效上限上。设置面板不改（仍只编辑开关；字段随 spread 保留，走 profile JSON）。验证：新增 3 例 reader + 1 例 look-pass（设为 30 分钟时 15 分钟不杀、31 分钟杀且 detail 报 30）；变异（reader 恒回默认）杀 3 例、字节还原；M5 稿 v0.5 补充同步。
+- **验收购物的引用纪律（提示词侧收紧）**。机器侧本就 fail-closed（`met===true` 必须命中 command 事件 id），问题在提示词允许「null when nothing supports it」——模型可标 met 却引用 null（91cb58a3）。落地 `d0ebb94510`：改为「标 met 的每条都必须引用一个 id，null 只用于 met:false」。属文案，仓规禁文案测试。
+- **进程事实不改写**。run 的进程态在 wrapped pty 宿主上必然 `watchdog→failed`（自然退出不可证明），但连败/卡片/验收一律走 outcome 层（evidence-passed 不计数、不出卡），唯一代价是 run 列表显示 failed。不改账本语义去伪造 `finished`：进程事实就是进程事实，业务结论在 outcome 层已完整可见。维持既有口径，不做代码改动。
+- **两条历史遗留**维持前批裁决（进程态 vs 业务结论、skip 文案等），不变。
+
+**验证汇总**：三笔提交 `f7c0f8af96` / `45b19325ba` / `d0ebb94510`；steward 全目录 1427/1427；tc:node 19,910 文件 0 错；oxfmt 过；changed-quality 0（基线 d0748efd5f，15 文件 0 新发现）。**仍未 push**（累计 13 笔）。

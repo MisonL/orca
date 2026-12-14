@@ -243,3 +243,8 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 | （P2-4 补注） | store 方法段缺一句                                                                                                                      | §6 分类事务内一并读 decisions/outcome，终局扫描用有界 limit                                                                                                 |
 
 **v0.5 冻结（第五轮）**：评审确认 P0/P1/P2 全清、可冻结。冻结时按勘误改两处：其一，滞留阈值是 `STALLED_CLAIM_MINUTES = 10` 分钟（非 30；`reconcile-unjudged.ts:155`），§4.6/§4.8/§9 三处已改；其二，屏障例外按**年龄**判定（boot 卡片作「或」条件），不依赖 boot 副作用——崩溃重启时判定尚年轻、卡片未写，也终会被年龄放行。
+
+**v0.5 补充（2026-12-14，真机排练实测）**：
+
+- **单轮清醒上限改为可配**：`stewardLookAround.awakeCapMinutes`（可选；默认 10，夹取 5–60，非法值回默认或最近边界；唯一读点 `lookAwakeCapMinutesOf`）。设置面板仍只编辑开关，字段随面板写回时的 spread 保留，可在 profile JSON 里设置。理由：中转链路 + 长系统提示下单轮模型时延 45–90 秒，20+ 工具调用的 look 实测跑满 10 分钟仍没写报告（12-14 两次重跑均如此），固定上限会让慢宿主天天失败并走向 10 连败暂停。上限仍是上限：超时照旧 `look-timeout` + note + 连败 +1。
+- **停滞余量不变**：`LOOK_STOP_STALLED_MARGIN_MINUTES` 仍是 10 分钟，叠加在**生效的**上限之上（`pastStallMargin` 取 cap+margin）。
