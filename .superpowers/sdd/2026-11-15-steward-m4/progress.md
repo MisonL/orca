@@ -3206,3 +3206,27 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **环境事实（测试机）**：SASE agent 拦 claude.exe 明文 HTTP（连回环都拦）、TLS 放行 → 本地 TLS 中转（127.0.0.1:18444，自签证书 SAN，截流到 /tmp/relay-req-*.json）→ SSH -R 隧道 18445 → 开发机 new-api 13000；LAN 10.0.90.0/24 间歇 EHOSTUNREACH。dev 实例 `pnpm dev`（qdm，`~/orca`，`~/Downloads/orca-setup/run-dev.sh`，日志 /tmp/orca-dev.log），acceptance 实例 `~/accept` 全程未触碰。日预算：项目 20/日、全局 200。fixture 重置：删当日 trigger/decision 行 + look_state 清 lastLookAt/failureStreak/paused，lastClassifiedRunId 钉到最新已分类 run（置 NULL 会重放历史失败，实测 1→2）。
 
 **遗留（owner 项）**：①此宿主 run 的进程状态必然经 watchdog→failed（wrapped pty 无法证明自然退出），业务结论由 outcome 层承载（evidence-passed）；若要在进程层也变绿，需宿主侧让 wrapped spawn 报告子进程状态，或 router 层改收口口径（C-M4-22 领域，需设计评审）。②验收法官的 evidenceRef 引用纪律（模型方差）是否在 acceptance prompt 里再收紧。③`Bash(echo:*)` 用户级规则仍是排练脚手架：产品 allowlist 不含它（echo 可重定向写盘，放宽即破坏只读面）；模型写复合尾巴时在 -p 下会被拒（不再挂起），属可接受边界。④测试机用户设置里我加的 `Bash(orca steward:*)`/`Bash(echo:*)` 两条排练规则是否回滚，留用户决定。
+
+### 第九十四批补充 9（2026-12-14，多日无人值守观察 + 传输证书过期修复 + goal/证据规则一致性修复）
+
+**背景**：补充 8 交接后让 dev 实例无人值守跑 12-12/12-13/12-14 三天的零点 look，用户「继续」后收口观察、修断点、复验。
+
+**多日观察（账本证据）**：
+
+- 12-12（run f7dd3d30）：没有报告，run 拖到 10 分钟 watchdog → outcome failed（full-access 分支出卡）。期间有 bare Bash 探索。
+- 12-13（13bbfdb2）：15 条命令全部经 verify、报告完整（summary 详实），但两条 **bare** 命令——`orca steward ledger list`（被拒）与 `orca steward suggest --help`（被 allowlist 前缀放行、真的执行了）——被 PreToolUse 记录器记为 `evidence-bypass` → outcome `not-verified`（detail: the run ran commands without verify）。**这不是模型乱来，是契约自相矛盾**：goal 文案教它裸跑 `orca steward suggest`，而验收标准又要求每条执行命令走 verify。
+- 12-14（49a0e0b0）：全 run **零 API 请求**、10 分钟挂死 → watchdog failed。transcript 末行 `API Error: Unable to connect to API: SSL certificate has expired`。根因：12-11 建 relay 时自签证书只有 2 天有效期，12-14 当日到期；claude 反复重试直到 watchdog。
+
+**传输修复**：测试机重签 365 天证书（SAN IP:127.0.0.1/IP:10.0.90.200/DNS:localhost，notAfter 2027-12-14），重启 relay。注意：SSH 非登录 shell 的 PATH 不含 `~/.local/node/bin`，`nohup node …` **静默失败**（探针 RC=1 187s、`ECONNREFUSED` 像隧道故障）；`export PATH` 后 relay 起来（pid 46906），探针 8 秒返回 `CERT-REPAIR-OK`，同日捕获 40 个 `relay-req-*.json` 证明 TLS 链通。
+
+**一致性修复（4a09991c04）**：`LOOK_AROUND_GOAL` 的 suggest 句改为 `orca steward verify -- orca steward suggest --title …`，与验收标准第 2 条和 bypass 记录器对齐（12-11 的成功 run ea40608b 本来就是包装形态）。验证：look/dispatch/evaluate-look 71/71；lint-staged（oxlint×3、ast-grep、oxfmt）过；changed-quality 0（基线 40acf9d54d，5 文件 0 新发现）。文案属 copy，未做真机重演（仓规禁文案测试）。
+
+**12-14 两次重跑（人工重置当天槽位各一次；每次重置都钉 `lastClassifiedRunId`、清 streak，未删历史失败记录）**：
+
+- d8f72deb：22 条 verify 命令、1 次 bare `orca steward --help`（被拒仍记 bypass——**denied 也进账**，见 owner 项 ①），14 次 API 请求 / 655s；模型把预算花在 `orca steward ledger show 49a0e0b0` 等历史失败取证，始终没写报告 → watchdog failed（full-access 卡），分类器 streak 1。
+- 39763841：24 条命令、3 次 bare 尝试（`pwd && ls`、`which orca && orca steward --help`、`orca steward --help`）、12 次请求；同样翻账本（`jq` 旧报告、`ledger show d8f72deb`、`ledger decisions --help`），未写报告 → failed，streak 1、水位推进。
+- 结论：运输与派发链路正常（两次都在 relay 上有请求、verify 命令全部入账、look-timeout/分类器/卡件全部按设计动作）；失败原因是**排练环境的模型预算**——单轮 45–90s（中转 + 全局 AGENTS.md 巨系统提示），一个 look 的 20+ 工具调用超过 10 分钟清醒上限。今天槽位按设计消耗，不再人工重置；不做第三次重跑去美化结果。
+
+**新增 owner 项**：①PreToolUse 记录器把「被权限拒绝的尝试」也记成 bypass（今日 bare `orca steward --help` 被拒仍入账；12-13 的 `ledger list` 同）。要么改到 PostToolUse/PostToolUseFailure 只记真正执行的命令，要么维持「意图也 fail-closed」并在设计稿写明——语义决定，未擅改。②10 分钟清醒上限 vs 慢模型单轮延迟：生产若用同样慢的链路会天天 failed→10 连败暂停；是参数化 cap、给 look 独立预算、还是接受，属设计决定。③既有 owner 项仍开放：进程态 vs 业务结论口径、acceptance `evidenceRef` 引用纪律、push 授权（92bf2cf05a…40acf9d54d 加 4a09991c04，共 10 笔未推）。
+
+**环境事实更新**：测试机 relay pid 46906（365 天证书）、Mac 侧隧道 16795、dev 实例在跑；今日槽位已消耗、streak 1；12-14 留下两/三张失败升级卡（decision 3724/4577/4593），未人工清理（诚实记录）。
