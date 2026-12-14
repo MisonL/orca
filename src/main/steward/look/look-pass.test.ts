@@ -112,6 +112,30 @@ describe('look pass', () => {
     ])
   })
 
+  it('opens a new slot every six hours when the profile asks for hourly6', async () => {
+    const store = makeStore()
+    project(store)
+    const { input, submitted } = inputFor(store, {
+      settings: () => ({ enabled: true, cadence: 'hourly6' })
+    })
+
+    await runLookPassOnce(input)
+    expect(submitted.map((trigger) => trigger.id)).toEqual(['look:p1:2026-12-09-12'])
+
+    // Still inside the 12:00–18:00 window: the same slot is spent, nothing new fires.
+    vi.setSystemTime(new Date(2026, 11, 9, 17, 30))
+    await runLookPassOnce(input)
+    expect(submitted.map((trigger) => trigger.id)).toEqual(['look:p1:2026-12-09-12'])
+
+    // The next window opens at 18:00, and it is a slot of its own.
+    vi.setSystemTime(new Date(2026, 11, 9, 18, 1))
+    await runLookPassOnce(input)
+    expect(submitted.map((trigger) => trigger.id)).toEqual([
+      'look:p1:2026-12-09-12',
+      'look:p1:2026-12-09-18'
+    ])
+  })
+
   // Final review F3: the day's row is recorded before the router is asked, so a crash or a throwing
   // submit between the write and the claim leaves a `delivery-pending` row — the next pass must
   // redeliver it instead of burning the day silently.

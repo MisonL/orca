@@ -78,6 +78,8 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
   // Read once per pass: the cap the profile asks for bounds every stop below (M5 §4.5, clamped).
   const settings = input.settings()
   const capMinutes = lookAwakeCapMinutesOf(settings)
+  // One slot a day, or four six-hour slots; anything else the profile holds reads as the default.
+  const cadence = settings?.cadence === 'hourly6' ? 'hourly6' : 'daily'
   const lookTaskIds = lookTaskIdsOf(store)
   const projects = store.listProjects()
 
@@ -123,7 +125,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       outcome.kind !== 'already-ended' &&
       pastStallMargin(input, run, capMinutes)
     ) {
-      reportStalledStop(store, run, now)
+      reportStalledStop(store, run, now, capMinutes)
     }
     summary.stopped.push(run.id)
   }
@@ -145,6 +147,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
     const due = lookDueOf({
       now,
       enabled,
+      cadence,
       paused: globallyPaused || store.isProjectAutoPaused(project.id, now),
       pausedAt: state?.pausedAt ?? null,
       lastLookAt: state?.lastLookAt ?? null,
@@ -155,7 +158,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
     if (!due) {
       continue
     }
-    const originKey = lookOriginKeyOf(project.id, now)
+    const originKey = lookOriginKeyOf(project.id, now, cadence)
     const admitted = admitEvent({
       projectKnown: true,
       senderAllowed: true,
