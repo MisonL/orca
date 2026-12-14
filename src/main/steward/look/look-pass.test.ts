@@ -413,6 +413,30 @@ describe('look pass', () => {
     expect(store.getLookState('p1')?.failureStreak).toBe(1)
   })
 
+  it('leaves a slow look alone when the profile asks for a longer cap', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'patient', 'running')
+    const { input } = inputFor(store, {
+      settings: () => ({ enabled: true, awakeCapMinutes: 30 })
+    })
+    vi.setSystemTime(NOW + 15 * MINUTE)
+    await runLookPassOnce(input)
+    expect(store.getRun('patient')?.state).toBe('running')
+    vi.setSystemTime(NOW + 31 * MINUTE)
+    await runLookPassOnce(input)
+    await runLookPassOnce(input)
+    expect(store.getRun('patient')?.state).toBe('failed')
+    // The stop says which cap it enforced, so a person can tell a slow host from a stuck one.
+    const stopped = store
+      .listEvents('patient')
+      .find((event) => event.kind === 'watchdog-terminated')
+    expect(JSON.parse(stopped?.payload ?? '{}')).toMatchObject({
+      reason: 'look-timeout',
+      detail: 'the look was still running after 30 minutes awake'
+    })
+  })
+
   it('subtracts sleep and never turns a pending stop into a second kill', async () => {
     const store = makeStore()
     project(store)

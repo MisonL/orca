@@ -13,7 +13,7 @@ import { watchdogOf } from '../watchdog/watchdog-facts'
 import { act } from '../watchdog/watchdog-scan'
 import { startOfLocalDay, lookDueOf, lookOriginKeyOf } from './look-schedule'
 import {
-  LOOK_AWAKE_CAP_MINUTES,
+  lookAwakeCapMinutesOf,
   lookTimeoutNote,
   pastStallMargin,
   reportStalledStop
@@ -75,6 +75,9 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
   const { store } = input
   const now = input.now()
   const summary: LookPassSummary = { fired: [], stopped: [], classified: [], expired: 0 }
+  // Read once per pass: the cap the profile asks for bounds every stop below (M5 §4.5, clamped).
+  const settings = input.settings()
+  const capMinutes = lookAwakeCapMinutesOf(settings)
   const lookTaskIds = lookTaskIdsOf(store)
   const projects = store.listProjects()
 
@@ -97,19 +100,19 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       // past the margin that still has not ended is the same permanent stall the card exists for —
       // the kept record is exactly what makes later passes skip the stop, so the report has to
       // happen here or an exit that never comes stays silent.
-      if (pastStallMargin(input, run)) {
-        reportStalledStop(store, run, now)
+      if (pastStallMargin(input, run, capMinutes)) {
+        reportStalledStop(store, run, now, capMinutes)
       }
       continue
     }
-    if (input.awakeSince(run.startedAt) <= LOOK_AWAKE_CAP_MINUTES * 60_000) {
+    if (input.awakeSince(run.startedAt) <= capMinutes * 60_000) {
       continue
     }
     const outcome = await act(
       { store, now, awakeSince: input.awakeSince, stopRun: input.stopRun },
       run,
       'look-timeout',
-      `the look was still running after ${String(LOOK_AWAKE_CAP_MINUTES)} minutes awake`,
+      `the look was still running after ${String(capMinutes)} minutes awake`,
       lookTimeoutNote(run)
     )
     // A stop that keeps failing to conclude past the margin is a permanent stall, not a transient
@@ -118,7 +121,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
     if (
       outcome.kind !== 'settled-failed' &&
       outcome.kind !== 'already-ended' &&
-      pastStallMargin(input, run)
+      pastStallMargin(input, run, capMinutes)
     ) {
       reportStalledStop(store, run, now)
     }
@@ -129,7 +132,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
   const runs = store.listRuns({ limit: LOOK_RUN_SCAN_LIMIT })
   const lookRuns = runs.filter((run) => lookTaskIds.has(run.taskId))
   const midnight = startOfLocalDay(now)
-  const enabled = input.settings()?.enabled === true
+  const enabled = settings?.enabled === true
   const globallyPaused = store.isGloballyPaused(midnight)
 
   // ② The day slot. The trigger row is the dedupe: the same origin key records once, and only a

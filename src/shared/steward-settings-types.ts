@@ -33,6 +33,13 @@ export type StewardLookAroundSettings = {
   enabled?: boolean
   /** One look a day for now; `hourly6` is reserved and not implemented (§4.4). */
   cadence?: 'daily' | 'hourly6'
+  /**
+   * How long one look may stay awake before the pass stops it (M5 §4.5). Defaults to 10 and is
+   * clamped to 5–60. A host whose model answers slowly — a relayed provider, a long system prompt —
+   * needs a longer leash; a runaway look must still be bounded. The settings pane keeps editing the
+   * switch only and preserves this field through its spread, so a profile can set it in JSON.
+   */
+  awakeCapMinutes?: number
 }
 
 /** The GitHub poll as a person configures it; the settings pane edits it (§5.2). */
