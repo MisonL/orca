@@ -110,4 +110,56 @@ describe('StewardLookAroundSetting', () => {
     await waitFor(() => expect(lookStatus).toHaveBeenCalledTimes(1))
     expect(screen.queryByRole('button', { name: 'Reopen' })).toBeNull()
   })
+
+  it('writes awakeCapMinutes when the cap changes, keeping the switch as it was', async () => {
+    render(<Harness initial={{ enabled: true }} />)
+    await waitFor(() => expect(lookStatus).toHaveBeenCalledTimes(1))
+
+    // The default cap is shown as the current choice; picking a longer leash is one write.
+    const cap = must(screen.getByLabelText('Stop a look after'))
+    if (!(cap instanceof HTMLSelectElement)) {
+      throw new Error('the awake cap must be a select')
+    }
+    expect(cap.value).toBe('10')
+    fireEvent.change(cap, { target: { value: '30' } })
+
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({ enabled: true, awakeCapMinutes: 30 })
+    )
+  })
+
+  it('writes cadence when the schedule changes', async () => {
+    render(<Harness initial={{ enabled: true }} />)
+    await waitFor(() => expect(lookStatus).toHaveBeenCalledTimes(1))
+
+    const schedule = must(screen.getByLabelText('Look schedule'))
+    if (!(schedule instanceof HTMLSelectElement)) {
+      throw new Error('the look schedule must be a select')
+    }
+    expect(schedule.value).toBe('daily')
+    fireEvent.change(schedule, { target: { value: 'hourly6' } })
+
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({ enabled: true, cadence: 'hourly6' })
+    )
+  })
+
+  it('shows a stored cap the choices do not name, rather than pretending it is the default', async () => {
+    render(<Harness initial={{ enabled: true, awakeCapMinutes: 20 }} />)
+    await waitFor(() => expect(lookStatus).toHaveBeenCalledTimes(1))
+
+    const cap = must(screen.getByLabelText('Stop a look after'))
+    if (!(cap instanceof HTMLSelectElement)) {
+      throw new Error('the awake cap must be a select')
+    }
+    expect(cap.value).toBe('20')
+    expect(screen.getByRole('option', { name: '20 minutes' })).toBeTruthy()
+  })
+
+  it('hides the awake cap until the look is switched on', async () => {
+    render(<Harness initial={undefined} />)
+    await waitFor(() => expect(lookStatus).toHaveBeenCalledTimes(1))
+
+    expect(screen.queryByLabelText('Stop a look after')).toBeNull()
+  })
 })
