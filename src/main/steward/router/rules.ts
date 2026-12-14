@@ -387,7 +387,9 @@ export function retryWanted(snapshot: RouterSnapshot, trigger: RouterTrigger): b
   const task = taskOf(snapshot)
   return (
     trigger.kind === 'run-ended' &&
-    provesTheExit(trigger.cause) &&
+    // The ledger's own record of a watchdog kill proves the ending even when the host could not
+    // label the exit (the local-PTY fallback reports `unknown`, measured 2026-12-14).
+    (provesTheExit(trigger.cause) || snapshot.watchdogEnded) &&
     snapshot.projectPermission !== 'full' &&
     hasEnded(snapshot.targetRun) &&
     reportOf(snapshot) === null &&

@@ -45,9 +45,12 @@ export function escalationOf({ snapshot, trigger, draft }: RuleContext): Escalat
   }
 
   if (trigger.kind === 'run-ended') {
-    if (!provesTheExit(trigger.cause)) {
-      // §2.3: an exit that proves nothing leaves the run in flight for the next boot, so it must
-      // never be settled — not even when the snapshot cannot show it.
+    // §2.3: an exit nobody proved leaves the run in flight for the next boot, so it must never be
+    // settled — unless the ledger itself stopped the run: its own kill record proves the process is
+    // gone (C-M4-22), and on the local-PTY fallback a steward stop is reported as `unknown`
+    // (measured 2026-12-14, macOS test machine, daemon startup timed out) — refusing it there left a
+    // report-bearing look unsettled for ever even though every fact needed was in the ledger.
+    if (!provesTheExit(trigger.cause) && !snapshot.watchdogEnded) {
       return {
         card: 'interrupted',
         taskId,

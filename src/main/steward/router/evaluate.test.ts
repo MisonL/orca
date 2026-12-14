@@ -296,6 +296,28 @@ describe('evaluate boundaries', () => {
     expect(verdict.rule === 'escalate-ambiguous' && verdict.escalation.card).toBe('interrupted')
   })
 
+  it('settles a watchdog-stopped run the host could not label', () => {
+    // The local-PTY fallback (daemon down) reports the steward's own stop as `unknown` (measured
+    // 2026-12-14, macOS test machine): the ledger's kill record is the proof, so the report it left
+    // must reach the judge instead of the interrupted card.
+    const s = snap({
+      targetRun: run({ id: 'r1', state: 'failed' }),
+      watchdogEnded: true,
+      report: goodReport(),
+      evidence: goodEvidence()
+    })
+    const verdict = evaluate(s, runEnded('r1', { cause: 'unknown', exitCode: null }), draft())
+    // Mutation: require the host's label again → the escalation swallows the report.
+    expect(verdict.rule).toBe('accept-report')
+  })
+
+  it('retries a watchdog-stopped run the host could not label, while an attempt remains', () => {
+    const s = snap({ targetRun: run({ id: 'r1', state: 'failed' }), watchdogEnded: true })
+    const verdict = evaluate(s, runEnded('r1', { cause: 'unknown', exitCode: null }), draft())
+    // Mutation: gate `retryWanted` on the host's label alone → the run falls through to `wait`.
+    expect(verdict.rule).toBe('retry-run')
+  })
+
   it('leaves the day to its one budget card: the next tick waits instead of concluding again', () => {
     // N-B1: the day's first card is the record. Every later tick releases its claim, so a spent
     // budget cannot write an 8 KB conclusion a minute and push the narrative out of the view window.
