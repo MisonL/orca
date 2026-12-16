@@ -186,6 +186,9 @@ function stewardPrompt(input: DispatchTaskInput, runId: string): string {
       `runId 必须是 ${runId}；summary 和 risks 都写成一段字符串（risks 不要用数组）；` +
       `commands 里的 command 只写你交给 \`${VERIFY_COMMAND}\` 的那条命令本身，不带 \`${VERIFY_WRAPPER}\` 前缀——` +
       '账本记录的就是去掉前缀后的那一条，带前缀会判为没有记录。' +
+      `报告里的 command 必须与账本记录的那一条逐字一致：不要附带 \`2>&1\`、\`> …\`、\`| head\` 等 shell 重定向或管道——` +
+      `需要时把整条命令放进 \`sh -c '…'\` 整体交给 verify，报告照抄这一整条；` +
+      '被工具超时打断、verify 没来得及记账的命令不要写进 commands（可在 risks 里说明它被打断）。' +
       '写完报告就结束：报告落盘后不要再运行任何命令，直接结束本次任务。'
   ].join('\n\n')
 }

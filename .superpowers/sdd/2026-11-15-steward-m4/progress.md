@@ -3291,3 +3291,39 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **构建机收尾**：`~/orca-fork` 已 checkout 回 `feat/steward-m4` 并 `stash pop`（110 个未提交改动原样回来，stash 已 drop）。
 
 **零点窗口与策略回调（2026-12-15 00:00–00:40）**：`…:2026-12-15-00` 于 00:00:34 触发（hourly6 的第二个窗口，与上一个窗口相隔 6 小时），run `cbd62db1` 22 条命令、零 bypass、无报告，15 分钟上限被停 → decision 5180（full-access 卡）、outcome failed、streak 2。排程与上限行为都符合设计，look 本身仍是排练链路时延问题。据此把该宿主策略调回 `cadence: daily` + `awakeCapMinutes: 30`（domain rev 13→14、meta 301，`.bak-2026121500*` 备份；写前校验旧 hash 通过）：四次/日的慢链路只会让连败更快到 10 次自动暂停，而 30 分钟上限正是给这条链路留的余量。重启 25 秒起 daemon、boot reconciliation 正常；当日槽位已花，下一次 look 为明日 00:00，上限 30 分钟。
+
+### 第九十四批补充 14（2026-12-16，排练链路断因实锤与双守护加固；无代码改动）
+
+**12-16 零点 look**：`…:2026-12-16` 00:00:41 准点触发，run `30ff8e5d` 启动即 `API error · retrying … attempt 10 of 10`，**零 command 事件**；30 分钟上限到点 00:31:41 `look-timeout` → 00:31:43 pty 退出 → outcome failed、decision 6642（escalate-ambiguous）、00:32:41 分类器 streak 2→3（未暂停）。排程与上限行为正常，失败发生在第一步模型调用。
+
+**断因（12-16 07:4x 实测）**：测试机 TLS relay 18444 在，但上游 `127.0.0.1:18445` 无监听——该端口是本机（10.0.90.200）`ssh -N -R 127.0.0.1:18445:127.0.0.1:13000 10.0.89.120` 的远程转发端点（12-14 14:06 建立），隧道进程与 `/tmp/orca-tunnel.log` 均已消失；对 relay 发 `/v1/messages` 得 `HTTP 502 {"error":{"message":"relay: connect ECONNREFUSED 127.0.0.1:18445"}}`；本机 new-api 正常（Docker `*:13000`、caddy `*:3000`）。即 12-15、12-16 两次零点失败均为**链路第二跳丢失**，不是 look 逻辑/清醒上限问题（12-14 17:41 成功时隧道还在）。
+
+**加固（本机为 iMac20,1、AC `sleep 0`，系统不空闲睡眠）**：① 本机 LaunchAgent `local.orca-steward-tunnel`（脚本 `~/Library/Application Support/orca-steward-rig/tunnel.sh`，KeepAlive + RunAtLoad + Throttle 10s，日志 `/tmp/orca-steward-tunnel.log`）常驻上述 `ssh -R`；杀掉 ssh 子进程后 launchd 10s 内重拉、18445 恢复（实测）。② 测试机原 relay 脚本 `/tmp/local-relay.mjs` 已在启动后被删除（进程还在跑但无法重建）；按原拓扑重建为 `~/Library/Application Support/orca-relay/{relay.mjs,relay-cert.pem,relay-key.pem}`（TLS 18444 → 18445 原始字节透传、支持 SSE；**capture off**，不再写 `/private/tmp/relay-req-*.json`），LaunchAgent `local.orca-relay`（node v24.22.1 全路径、KeepAlive 5s）。重建首版误把 `secureContext` 传给 `tls.createServer`（实际无证书 → 客户端 `handshake failure`），改 `{ key, cert, minVersion: "TLSv1.2" }` 后通过。③ `~/.claude/settings.json` 的 `NODE_EXTRA_CA_CERTS` 由 `/tmp/sink-cert.pem` 改指持久证书 `~/Library/Application Support/orca-relay/relay-cert.pem`（同内容；备份 `settings.json.bak-20261216090935`），/tmp 清理不再破坏信任。
+
+**验证**：relay 非流式 `/v1/messages` → 200（deepseek-v4.1-flash 正常回复）；流式 `stream:true` → 200 `text/event-stream` 且 38 行事件（message_start/content_block_delta）正常；隧道杀进程后自动恢复远端监听。**移除方式**：本机 `launchctl bootout gui/$(id -u)/local.orca-steward-tunnel` + 删 plist；测试机 `launchctl bootout gui/$(id -u)/local.orca-relay` + 删 plist。**仍存依赖**：第二跳经本机 new-api，本机手动睡眠/关机时零点 look 仍会失败；系统空闲睡眠已为 0，插电常开即可。
+
+### 第九十四批补充 15（2026-12-16 白天，用户「同意」人工排练；无代码改动）
+
+**清槽（可回滚）**：`sqlite3` 在线备份 `/private/tmp/steward-ledger-backup-202612161232.db`（1.65MB），导出今日 slot 行到 `/private/tmp/look-slot-20261216-rows.json`；事务内删 `steward_triggers`/`steward_decisions` 的今日行（origin 以 `:2026-12-16` 结尾，各 1 行）、`lastLookAt` 回拨到 12-15 00:00:34（`failureStreak=3`、旧 run/event/outcome 全保留）。这一步是排演性操作，不属于产品行为。
+
+**重新触发**：12:34:43 扫描器再次 accept `…:2026-12-16`（decision 7366 `external-task`、run `711093e1`）——槽位释放后的去重与派发链符合设计。run 12:34:43–13:05:45（1862s，30 分钟 `look-timeout` 收尾）：**24 条 command 事件、0 bypass**，12:51 写出报告（8539B，25 条命令）——对照 00:00 那次的零命令，**模型链路修复已实证生效**。
+
+**验收结果**：decision 7398 `accept-report`，原因 `command 17 \`sh -c 'pnpm test --silent; echo "pnpm_test=$?"'\` has no recorded command event`；报告里该条 exit=124。机制：agent 的 Bash 工具 2 分钟超时把 `orca steward verify` 包装进程杀掉，而 verify 只在命令结束后写事件（`steward-verify.ts`的`recordCommand`），所以账本里没有这条；报告如实引用，判官按 §2.3 契约 fail-closed。outcome failed，`failureStreak` 3→4（未暂停，阈值 10），无项目事件/卡。
+
+**结论**：本次失败是报告证据纪律（被超时打断、未入账的命令仍被引用），不是传输问题。可选修法：prompt 明示「commands 只列账本已有 command 事件的命令；可能超过两分钟的检查用 `timeout 90 …` 包住，让 verify 记到真实退出码」，随后重部署+重排练；本轮未改代码，等决定。
+
+### 第九十四批补充 16（2026-12-17 零点 + prompt 契约修复；已部署测试机，复排进行中）
+
+**12-17 零点常规 look**：`…:2026-12-17` 00:00:45 accepted（decision 8054 `external-task`、run `7cb163cb`）；28 条 command、0 bypass、00:13 写出报告（7577B / 28 条命令）；00:30:45 watchdog `look-timeout`；decision 8085 `accept-report` failed，原因：报告里 7 条命令带 `2>&1` 或 `| head` 后缀而账本事件没有（command 7 `gh pr list … 2>&1`、10 `git remote -v 2>&1`、11 `gh auth status 2>&1`、16 `orca steward suggest --help 2>&1`、17 `orca steward --help 2>&1`、18 `orca steward ledger show … 2>&1`、23 `orca steward ledger decisions 2>&1 | head -60`）——shell 重定向/管道被 shell 消费、不进 verify 的 argv，账本按 argv 记录；`commandsMatch` 的 token 比对因此不等（其余 21 条含 `sh -c '… 2>&1 …'` 的都匹配）。outcome failed，streak 4→5（00:31:45 分类），run 自建 suggestion 17，无卡。对照 12-16 排练（verify 被工具超时杀掉、无事件）属同类报告契约失败；链路本身正常（28 条命令、报告齐全）。
+
+**修复（纯 prompt 文案，`src/main/steward/dispatch/dispatch-plan.ts` 的 `stewardPrompt` 增三句）**：报告 command 必须与账本逐字一致，不要附带 `2>&1`、`> …`、`| head` 等 shell 重定向/管道（需要时把整条命令放进 `sh -c '…'` 整体交给 verify，报告照抄整条）；被工具超时打断、verify 没来得及记账的命令不要写进 commands（可在 risks 说明）。仓规禁文案测试；oxfmt 通过；81.190 定向 `dispatch-failure`/`dispatch-task`/`evidence` **60/60**（exit 0，6.82s，max_tree_rss 610MB）。
+
+**部署**：文件拷入测试机 `/Users/qdm/orca`（备份 `/tmp/dispatch-plan.pre-prompt-fix.ts`），只停 dev 实例（main 63536、runner 63295/63277；daemon 63808 复用未杀；`~/accept` 未触碰），经 `/tmp/start-orca-dev.sh` 重启（日志 `/tmp/orca-dev-20261217.log`）；00:37 新 main 45403 起来、`out/main` 含新 prompt 文案、boot reconciliation 8 re-judged/0 left。
+
+**复排**：再次清槽（备份 `/private/tmp/steward-ledger-backup-202612170039.db`、导出 `/private/tmp/look-slot-20261217-rows.json`，删今日 trigger/decision、`lastLookAt` 回拨 12-16 12:34:43），等扫描器再触发。
+
+### 第九十四批补充 17（2026-12-17 01:10 复排结果：evidence-passed，streak 归零）
+
+- 00:38:50 扫描器重新触发 `…:2026-12-17`（decision 8100 `external-task` dispatch），run `e82acf40`；20 条 command 全经 verify；01:09:50 watchdog `look-timeout`（进程态 failed 属常态），01:09:52 写报告（5105B / 20 条命令）；01:10:04 decision 8132 `accept-report`，outcome **`evidence-passed`**（decidedBy auto）——报告 20 条命令与账本事件逐字匹配（全部无 `2>&1`/管道后缀，需要 shell 语法的用 `sh -c '…'` 整条记录）。
+- look_state：`lastLookAt=1797439130669`（00:38:50）、`failureStreak=0`（5→0，01:10:50 分类）、`lastClassifiedRunId=e82acf40…`；run 自建 suggestion 18（报告重定向命令不匹配问题）。prompt 修复有效，报告契约闭环。
+- 说明：本轮运行途中 agent 自己发现 7cb163cb 的失败原因并提了 suggestion 18，与我们的诊断一致。
