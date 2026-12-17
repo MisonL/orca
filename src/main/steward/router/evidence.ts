@@ -205,11 +205,17 @@ const BEGIN_SENTINEL = 'steward-begin:'
  * dispatch mandates; the ledger records the command behind that wrapper, so stripping it first is
  * matching one command's two names, not loosening the rule: a report can only match a command that
  * was actually recorded.
+ *
+ * The shell consumes trailing redirections and pipelines (`2>&1`, `> file`, `| head`) before verify
+ * sees its argv, so a report that quotes them still names the recorded command; `commandsMatchPlumbing`
+ * reconciles that tail, and only that tail — a chained or backgrounded command never matches.
  */
 export function commandsMatch(reported: string, recorded: string): boolean {
   return (
     commandsMatchLine(reported, recorded) ||
-    commandsMatchLine(behindVerifyWrapper(reported), recorded)
+    commandsMatchLine(behindVerifyWrapper(reported), recorded) ||
+    commandsMatchPlumbing(reported, recorded) ||
+    commandsMatchPlumbing(behindVerifyWrapper(reported), recorded)
   )
 }
 
@@ -234,4 +240,131 @@ function commandsMatchLine(reported: string, recorded: string): boolean {
     reportedTokens.tokens.length === recordedTokens.tokens.length &&
     reportedTokens.tokens.every((token, index) => token === recordedTokens.tokens[index])
   )
+}
+
+/**
+ * The head of a reported line that carries trailing shell plumbing — the command verify actually
+ * saw — or null when the line has none, or when what follows the first unquoted operator is not
+ * plumbing: `;`, `&&`, `||` and a background `&` chain another command and never match.
+ */
+function commandsMatchPlumbing(reported: string, recorded: string): boolean {
+  const head = shellHeadOf(reported)
+  return head !== null && commandsMatchLine(head, recorded)
+}
+
+/** The command before a line's trailing redirection/pipe, or null when the line is not that shape. */
+function shellHeadOf(line: string): string | null {
+  const operator = firstUnquotedOperator(line)
+  if (operator === null) {
+    return null
+  }
+  const { index, char } = operator
+  if (char === ';' || char === '\n') {
+    return null
+  }
+  if (char === '&' && line[index + 1] !== '>') {
+    return null
+  }
+  if (char === '|' && line[index + 1] === '|') {
+    return null
+  }
+  const tail = line.slice(index)
+  if (!tailIsPlumbing(tail)) {
+    return null
+  }
+  // A file descriptor written right before `<`/`>` (`2>&1`, `2> err.log`) belongs to the redirection,
+  // not to the command — but only when it is a word of its own, not the end of `cmd2>file`.
+  let headEnd = index
+  if (char === '<' || char === '>') {
+    let digitsStart = index
+    while (digitsStart > 0 && line[digitsStart - 1] >= '0' && line[digitsStart - 1] <= '9') {
+      digitsStart -= 1
+    }
+    if (digitsStart < index && (digitsStart === 0 || /\s/.test(line[digitsStart - 1]))) {
+      headEnd = digitsStart
+    }
+  }
+  return line.slice(0, headEnd).trimEnd()
+}
+
+/** The first unquoted control operator in `line`, with its index; null when there is none. */
+function firstUnquotedOperator(line: string): { index: number; char: string } | null {
+  let quote: "'" | '"' | null = null
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index]
+    if (quote === "'") {
+      if (char === "'") {
+        quote = null
+      }
+      continue
+    }
+    if (quote === '"') {
+      if (char === '\\') {
+        index += 1
+      } else if (char === '"') {
+        quote = null
+      }
+      continue
+    }
+    if (char === '\\') {
+      index += 1
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      continue
+    }
+    if (';&|<>'.includes(char) || char === '\n') {
+      return { index, char }
+    }
+  }
+  return null
+}
+
+/**
+ * Whether everything from the first operator on is redirections and pipelines only: no `;`, newline,
+ * `||`, or `&` outside `>&`, `&>` and `|&`.
+ */
+function tailIsPlumbing(tail: string): boolean {
+  let quote: "'" | '"' | null = null
+  for (let index = 0; index < tail.length; index += 1) {
+    const char = tail[index]
+    if (quote === "'") {
+      if (char === "'") {
+        quote = null
+      }
+      continue
+    }
+    if (quote === '"') {
+      if (char === '\\') {
+        index += 1
+      } else if (char === '"') {
+        quote = null
+      }
+      continue
+    }
+    if (char === '\\') {
+      index += 1
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      continue
+    }
+    if (char === ';' || char === '\n') {
+      return false
+    }
+    if (char === '&') {
+      const previous = tail[index - 1]
+      const next = tail[index + 1]
+      if (previous !== '>' && previous !== '|' && next !== '>') {
+        return false
+      }
+      continue
+    }
+    if (char === '|' && tail[index + 1] === '|') {
+      return false
+    }
+  }
+  return quote === null
 }

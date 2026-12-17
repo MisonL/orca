@@ -3327,3 +3327,11 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - 00:38:50 扫描器重新触发 `…:2026-12-17`（decision 8100 `external-task` dispatch），run `e82acf40`；20 条 command 全经 verify；01:09:50 watchdog `look-timeout`（进程态 failed 属常态），01:09:52 写报告（5105B / 20 条命令）；01:10:04 decision 8132 `accept-report`，outcome **`evidence-passed`**（decidedBy auto）——报告 20 条命令与账本事件逐字匹配（全部无 `2>&1`/管道后缀，需要 shell 语法的用 `sh -c '…'` 整条记录）。
 - look_state：`lastLookAt=1797439130669`（00:38:50）、`failureStreak=0`（5→0，01:10:50 分类）、`lastClassifiedRunId=e82acf40…`；run 自建 suggestion 18（报告重定向命令不匹配问题）。prompt 修复有效，报告契约闭环。
 - 说明：本轮运行途中 agent 自己发现 7cb163cb 的失败原因并提了 suggestion 18，与我们的诊断一致。
+
+### 第九十四批补充 18（2026-12-17，用户「同意」三项收尾：沙箱边界、证据匹配兜底、建议清理）
+
+**① 沙箱边界（suggestion 16）**：测试机 `/Users/qdm/look-sandbox` 的 `look-wt` 分支加 `package.json`（`{"name":"look-sandbox","version":"0.0.0","private":true}`）并提交 `e3228f7`，主仓 `main` 快进到 `e3228f7`（此前 main a66e9fc、look-wt 55dd4bc）。修复前 `pnpm pkg get name` 从 look-wt 向上找到宿主 `/Users/qdm/orca/package.json` 打印 `orca`、`pnpm test` 拉起宿主全套 vitest；修复后 `pnpm pkg get name` → `look-sandbox`，`pnpm test --silent` 立即返回（pnpm 无脚本时静默 exit 0，`pnpm run test` 报 ERR_PNPM_NO_SCRIPT exit 1），不再触碰宿主仓库。
+
+**② 证据匹配代码兜底（suggestion 18 的匹配侧）**：`src/main/steward/router/evidence.ts` 的 `commandsMatch` 增 `commandsMatchPlumbing`——shell 在 verify 看到 argv 前消费掉尾随重定向/管道（`2>&1`、`> file`、`< in`、`| head -60`、`|&`），报告照抄整行时仍匹配账本记录的命令头：取第一个未引号化控制操作符之前的命令头（紧贴 `<`/`>` 的独立 fd 数字如 `2>` 剥掉、`cmd2>file` 不剥），与 recorded 走既有 token 对账；wrapper 原样与剥后两种形态都试。拒绝 `;`、换行、`&&`、`||`、后台 `&`、未闭合引号；引号内操作符不算（`echo '2>&1'` 不匹配 `echo`）。新增两组用例（`reconciles trailing shell plumbing…` 8 断言、`does not let chained, backgrounded or quoted plumbing…` 10 断言）：81.190 先红（evidence.test.ts 1 failed）后绿（evidence+completion 56/56）；变异 m1（禁用 fd 剥离）、m2（tail 全放行）、m4（去掉 wrapper+plumbing 一臂）各自精确 1 failed 且 sha256 还原（38f898f4…）；router 全目录 **401/401**（09:36 exit=0，最终树）；oxfmt/oxlint 过。81.190 同步 Mac HEAD `68a393b798` 到新分支 `sync-20261217`（增量 bundle 3.3MB；旧 111 个未提交改动 stash 为 `pre-sync-20261217`，原 `feat/steward-m4` @ d20e079f81 未动）。
+
+**③ 建议清理**：备份 `/private/tmp/steward-ledger-backup-20261217-before-dismiss.db` 后，按 store 同款事务（cursor 36671→36676）把 14–18 标 dismissed（resolvedAt 2026-12-17 09:38:24）：14/15 已被 awakeCap/relay 修复覆盖，16 已被沙箱 package.json 覆盖，17/18 已被 prompt 修复 + 代码兜底覆盖。账本 open 建议 5→0。

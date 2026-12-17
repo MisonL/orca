@@ -442,4 +442,36 @@ describe('commandsMatch', () => {
     expect(commandsMatch('orca steward lint -- git status', 'git status')).toBe(false)
     expect(commandsMatch('orca steward verify -- pnpm lint', 'pnpm test')).toBe(false)
   })
+
+  it('reconciles trailing shell plumbing the shell consumed before verify saw the command', () => {
+    // The worker typed `verify -- cmd 2>&1`; the shell took the redirection and verify recorded
+    // `cmd`, while the report quotes the line the worker typed. The head is the recorded command
+    // and the tail is plumbing (a redirection or a pipeline), never a second command.
+    expect(commandsMatch('git remote -v 2>&1', 'git remote -v')).toBe(true)
+    expect(
+      commandsMatch(
+        'orca steward ledger decisions 2>&1 | head -60',
+        'orca steward ledger decisions'
+      )
+    ).toBe(true)
+    expect(commandsMatch('orca steward verify -- git status 2>&1', 'git status')).toBe(true)
+    expect(commandsMatch('cmd 2> err.log', 'cmd')).toBe(true)
+    expect(commandsMatch('cmd >out.txt', 'cmd')).toBe(true)
+    expect(commandsMatch('cmd < in.txt', 'cmd')).toBe(true)
+    expect(commandsMatch('cmd 2>/dev/null | head -5', 'cmd')).toBe(true)
+    expect(commandsMatch("sh -c 'ls; cat x' 2>&1", "sh -c 'ls; cat x'")).toBe(true)
+  })
+
+  it('does not let chained, backgrounded or quoted plumbing match the head', () => {
+    expect(commandsMatch('git status; rm -rf x', 'git status')).toBe(false)
+    expect(commandsMatch('git status && echo hi', 'git status')).toBe(false)
+    expect(commandsMatch('git status || true', 'git status')).toBe(false)
+    expect(commandsMatch('git status &', 'git status')).toBe(false)
+    expect(commandsMatch('git status | head; rm x', 'git status')).toBe(false)
+    expect(commandsMatch('git status | head || true', 'git status')).toBe(false)
+    expect(commandsMatch("echo '2>&1'", 'echo')).toBe(false)
+    expect(commandsMatch("echo 'x > y'", 'echo x')).toBe(false)
+    expect(commandsMatch('git status 2>&1', 'git diff')).toBe(false)
+    expect(commandsMatch("git status 2>&1 'unclosed", 'git status')).toBe(false)
+  })
 })
