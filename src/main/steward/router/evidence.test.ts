@@ -460,6 +460,10 @@ describe('commandsMatch', () => {
     expect(commandsMatch('cmd < in.txt', 'cmd')).toBe(true)
     expect(commandsMatch('cmd 2>/dev/null | head -5', 'cmd')).toBe(true)
     expect(commandsMatch("sh -c 'ls; cat x' 2>&1", "sh -c 'ls; cat x'")).toBe(true)
+    expect(commandsMatch('cmd 2>err.log >out.log', 'cmd')).toBe(true)
+    expect(commandsMatch('cmd 12>/dev/null', 'cmd')).toBe(true)
+    expect(commandsMatch('cmd2>file', 'cmd2')).toBe(true)
+    expect(commandsMatch('cmd > "a b.txt"', 'cmd')).toBe(true)
   })
 
   it('does not let chained, backgrounded or quoted plumbing match the head', () => {
@@ -473,5 +477,13 @@ describe('commandsMatch', () => {
     expect(commandsMatch("echo 'x > y'", 'echo x')).toBe(false)
     expect(commandsMatch('git status 2>&1', 'git diff')).toBe(false)
     expect(commandsMatch("git status 2>&1 'unclosed", 'git status')).toBe(false)
+    // A redirect consumes one target; anything after it is an argument, not plumbing.
+    expect(commandsMatch('npm test 2>/dev/null --coverage', 'npm test')).toBe(false)
+    expect(commandsMatch('grep a>b log', 'grep a')).toBe(false)
+    expect(commandsMatch("cmd > f 'x'", 'cmd')).toBe(false)
+    // Process substitution expands into argv, so it was never shell-consumed plumbing.
+    expect(commandsMatch('diff <(ls) <(ls)', 'diff')).toBe(false)
+    // `&` before the operator is background (dash) or a redirect (bash); neither is plumbing.
+    expect(commandsMatch('cmd &> file', 'cmd')).toBe(false)
   })
 })
