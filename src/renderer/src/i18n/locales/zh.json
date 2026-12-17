@@ -18627,8 +18627,14 @@
               "duplicateHint": "已有连接使用相同的平台、租户与机器人：只有第一条会启动"
             },
             "look": {
-              "enabled": "每天四处看看一次（只读）",
-              "enabledHint": "每个项目每天看一次：这次运行只读检出内容，不写任何文件，最多留下三条建议。",
+              "awakeCap": "清醒上限",
+              "awakeCapHint": "模型响应慢的宿主（经中转，或系统提示很长）需要更长的时限：一次查看清醒到这么久就会被停止。",
+              "awakeCapMinutes": "{{minutes}} 分钟",
+              "cadence": "排程",
+              "cadenceDaily": "每天一次",
+              "cadenceHourly6": "每 6 小时",
+              "enabled": "只读巡查",
+              "enabledHint": "每个槽位看一次：这次运行只读检出内容，不写任何文件，最多留下三条建议。",
               "paused": "连续 10 次查看失败，已暂停",
               "resume": "重新打开"
             }

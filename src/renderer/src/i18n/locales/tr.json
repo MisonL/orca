@@ -19262,8 +19262,14 @@
               "duplicateHint": "Bu platform, kiracı ve botu kullanan başka bir bağlantı zaten var; yalnızca ilki başlatılır."
             },
             "look": {
-              "enabled": "Günde bir kez, salt okunur göz at",
-              "enabledHint": "Her proje günde bir kez göz atılır: çalışma checkout'u okur, hiçbir dosya yazmaz ve en fazla üç öneri bırakır.",
+              "awakeCap": "Göz atmayı durdur",
+              "awakeCapHint": "Modeli yavaş yanıt veren bir ana makine — bir aktarıcı üzerinden veya uzun sistem istemiyle — daha uzun bir ip payı ister. Göz atma, bu kadar süre uyanık kaldığında durdurulur.",
+              "awakeCapMinutes": "{{minutes}} dakika",
+              "cadence": "Zamanlama",
+              "cadenceDaily": "Günde bir kez",
+              "cadenceHourly6": "6 saatte bir",
+              "enabled": "Salt okunur göz at",
+              "enabledHint": "Her proje her dilimde bir kez göz atılır: çalışma checkout’u okur, hiçbir dosya yazmaz ve en fazla üç öneri bırakır.",
               "paused": "Art arda 10 başarısız bakıştan sonra duraklatıldı",
               "resume": "Yeniden aç"
             }

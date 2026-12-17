@@ -19312,8 +19312,14 @@
               "duplicateHint": "Une autre connexion utilise déjà cette plateforme, ce locataire et ce bot ; seule la première démarrerait."
             },
             "look": {
-              "enabled": "Un tour d’horizon par jour, en lecture seule",
-              "enabledHint": "Chaque projet reçoit un tour par jour : l’exécution lit le checkout, n’écrit aucun fichier et laisse au plus trois suggestions.",
+              "awakeCap": "Arrêter un tour après",
+              "awakeCapHint": "Un hôte dont le modèle répond lentement — via un relais ou avec un prompt système long — a besoin de plus de marge. Le tour est arrêté une fois éveillé aussi longtemps.",
+              "awakeCapMinutes": "{{minutes}} minutes",
+              "cadence": "Planification",
+              "cadenceDaily": "Une fois par jour",
+              "cadenceHourly6": "Toutes les 6 heures",
+              "enabled": "Tour d’horizon, en lecture seule",
+              "enabledHint": "Chaque projet reçoit un tour par créneau : l’exécution lit le checkout, n’écrit aucun fichier et laisse au plus trois suggestions.",
               "paused": "En pause après 10 tours consécutifs en échec",
               "resume": "Rouvrir"
             }

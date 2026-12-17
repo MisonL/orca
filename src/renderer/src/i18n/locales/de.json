@@ -19276,8 +19276,14 @@
               "duplicateHint": "Eine andere Verbindung nutzt bereits Plattform, Mandant und Bot; nur die erste würde starten."
             },
             "look": {
-              "enabled": "Einmal täglich umsehen (schreibgeschützt)",
-              "enabledHint": "Jedes Projekt bekommt einen Blick pro Tag: Der Lauf liest das Checkout, schreibt keine Datei und hinterlässt höchstens drei Vorschläge.",
+              "awakeCap": "Blick stoppen nach",
+              "awakeCapHint": "Ein Host mit langsamen Modellantworten — über ein Relay oder mit langem System-Prompt — braucht mehr Leine. Der Blick wird gestoppt, sobald er so lange wach war.",
+              "awakeCapMinutes": "{{minutes}} Minuten",
+              "cadence": "Zeitplan",
+              "cadenceDaily": "Einmal täglich",
+              "cadenceHourly6": "Alle 6 Stunden",
+              "enabled": "Umsehen, schreibgeschützt",
+              "enabledHint": "Jedes Projekt bekommt pro Zeitfenster einen Blick: Der Lauf liest das Checkout, schreibt keine Datei und hinterlässt höchstens drei Vorschläge.",
               "paused": "Nach 10 aufeinanderfolgenden fehlgeschlagenen Blicken pausiert",
               "resume": "Wieder öffnen"
             }

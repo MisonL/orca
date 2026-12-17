@@ -20301,8 +20301,14 @@
               "duplicateHint": "Outra conexão já usa esta plataforma, locatário e bot; apenas a primeira iniciaria."
             },
             "look": {
-              "enabled": "Olhar uma vez por dia, somente leitura",
-              "enabledHint": "Cada projeto ganha um olhar por dia: a execução lê o checkout, não escreve nenhum arquivo e deixa no máximo três sugestões.",
+              "awakeCap": "Parar um olhar após",
+              "awakeCapHint": "Um host cujo modelo responde devagar — via relay ou com prompt de sistema longo — precisa de mais folga. O olhar é parado depois de ficar acordado por tanto tempo.",
+              "awakeCapMinutes": "{{minutes}} minutos",
+              "cadence": "Agenda",
+              "cadenceDaily": "Uma vez por dia",
+              "cadenceHourly6": "A cada 6 horas",
+              "enabled": "Olhar, somente leitura",
+              "enabledHint": "Cada projeto ganha um olhar por faixa: a execução lê o checkout, não escreve nenhum arquivo e deixa no máximo três sugestões.",
               "paused": "Pausado após 10 olhares falhos consecutivos",
               "resume": "Reabrir"
             }

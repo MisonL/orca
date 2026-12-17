@@ -3337,3 +3337,11 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **③ 建议清理**：备份 `/private/tmp/steward-ledger-backup-20261217-before-dismiss.db` 后，按 store 同款事务（cursor 36671→36676）把 14–18 标 dismissed（resolvedAt 2026-12-17 09:38:24）：14/15 已被 awakeCap/relay 修复覆盖，16 已被沙箱 package.json 覆盖，17/18 已被 prompt 修复 + 代码兜底覆盖。账本 open 建议 5→0。
 
 **部署**：`evidence.ts` 拷入测试机 `/Users/qdm/orca`（旧版备份 `/tmp/evidence.pre-plumbing.ts`，sha 834b1982… 与 Mac 父提交一致），只停 dev 实例（main 45403、runner 45068；daemon 与 `~/accept` 未触碰），经 `/tmp/start-orca-dev.sh` 重启（日志 `/tmp/orca-dev-20261217b.log`）：runner 49980、新 main 50239，boot reconciliation 8 re-judged/0 left，`out/main/chunks/evidence-DKh3Mrxt.js` 含 `commandsMatchPlumbing`。下次常规 look 为 12-18 00:00。
+
+### 第九十四批补充 19（2026-12-17，用户「继续」：orcad 红测核查 + 设置面板真机 GUI 验证 + 控件 i18n 补齐）
+
+**orcad 红测核查**：81.190 同步树（sync-20261217）跑 `src/main/orcad` 全目录：88 文件 **84 passed / 4 skipped**、**647 passed / 8 skipped**、exit 0（177.9s，max_tree_rss 2016MB）；先前疑点的 5 个文件单跑 29/29 绿。历史「7 例环境型红」在当前树未复现（`/var` vs `/private/var` 为 macOS 路径差、超时为负载型），无需清理。
+
+**设置面板真机 GUI 验证**（测试机 dev 实例，经 CDP 9356 驱动真实渲染进程，`/tmp/cdp-eval.mjs`）：打开「管家设置」→ 排程 select `daily → hourly6 → daily`、清醒上限 select `30 → 45 → 30`、开关 checkbox `true → false → true`；每步后读 `profile-state.db` `settings.stewardLookAround`：依次落盘 `hourly6`（rev 378）、`daily`+`45`（rev 383）、`false`+`30`（rev 385）、恢复 `{enabled:true, cadence:'daily', awakeCapMinutes:30}`（rev 387）；写回约 1–2s 异步延迟（900ms 时未落盘，2.5s 后落盘）。控件接线、写回与 profile 管道端到端成立。
+
+**GUI 验证发现并修复 i18n 缺口**：917bf976a1 新增的 6 个控件键（`look.cadence/cadenceDaily/cadenceHourly6/awakeCap/awakeCapMinutes/awakeCapHint`）不在任何语言目录（含 en），中文界面回退英文默认；`look.enabled/enabledHint` 11 种语言仍是旧文案「每天四处看看一次…」/「每个项目每天看一次…」。修复：11 个 locale 的 look 节点补齐 6 新键并更新两旧键（en 对齐源码默认文案 `Look around, read-only` / `Each project gets a look in every slot…`；zh「只读巡查」「每个槽位看一次…」「排程/每天一次/每 6 小时/清醒上限/{{minutes}} 分钟」；其余 9 语种同口径）。验证（81.190）：`verify-localization-catalogs.mjs` **exit 0**（10 语种逐一 Verified，runtime catalog 覆盖问题随 en 对齐消失）；`verify-localization-extraction.mjs` **exit 0**（0 inline defaults differ from en.json）。部署：11 个 locale 拷入测试机后 Vite dev 资产名带 hash（`assets/zh-C6vSopd5.json`）需重启 dev 实例才生效；重启后（runner 73416、main 75505，日志 `/tmp/orca-dev-20261217c.log`，启动约 7 分钟）界面显示中文「排程 / 清醒上限 / 只读巡查」；再点排程 `daily↔hourly6` 验证 DB 落盘（rev 400 回到原值），设置面板已关闭。

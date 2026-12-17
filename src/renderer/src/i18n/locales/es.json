@@ -19092,8 +19092,14 @@
               "duplicateHint": "Otra conexión ya usa esta plataforma, inquilino y bot; solo la primera se iniciaría."
             },
             "look": {
-              "enabled": "Mirar una vez al día, solo lectura",
-              "enabledHint": "Cada proyecto recibe una mirada al día: la ejecución lee el checkout, no escribe ningún archivo y deja como máximo tres sugerencias.",
+              "awakeCap": "Detener mirada tras",
+              "awakeCapHint": "Un host cuyo modelo responde despacio — a través de un relay o con un prompt de sistema largo — necesita más margen. La mirada se detiene cuando lleva tanto tiempo despierta.",
+              "awakeCapMinutes": "{{minutes}} minutos",
+              "cadence": "Programación",
+              "cadenceDaily": "Una vez al día",
+              "cadenceHourly6": "Cada 6 horas",
+              "enabled": "Mirar, solo lectura",
+              "enabledHint": "Cada proyecto recibe una mirada por franja: la ejecución lee el checkout, no escribe ningún archivo y deja como máximo tres sugerencias.",
               "paused": "En pausa tras 10 miradas fallidas consecutivas",
               "resume": "Reabrir"
             }

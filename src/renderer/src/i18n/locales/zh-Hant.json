@@ -19017,8 +19017,14 @@
               "duplicateHint": "已有連線使用相同的平台、租戶與機器人：只有第一條會啟動"
             },
             "look": {
-              "enabled": "每天四處看看一次（唯讀）",
-              "enabledHint": "每個專案每天看一次：這次執行只讀取檢出內容，不寫入任何檔案，最多留下三條建議。",
+              "awakeCap": "清醒上限",
+              "awakeCapHint": "模型回應慢的宿主（經中轉，或系統提示很長）需要更長的時限：一次查看清醒到這麼久就會被停止。",
+              "awakeCapMinutes": "{{minutes}} 分鐘",
+              "cadence": "排程",
+              "cadenceDaily": "每天一次",
+              "cadenceHourly6": "每 6 小時",
+              "enabled": "唯讀巡查",
+              "enabledHint": "每個槽位看一次：這次執行只讀取檢出內容，不寫入任何檔案，最多留下三條建議。",
               "paused": "連續 10 次查看失敗，已暫停",
               "resume": "重新開啟"
             }

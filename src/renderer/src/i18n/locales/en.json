@@ -19597,8 +19597,14 @@
               "duplicateHint": "Another connection already uses this platform, tenant and bot; only the first would start."
             },
             "look": {
-              "enabled": "Look around once a day, read-only",
-              "enabledHint": "Each project gets one look a day: the run reads the checkout, writes no file and leaves at most three suggestions.",
+              "awakeCap": "Stop a look after",
+              "awakeCapHint": "A host whose model answers slowly — through a relay, or with a long system prompt — needs a longer leash. The look is stopped once it has been awake this long.",
+              "awakeCapMinutes": "{{minutes}} minutes",
+              "cadence": "Look schedule",
+              "cadenceDaily": "Once a day",
+              "cadenceHourly6": "Every 6 hours",
+              "enabled": "Look around, read-only",
+              "enabledHint": "Each project gets a look in every slot: the run reads the checkout, writes no file and leaves at most three suggestions.",
               "paused": "Paused after 10 consecutive failed looks",
               "resume": "Reopen"
             }
