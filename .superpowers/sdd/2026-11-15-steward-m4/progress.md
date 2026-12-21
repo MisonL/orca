@@ -3353,3 +3353,16 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **修复**：把扫描器抽成 `src/main/steward/router/shell-plumbing.ts`（纯函数 `plumbingHeadOf`；evidence.ts 从 341 行回到 260 行，过 max-lines 300）。重定向尾必须是「操作符 + 唯一目标」的完整组合（可多组）再可选管道；目标后多一个词、目标以 `(` 开头（进程替换）、`&>`/`&>>`、裸 `&` 一律拒绝；管道尾仍按原规则（无 `;`/换行/`||`/裸 `&`）。Windows 上 `commandsMatchPlumbing` 直接返回 false（`resolveStartupShell !== 'posix'`），行为回退到精确/包装匹配，无回归。
 
 **验证**（测试机 10.0.89.120，非本机；81.190 已被 SSH 惩罚/重装中不可用）：TDD 红——新断言在旧实现上 **1 failed**（`npm test 2>/dev/null --coverage`、`grep a>b log`、`diff <(ls)` 等误配）；新实现 evidence+completion **56/56**、router 全目录 **401/401**（28 files，exit 0）；变异 m1（重定向尾全放行）、m2（进程替换放行）、m3（删 fd 剥离）、m4（管道尾全放行）各自精确 **1 failed**，sha256 还原 `a2484bf2…`。纯函数另用 `node --experimental-strip-types` 探针 32/32（临时检查，不算套件）。测试机已同步三文件（旧版备份 `/tmp/evidence.pre-refine.ts`），待重启 dev 实例生效。
+
+### 第九十四批补充 21（2026-12-17，plumbing 加固部署验证 + 意外 look 卡死 run 的根因与收口）
+
+**部署验证**：测试机 dev 实例重启（旧 runner 73416、main 75505 停掉；daemon 63808 与 `~/accept` 未触碰），新 runner 18643、main 18824，日志 `/tmp/orca-dev-20261217d.log`；`out/main/chunks/evidence-BqdjkcLN.js` 含 `plumbingHeadOf`（加固版已进 bundle）；boot reconciliation `8 ended / 24 not the router's / 0 left`。提交 `fecc791a19`（fix(steward): keep a redirect's later words out of the command match，4 文件 +245/−118）已 push 到 `origin/feat/steward-m4`（`ea37d513bd..fecc791a19`），本地 `main` 同步快进到 `fecc791a19`。
+
+**意外 run 卡死（a839d6ea，10:19:24 由 GUI 验证期间临时切 hourly6 触发）根因**：
+
+- claude 侧正常完成：23 条 command 事件止于 10:26:55，报告 6.8KB 已写盘（`…/reports/a839d6ea….json`），`git status` 只显示 `## look-wt`。
+- 但 run 一直 `running`：看板 pty 会话还在（daemon 下 `ttys006` 的 login→zsh，pid 65943/65944，cwd `look-wt`，起于 10:19），agent 退出不等于 pty 退出——`observeRunExit` 只在 pty 退出且 cause 可证时收口（`run-lifecycle.ts`：`operator_close`→finished、`exited`→按码、`signaled`/`unknown` 留挂）。
+- watchdog 到点（+450s=10:26:55）起 stop，`createStopRunDetailed` 用 `ptyPaneKey.get(run.ptyId)` → paneKey → `getTerminalHandleForPaneKey` 拿不到 handle（`pty_id` 是 `<worktreeId>@@<session>` 复合键，窗口重启后内存映射为空；且该进程内首次 stop 也未命中），每 pass 报 `maps to no terminal handle, and the run is still in flight` 并返回 failed（87 次）。
+- 重启后 boot recovery 也无法收口：daemon 清单仍列着该 pty 会话 → 判 `proven-live` → 按设计跳过（活着归运行者，不 spawn 第二个）；`reconcile-unjudged` 只重判「已结束且带退出事实」的 run。结论：**「agent 已退出但 pty 壳还活着、且窗口里没有该 pane」的 run 没有任何收口路径**——watchdog 停不了、recovery 不敢动。属设计缺口，待 owner 裁决（候选：stop 在无 handle 时经 daemon 关闭该 pty 会话；或 boot 对「活着但无 pane 所属」的 run 直接交 `needs-human`）。
+
+**收口（测试机数据）**：备份 `steward-ledger.db.bak-20261217-a839`；`kill -TERM 65944 65943` 结束该 idle pty 会话；SQL 置 `state='failed'`、`endedAt`=报告 mtime（1797474434000 ms）。该 run 无退出事件，boot sweep 会按「无可证退出事实」跳过、无 outcome——真实语义是「工已做完、生命周期丢了终端」，不是任务失败。收口后 watchdog 不再重试该 run。
