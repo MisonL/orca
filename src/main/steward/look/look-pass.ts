@@ -13,8 +13,10 @@ import { watchdogOf } from '../watchdog/watchdog-facts'
 import { act } from '../watchdog/watchdog-scan'
 import { startOfLocalDay, lookDueOf, lookOriginKeyOf } from './look-schedule'
 import {
-  lookAwakeCapMinutesOf,
+  lookRanAnything,
+  lookTimeoutDetail,
   lookTimeoutNote,
+  lookAwakeCapMinutesOf,
   pastStallMargin,
   reportStalledStop
 } from './look-stall'
@@ -110,12 +112,13 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
     if (input.awakeSince(run.startedAt) <= capMinutes * 60_000) {
       continue
     }
+    const silent = !lookRanAnything(store, run.id)
     const outcome = await act(
       { store, now, awakeSince: input.awakeSince, stopRun: input.stopRun },
       run,
       'look-timeout',
-      `the look was still running after ${String(capMinutes)} minutes awake`,
-      lookTimeoutNote(run)
+      lookTimeoutDetail(capMinutes, silent),
+      lookTimeoutNote(run, silent)
     )
     // A stop that keeps failing to conclude past the margin is a permanent stall, not a transient
     // refusal: the run stays in flight, the day slot never frees, and nothing else will move it —

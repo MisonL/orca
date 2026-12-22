@@ -292,6 +292,42 @@ describe('look pass', () => {
     expect(store.getRun('killed-late')?.state).toBe('failed')
   })
 
+  it('marks the note silent when the look never reached a single command', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'dead-link', 'running')
+    const { input } = inputFor(store)
+
+    vi.setSystemTime(NOW + 11 * MINUTE)
+    await runLookPassOnce(input)
+
+    // Measured on the macOS test machine, 2026-12-19 to 12-21: three looks burned their whole cap
+    // with zero command events, because the provider link was down. The streak counts either way;
+    // what a person needs from the record is which of the two happened.
+    expect(store.listProjectEvents('p1')).toMatchObject([
+      { kind: 'note', payload: expect.stringContaining('"silent":true') }
+    ])
+    expect(store.getRun('dead-link')?.state).toBe('failed')
+  })
+
+  it('leaves the silent marker off once the look has run a command', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'slow', 'running')
+    store.appendEvent({ runId: 'slow', kind: 'command', payload: '{}', at: NOW + MINUTE })
+    const { input } = inputFor(store)
+
+    vi.setSystemTime(NOW + 11 * MINUTE)
+    await runLookPassOnce(input)
+
+    // A worker that got to work and overran its cap is a different problem, and must not be
+    // reported as one — the marker's absence is the whole claim.
+    expect(store.listProjectEvents('p1')).toMatchObject([{ kind: 'note' }])
+    expect(
+      store.listProjectEvents('p1').filter((event) => event.payload.includes('"silent"'))
+    ).toEqual([])
+  })
+
   it('composes the look-timeout note with the stalled card when the host keeps answering alive', async () => {
     const store = makeStore()
     project(store)
@@ -441,6 +477,9 @@ describe('look pass', () => {
     const store = makeStore()
     project(store)
     run(store, 'patient', 'running')
+    // This one is the slow host, not the dead link: it got as far as running a command, so the cap
+    // sentence below is the working-look wording (the silent branch has its own tests above).
+    store.appendEvent({ runId: 'patient', kind: 'command', payload: '{}', at: NOW + MINUTE })
     const { input } = inputFor(store, {
       settings: () => ({ enabled: true, awakeCapMinutes: 30 })
     })

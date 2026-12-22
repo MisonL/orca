@@ -41,8 +41,27 @@ export function lookAwakeCapMinutesOf(
  */
 export const LOOK_STOP_STALLED_MARGIN_MINUTES = 10
 
+/**
+ * Whether the look got as far as running one command (M5 §4.5's cause). A run whose provider link
+ * never answered sits in the terminal for its whole cap exactly like one whose agent worked and
+ * overran it; only this fact tells the two apart, and nothing else in the ledger records it.
+ */
+export function lookRanAnything(store: LedgerStore, runId: string): boolean {
+  return store.hasRunEvent(runId, 'command')
+}
+
+/** The cap's own sentence, per cause: a silent look names the dead link, a working one the overrun. */
+export function lookTimeoutDetail(capMinutes: number, silent: boolean): string {
+  return silent
+    ? `the look never ran a command in ${String(capMinutes)} minutes awake; the model link did not answer`
+    : `the look was still running after ${String(capMinutes)} minutes awake`
+}
+
 /** The note the look pass records when its own cap stopped the run (M5 §4.5, §4.8's override). */
-export function lookTimeoutNote(run: StewardRunSummary): {
+export function lookTimeoutNote(
+  run: StewardRunSummary,
+  silent = false
+): {
   kind: 'note'
   taskId: string
   dedupeKey: string
@@ -52,7 +71,11 @@ export function lookTimeoutNote(run: StewardRunSummary): {
     kind: 'note',
     taskId: run.taskId,
     dedupeKey: watchdogCardKey('look-timeout', run.id),
-    payload: JSON.stringify({ reason: 'look-timeout', runId: run.id })
+    payload: JSON.stringify({
+      reason: 'look-timeout',
+      runId: run.id,
+      ...(silent ? { silent: true } : {})
+    })
   }
 }
 
