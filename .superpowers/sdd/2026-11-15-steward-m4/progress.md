@@ -3430,3 +3430,17 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证（全部在 macOS 测试机 10.0.91.217，非本机）**：`src/main/steward/look` 36/36（先红：两条新用例中 `dead-link` 那条 FAIL；修完 look 目录全绿）；变异把 `lookRanAnything` 改成恒 `false` → 精确红 2 例（`leaves the silent marker off…`、上限句子那条），还原后三个文件的 `git hash-object` 与本机逐字节一致；`src/main/steward/watchdog` 42/42；`watchdog + router` 443/443；`oxfmt --write` 无改动、`oxlint src/main/steward/look` 0 错（171 规则）。**typecheck 未跑**：172.16.81.190 端口 accept 但 banner 超时（sshd 仍不可用），按 12-22 的禁令不换机器，故 `tc:node` 记为未验证。
 
 **部署状态**：五个文件已同步到测试机工作区（`git status` 可见），**dev 实例没重启**——重启属于改动正在运行的服务，等用户点头；所以今晚 00:00 的 look 仍走旧措辞。origin tip 仍 `fecc791a19`，本地领先 6 笔，未 push、无 PR（fork 规矩）。
+
+## 第九十四批 补充 24（2026-12-22，静默上报经独立评审收口：证据界措辞与时限字段）
+
+**评审怎么来的**：`553a88f0aa`/`45770d5589` 交一名新上下文的只读评审 agent 复核（读 diff + 六个相关文件全文 + 全仓引用核对，遵守禁重活令，未跑测试）。结论 **P0/P1 各 0、P2 两条、P3 四条**，逐条核实后除一处按下述裁决改做，其余全收——`ae414d207c`。
+
+**P2-1（成立，已修）**：`hasRunEvent(runId, "command")` 的证据面比它的结论窄。三条反证链：①首条命令跨过 cap 时刻仍在飞——`steward-verify.ts:197` 是命令退出后才 `recordCommand`，零事件不等于没在跑；②绕过 verify 的 Bash 只写 `evidence-bypass`（`hook-evidence.ts:115-120`），而能跑 Bash 就证明模型答过话；③迁移在飞时 `appendCommandEvidence` 返回 `evidence: missing`，命令真跑了事件也永不落盘。评审还指出仓史自带反例：补充 9（12-14 权限冻结）就是**链路活着、零 command**。修：`lookRanAnything` 并上 `evidence-bypass`；句子降为证据界——`the look recorded no completed command in N minutes awake; the model link may not have answered`；两个盲区写进 doc comment。（另核到：`command` 事件确为逐条独立事务提交、主连接下一条 SELECT 即可见，不存在提交延迟/批处理误判。）
+
+**P2-2（成立，按裁决改做）**：note 的 dedupeKey 是**首次写入胜出**（`project-event-insert.ts:20` 的 `ON CONFLICT DO NOTHING`），而静默判定每个 pass 重算、still-live 重试后命令还可能落账——一个不带时限的 `silent: true` 会留下事后必然失真的永久标记（note 说「从没跑过命令」、termination 说「还在跑」、账本里却有 command 事件，三者互相打脸）。修：字段改名 `noCommandsAtStop`（自带时刻界），stalled 卡用 `noCommandsAtReport`（写卡时现算）。**Ruling：评审建议的另一半——把结构化标记同时写进 `watchdog-terminated` 的 payload——不做。** 理由：那要把新参数穿过 `act` → `stopAndSettle` → `recordWatchdogTermination`/`terminateRunForWatchdog` 四个 M4 共享写点，换来的信息与时间界字段重复；而它真正要堵的洞（「删掉静默分支后全套件仍绿」）改由结构测试锚住：同一项目两个 run（一个零事件、一个有 command）的终止 payload 必须不同，删分支即红。代价：若将来要按机器可读方式统计死链率，termination 记录里只有句子可解析。
+
+**P3 四条（成立，已修）**：①`reportStalledStop` 现算证据带 `noCommandsAtReport`——persistent refused 这条路上 note 压根不写（`stop-and-settle.ts:101-104` 直接 retract 返回），卡是账本里唯一痕迹；②`lookTimeoutNote(run, silent)` 的默认参数去掉（单调用方、无省略语义，必填后「新增调用者忘传」不再类型合法）；③④断言强度：两条 note 用例改为整 payload `toEqual` 并锚 `dedupeKey`/`runId`（原来的 `stringContaining` 不锚归属），新增 bypass 算答话用例、新增终止句子分叉用例，并把既有 refused 用例扩到断言卡上的新字段。
+
+**验证（全在 macOS 测试机 10.0.91.217）**：look 目录 **38/38**；变异四个各红且用例名精确对应——M1 `lookRanAnything` 恒 `false` → 4 例红（marker 缺席那两条 + 句子分叉 + patient 上限句）、M2 摘掉 `evidence-bypass` 臂 → 只有 bypass 那例红、M3 不写 note 标记 → 只有标记那例红、M4 不写卡标记 → 只有 refused 那例红；`router + watchdog` **443/443**；`node_modules/.bin/bun check src/main/steward/look --threads 1` → **No type errors in 1,025 files across 1 project**（36.5s、峰值 RSS 1.40GB、0 换页、exit 0）；oxlint 0 错；oxfmt 取测试机格式化后的字节（两处纯换行折行），本机与测试机 blob 一致。**全量 `pnpm tc:node` 仍未跑**：172.16.81.190 的 sshd 不通，测试机 16GB 且 unused 仅约 0.7GB、swap 已用 3.2GB，全量约 2.3GB 以上，按「宁可不跑」留着。
+
+**测试机现场**：`deploy-20261214b` 连打两笔固化提交 `f3c90d0e`（12-17 起累积的未提交部署内容 19 文件 + `shell-plumbing.ts`，排除 `workspaces/` 夹具）与 `85b21f29`（本轮两文件），此后一次 `git checkout` 不再丢部署；husky 在非登录 shell 下找不到 `pnpm`，须 `export PATH="$HOME/.local/node/bin:$PATH"` 才能过 pre-commit（见 [[ssh-nonlogin-nohup-path]]）。**dev 实例仍未重启**（重启服务要用户点头），所以今晚 00:00 的 look 跑的还是 12-17 那份构建，新上报要到重启后的下一个槽位才生效。origin tip `fecc791a19`，本地领先 8 笔未 push、无 PR。
