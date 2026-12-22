@@ -3372,9 +3372,11 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **现场**：测试机 10.0.89.120 自 12-20 起不可达（ping 100% 丢包、ARP incomplete；本机隧道日志连续 `Host is down`，12-20 23:50 预检 still down），零点 look 在此期间没有运行环境。构建机 172.16.81.190 的 22 端口可连但 banner exchange 超时（与 12-01/12-05 的 `/run` 被清空同型），6768 端口 listen 但 `orca terminal list --environment` 返回 `remote_runtime_unavailable`；其 ESXi 81.107 的 443 能 TLS 握手但 HTTP 无响应（hostd 异常），guest ops 走不通；ESXi 81.14 的 VM 清单里没有 mison。两个环境都需要人工恢复。
 
 **临时验证宿主**：同网爬虫机 172.16.81.13（AlmaLinux 8.10、20C/30G、git 2.43.7、python3 3.11、/home 146G 空闲、load≈0.9）。在 `~/orca-verify-20261221/` 装 Node 24.22.1（npmmirror 二进制）与 pnpm 12.14.0（corepack + npmmirror）；仓库树从 81.12 经 SSH tar 流转（不走外置盘），`pnpm install --frozen-lockfile`（npmmirror + `ELECTRON_SKIP_BINARY_DOWNLOAD=1` + `npm_config_disturl`）通过，`build-workspace-packages` exit 0，`ensure-native-runtime --runtime=node --force` exit 0（node-pty 共享构建发布）。未触碰爬虫业务进程。
+
 - 先试过 81.12（CentOS 8、8C/15G、git 2.27）：同法装好依赖后跑 `src/main/steward` 得 131 文件 1430/1437、7 例全红在 `git init -q -b main`（git 2.27 不支持 `-b`，`rc=129`），判环境不兼容，弃用该机只作源码中转。
 
 **补跑结果（81.13，fecc791a19 树 + docs 3005c164aa）**：
+
 - `src/main/steward` 全量：**131/131 文件、1437/1437 用例通过**，0 失败，8.11s。
 - `pnpm typecheck:ci`（bun 1.4.4 --compile）：**exit 0**，五个工程 16,051/4,170/19,914/38/12,409 文件均无类型错误。
 - 这次补上了 81.190 失联后一直缺的全量 steward 回归与 Linux typecheck；结算口径不变：以 81.13 的 Linux-x64 结果为准，本机未跑任何重型验证。
@@ -3392,3 +3394,19 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **采信口径**：上面那轮全量与 typecheck 的数字如实留档，但**不作为闸门采信**——宿主不在用户许可范围内。等 81.190（或用户另点的机器）恢复后，在获准宿主上重跑 `src/main/steward` 全量与 Linux typecheck，才算 `fecc791a19`/`1529fd1a72` 这棵树的正式验证。
 
 **规则落档**：stele 删除「Orca 临时验证宿主 81.13」，新增「禁止使用爬虫机 81.12 / 81.13 做 orca 验证」；本机 auto-memory `no-local-heavy-runs` 同步追加同一禁令。以后遇到 sanctioned 宿主不可用：如实写「未跑」并停下等用户处理或指定新宿主，绝不自行换机器顶上。
+
+## 第九十四批 补充 22（2026-12-22，测试机换网后的巡检复核；无代码改动）
+
+**背景**：用户告知 macOS 测试机 IP 变了。先按 host key 指纹确认 10.0.91.217 与旧 10.0.89.120 是同一台，再读该机账本，补上失联几天里的事实。
+
+**账本事实（sqlite 直读，未推断）**：`12-18 run 0634e8af` = `evidence-passed`；`12-19/20/21`（`9bfe3ea8`/`ccfae7bf`/`b4466ac8`）三天 outcome `failed`、decision `escalate`，reason 均为 `a full-access project is never retried automatically`；`12-22 run 005cc542` = `evidence-passed`。`steward_look_state`：failureStreak 0、未暂停、lastClassifiedRunId=005cc542。open 建议 1 条（#22，由 12-22 那次 look 自己提的，内容正是上面三夜）。
+
+**三夜的根因**：三天 `steward_events` 里除 `started`/`watchdog-terminated`/`failed` 外**零 command、零 report**——agent 一次命令都没跑成，30 分钟清醒上限到点被停。链路侧同因：测试机换网后我的 `ssh -R` 目标（旧 IP）不可达，`/tmp/orca-steward-tunnel.log` 累计 13982 条 `Host is down`，该机 relay 18444 的上游 18445 无人监听；本机 `local.orca-steward-preflight` 在 12-20、12-21 23:50 各记 `MISSING 18445` → `still down`（它只会 kickstart 隧道，治不了死地址）。修复发生在 12-21 10:04/10:08——该机 `~/.claude/settings.json` 被改为直连 `http://10.0.90.200:13000`（留下 `.bak-fix-20261221`、`.bak-relay-20261221` 两个备份；非本会话所为），故 12-21 00:00 仍失败、12-22 00:00 起恢复正常。
+
+**部署状态核实（纠正先前假设）**：原以为 `fecc791a19` 的精修匹配器还没上机。实测该机 `~/orca` 在 `deploy-20261214b`（HEAD `86e651b4`）+ 未提交改动，其中 `src/main/steward/router/evidence.ts`、`src/main/steward/router/shell-plumbing.ts` 的 `git hash-object` 与 `fecc791a19` 对应 blob 逐字节相同，`out/main/index.js` 构建于 12-17 12:19:43 且含 `plumbingHeadOf` → 匹配器 12-17 已随 dev 实例重启上线，**无需重部署**。代价留档：这台机器上的 tip 内容以脏工作区形态存在，一次 `git checkout`/`pull` 即丢。
+
+**本机侧改动**：`~/Library/Application Support/orca-steward-rig/{tunnel.sh,preflight.sh}` 目标改指 10.0.91.217（各留 `.bak-20261222`），`launchctl kickstart -k local.orca-steward-tunnel` 后在测试机实测 `nc -G 3 -z 127.0.0.1 18445` succeeded、`curl http://10.0.90.200:13000/v1/models` 回 401（可达、需鉴权）。两条链路（隧道兜底 + 直连）现都通。
+
+**新缺口（登记，未动代码）**：整场零命令的 look 与「干完活没收口」的 look 上报同为 `look-timeout`，卡片和 outcome 都看不出是模型链路断了；watchdog 侧已有 `silent` reason（`src/main/steward/watchdog/watchdog-facts.ts`），look 分支未使用。改法待批准：分类时看该 run 有无 command 事件，零事件则 reason 走 `silent` 语义并在 note/升级理由里点明「链路未通」。
+
+**安全事项**：本会话一条诊断命令回显了该机 `~/.claude/settings.json` 里的 `ANTHROPIC_AUTH_TOKEN` 值，明文进了会话记录；建议轮换该 token，且后续诊断改用键名列表而非整份 env。
