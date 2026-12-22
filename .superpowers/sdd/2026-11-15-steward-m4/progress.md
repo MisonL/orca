@@ -3444,3 +3444,12 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **验证（全在 macOS 测试机 10.0.91.217）**：look 目录 **38/38**；变异四个各红且用例名精确对应——M1 `lookRanAnything` 恒 `false` → 4 例红（marker 缺席那两条 + 句子分叉 + patient 上限句）、M2 摘掉 `evidence-bypass` 臂 → 只有 bypass 那例红、M3 不写 note 标记 → 只有标记那例红、M4 不写卡标记 → 只有 refused 那例红；`router + watchdog` **443/443**；`node_modules/.bin/bun check src/main/steward/look --threads 1` → **No type errors in 1,025 files across 1 project**（36.5s、峰值 RSS 1.40GB、0 换页、exit 0）；oxlint 0 错；oxfmt 取测试机格式化后的字节（两处纯换行折行），本机与测试机 blob 一致。**全量 `pnpm tc:node` 仍未跑**：172.16.81.190 的 sshd 不通，测试机 16GB 且 unused 仅约 0.7GB、swap 已用 3.2GB，全量约 2.3GB 以上，按「宁可不跑」留着。
 
 **测试机现场**：`deploy-20261214b` 连打两笔固化提交 `f3c90d0e`（12-17 起累积的未提交部署内容 19 文件 + `shell-plumbing.ts`，排除 `workspaces/` 夹具）与 `85b21f29`（本轮两文件），此后一次 `git checkout` 不再丢部署；husky 在非登录 shell 下找不到 `pnpm`，须 `export PATH="$HOME/.local/node/bin:$PATH"` 才能过 pre-commit（见 [[ssh-nonlogin-nohup-path]]）。**dev 实例仍未重启**（重启服务要用户点头），所以今晚 00:00 的 look 跑的还是 12-17 那份构建，新上报要到重启后的下一个槽位才生效。origin tip `fecc791a19`，本地领先 8 笔未 push、无 PR。
+
+### 补充 24 更正与收尾（同日，用户「macOS 测试机 qdm@10.0.91.217 可以重启」）
+
+补充 24 里「dev 实例仍未重启、今晚零点跑的是 12-17 构建」这句已过期：用户放行后已重启。
+
+- **重启过程**：链是 `launchd → node config/scripts/run-electron-vite-dev.mjs(18643) → electron-vite dev(18671) → Electron(18824)`，对最外层 runner 发 `SIGTERM` 后三个进程 8 秒内全部退出；用 `zsh -lc` + `nohup … & disown`（macOS 无 setsid，且非登录 shell 缺 node PATH，见 [[ssh-nonlogin-nohup-path]]）重启，新日志 `/tmp/orca-dev-20261222.log`，新主进程 50680、CDP 9356。daemon（63808）是**跨重启存活的常驻进程**，pid-record 与 socket 仍是 12-15 那份、由新实例复用，16:58 起 `daemon.log` 连续 `session-attached`，无 startup timeout、无 reclaim 日志。
+- **装载证据**：`out/main/index.js` 重建为 12-22 16:57:42，`grep -c` 三个标记各命中 1 次——`noCommandsAtStop`、`noCommandsAtReport`、句子 `recorded no completed command`；重启前的旧构建（12-17 12:19:43）对 `noCommandsAtStop` 是 0 次。也就是说今晚 00:00 的 look 已带新上报。
+- **配置与账本复核**：真状态库是 `profiles/local-default/profile-state.db`（**不是**顶层 `profile-state.db`），look 块重启后仍是 `{"enabled":true,"cadence":"daily","awakeCapMinutes":30}`；`steward_look_state` 为 failureStreak 0、未暂停，open 建议仍 1 条（#22）。
+- **我造成的现场，已收**：一次 sqlite 探测误用 `sqlite3.connect()` 在顶层路径建了个 **0 字节 `profile-state.db`**（表不存在、应用不读它、`lsof` 无持有）。确认后按 `-f && ! -s` 双条件 `rm --` 删除并复核路径已不存在。教训写进记忆：连库前先确认路径，探测一律 `file:...?mode=ro` + uri=True，别用裸 connect()。
