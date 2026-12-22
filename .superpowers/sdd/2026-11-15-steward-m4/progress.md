@@ -3410,3 +3410,23 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **新缺口（登记，未动代码）**：整场零命令的 look 与「干完活没收口」的 look 上报同为 `look-timeout`，卡片和 outcome 都看不出是模型链路断了；watchdog 侧已有 `silent` reason（`src/main/steward/watchdog/watchdog-facts.ts`），look 分支未使用。改法待批准：分类时看该 run 有无 command 事件，零事件则 reason 走 `silent` 语义并在 note/升级理由里点明「链路未通」。
 
 **安全事项**：本会话一条诊断命令回显了该机 `~/.claude/settings.json` 里的 `ANTHROPIC_AUTH_TOKEN` 值，明文进了会话记录；建议轮换该 token，且后续诊断改用键名列表而非整份 env。
+
+## 第九十四批 补充 23（2026-12-22，静默 look 的定因上报；验证在 macOS 测试机）
+
+**动因**：补充 22 登记的缺口——12-19/20/21 三夜的 look 一条命令都没跑出去，上报却与「干完活没收口」完全一样（只有 `look-timeout` 与那句 `still running after 30 minutes awake`），人和卡片都看不出是模型链路断了。watchdog 侧本来有 `silent` 这一 reason（`watchdog-facts.ts` 的三值联合），只是 look 分支没用它。
+
+**改法（`553a88f0aa`）**：`look-pass.ts` 在停路之前先问一次 `lookRanAnything(store, run.id)`（即 `store.hasRunEvent(runId, "command")`）：
+
+- 零命令 → `act` 的 detail 走 `lookTimeoutDetail(capMinutes, true)`：`the look never ran a command in N minutes awake; the model link did not answer`；
+- 有命令 → 原句不变（`the look was still running after N minutes awake`）；
+- 两种情况都写 `lookTimeoutNote(run, silent)`，静默时 payload 多一个结构化 `silent: true`（不是文案，供面板/CLI 与后续判定读取）。
+
+失败计数、连败暂停阈值、升级策略一律不动：静默失败仍是失败，这次只是让原因可见。
+
+**顺带清理（`45770d5589`）**：`watchdog-scan.ts:114` 的 `export const __probe = 0` 是 2026-11-18 `71c657ac28f` 留下的注入探针，`rg` 全仓只命中定义本身、无任何引用，删除。
+
+**测试改动**：新增两条（`marks the note silent…` / `leaves the silent marker off…`，断言只打 payload 结构，不打句子——仓规禁文案测试）。既有那条 `leaves a slow look alone when the profile asks for a longer cap` 断言的是上限句子，而它原本的夹具是「一条命令都没跑」的 run，会被新分支判成静默——给它补一条 `command` 事件，让它真的代表「慢但在工作」的宿主，句子断言原样保留。踩到的工具坑：本仓 vitest 版本没有 `expect.stringNotContaining`（报 `is not a function`），改用 `payload.includes('"silent"')` 过滤后 `toEqual([])`。
+
+**验证（全部在 macOS 测试机 10.0.91.217，非本机）**：`src/main/steward/look` 36/36（先红：两条新用例中 `dead-link` 那条 FAIL；修完 look 目录全绿）；变异把 `lookRanAnything` 改成恒 `false` → 精确红 2 例（`leaves the silent marker off…`、上限句子那条），还原后三个文件的 `git hash-object` 与本机逐字节一致；`src/main/steward/watchdog` 42/42；`watchdog + router` 443/443；`oxfmt --write` 无改动、`oxlint src/main/steward/look` 0 错（171 规则）。**typecheck 未跑**：172.16.81.190 端口 accept 但 banner 超时（sshd 仍不可用），按 12-22 的禁令不换机器，故 `tc:node` 记为未验证。
+
+**部署状态**：五个文件已同步到测试机工作区（`git status` 可见），**dev 实例没重启**——重启属于改动正在运行的服务，等用户点头；所以今晚 00:00 的 look 仍走旧措辞。origin tip 仍 `fecc791a19`，本地领先 6 笔，未 push、无 PR（fork 规矩）。
