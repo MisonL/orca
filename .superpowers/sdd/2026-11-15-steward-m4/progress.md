@@ -3453,3 +3453,11 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 - **装载证据**：`out/main/index.js` 重建为 12-22 16:57:42，`grep -c` 三个标记各命中 1 次——`noCommandsAtStop`、`noCommandsAtReport`、句子 `recorded no completed command`；重启前的旧构建（12-17 12:19:43）对 `noCommandsAtStop` 是 0 次。也就是说今晚 00:00 的 look 已带新上报。
 - **配置与账本复核**：真状态库是 `profiles/local-default/profile-state.db`（**不是**顶层 `profile-state.db`），look 块重启后仍是 `{"enabled":true,"cadence":"daily","awakeCapMinutes":30}`；`steward_look_state` 为 failureStreak 0、未暂停，open 建议仍 1 条（#22）。
 - **我造成的现场，已收**：一次 sqlite 探测误用 `sqlite3.connect()` 在顶层路径建了个 **0 字节 `profile-state.db`**（表不存在、应用不读它、`lsof` 无持有）。确认后按 `-f && ! -s` 双条件 `rm --` 删除并复核路径已不存在。教训写进记忆：连库前先确认路径，探测一律 `file:...?mode=ro` + uri=True，别用裸 connect()。
+
+### 补充 24 收尾二（同日，用户「按你推荐处理即可」：推送、建议 #22 裁决、pty 收口立项）
+
+**已推送**：`git push origin feat/steward-m4` 落定，远端 `refs/heads/feat/steward-m4` = `c235364d77`（`git ls-remote` 复核，与本地 HEAD 一致），快进 `fecc791a19..c235364d77` 共 11 笔、无 force。推送前核过：区间只有 5 个文件 258 行新增，`git diff` 内密钥形状扫描（`sk-…`/`ghp_…`/`ANTHROPIC_AUTH_TOKEN=值`/私钥头/`password="…"`）零命中。**不碰 origin/main、不提上游 PR**（fork 规矩，且 main 只是本地快进别名）。推荐理由：11 笔只存在于一块外置盘上，盘坏即全丢，而 fork 是用户自己的仓库。
+
+**建议 #22 已 dismiss（裁决）**：这是 12-22 那次 look 自己提的「三夜零报告、full-access 不自动重试该怎么办」。判为**不改策略、沙箱继续用**：三夜的因是传输（隧道目标随换网失效），已在补充 22 定因、当日修复（测试机改直连 + 本机隧道重指），而 12-22 那次已经用新链路跑成 `evidence-passed`；full-access 项目不自动重试是设计明文（§2.2），沙箱只是排练夹具、不是要产出价值的真项目。执行方式：先 `.backup` 出 `/tmp/steward-ledger-backup-20261222-before-dismiss.db`（2.5MB），再照 `store-suggestions.ts:180` 的同款语句 `UPDATE … SET status='dismissed', resolvedAt=?, updatedAt=? WHERE id=22 AND projectId=? AND status='open'`，复核该行已 dismissed、open 计数 0。**表里没有「处置说明」字段**，所以理由只能记在这份台账里——这是本批的一个已知不足：suggestion 的裁决不可回溯到账本本身，若要补列（如 `outcome`/`note`）需另立 schema 批次。
+
+**pty 收口缺口立项（`a839d6ea` 类，登记为阻塞项，负责人：我）**：现象是 agent 正常干完、报告落盘、工作树干净，但 pty 壳还在 → run 永远 `running`，watchdog 每 pass 报「stop 映射不到终端句柄」，boot 又因 daemon 清单仍列该 pty 判 proven-live 而跳过。两个候选里选 **(a) 让 stop 在无句柄时经 daemon 按 pty id 关闭该终端**，理由：它修的是根因（look 永远可被停住），且与 C-M4-22 既有裁定自洽——账本自己的击杀记录优先于退出标签（`63718f6e01` 已确立），daemon 关掉的 pty 报 `operator_close` 也会被结算成 `failed`；候选 (b)（boot 把「活着但无 pane 所属」的 run 直接交 needs-human）保留为 (a) 失败时的兜底，不做成人人必看的常规卡。**本批不动代码**：要新增一条 daemon 关闭终端的调用与失败分支、改 M5 §4.5 的停止契约、并补先红后绿的用例与真机复排，属独立批次（需先出设计变更与计划，按 §11/§13 走评审），估一个完整批次的工作量。登记在此，等用户点头开批。
