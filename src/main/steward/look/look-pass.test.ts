@@ -259,6 +259,11 @@ describe('look pass', () => {
       expect(store.listProjectEvents('p1')).toMatchObject([
         { kind: 'stalled', dedupeKey: 'look-stop-refused:stuck' }
       ])
+      // On a stop that never concludes no note is ever written, so this card is the only trace of the
+      // cause in the ledger — and it has to say that nothing was ever recorded.
+      const [card] = store.listProjectEvents('p1')
+      expect(card?.payload ?? '').toContain('"noCommandsAtReport":true')
+
       // The card is pushed to the view (which never polls); the dedupe keeps later passes silent.
       expect(decisionEmits).toHaveLength(1)
 
@@ -292,7 +297,7 @@ describe('look pass', () => {
     expect(store.getRun('killed-late')?.state).toBe('failed')
   })
 
-  it('marks the note silent when the look never reached a single command', async () => {
+  it('marks the note by its stop-time evidence when no command was ever recorded', async () => {
     const store = makeStore()
     project(store)
     run(store, 'dead-link', 'running')
@@ -303,14 +308,18 @@ describe('look pass', () => {
 
     // Measured on the macOS test machine, 2026-12-19 to 12-21: three looks burned their whole cap
     // with zero command events, because the provider link was down. The streak counts either way;
-    // what a person needs from the record is which of the two happened.
-    expect(store.listProjectEvents('p1')).toMatchObject([
-      { kind: 'note', payload: expect.stringContaining('"silent":true') }
-    ])
+    // what the record has to add is which of the two a person is looking at.
+    const [note] = store.listProjectEvents('p1')
+    expect(note).toMatchObject({ kind: 'note', dedupeKey: 'look-timeout:dead-link' })
+    expect(JSON.parse(note?.payload ?? '{}')).toEqual({
+      reason: 'look-timeout',
+      runId: 'dead-link',
+      noCommandsAtStop: true
+    })
     expect(store.getRun('dead-link')?.state).toBe('failed')
   })
 
-  it('leaves the silent marker off once the look has run a command', async () => {
+  it('leaves the marker off once the look has recorded a completed command', async () => {
     const store = makeStore()
     project(store)
     run(store, 'slow', 'running')
@@ -320,12 +329,54 @@ describe('look pass', () => {
     vi.setSystemTime(NOW + 11 * MINUTE)
     await runLookPassOnce(input)
 
-    // A worker that got to work and overran its cap is a different problem, and must not be
-    // reported as one — the marker's absence is the whole claim.
-    expect(store.listProjectEvents('p1')).toMatchObject([{ kind: 'note' }])
-    expect(
-      store.listProjectEvents('p1').filter((event) => event.payload.includes('"silent"'))
-    ).toEqual([])
+    // A worker that got to work and overran its cap is a different problem and must not be reported
+    // as one — and the marker is time-bound ("at stop"), so it can never claim the run did nothing.
+    const [note] = store.listProjectEvents('p1')
+    expect(note).toMatchObject({ kind: 'note' })
+    expect(JSON.parse(note?.payload ?? '{}')).toEqual({ reason: 'look-timeout', runId: 'slow' })
+  })
+
+  it('counts a bypassed Bash as an answer, since it proves the model replied', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'bypassed', 'running')
+    store.appendEvent({
+      runId: 'bypassed',
+      kind: 'evidence-bypass',
+      payload: '{}',
+      at: NOW + MINUTE
+    })
+    const { input } = inputFor(store)
+
+    vi.setSystemTime(NOW + 11 * MINUTE)
+    await runLookPassOnce(input)
+
+    // The run loses its evidence claim over a bypass, but it was not a dead link: saying so would
+    // send a person to the provider instead of to the permission or prompt problem that bit us
+    // (measured 2026-12-14: a live link, a frozen worker, zero command events).
+    const [note] = store.listProjectEvents('p1')
+    expect(JSON.parse(note?.payload ?? '{}')).toEqual({ reason: 'look-timeout', runId: 'bypassed' })
+  })
+
+  it('writes different cap sentences for the dead-link and working shapes of the same overrun', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'dead', 'running')
+    run(store, 'busy', 'running')
+    store.appendEvent({ runId: 'busy', kind: 'command', payload: '{}', at: NOW + MINUTE })
+    const { input } = inputFor(store)
+
+    vi.setSystemTime(NOW + 11 * MINUTE)
+    await runLookPassOnce(input)
+
+    // The termination record is the line a person actually reads, and its wording must move with the
+    // evidence: one sentence for each shape, never the same one for both. (Payloads carry `reason` +
+    // `detail` only, so an equal payload means an equal sentence.)
+    const terminatedOf = (runId: string): string =>
+      store.listEvents(runId).find((event) => event.kind === 'watchdog-terminated')?.payload ?? ''
+    expect(terminatedOf('dead')).not.toBe('')
+    expect(terminatedOf('busy')).not.toBe('')
+    expect(terminatedOf('dead')).not.toBe(terminatedOf('busy'))
   })
 
   it('composes the look-timeout note with the stalled card when the host keeps answering alive', async () => {

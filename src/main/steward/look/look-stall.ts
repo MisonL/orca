@@ -42,25 +42,39 @@ export function lookAwakeCapMinutesOf(
 export const LOOK_STOP_STALLED_MARGIN_MINUTES = 10
 
 /**
- * Whether the look got as far as running one command (M5 §4.5's cause). A run whose provider link
- * never answered sits in the terminal for its whole cap exactly like one whose agent worked and
- * overran it; only this fact tells the two apart, and nothing else in the ledger records it.
+ * Whether the ledger holds evidence that this look's model actually answered (M5 §4.5's cause): a
+ * command that finished through `steward verify`, or a Bash that bypassed it — a bypass proves the
+ * same thing (a model that replied) even though the run loses its evidence claim over it.
+ *
+ * Two known blind spots, both read as "no evidence" rather than as a dead link: a command still in
+ * flight at the cap tick counts as nothing (the `command` row is written when the process exits,
+ * `steward-verify.ts`), and a worker frozen at a permission prompt writes no row either (measured
+ * 2026-12-14, ledger supplement 9). That is why every reader here states the *record*, never the cause.
  */
 export function lookRanAnything(store: LedgerStore, runId: string): boolean {
-  return store.hasRunEvent(runId, 'command')
+  return store.hasRunEvent(runId, 'command') || store.hasRunEvent(runId, 'evidence-bypass')
 }
 
-/** The cap's own sentence, per cause: a silent look names the dead link, a working one the overrun. */
+/**
+ * The cap's own sentence, per evidence. The silent arm names what the ledger lacks and only guesses
+ * at the link: an unrelated cause (a permission prompt nobody answered) reads identical here, and
+ * saying "did not answer" would send a person off to fix the wrong thing.
+ */
 export function lookTimeoutDetail(capMinutes: number, silent: boolean): string {
   return silent
-    ? `the look never ran a command in ${String(capMinutes)} minutes awake; the model link did not answer`
+    ? `the look recorded no completed command in ${String(capMinutes)} minutes awake; the model link may not have answered`
     : `the look was still running after ${String(capMinutes)} minutes awake`
 }
 
-/** The note the look pass records when its own cap stopped the run (M5 §4.5, §4.8's override). */
+/**
+ * The note the look pass records when its own cap stopped the run (M5 §4.5, §4.8's override). The
+ * marker is time-bound on purpose: a note is first-write-wins (its dedupe key), while the pass
+ * retries a stop that did not conclude and a later command can still land — an unbounded
+ * "never ran a command" row would then contradict the very ledger it reports.
+ */
 export function lookTimeoutNote(
   run: StewardRunSummary,
-  silent = false
+  silent: boolean
 ): {
   kind: 'note'
   taskId: string
@@ -74,7 +88,7 @@ export function lookTimeoutNote(
     payload: JSON.stringify({
       reason: 'look-timeout',
       runId: run.id,
-      ...(silent ? { silent: true } : {})
+      ...(silent ? { noCommandsAtStop: true } : {})
     })
   }
 }
@@ -106,7 +120,10 @@ export function reportStalledStop(
     payload: JSON.stringify({
       detail: `the look has been past its ${String(capMinutes)}-minute awake cap and every stop attempt failed to conclude`,
       reason: 'look-timeout',
-      runId: run.id
+      runId: run.id,
+      // Read at card time, not carried from the first pass: on a stop that never concludes this is
+      // the only row a person gets, and the note (which normally says it) was never written.
+      ...(lookRanAnything(store, run.id) ? {} : { noCommandsAtReport: true })
     }),
     runId: run.id,
     taskId: run.taskId,
