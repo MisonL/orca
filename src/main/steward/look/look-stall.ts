@@ -71,9 +71,14 @@ export function lookTimeoutDetail(capMinutes: number, silent: boolean): string {
  * marker is time-bound on purpose: a note is first-write-wins (its dedupe key), while the pass
  * retries a stop that did not conclude and a later command can still land — an unbounded
  * "never ran a command" row would then contradict the very ledger it reports.
+ *
+ * `text` is not decoration: the timeline reads a note's `payload.text` and falls back to showing the
+ * raw JSON when it is missing, so a note without it is a row nobody can read (the other three note
+ * writers in steward still have that gap; this one no longer does).
  */
 export function lookTimeoutNote(
   run: StewardRunSummary,
+  capMinutes: number,
   silent: boolean
 ): {
   kind: 'note'
@@ -88,6 +93,7 @@ export function lookTimeoutNote(
     payload: JSON.stringify({
       reason: 'look-timeout',
       runId: run.id,
+      text: lookTimeoutDetail(capMinutes, silent),
       ...(silent ? { noCommandsAtStop: true } : {})
     })
   }

@@ -118,7 +118,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       run,
       'look-timeout',
       lookTimeoutDetail(capMinutes, silent),
-      lookTimeoutNote(run, silent)
+      lookTimeoutNote(run, capMinutes, silent)
     )
     // A stop that keeps failing to conclude past the margin is a permanent stall, not a transient
     // refusal: the run stays in flight, the day slot never frees, and nothing else will move it —

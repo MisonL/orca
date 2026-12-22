@@ -314,8 +314,12 @@ describe('look pass', () => {
     expect(JSON.parse(note?.payload ?? '{}')).toEqual({
       reason: 'look-timeout',
       runId: 'dead-link',
+      text: expect.any(String),
       noCommandsAtStop: true
     })
+    // The timeline reads `payload.text` and shows raw JSON without it, so an empty one is the same
+    // hole as a missing one — asserted by shape, not by wording.
+    expect((note?.payload ?? '').includes('"text":""')).toBe(false)
     expect(store.getRun('dead-link')?.state).toBe('failed')
   })
 
@@ -333,7 +337,11 @@ describe('look pass', () => {
     // as one — and the marker is time-bound ("at stop"), so it can never claim the run did nothing.
     const [note] = store.listProjectEvents('p1')
     expect(note).toMatchObject({ kind: 'note' })
-    expect(JSON.parse(note?.payload ?? '{}')).toEqual({ reason: 'look-timeout', runId: 'slow' })
+    expect(JSON.parse(note?.payload ?? '{}')).toEqual({
+      reason: 'look-timeout',
+      runId: 'slow',
+      text: expect.any(String)
+    })
   })
 
   it('counts a bypassed Bash as an answer, since it proves the model replied', async () => {
@@ -355,7 +363,11 @@ describe('look pass', () => {
     // send a person to the provider instead of to the permission or prompt problem that bit us
     // (measured 2026-12-14: a live link, a frozen worker, zero command events).
     const [note] = store.listProjectEvents('p1')
-    expect(JSON.parse(note?.payload ?? '{}')).toEqual({ reason: 'look-timeout', runId: 'bypassed' })
+    expect(JSON.parse(note?.payload ?? '{}')).toEqual({
+      reason: 'look-timeout',
+      runId: 'bypassed',
+      text: expect.any(String)
+    })
   })
 
   it('writes different cap sentences for the dead-link and working shapes of the same overrun', async () => {
