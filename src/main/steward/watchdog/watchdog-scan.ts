@@ -111,6 +111,5 @@ function normaliseAdmission(
 export function judgeable(store: LedgerStore, runId: string): boolean {
   return !store.hasRunEvent(runId, 'report')
 }
-export const __probe = 0
 
 export { watchdogOf }
