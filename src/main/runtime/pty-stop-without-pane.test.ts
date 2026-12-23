@@ -60,6 +60,21 @@ describe('stopPtyWithoutPane', () => {
     await expect(stopPtyWithoutPane(controller, 'pty-1', DEADLINE)).resolves.toBe('unverifiable')
   })
 
+  it('reads a probe that throws before it returns a promise as unverifiable too', async () => {
+    const controller: PtyStopAsk = {
+      kill: () => true,
+      stopAndWait: async () => false,
+      probePtyLiveness: () => {
+        throw new Error('the owner is unreachable')
+      }
+    }
+
+    // The throw happened before any stop was issued and says nothing about the process either way:
+    // it is the same unverifiable answer as a rejected probe, never the refusal a caller reads as
+    // "nothing was asked".
+    await expect(stopPtyWithoutPane(controller, 'pty-1', DEADLINE)).resolves.toBe('unverifiable')
+  })
+
   it('leaves an unknown verdict unverifiable rather than guessing either way', async () => {
     const unprobed: PtyStopAsk = {
       kill: () => true,

@@ -226,8 +226,15 @@ async function stopAndWaitPty(
     if (stopped) {
       // The bridge retired the lease and holds no pane. An exit it saw already reached the runtime.
       const proof = PtyExitProof.from('absent', stoppingIncarnationId)
+      const retired = finishPtyShutdown(ptyId, null, store, proof)
+      if (retired === null) {
+        // The proof names a different incarnation than the record's: a same-id respawn owns the id.
+        // The stopped process was not proven gone of this id, so nothing may be published for the
+        // respawn and the stop must not answer `true` for it.
+        return false
+      }
       const publishTo = stopped === 'reported' ? { ...deps, runtime: undefined } : deps
-      publishSyntheticExit(publishTo, ptyId, 0, finishPtyShutdown(ptyId, null, store, proof), proof)
+      publishSyntheticExit(publishTo, ptyId, 0, retired, proof)
     }
     return stopped !== null
   }

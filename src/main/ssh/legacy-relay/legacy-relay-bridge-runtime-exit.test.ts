@@ -17,7 +17,8 @@ const PTY = toAppSshPtyId(TARGET, RELAY_PTY)
 
 const relay = vi.hoisted(() => ({
   ptys: new Set<string>(),
-  exits: new Set<(id: string, code: number) => void>()
+  exits: new Set<(id: string, code: number) => void>(),
+  onShutdown: new Set<() => void>()
 }))
 
 const ipc = vi.hoisted(() => ({
@@ -56,6 +57,7 @@ vi.mock('./legacy-relay-client', () => ({
       closed: false,
       list: async () => [...relay.ptys].map((relayPtyId) => ({ relayPtyId })),
       shutdown: async (id: string) => {
+        relay.onShutdown.forEach((hook) => hook())
         relay.ptys.delete(id)
         relay.exits.forEach((listener) => listener(id, 0))
       },
@@ -74,6 +76,8 @@ const registry = await import('./legacy-relay-bridge-registry')
 const { registerLegacyRelayBridgeIpc } = await import('./legacy-relay-bridge-ipc')
 const { killPtyFromRuntimeController, stopAndWaitPtyFromRuntimeController } =
   await import('../../ipc/pty/runtime/kill')
+const { finishPtyShutdown } = await import('../../ipc/pty/provider/liveness')
+const { ptyIncarnationById } = await import('../../ipc/pty/provider/ownership-state')
 
 let leases: SshRemotePtyLease[]
 let runtime: {
@@ -128,6 +132,7 @@ function controllerDeps(): PtyRuntimeControllerDeps {
 beforeEach(() => {
   relay.ptys = new Set([RELAY_PTY])
   relay.exits.clear()
+  relay.onShutdown.clear()
   leases = [
     {
       targetId: TARGET,
@@ -195,5 +200,27 @@ describe('a bridged terminal the old relay proves exited', () => {
       hostExitConfirmed: true,
       cause: { kind: 'unknown', reason: 'cause_unreported' }
     })
+  })
+
+  it('answers without proof when an incarnation the relay stop outlived was replaced', async () => {
+    await startBridge()
+    ptyIncarnationById.set(PTY, 'inc-stopped')
+    // A same-id respawn claims the id while the relay is still shutting the old shell down.
+    relay.onShutdown.add(() => {
+      ptyIncarnationById.set(PTY, 'inc-respawn')
+    })
+
+    try {
+      // The relay's absence proves the stopped incarnation gone, not the one now holding the id:
+      // answering true would let a caller settle a run whose id names a live respawned process.
+      const deps = { ...controllerDeps(), finishPtyShutdown }
+      await expect(
+        stopAndWaitPtyFromRuntimeController(deps, PTY, { deadlineMs: Date.now() + 5_000 })
+      ).resolves.toBe(false)
+      // Nothing was retired for the respawn: the new owner keeps both its incarnation and its pty.
+      expect(ptyIncarnationById.get(PTY)).toBe('inc-respawn')
+    } finally {
+      ptyIncarnationById.delete(PTY)
+    }
   })
 })

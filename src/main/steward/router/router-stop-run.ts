@@ -153,6 +153,11 @@ async function panelessStopOf(
   if (verdict === null) {
     return null
   }
+  // Only the three verdicts fold into a settlement. Anything else is a host that broke its own
+  // contract without answering — a refusal like `null`, never a close admitted with an invented verdict.
+  if (verdict !== 'killed' && verdict !== 'live' && verdict !== 'unverifiable') {
+    return null
+  }
   console.warn(`[steward] stop-run ${runId}: pty ${ptyId} stopped without a pane: ${verdict}`)
   if (verdict === 'killed') {
     return {

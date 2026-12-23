@@ -80,10 +80,12 @@ async function livenessVerdictOf(
     return 'unverifiable'
   }
   let timer: ReturnType<typeof setTimeout> | undefined
-  const answered: Promise<RuntimePtyStopVerdict> = probe
-    .call(controller, ptyId)
-    .then(livenessOf)
-    .catch((): RuntimePtyStopVerdict => 'unverifiable')
+  // The async IIFE catches a probe that throws before returning a promise (a synchronous implementation)
+  // in the same catch as a rejected one: either way the host answered nothing about the process.
+  const answered: Promise<RuntimePtyStopVerdict> = (async () =>
+    livenessOf(await probe.call(controller, ptyId)))().catch(
+    (): RuntimePtyStopVerdict => 'unverifiable'
+  )
   const overdue = new Promise<RuntimePtyStopVerdict>((resolve) => {
     timer = setTimeout(() => resolve('unverifiable'), Math.max(1, deadlineMs - Date.now()))
   })

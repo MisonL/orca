@@ -176,6 +176,26 @@ describe('stopping a run whose pty holds no pane', () => {
     expect(termination(store)).toBe(0)
   })
 
+  it('keeps the loud refusal for a host that answers no verdict at all', async () => {
+    const { store } = bootLedger()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const runtime = stopRuntime(
+      makeRuntime({
+        // @ts-expect-error -- a host that breaks its own contract answers no verdict at all
+        stopPtyById: async () => undefined
+      })
+    )
+
+    // Only the three verdicts can be folded into a settlement; anything else is a host that did not
+    // answer, which is the refusal above — never a close admitted with an invented verdict.
+    await expect(createStopRun(store, runtime)(RUN)).resolves.toBe('failed')
+    expect(error).toHaveBeenCalledWith(
+      `[steward] stop-run ${RUN}: pty ${PTY} maps to no terminal handle, and the run is still in flight`
+    )
+    expect(stopped(store)).toBe('running')
+    expect(termination(store)).toBe(0)
+  })
+
   it('keeps the loud refusal when asking the host throws', async () => {
     const { store } = bootLedger()
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})

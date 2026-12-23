@@ -198,6 +198,33 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['note'])
   })
 
+  // Two passes (the silence watchdog and the look pass, or a stop joined onto one already in flight)
+  // can reach the same run in the same minute: the termination record is one stop's record, not one
+  // per caller, and the readers of it take existence or the last row — duplicates only muddy that.
+  it('keeps one termination record when two passes ask to stop the same unverifiable run', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    const run = store.listRuns()[0]
+    const input = {
+      store,
+      run,
+      at: NOW,
+      reason: 'look-timeout' as const,
+      detail: 'the look used its awake window',
+      cardKey: watchdogCardKey,
+      card: timeoutNote(),
+      stop: unverifiable
+    }
+
+    const [first, second] = await Promise.all([stopAndSettle(input), stopAndSettle(input)])
+
+    expect(first).toEqual({ kind: 'await-exit' })
+    expect(second).toEqual({ kind: 'await-exit' })
+    expect(
+      store.listEvents('r1').filter((event) => event.kind === 'watchdog-terminated')
+    ).toHaveLength(1)
+  })
+
   // The branch being restructured around F1 keeps its own default: a non-look run that is still alive
   // asks a person through the stop-unconfirmed card.
   it('keeps the default stop-unconfirmed card for a non-look run that is still alive', async () => {

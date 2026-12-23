@@ -58,6 +58,12 @@ export abstract class SerializedWatchdogWriter extends SerializedSuggestionWrite
    */
   recordWatchdogTermination(input: Omit<WatchdogSettleInput, 'card'>): void {
     this.runSerializedWrite(() => {
+      // One stop is one record: a second caller arriving for the same run while the first is still
+      // asking the host must not file a copy. Readers take existence or the last row, so the first
+      // record already says everything the later duplicate could.
+      if (this.watchdogTerminated(input.run.id)) {
+        return
+      }
       this.insertEvent({
         runId: input.run.id,
         kind: 'watchdog-terminated',
