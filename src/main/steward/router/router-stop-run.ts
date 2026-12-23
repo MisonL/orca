@@ -1,4 +1,5 @@
 import { ptyPaneKey } from '../../ipc/pty/pane/key-state'
+import type { RuntimePtyStopVerdict } from '../../runtime/pty-stop-without-pane'
 import type { RuntimeTerminalClose } from '../../../shared/runtime-terminal-contracts'
 import type { StewardDispatchRuntime } from '../dispatch/dispatch-task'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
@@ -8,14 +9,15 @@ import type { StopAdmission } from '../watchdog/stop-and-settle'
 /**
  * The runtime's stop channel (M4 C-M4-22), kept apart from the router's wiring so the watchdogs and
  * the look pass fold a host close the same way. A run records a pty and never a handle, so the
- * handle is found the way the view finds one — pty → pane key → the runtime's terminal — and a run
- * that cannot be mapped answers `failed` rather than closing something named like its pty.
+ * handle is found the way the view finds one — pty → pane key → the runtime's terminal. A run whose
+ * pane is gone is stopped by the id it does record (§4.9), and a run the host can name no process for
+ * answers `failed` rather than closing something that only looks like its pty.
  */
 
 /** What a stop asks of the runtime: the pane's handle, and the close that takes it back. */
 export type StopRuntime = Pick<
   StewardDispatchRuntime,
-  'closeTerminal' | 'getTerminalHandleForPaneKey'
+  'closeTerminal' | 'getTerminalHandleForPaneKey' | 'stopPtyById'
 > & {
   getTerminalHandleForPaneKey(paneKey: string): string | null
 }
@@ -62,6 +64,10 @@ export function createStopRunDetailed(
       if (!inFlight(store, runId)) {
         return { stopped: false, kind: 'already-ended' }
       }
+      const reclaimed = await panelessStopOf(runtime, runId, run.ptyId)
+      if (reclaimed !== null) {
+        return reclaimed
+      }
       console.error(
         `[steward] stop-run ${runId}: pty ${run.ptyId} maps to no terminal handle, and the run is still in flight`
       )
@@ -85,6 +91,54 @@ export function createStopRunDetailed(
     }
   }
 }
+
+/**
+ * The stop for a run whose terminal left its pane (M5 §4.9, D-M5-10): the process is still nameable by
+ * its id, and the host's three verdicts fold into the shapes the settlement already speaks. `null` is
+ * a host that cannot answer — no such method, no recorded id, or a request that never went out — and
+ * then the caller keeps its loud refusal, because reporting a stop that did not happen is how a
+ * replacement starts beside a live worker.
+ */
+async function panelessStopOf(
+  runtime: StopRuntime,
+  runId: string,
+  ptyId: string
+): Promise<RuntimeStop | null> {
+  const stopPty = runtime.stopPtyById
+  if (stopPty === undefined || ptyId === '') {
+    return null
+  }
+  let verdict: RuntimePtyStopVerdict | null
+  try {
+    verdict = await stopPty.call(runtime, ptyId, Date.now() + PANELESS_STOP_WAIT_MS)
+  } catch (error) {
+    console.error(`[steward] stop-run ${runId}: asking for pty ${ptyId} failed:`, error)
+    return null
+  }
+  if (verdict === null) {
+    return null
+  }
+  console.warn(`[steward] stop-run ${runId}: pty ${ptyId} stopped without a pane: ${verdict}`)
+  if (verdict === 'killed') {
+    return {
+      stopped: true,
+      close: { handle: '', tabId: '', ptyKilled: true, ptyStopReason: 'paneless-pty-stop:killed' }
+    }
+  }
+  return {
+    stopped: true,
+    close: {
+      handle: '',
+      tabId: '',
+      ptyKilled: false,
+      ptyStopVerdict: verdict,
+      ptyStopReason: `paneless-pty-stop:${verdict}`
+    }
+  }
+}
+
+/** Bounded like the runtime's own wait for an observed exit, so one look tick is never held open. */
+const PANELESS_STOP_WAIT_MS = 10_000
 
 /**
  * The close a runtime answered with, in the contract's shape. A host that answers nothing at all

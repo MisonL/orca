@@ -4,6 +4,7 @@ import {
   type SpawnDeferralReason
 } from '../../../shared/host-spawn-admission'
 import { TERMINAL_HOST_CAP_HINT } from '../../../shared/terminal/pty/lifecycle/terminal-spawn-error-copy'
+import type { RuntimePtyStopVerdict } from '../../runtime/pty-stop-without-pane'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import { getLedger } from '../ledger/ledger-singleton'
 import { BudgetRefusedError, OriginClaimTakenError } from '../ledger/store-router-dispatch'
@@ -113,6 +114,13 @@ export type StewardDispatchRuntime = {
    * a dispatch test need not answer — the router refuses to start without it instead of guessing.
    */
   getTerminalHandleForPaneKey?(paneKey: string): string | null
+  /**
+   * Stop the PTY named when no pane points at it any more, answering what that proved (M5 §4.9).
+   * Optional for the same reason as the lookup, and read only by the stop channel: a host that cannot
+   * answer leaves the run unstoppable, and the channel reports that refusal rather than inventing a
+   * stop that would let a replacement start beside a live worker.
+   */
+  stopPtyById?(ptyId: string, deadlineMs: number): Promise<RuntimePtyStopVerdict | null>
 }
 
 export type StewardCreatedTerminal = { handle: string; ptyId?: string | null }
