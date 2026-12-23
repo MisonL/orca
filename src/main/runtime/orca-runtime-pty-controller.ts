@@ -1,4 +1,5 @@
 import { OrcaRuntimeWithGetRuntimeId } from './workspaces/session-hosts/get-runtime-id'
+import { stopPtyWithoutPane, type RuntimePtyStopVerdict } from './pty-stop-without-pane'
 import type { RuntimePtyController } from './runtime-pty-controller-contract'
 import type {
   AutomaticWorkResumeOutcome,
@@ -28,5 +29,14 @@ export abstract class OrcaRuntimeWithPtyController extends OrcaRuntimeWithGetRun
 
   async resumeAutomaticWork(): Promise<AutomaticWorkResumeOutcome> {
     return (await this.ptyController?.resumeAutomaticWork?.()) ?? null
+  }
+
+  /**
+   * Stop the PTY named whether or not a pane still holds it, for the steward's stop channel (M5 §4.9):
+   * a run records a pty id, and a terminal whose pane closed mid-run would otherwise be unstoppable.
+   * `null` is the host declining to answer, which the caller must keep as a refusal.
+   */
+  async stopPtyById(ptyId: string, deadlineMs: number): Promise<RuntimePtyStopVerdict | null> {
+    return stopPtyWithoutPane(this.ptyController, ptyId, deadlineMs)
   }
 }
