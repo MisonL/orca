@@ -126,3 +126,25 @@ describe('a stop of a PTY whose incarnation was stamped mid-stop', () => {
     expectRetired(h)
   })
 })
+
+describe('a stop-and-wait whose proof names an incarnation a respawn replaced', () => {
+  function start(): ReturnType<typeof harness> {
+    // The respawn owns the id before the stop's proof lands, but is not yet listable by this provider:
+    // absence passes the liveness check, and only the incarnation on the proof says who is gone.
+    setLocalPtyProvider(providerWhose(() => ptyIncarnationById.set(PTY_ID, 'inc-respawn'), []))
+    ptyOwnership.set(PTY_ID, LOCAL_EXECUTION_HOST_ID)
+    ptyIncarnationById.set(PTY_ID, 'inc-stopped')
+    return harness()
+  }
+
+  it('answers without proof instead of reporting the replaced incarnation stopped', async () => {
+    const h = start()
+    await expect(
+      stopAndWaitPtyFromRuntimeController(asControllerDeps(h.ports), PTY_ID)
+    ).resolves.toBe(false)
+    expect(ptyOwnership.get(PTY_ID)).toBe(LOCAL_EXECUTION_HOST_ID)
+    expect(ptyIncarnationById.get(PTY_ID)).toBe('inc-respawn')
+    expect(h.runtime.onPtyExit).not.toHaveBeenCalled()
+    expect(h.ports.sendPtyExitToRenderer).not.toHaveBeenCalled()
+  })
+})

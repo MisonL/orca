@@ -1,5 +1,8 @@
 import { ptyPaneKey } from '../../ipc/pty/pane/key-state'
-import type { RuntimePtyStopVerdict } from '../../runtime/pty-stop-without-pane'
+import {
+  PANELESS_STOP_WAIT_MS,
+  type RuntimePtyStopVerdict
+} from '../../runtime/pty-stop-without-pane'
 import type { RuntimeTerminalClose } from '../../../shared/runtime-terminal-contracts'
 import type { StewardDispatchRuntime } from '../dispatch/dispatch-task'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
@@ -49,46 +52,78 @@ export type RuntimeStop =
   | { stopped: true; close: RuntimeTerminalClose }
   | { stopped: false; kind: 'already-ended' | 'failed' }
 
+/**
+ * One stop per run at a time (M5 §4.9, review P2-2): a pane-less stop can wait out the whole 10 s
+ * deadline, and a second caller — the other watchdog in the same minute, a person's Stop, the next
+ * pass — can arrive for the same run while it waits. The later caller joins the stop in flight
+ * instead of asking the host again: two asks would run two `markPtyStopRequested` calls whose
+ * `finally` blocks clear each other's closing mark, and two settlements racing for one run could
+ * retract each other's termination record. Keyed by the runtime object because that is what one
+ * wiring shares across the human, look and watchdog channels; the entry is gone once it answers.
+ */
+const stopsInFlight = new WeakMap<StopRuntime, Map<string, Promise<RuntimeStop>>>()
+
 export function createStopRunDetailed(
   store: LedgerStore,
   runtime: StopRuntime
 ): (runId: string) => Promise<RuntimeStop> {
-  return async (runId) => {
-    const run = store.getRun(runId)
-    if (run === null || !IN_FLIGHT_RUN_STATES.has(run.state)) {
+  return (runId) => {
+    const existing = stopsInFlight.get(runtime)
+    const byRun = existing ?? new Map<string, Promise<RuntimeStop>>()
+    if (existing === undefined) {
+      stopsInFlight.set(runtime, byRun)
+    }
+    const joined = byRun.get(runId)
+    if (joined !== undefined) {
+      return joined
+    }
+    const tracked = stopDetailedOnce(store, runtime, runId).finally(() => {
+      byRun.delete(runId)
+    })
+    byRun.set(runId, tracked)
+    return tracked
+  }
+}
+
+async function stopDetailedOnce(
+  store: LedgerStore,
+  runtime: StopRuntime,
+  runId: string
+): Promise<RuntimeStop> {
+  const run = store.getRun(runId)
+  if (run === null || !IN_FLIGHT_RUN_STATES.has(run.state)) {
+    return { stopped: false, kind: 'already-ended' }
+  }
+  const paneKey = run.ptyId === '' ? undefined : ptyPaneKey.get(run.ptyId)
+  const handle = paneKey === undefined ? null : runtime.getTerminalHandleForPaneKey(paneKey)
+  if (handle === null) {
+    if (!inFlight(store, runId)) {
       return { stopped: false, kind: 'already-ended' }
     }
-    const paneKey = run.ptyId === '' ? undefined : ptyPaneKey.get(run.ptyId)
-    const handle = paneKey === undefined ? null : runtime.getTerminalHandleForPaneKey(paneKey)
-    if (handle === null) {
-      if (!inFlight(store, runId)) {
-        return { stopped: false, kind: 'already-ended' }
-      }
-      const reclaimed = await panelessStopOf(runtime, runId, run.ptyId)
-      if (reclaimed !== null) {
-        return reclaimed
-      }
-      console.error(
-        `[steward] stop-run ${runId}: pty ${run.ptyId} maps to no terminal handle, and the run is still in flight`
-      )
-      return { stopped: false, kind: 'failed' }
+    const reclaimed = await panelessStopOf(runtime, runId, run.ptyId)
+    if (reclaimed !== null) {
+      return reclaimed
     }
-    try {
-      const closed = await runtime.closeTerminal(handle)
-      return { stopped: true, close: closeOf(handle, closed) }
-    } catch (error) {
-      // A terminal that left the layout between the lookup and the close is the run being gone, not
-      // the runtime refusing; anything else is a stop that did not happen.
-      if (
-        error instanceof Error &&
-        error.message === STALE_HANDLE_MESSAGE &&
-        !inFlight(store, runId)
-      ) {
-        return { stopped: false, kind: 'already-ended' }
-      }
-      console.error(`[steward] stop-run ${runId}: closing ${handle} failed:`, error)
-      return { stopped: false, kind: 'failed' }
+    console.error(
+      `[steward] stop-run ${runId}: pty ${run.ptyId} maps to no terminal handle, and the run is still in flight`
+    )
+    return { stopped: false, kind: 'failed' }
+  }
+  try {
+    const closed = await runtime.closeTerminal(handle)
+    return { stopped: true, close: closeOf(handle, closed) }
+  } catch (error) {
+    // A terminal that left the layout between the lookup and the close is the run being gone, not
+    // the runtime refusing; anything else is a stop that did not happen.
+    if (
+      error instanceof Error &&
+      error.message === STALE_HANDLE_MESSAGE &&
+      !inFlight(store, runId)
+    ) {
+      return { stopped: false, kind: 'already-ended' }
     }
+    console.error(`[steward] stop-run ${runId}: closing ${handle} failed:`, error)
+    return { stopped: false, kind: 'failed' }
   }
 }
 
@@ -137,9 +172,6 @@ async function panelessStopOf(
   }
 }
 
-/** Bounded like the runtime's own wait for an observed exit, so one look tick is never held open. */
-const PANELESS_STOP_WAIT_MS = 10_000
-
 /**
  * The close a runtime answered with, in the contract's shape. A host that answers nothing at all
  * cannot be read as a kill: the verdict is left unset, which the settlement treats as unverifiable.
@@ -159,7 +191,19 @@ export function createStopRun(
   const detailed = createStopRunDetailed(store, runtime)
   return async (runId) => {
     const answer = await detailed(runId)
-    return answer.stopped ? 'stopped' : answer.kind
+    if (!answer.stopped) {
+      return answer.kind
+    }
+    // A host that proved the process alive did not stop it. This channel is what a person's "Stop"
+    // answer consumes, and `runner-human` settles the run and closes the card on `stopped` — reading a
+    // live process as stopped would retire the only thing still asking about it (M5 §4.9).
+    if (answer.close.ptyStopVerdict === 'live') {
+      console.error(
+        `[steward] stop-run ${runId}: pty ${store.getRun(runId)?.ptyId ?? ''} is still running; it was not stopped`
+      )
+      return 'failed'
+    }
+    return 'stopped'
   }
 }
 

@@ -26,14 +26,16 @@ describe('stopPtyWithoutPane', () => {
     expect(probe).not.toHaveBeenCalled()
   })
 
-  it('treats a provider that proves the pty absent as killed, since the process is gone', async () => {
+  it('refuses to read a bare absence as a kill, since an id never listed answers the same way', async () => {
     const controller: PtyStopAsk = {
       kill: () => true,
       stopAndWait: async () => false,
       probePtyLiveness: async () => false
     }
 
-    await expect(stopPtyWithoutPane(controller, 'pty-1', DEADLINE)).resolves.toBe('killed')
+    // The daemon reports no size for a session it has never seen, which is the same answer a dead one
+    // gives on these hosts — so only the exit, never this read, is allowed to end the run.
+    await expect(stopPtyWithoutPane(controller, 'pty-1', DEADLINE)).resolves.toBe('unverifiable')
   })
 
   it('says a pty the host proves alive is still live', async () => {
@@ -44,6 +46,18 @@ describe('stopPtyWithoutPane', () => {
     }
 
     await expect(stopPtyWithoutPane(controller, 'pty-1', DEADLINE)).resolves.toBe('live')
+  })
+
+  it('reads a probe that throws as unverifiable, not as either ending', async () => {
+    const controller: PtyStopAsk = {
+      kill: () => true,
+      stopAndWait: async () => false,
+      probePtyLiveness: async () => {
+        throw new Error('the owner is unreachable')
+      }
+    }
+
+    await expect(stopPtyWithoutPane(controller, 'pty-1', DEADLINE)).resolves.toBe('unverifiable')
   })
 
   it('leaves an unknown verdict unverifiable rather than guessing either way', async () => {
@@ -58,14 +72,14 @@ describe('stopPtyWithoutPane', () => {
     await expect(stopPtyWithoutPane(noProbe, 'pty-1', DEADLINE)).resolves.toBe('unverifiable')
   })
 
-  it('falls back to a plain kill when the host cannot wait for proof, and still probes', async () => {
+  it('falls back to a plain kill when the host cannot wait for proof, and still reads liveness', async () => {
     const killed = vi.fn(() => true)
     const gone: PtyStopAsk = { kill: killed, probePtyLiveness: async () => false }
-    const unknown: PtyStopAsk = { kill: killed, probePtyLiveness: async () => null }
+    const running: PtyStopAsk = { kill: killed, probePtyLiveness: async () => true }
 
-    await expect(stopPtyWithoutPane(gone, 'pty-1', DEADLINE)).resolves.toBe('killed')
-    await expect(stopPtyWithoutPane(unknown, 'pty-1', DEADLINE)).resolves.toBe('unverifiable')
-    // A synchronous kill is only a request, which is why neither answer came from it directly.
+    await expect(stopPtyWithoutPane(gone, 'pty-1', DEADLINE)).resolves.toBe('unverifiable')
+    await expect(stopPtyWithoutPane(running, 'pty-1', DEADLINE)).resolves.toBe('live')
+    // A synchronous kill only takes the request, which is why neither answer came from it directly.
     expect(killed).toHaveBeenCalledTimes(2)
   })
 
@@ -92,5 +106,26 @@ describe('stopPtyWithoutPane', () => {
     }
     // The throw means the request never went out, so nothing here is allowed to read as stopped.
     await expect(stopPtyWithoutPane(thrown, 'pty-1', DEADLINE)).resolves.toBeNull()
+  })
+
+  it('gives up on a host that stops answering, at the deadline, rather than hanging the caller', async () => {
+    // The liveness probe awaits the daemon's own startup, which is not bounded by `stopAndWait`'s
+    // deadline on an older host: a pass that waits on it loses its minute, so the read is raced too.
+    vi.useFakeTimers()
+    try {
+      const deadline = Date.now() + 5_000
+      const silent: PtyStopAsk = {
+        kill: () => true,
+        stopAndWait: async () => false,
+        probePtyLiveness: () => new Promise<boolean>(() => {})
+      }
+      const asked = stopPtyWithoutPane(silent, 'pty-1', deadline)
+      await vi.advanceTimersByTimeAsync(4_000)
+      await expect(Promise.race([asked, Promise.resolve('pending')])).resolves.toBe('pending')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await expect(asked).resolves.toBe('unverifiable')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

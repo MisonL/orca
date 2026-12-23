@@ -282,11 +282,23 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
 
 /** The minute timer around `runLookPassOnce`; the returned function stops it. */
 export function startLookScan(input: LookPassInput): () => void {
+  // A pass now waits on the host for every run it stops (§4.9), so ticks can overtake the work they
+  // started. An overlapping pass would ask the host to kill the same process a second time and push
+  // the day's slot and the classifier behind itself, so one pass runs at a time.
+  let running = false
   const pass = (): void => {
-    void runLookPassOnce(input).catch((error: unknown) => {
-      // A closed ledger throws here; the next minute re-reads the same state, so nothing is lost.
-      console.error('[steward] a look pass failed:', error)
-    })
+    if (running) {
+      return
+    }
+    running = true
+    void runLookPassOnce(input)
+      .catch((error: unknown) => {
+        // A closed ledger throws here; the next minute re-reads the same state, so nothing is lost.
+        console.error('[steward] a look pass failed:', error)
+      })
+      .finally(() => {
+        running = false
+      })
   }
   pass()
   const handle = setInterval(pass, LOOK_SCAN_INTERVAL_MS)

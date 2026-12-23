@@ -697,4 +697,47 @@ describe('look pass', () => {
     await vi.advanceTimersByTimeAsync(MINUTE)
     expect(submitted).toHaveLength(1)
   })
+
+  it('waits out a pass that is still asking the host instead of starting a second one', async () => {
+    const store = makeStore()
+    project(store)
+    run(store, 'sticky', 'running')
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    // Every pass reads the settings block first, so counting those reads counts passes that started —
+    // independent of whether a second pass would have found anything left to stop (the pre-written
+    // termination record makes a second pass skip the stop even when it runs).
+    let passes = 0
+    const { input } = inputFor(store, {
+      settings: () => {
+        passes += 1
+        return { enabled: true }
+      },
+      stopRun: async () => {
+        await held
+        return { stopped: true, ptyKilled: false, ptyStopVerdict: 'live' }
+      }
+    })
+
+    vi.setSystemTime(NOW + 11 * MINUTE)
+    const stop = startLookScan(input)
+    try {
+      await vi.advanceTimersByTimeAsync(MINUTE)
+      expect(passes).toBe(1)
+      // A stop now waits on the host (§4.9), so ticks can overlap. A second pass in flight would ask
+      // the same host to kill the same process again and push the day's slot behind itself.
+      await vi.advanceTimersByTimeAsync(MINUTE)
+      expect(passes).toBe(1)
+      await vi.advanceTimersByTimeAsync(MINUTE)
+      expect(passes).toBe(1)
+      release()
+      await vi.advanceTimersByTimeAsync(MINUTE)
+      expect(passes).toBe(2)
+    } finally {
+      release()
+      stop()
+    }
+  })
 })

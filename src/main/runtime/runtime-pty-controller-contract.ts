@@ -40,6 +40,13 @@ export type PtyInventoryRefreshOptions = {
   refreshForegroundAgents?: boolean
 }
 
+/**
+ * How long the runtime waits for an observed PTY exit to reach its record when the caller set no
+ * deadline. Anything that asks the host for a bounded stop shares this number rather than copying one,
+ * so two callers of the same controller cannot be waiting for different settles.
+ */
+export const RUNTIME_PTY_EXIT_WAIT_MS = 10_000
+
 export type RuntimePtyController = {
   claimStablePaneCreate?(args: {
     worktreeId: string

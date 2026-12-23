@@ -3471,3 +3471,68 @@ TS2322 + 1 处测试类型错误（`dispatchAnswer` 改返回 `FollowUp` 后五�
 **本批改做 `d04b6edb86`**：`WatchdogSettleInput` / `StopAndSettleInput` / `act` 各加一个可选 `facts: Readonly<Record<string, unknown>>`，两个 store 写入点把它并进 `{reason, detail}` 之后；look 判为静默时传 `{ noCommandsAtStop: true }`。note 仍带同名字段（宿主形态不同，两条路各留一份结构化事实）。同时补齐其余三个 note 写入点的 `payload.text`（`look-paused`、`migration-done`、`remote audit`）——`steward-history-copy.ts:239` 的 note 分支只认 `payload.text`、缺就贴原始 JSON，此前**全仓没有一处 note 带过这个字段**，等于时间线里每条 note 都不可读。
 
 **验证（macOS 测试机 10.0.91.217）**：`look + watchdog + ledger + remote + router` 五目录 **941 例，940 passed、1 failed**。唯一失败 `store.test.ts > defaultLedgerPath`（`Error: AppEnvironment not initialized`）——把本批改动 `git stash` 退回后**同样红**，属既有测试隔离问题（该用例依赖别的文件先初始化全局环境），与本批无关，如实留档不掩盖。本批新增/改动用例逐条确认真跑到并通过（`marks the note by its stop-time evidence…`、`writes different cap sentences…`、`leaves a note a person can read…`、`…records migration-done`、`pauses after ten failures…`）。变异：停路不传 facts → `writes different cap sentences…` 红；删 remote 的 text → `leaves a note a person can read…` 红；删 migration 的 text → `writes migration-done…` 红。**前两个第一次是无效变异**（perl 正则没匹配上、源码没改，测试当然绿），改成逐行删除重做才拿到真红——与 [[mutation-test-green-means-nothing-until-applied]] 同一课。`bun check src/main/steward/look` 覆盖整张 import 图 1,025 文件 **0 错**（35.86s、峰值 RSS 1.40GB、0 换页）；oxlint 31 文件 0 错；oxfmt 只重排了 audit 测试一处换行，取测试机字节后本机与其 11 个文件 blob 全一致。**全量 `pnpm tc:node` 仍未跑**：172.16.81.190 现在连 22 端口都超时（比 12-22 更彻底地不通），按禁令不换机器。
+
+## 第九十五批（2026-12-23）：停住「terminal 已离 pane」的 run（M5 §4.9 / D-M5-10，pty 收口立项落地）
+
+**动因是真机证据，不是推测**：`/tmp/orca-dev-20261217d.log` 里同一行
+`[steward] stop-run a839d6ea-…: pty … maps to no terminal handle, and the run is still in flight`
+打了 **18 次**，账本里 `a839d6ea` 与 `f7dd3d30` 两例的 `stalled` 卡正文都是
+「every stop attempt failed to conclude」。机制在 `router-stop-run.ts:59-60`——停止只认
+`pty → pane key → handle` 一条路；pane 先没、PTY 仍活着时 `handle === null` 且 run 在飞，恒答
+`{stopped:false, kind:'failed'}`，`stopAndSettle` 于是每轮 `retractWatchdogTermination` 再重来，look
+永远停不住。
+
+**裁决（D-M5-10）**：handle 落空后改按 **pty id** 请宿主停，运行期本来就有这个能力
+（`stopAndWait`/`kill`/`probePtyLiveness`），缺的只是入口。三值裁决逐一折进 C-M4-22 已有的 admission
+形状，`stop-and-settle.ts` 一行不动：`killed → ptyKilled:true`（结算 failed）、
+`live → ptyStopVerdict:'live'`（不写状态、交人）、`unverifiable → 'unverifiable'`（记录留着等退出结算）。
+宿主答不了（无方法、run 没记 pty id、请求发出前抛错）一律回到今天的 `console.error` + `failed`——
+把「答不了」写成「停过了」会让仍在跑的 worker 与替代者同时活着，是本节头号防线。
+
+**三个提交**：`5a86967a2c` 设计稿加 §4.9 + A-M5-10 + §6 改动面（+17 行）；`9c9047e2ab` 新模块
+`src/main/runtime/pty-stop-without-pane.ts`（三值裁决唯一出处）+ `orca-runtime-pty-controller.ts` 的
+`stopPtyById` 转发 + 7 条 helper 用例；`15830245da` `StewardDispatchRuntime.stopPtyById?`、
+`router-stop-run.ts` 的 `panelessStopOf`、`router-runtime.ts` 的按需转发 + 6 条停止通道用例。
+
+**Ruling**：`RuntimePtyStopVerdict` 放新模块而不是 `shared/runtime-terminal-contracts.ts`——后者 339 行，
+仓里有 `check:max-lines-ratchet`，为一个加性类型去顶棘轮不值。代价：类型不在「共享契约」文件里，
+未来 CLI 若要展示该裁决需另引一次。
+
+**验证（全部在 macOS 测试机 qdm@10.0.91.217 上跑，本机一律不跑）**：
+红→绿两次都亲眼看过——helper 先因 `Cannot find module './pty-stop-without-pane'` 红（exit=1），
+实现后 7/7 绿；停止通道先 4 failed / 2 passed（失败原因即 `{stopped:false, kind:'failed'}`，正是「还没有
+fallback」），实现后 6/6 绿。回归 `router + look + watchdog + dispatch + helper` = **38 文件 536 测试全绿**。
+`bun check src/main/steward src/main/runtime --threads 1` → **19,564 文件 0 型错**，exit 0，峰值 RSS 2035MB
+（自带 5.2GB 看门狗，未触顶）。oxlint 逐文件 0 warning；仓级门径在改后树上全过：
+`check:max-lines-ratchet`、`check:unproven-pty-retirement-ratchet`、`check:daemon-blocking-call-ratchet`、
+`check:process-host-imports`、`check:test-file-runners`、`check:compat-boundary-imports`、
+`check:import-boundaries`、`oxlint --config config/oxlint-js-plugins.json src config tests`（35,625 文件
+0 warning 0 error）、`ast-grep scan --min-severity warning src config`（exit 0）。
+变异三处各击杀点名用例（每次先 grep 确认注入生效，还原后 `git hash-object` 五文件本机/测试机逐字节一致）：
+撤掉 fallback（守卫换成恒真）→ 4 条红；`verdict === 'killed'` 改成永不成立 → killed 两条红；
+把「provider 证明不在」降级成 unverifiable → helper 两条红。
+
+**未跑**：全量 `pnpm tc:node`（tsgo 峰值 16–18GB）。172.16.81.190 已不可达（`ping` 100% 丢包、
+`nc -G 6 -z … 22` 退出 1），测试机 16GB 承载不了；按纪律不换机器，改用上面的 bun 型检覆盖改动面并如实记此缺口。
+
+### 第九十五批 评审修复轮（2026-12-23，两路独立评审 P1/P2/P3 清零）
+
+**评审者**：两路（状态机视角、运行期 PTY 语义视角），均被上游 402 中断后原评审者续跑补齐；原始报告在 `.superpowers/sdd/2026-11-15-steward-m4/reviews/`。评审前提：P1-1 与 P2-1(a) 修掉前不进主干；P2-2 至少登记为阻塞项（single-flight）；其余 P3 按规矩清零。全部采纳并修完：
+
+- **R1-P1-1（采纳）**：`createStopRun` 的三值通道把 `'live'` 读成 `'stopped'`，而 `runner-human` 在 `'stopped'` 上结算并关掉还在问人的卡——把仍在跑的进程标成停掉了。修法：`createStopRun` 对 `answer.close.ptyStopVerdict === 'live'` 返回 `'failed'` 并 `console.error`「is still running; it was not stopped」；`runtime.test.ts` 同款通道保持。用例：`does not let a person stop a run the host proves is still running`。变异：删 live 折叠块 → 该用例红（已证）。
+- **R2-P2-1(a)（采纳）**：`stopAndWaitPty` 在 `finishPtyShutdown` 答 `null`（证明指向同 id 重生顶替的新 incarnation）时仍答 `true`，调用方会把一个现在对着活进程的 id 结算成已停。修法：`return true` 前加 `if (incarnationId === null) return false`（不写合成退出、不发布）。用例：`answers without proof instead of reporting the replaced incarnation stopped`。变异：条件改成永不成立 → 该用例红（已证）。
+- **R2-P2-1(b)（采纳）**：`probePtyLiveness` 答 `false` 在 daemon 上「从未列出」与「已结束」同答，不能单独当击杀证明。修法：`livenessOf` 只在 `true` 时答 `'live'`，`false`/`null`/缺失/抛错/超时一律 `'unverifiable'`；用例 `refuses to read a bare absence as a kill…`、`reads a probe that throws…`、`gives up on a host that stops answering, at the deadline…`。变异：把 `false` 映射回 `'killed'` → 前一条红（已证）。
+- **R2-P2-2（采纳）**：`retractWatchdogTermination` 是 `DELETE … WHERE runId = ?` 无实例令牌，两个并发停止（同分钟另一 watchdog、人按 Stop、下一轮）各自 `markPtyStopRequested` 且各自结算，会互删对方的终止记录。修法：`createStopRunDetailed` 以 `StopRuntime` 对象为键做按 `runId` single-flight（`WeakMap` → `Map<runId, Promise<RuntimeStop>>`，答完即删）；用例 `lets a second stop join the one already asking the host, instead of asking twice`（`asked === 1`，下一轮仍会问）。变异：`joined !== undefined` 置假 → 该用例红（已证）。
+- **P2-3 / P3-1…（采纳，已随同提交）**：`look-pass.ts` 的 `startLookScan` 加 single-flight 闸 `running`（一个 pass 等宿主 10s 后 tick 不叠跑；用例 `waits out a pass that is still asking the host instead of starting a second one`，计数 `settings()` 读次数；变异：删 `if (running)` 守卫 → 该用例红（已证））；`livenessVerdictOf` 的 probe 加 deadline 竞速；`PANELESS_STOP_WAIT_MS` 与 `RUNTIME_PTY_EXIT_WAIT_MS` 同源；`router-runtime.ts` 用 `stopPty.call(runtime, …)` 保 `this`。
+
+**验证（全部在测试机 qdm@10.0.91.217，本机一律不跑）**：
+
+- 聚焦 4 文件：`router-stop-pty.test.ts`(10) + `pty-stop-without-pane.test.ts` + `look-pass.test.ts`(27) + `kill-same-id-respawn.test.ts`(6) = **52/52 绿**；加 `router-runtime.test.ts` + `watchdog` 目录共 8 文件 **121/121 绿**。
+- 回归 `src/main/steward src/main/ipc/pty src/main/runtime` 全目录：**1567 文件，1563 passed / 1 failed / 3 skipped；16,486 passed / 1 failed / 46 skipped / 5 expected fail**。唯一失败 `structured-chat-dispatch-worker-lifecycle.test.ts > reads the chat's transcript for worker-read`，报 `listen EINVAL … /var/folders/pq/…T/orca-structured-coordinator-mail-…/o-….sock`（路径 105 字符 > macOS Unix socket 104 上限），与本批改动无关；单文件复跑同样红（环境问题），如实留档不掩盖。
+- `bun check src/main/steward src/main/runtime src/main/ipc/pty --threads 1`：**19,955 文件 0 型错**（修了一处 `catch(() => 'unverifiable')` 被推成 `string` 的 TS2322，给回调加返回类型）。
+- `oxlint` 10 文件 **0 warning 0 error**；`oxfmt --write` 重排 3 文件（`kill-same-id-respawn.test.ts`、`router-stop-pty.test.ts`、`router-stop-run.ts`）后 `--check` 全过；取测试机字节回本机 `shasum -a 256` 10 文件全 OK。
+- `check-changed-code-quality.mjs HEAD`（基线 `480202ae` 部署提交）：8 路扫描 10 改动文件 **0 new finding**（`closeOf` 的 `as RuntimeTerminalClose` 是 `836feed320` 原代码、非本批新增行，不计）。
+- 棘轮：`check:max-lines-ratchet`、`check:unproven-pty-retirement-ratchet`、`check:daemon-blocking-call-ratchet`、`check:process-host-imports`、`check:test-file-runners`、`check:compat-boundary-imports`、`check:import-boundaries`、`check:path-literal-ratchet` 全 exit 0。`check:flaky-test-pattern-ratchet` 报的 30 余条全在既有未入库文件（`dispatch-task.test.ts` 等），本批 10 文件 0 命中（`router-stop-pty.test.ts` 两处 `Date.now()` 已按仓内 `// ast-grep-ignore: test-no-wall-clock -- …` 写明理由）。
+- 变异 4 处（先用 grep 确认注入落盘再跑、每处点名期望变红用例、还原后 sha 一致）：M-a 删 `createStopRun` live 折叠 → `does not let a person stop…` 红；M-b `incarnationId === null` 条件置假 → `answers without proof…` 红；M-c 删 `startLookScan` `running` 闸 → `waits out a pass…` 红；M-d 关 `joined` 合并 → `lets a second stop join…` 红。
+
+**未复排**：真机「pty 活着、pane 没了」look run 形态待部署后尝试；全量 `pnpm tc:node` 与全量 suite 仍未跑（172.16.81.190 不可达，不换机器）。

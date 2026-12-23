@@ -1,4 +1,5 @@
 import type { RuntimePtyController } from './runtime-pty-controller-contract'
+import { RUNTIME_PTY_EXIT_WAIT_MS } from './runtime-pty-controller-contract'
 import { errorMessage } from '../../shared/error-message'
 
 /**
@@ -7,6 +8,9 @@ import { errorMessage } from '../../shared/error-message'
  * the run, `live` leaves it to a person, `unverifiable` lets the exit that follows end it.
  */
 export type RuntimePtyStopVerdict = 'killed' | 'live' | 'unverifiable'
+
+/** How long a caller should give this: the same budget the runtime spends waiting for an exit record. */
+export const PANELESS_STOP_WAIT_MS = RUNTIME_PTY_EXIT_WAIT_MS
 
 /** The narrowest controller that can answer: a way to ask, and a way to read whether it took. */
 export type PtyStopAsk = Pick<RuntimePtyController, 'kill' | 'stopAndWait' | 'probePtyLiveness'>
@@ -33,15 +37,16 @@ export async function stopPtyWithoutPane(
     try {
       proven = await controller.stopAndWait(ptyId, { deadlineMs })
     } catch (error) {
-      // The helper turns provider failures into `false`, so a throw here is the request never having
-      // gone out — anything said about the process after it would be invented.
+      // The helper turns provider failures into `false`, so a throw means either that the request never
+      // went out or that the host failed while reporting it. Either way nothing is claimed about the
+      // process, because a stop this module cannot account for must not end a run.
       console.warn(
         `[pty] could not ask for ${ptyId} to be stopped without a pane:`,
         errorMessage(error)
       )
       return null
     }
-    return proven ? 'killed' : await verdictOfAbsence(controller, ptyId)
+    return proven ? 'killed' : await livenessVerdictOf(controller, ptyId, deadlineMs)
   }
   let accepted = false
   try {
@@ -53,30 +58,49 @@ export async function stopPtyWithoutPane(
     )
     return null
   }
-  // A synchronous kill only says the request was taken; a controller that has no such pty answers
-  // false, and that is a host that cannot help, not a process that ended.
-  return accepted ? await verdictOfAbsence(controller, ptyId) : null
+  // `true` only says a provider took the request (it is answered before any shutdown settles), and
+  // `false` only says this controller could not route it — neither is a fact about the process, so the
+  // verdict still has to come from the read below.
+  return accepted ? await livenessVerdictOf(controller, ptyId, deadlineMs) : null
 }
 
-/** What the host can still say about the process once its own stop came back unproven. */
-async function verdictOfAbsence(
+/**
+ * What the host can still say about the process once its own stop came back unproven, read before the
+ * deadline this stop was given. The probe waits on the owning provider — on an older host that includes
+ * the daemon's own startup — and `stopAndWait`'s deadline does not cover it, so the read that decides
+ * this verdict is bounded here rather than left to answer whenever it can.
+ */
+async function livenessVerdictOf(
   controller: PtyStopAsk,
-  ptyId: string
+  ptyId: string,
+  deadlineMs: number
 ): Promise<RuntimePtyStopVerdict> {
   const probe = controller.probePtyLiveness
   if (probe === undefined) {
     return 'unverifiable'
   }
-  let alive: boolean | null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const answered: Promise<RuntimePtyStopVerdict> = probe
+    .call(controller, ptyId)
+    .then(livenessOf)
+    .catch((): RuntimePtyStopVerdict => 'unverifiable')
+  const overdue = new Promise<RuntimePtyStopVerdict>((resolve) => {
+    timer = setTimeout(() => resolve('unverifiable'), Math.max(1, deadlineMs - Date.now()))
+  })
   try {
-    alive = await probe.call(controller, ptyId)
-  } catch {
-    return 'unverifiable'
+    return await Promise.race([answered, overdue])
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
   }
-  // `false` is the owning provider proving the PTY absent — the same class of fact a proven stop rests
-  // on — while `null` is it declining to say, which is never read as either ending.
-  if (alive === false) {
-    return 'killed'
-  }
+}
+
+// `true` is the owning provider proving the PTY is still there, which is the one answer that must never
+// be written as a stop. A bare absence is not folded into a kill: the daemon answers `null` for a size
+// it has no session for, so "not listed" and "listed and ended" reach the same `false` here, and the
+// cross-check that would tell them apart is skipped on the single-provider hosts this runs on. What is
+// left unsaid is settled by the exit, which is what `unverifiable` is for.
+function livenessOf(alive: boolean | null): RuntimePtyStopVerdict {
   return alive === true ? 'live' : 'unverifiable'
 }

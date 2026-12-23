@@ -3,6 +3,7 @@ import { bootLedger, makeRuntime, stopRuntime } from './router-runtime-test-supp
 import { createStopRun, detailedStopOf } from './router-stop-run'
 import { stopAndSettle } from '../watchdog/stop-and-settle'
 import type { LedgerStore } from '../ledger/store'
+import type { RuntimePtyStopVerdict } from '../../runtime/pty-stop-without-pane'
 import * as s from './runner.test-support'
 
 /**
@@ -62,8 +63,12 @@ describe('stopping a run whose pty holds no pane', () => {
     })
     expect(asked).toHaveLength(1)
     expect(asked[0]?.[0]).toBe(PTY)
+    // The deadline is computed from the real clock at the moment of the ask, which is the point of
+    // this claim: the wait is derived from now, not a fixed epoch or an unbounded sentinel.
+    // ast-grep-ignore: test-no-wall-clock -- the deadline must be an absolute epoch ms derived from the real clock; a fixed time would not prove it is anchored to the ask.
     expect(asked[0]?.[1]).toBeGreaterThan(Date.now())
-    expect(asked[0]?.[1]).toBeLessThan(Date.now() + 30_000)
+    // ast-grep-ignore: test-no-wall-clock -- same as above: bounds the wait to the shared 10 s budget.
+    expect(asked[0]?.[1]).toBeLessThan(Date.now() + 11_000)
   })
 
   it('writes the ending through the settlement, with exactly one termination record', async () => {
@@ -120,7 +125,7 @@ describe('stopping a run whose pty holds no pane', () => {
 
   it('names no process for a run that never recorded a pty', async () => {
     const { store } = bootLedger()
-    const stopPtyById = vi.fn(async () => 'killed' as const)
+    const stopPtyById = vi.fn(async (): Promise<RuntimePtyStopVerdict> => 'killed')
     store.startRun({
       id: 'run-nopty',
       taskId: 't1',
@@ -136,5 +141,95 @@ describe('stopping a run whose pty holds no pane', () => {
 
     await expect(createStopRun(store, runtime)('run-nopty')).resolves.toBe('failed')
     expect(stopPtyById).not.toHaveBeenCalled()
+  })
+
+  it('does not let a person stop a run the host proves is still running', async () => {
+    const { store } = bootLedger()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const runtime = stopRuntime(makeRuntime({ stopPtyById: async () => 'live' }))
+
+    // The detailed channel needs the distinction to write its card; the three-way one is what a
+    // person's "Stop" answer consumes, and settling over a live process would close the card that
+    // still asks (runner-human's own rule: a stop the runtime could not perform throws).
+    await expect(detailedStopOf(store, runtime)(RUN)).resolves.toEqual({
+      stopped: true,
+      ptyKilled: false,
+      ptyStopVerdict: 'live'
+    })
+    expect(await createStopRun(store, runtime)(RUN)).toBe('failed')
+    expect(error).toHaveBeenCalledWith(
+      `[steward] stop-run ${RUN}: pty ${PTY} is still running; it was not stopped`
+    )
+    expect(stopped(store)).toBe('running')
+  })
+
+  it('keeps the loud refusal when the host answers that it cannot stop a pane-less pty', async () => {
+    const { store } = bootLedger()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const runtime = stopRuntime(makeRuntime({ stopPtyById: async () => null }))
+
+    await expect(createStopRun(store, runtime)(RUN)).resolves.toBe('failed')
+    expect(error).toHaveBeenCalledWith(
+      `[steward] stop-run ${RUN}: pty ${PTY} maps to no terminal handle, and the run is still in flight`
+    )
+    expect(stopped(store)).toBe('running')
+    expect(termination(store)).toBe(0)
+  })
+
+  it('keeps the loud refusal when asking the host throws', async () => {
+    const { store } = bootLedger()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const runtime = stopRuntime(
+      makeRuntime({
+        stopPtyById: async () => {
+          throw new Error('the daemon is not reachable')
+        }
+      })
+    )
+
+    await expect(createStopRun(store, runtime)(RUN)).resolves.toBe('failed')
+    expect(error).toHaveBeenCalledWith(
+      `[steward] stop-run ${RUN}: asking for pty ${PTY} failed:`,
+      expect.any(Error)
+    )
+    expect(stopped(store)).toBe('running')
+    expect(termination(store)).toBe(0)
+  })
+
+  it('lets a second stop join the one already asking the host, instead of asking twice', async () => {
+    const { store } = bootLedger()
+    // The host is held: this is the window the review's P2-2 is about — a pane-less stop waits on the
+    // host for its whole budget, and the other watchdog (or a person) can reach the same run inside it.
+    let asked = 0
+    let release: (verdict: RuntimePtyStopVerdict) => void = () => {}
+    const runtime = stopRuntime(
+      makeRuntime({
+        stopPtyById: () =>
+          new Promise<RuntimePtyStopVerdict>((resolve) => {
+            asked += 1
+            release = resolve
+          })
+      })
+    )
+    const detailed = detailedStopOf(store, runtime)
+
+    const first = detailed(RUN)
+    const second = detailed(RUN)
+    expect(asked).toBe(1)
+    // One answer serves both, so both settlements read the same verdict and neither can retract a
+    // record the other is relying on.
+    release('killed')
+    await expect(first).resolves.toEqual({ stopped: true, ptyKilled: true })
+    await expect(second).resolves.toEqual({ stopped: true, ptyKilled: true })
+
+    // The join is only for the stop in flight: the next round asks again.
+    const third = detailed(RUN)
+    expect(asked).toBe(2)
+    release('live')
+    await expect(third).resolves.toEqual({
+      stopped: true,
+      ptyKilled: false,
+      ptyStopVerdict: 'live'
+    })
   })
 })

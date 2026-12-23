@@ -8,6 +8,7 @@ import {
 } from '../provider/registry'
 import { isPtyAlreadyGoneError, delay, verifyPtyStopped } from '../provider/liveness'
 import type { PtyRuntimeControllerDeps } from './controller-deps'
+import { RUNTIME_PTY_EXIT_WAIT_MS } from '../../../runtime/runtime-pty-controller-contract'
 import type { OrcaRuntimeService } from '../../../runtime/orca-runtime'
 import { errorMessage } from '../../../../shared/error-message'
 import {
@@ -22,7 +23,7 @@ import {
 } from '../../../ssh/legacy-relay/legacy-relay-bridge-registry'
 
 // Bounds the wait for an observed exit to reach the runtime record when the caller set no deadline.
-const OBSERVED_EXIT_RECORD_WAIT_MS = 10_000
+const OBSERVED_EXIT_RECORD_WAIT_MS = RUNTIME_PTY_EXIT_WAIT_MS
 
 /** Unproved synthetic exit stays unverifiable; rejected incarnation proof publishes nothing for a same-ID respawn. */
 export function publishSyntheticExit(
@@ -292,6 +293,12 @@ async function stopAndWaitPty(
     stoppingIncarnationId
   )
   const incarnationId = finishPtyShutdown(ptyId, connectionId, store, proof)
+  if (incarnationId === null) {
+    // The proof names a different incarnation than the record's: a same-id respawn owns the id now.
+    // This process was not proven stopped — returning `true` would let the caller settle a run whose
+    // pty id now names a live process, and the respawn must be left alone (no synthetic exit).
+    return false
+  }
   if (!providerExitObserved) {
     // Fresh owning-provider absence proves exit even if its event was missed.
     publishSyntheticExit(deps, ptyId, 0, incarnationId, proof)

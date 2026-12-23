@@ -129,16 +129,17 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
       return store.listTasks().find((task) => task.id === taskId)?.projectId ?? null
     }
   })
+  const stopPty = runtime.stopPtyById
   const stopRuntime = {
     closeTerminal: (handle: string) => runtime.closeTerminal(handle),
     getTerminalHandleForPaneKey: handleLookup,
-    // Only forwarded when the host has it: its absence is how §4.9 distinguishes an older runtime,
-    // which must keep refusing rather than be told it stopped something it was never asked about.
-    ...(runtime.stopPtyById === undefined
+    // Carried only when the host has it: its absence is how §4.9 recognizes an older runtime, which
+    // must keep refusing rather than be told it stopped something it was never asked about.
+    ...(stopPty === undefined
       ? {}
       : {
           stopPtyById: (ptyId: string, deadlineMs: number) =>
-            runtime.stopPtyById?.(ptyId, deadlineMs) ?? Promise.resolve(null)
+            stopPty.call(runtime, ptyId, deadlineMs)
         })
   }
   const runner: RouterRunner = createRouterRunner({
