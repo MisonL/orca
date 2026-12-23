@@ -3536,3 +3536,38 @@ fallback」），实现后 6/6 绿。回归 `router + look + watchdog + dispatch
 - 变异 4 处（先用 grep 确认注入落盘再跑、每处点名期望变红用例、还原后 sha 一致）：M-a 删 `createStopRun` live 折叠 → `does not let a person stop…` 红；M-b `incarnationId === null` 条件置假 → `answers without proof…` 红；M-c 删 `startLookScan` `running` 闸 → `waits out a pass…` 红；M-d 关 `joined` 合并 → `lets a second stop join…` 红。
 
 **未复排**：真机「pty 活着、pane 没了」look run 形态待部署后尝试；全量 `pnpm tc:node` 与全量 suite 仍未跑（172.16.81.190 不可达，不换机器）。
+
+### 第九十五批 复审 P3 收口（2026-12-23 提交 `e56c85ebc8`，两路 delta 复评清零）
+
+**提交** `e56c85ebc8`（父 `f658424b3a`，10 文件 +198/−6，另把两份上一轮复评报告入库）：复审（state-machine / runtime-pty 两路）四条 P3 全部采纳并修完：
+
+- **N1（state-machine）三值白名单**：`router-stop-run.ts:156-160`——`panelessStopOf` 把宿主返回值直接折进 admission，`undefined` 这类契约外回复会被当成「非 killed」写结算；改为只有 `killed|live|unverifiable` 折进，其余 `return null` 回到既有 `console.error` + `failed`。新增用例 `keeps the loud refusal for a host that answers no verdict at all`（`stopPtyById: async () => undefined`，`@ts-expect-error` 在 strict 下确有错误可兜）。
+- **N1-runtime 同步抛错 probe**：`pty-stop-without-pane.ts:83-88`——`probePtyLiveness` 同步 throw 会在 Promise 包装前逃逸成 rejection；改为 async IIFE 把同步 throw 与 rejected 折进同一 `.catch(() => 'unverifiable')`。用例 `reads a probe that throws before it returns a promise as unverifiable too`。
+- **N2 relay 支空守卫**：`kill.ts:226-238`——legacy-relay 分支 `finishPtyShutdown` 答 `null`（同 id 重生顶替、未退役）时仍答 `true`；改为 `retired === null → return false`，不写合成退出，与主路径对齐。用例 `answers without proof when an incarnation the relay stop outlived was replaced`。
+- **N3 终止记录幂等**：`store-watchdog-writes.ts:59-74`——并发两次 `stopAndSettle(unverifiable)` 各写一条 `watchdog-terminated`；改为在 `runSerializedWrite` 事务内先 `watchdogTerminated(runId)` 判存在即跳过（撤回分支会整行删，下一轮可再记，无锁死）。用例 `keeps one termination record when two passes ask to stop the same unverifiable run`。
+
+**验证（测试机 qdm@10.0.91.217，本机不跑）**：
+
+- 先红后绿：聚焦 4 文件红在各自新用例（**4 failed / 29 passed**，33 条），修后 **33/33 绿**（4 文件；`/tmp/b95r2-red.log`、`/tmp/b95r2-green.log`）。
+- 回归 `src/main/steward` 全目录：**132 文件 1455 passed**（`/tmp/b95r2-steward.log`）。
+- 回归 `src/main/ipc/pty src/main/legacy-relay src/main/runtime`：**1459 文件：1453 passed / 3 failed / 3 skipped；15,279 passed / 3 failed / 5 expected fail / 46 skipped**（`/tmp/b95r2-pty.log`，1234s）。3 条失败均与本批无关：`structured-chat-dispatch-worker-lifecycle.test.ts > reads the chat's transcript for worker-read`（已知 macOS EINVAL socket 路径 >104，同上一轮）；`orchestration-worker-start-mode-selection.test.ts > runs the real worker-start CLI…` 与 `structured-agent-session-queued-image-lifecycle.test.ts > keeps a hidden original pageable beyond1024 rows…` 两条在负载下超时（15231ms / 48034ms），隔离重跑 **2 文件 23/23 绿**（`/tmp/b95r2-rerun2.log`）。
+- `bun check`：**20,216 文件 2 projects 0 型错**（61.15s，`/tmp/b95r2-buncheck.log`）。
+- `check-changed-code-quality.mjs`（基线 `8084f425f456`）：8 路扫描 8 改动文件 **0 new finding**；oxlint 8 文件 0 warning 0 error；oxfmt 8 文件全过；8 项棘轮 exit 0（末项 `check:path-literal-ratchet` 输出见 `/tmp/b95r2-r.log`）。
+- 变异 4 处（M-a 去白名单、M-b 退回 `.then().catch()`、M-c 去 `retired === null` 守卫、M-d 去幂等守卫）各击杀对应新增用例，还原后 sha 一致。
+- **未跑**：全量 `pnpm tc:node`（172.16.81.190 不可达，不换机器）。
+
+**delta 复评（`f658424b3a..e56c85ebc8`，单提交 `e56c85ebc8`）**：找原两路评审者续跑，均只读代码、未复跑测试。两路结论都是 **0 findings、P0–P3 全 0、建议合并**（报告原样入库：`reviews/batch95-delta-rereview-state-machine.md`、`reviews/batch95-delta-rereview-runtime-pty.md`）。runtime-pty 附三条非阻塞观察：`router-stop-run.ts:108` 报错文案仍说「maps to no terminal handle…」（现在也覆盖契约外回复）；`kill.ts:213` relay 支的 `markPtyStopRequested` 在 `relayOwesStop` 时残留（本提交前既有）；P2-1(c)（verdict 结构化落审计）仍是 backlog。state-machine 顺带核过 N3 改的唯一语义（并发不同原因时先写者胜；读者只做存在性/最后一条，无计数读者）。**裁决：上述观察不计 finding、不改**；P2-1(c) 留作 backlog。
+
+**真机复排（12-23 23:16 → 12-24 00:08，测试机 qdm@10.0.91.217，`deploy-20261214b` @ `3d3d4902`；成功）**
+
+目的：在部署了本批修复的实例上造出「pty 活着、pane 没了」的 look run，验收日志 `stopped without a pane: <verdict>` 与账本结算。备份：账本 `/tmp/steward-ledger-b95r2-225257.db`（+wal）、资料库 `/tmp/profile-state-b95r2-225257.db`（+wal）、`/tmp/profile-state-b95r2-2-000356.db`（+wal）。
+
+1. **重开当日哨位的第一课**：停 runner（pid 78451）→ 删 12-23 的 trigger 行、把 `steward_look_state.lastLookAt` 拨回 12-22 → 重启；trigger 秒发（23:16:43.578，`accepted`）但 router **没派发**——`steward_decisions.triggerId` UNIQUE，当天原 dispatch 决定 16737 还在，`claimTrigger` 判 already-settled，`markTriggerDelivered` 仍把行写成 accepted。再停 → 删 decision 16737 与该 trigger 行 → 重启 → 23:21:23 派发 run `e12ffd13`（**Ruling**：删 12-23 那条 dispatch 决定行以重开当日哨位；原文在备份里；代价=旧 run 的 dispatch 审计行不再可查）。
+2. **尝试 1（`e12ffd13`）不进无 pane 通路**：进程没重启，pane 映射还在；23:52:23 该进程自己的 look pass 到 30 分钟上限（`awakeSince > 30min`）→ 走旧 `closeTerminal(handle)` → pty 退出 `operator_close`（`watchdog-terminated` detail「the look was still running after 30 minutes awake」，endedAt 23:52:25.298）→ 随后报告被 accept-report 判 `evidence-passed`、failureStreak 未变。证实：要进 paneless 通路，停止必须发生在**重启后的新进程**里（`ptyPaneKey` 只在 spawn/adopt 时登记）。
+3. **尝试 2（目标形态，`958bf9a7`）**：12-24 00:00:23 零点 look 自然派发（trigger `…:2026-12-24` accepted、decision 18219 dispatch、run `958bf9a7-9df2-4edb-854f-b4e8c2dfc870` pty `…look-wt@@08341584`）。
+   - 00:03:56 停 runner → 离线改 `profiles/local-default/profile-state.db` 设置文档 `"awakeCapMinutes":30 → 5`（字符串级替换、重算 sha256、doc revision=meta+1=476、meta revision 同步，`/tmp/rehearse95/set-cap-b95r2.mjs`；校验 hash `7e9ecfc7…`、payload 仍可解析）→ 00:05:16 重启 runner（新进程，pane 映射为空）。
+   - boot：`[steward] boot reconciliation: 14 ended run(s) re-judged, 26 not the router's to judge, 0 left for the next start`——在飞 run 被 proven-live 跳过，未写状态。
+   - 新进程首个 look pass：`awakeSince(startedAt)` ≈ 5 分 23 秒 > 5 分 → `act(… 'look-timeout')` → `stopDetailedOnce`：`handle === null` → `panelessStopOf` → `stopPtyById` → `stopPtyWithoutPane` → `stopAndWait` → **`killed`**。日志（`/tmp/orca-dev-20261224a.log:388`）：`[steward] stop-run 958bf9a7-9df2-4edb-854f-b4e8c2dfc870: pty 920c166f-1961-4439-8228-bc68ba24d361::/Users/qdm/orca/workspaces/look-sandbox/look-wt@@08341584 stopped without a pane: killed`。
+   - 账本：`steward_runs` `958bf9a7` **failed**，startedAt `1798041623149`（00:00:23.149）/ endedAt `1798041946039`（00:05:46.039）；事件 `started`（decisionId 18219）→ 23 条 `command` → **`watchdog-terminated` `{"reason":"look-timeout","detail":"the look was still running after 5 minutes awake"}`**；`steward_project_events` #114 note（dedupeKey `look-timeout:958bf9a7…`，text 同句）；look 分类器记失败（failureStreak 0→1、lastClassifiedRunId=958bf9a7）。`daemon.log`：`session-exited` code 0 `attached:false` 16:05:48.631Z、`session-killed` `immediate:true` 16:05:48.743Z——进程确由 daemon 侧被停掉（`stopAndWait` 等了约 2.6s 证明）。该路径无 `failed`/`pty-exit` 事件：终局就是 watchdog-terminated + state failed（`terminateRunForWatchdog` 的 at=pass 的 now）。
+4. **复原**：停 runner → `set-cap-b95r2.mjs 5 30`：payload 与复排前逐字节一致（sha256 回到 `8ebd2aaf…`，len 10436，rev 478），`stewardLookAround` 复为 `{"enabled":true,"cadence":"daily","awakeCapMinutes":30}`；把复排导致的 `failureStreak` 置回 0（**Ruling**：复排的击杀不是 look 自己的失败，计数器复原；run 行 `failed` 与事件保留为证据；lastClassifiedRunId 保持 958bf9a7）；重启（runner 10912 / Electron 11059 / daemon 63808），boot 行正常、0 条 `a look pass failed`。12-24 哨位已被 958bf9a7 用掉（lastLookAt `1798041623149`），下一次 look 为 12-25 00:00（cap 30）。
+5. **推送**：`origin/feat/steward-m4` = `e56c85ebc8`（`git ls-remote` 核过），本地 `main` 快进同点（不推 fork main、不向上游提 PR）。测试机 `~/orca` 部署提交 `3d3d4902`（deploy-20261214b）未变；复排用的临时脚本在 `/tmp/rehearse95/`、备份在 `/tmp/*b95r2*.db`。
