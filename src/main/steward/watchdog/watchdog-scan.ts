@@ -76,7 +76,8 @@ export function act(
   run: StewardRunSummary,
   reason: 'silent' | 'no-progress' | 'look-timeout',
   detail: string,
-  card?: Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'> | null
+  card?: Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'> | null,
+  facts?: Readonly<Record<string, unknown>>
 ): Promise<StopAndSettleOutcome> {
   return stopAndSettle({
     store: input.store,
@@ -86,6 +87,7 @@ export function act(
     detail,
     cardKey: watchdogCardKey,
     ...(card === undefined ? {} : { card }),
+    ...(facts === undefined ? {} : { facts }),
     stop: async (runId) => normaliseAdmission(await input.stopRun(runId))
   })
 }

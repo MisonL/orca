@@ -389,6 +389,10 @@ describe('look pass', () => {
     expect(terminatedOf('dead')).not.toBe('')
     expect(terminatedOf('busy')).not.toBe('')
     expect(terminatedOf('dead')).not.toBe(terminatedOf('busy'))
+    // Same fact, as a field: on a host where the run's own exit settles first there is no note at
+    // all, and a reader that must count dead-link looks cannot be asked to parse a sentence.
+    expect(terminatedOf('dead')).toContain('"noCommandsAtStop":true')
+    expect(terminatedOf('busy')).not.toContain('"noCommandsAtStop"')
   })
 
   it('composes the look-timeout note with the stalled card when the host keeps answering alive', async () => {
@@ -601,7 +605,11 @@ describe('look pass', () => {
     await runLookPassOnce(input)
     expect(store.getLookState('p1')).toMatchObject({ failureStreak: 10, pausedAt: NOW })
     expect(store.listProjectEvents('p1')).toMatchObject([
-      { kind: 'note', dedupeKey: `look-paused:${NOW}` }
+      {
+        kind: 'note',
+        dedupeKey: `look-paused:${NOW}`,
+        payload: expect.stringContaining('"text":"')
+      }
     ])
     expect(input.settings()?.enabled).toBe(true)
     expect(submitted).toEqual([])

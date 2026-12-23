@@ -94,7 +94,9 @@ export function runLedgerMigration(ledgerPath: string, now: number = Date.now())
         payload: JSON.stringify({
           fromVersion: stamp,
           toVersion: LEDGER_SCHEMA_VERSION,
-          at: now
+          at: now,
+          // The timeline renders a note from `payload.text`; without it this row shows as raw JSON.
+          text: `steward ledger migrated from v${String(stamp)} to v${String(LEDGER_SCHEMA_VERSION)}`
         }),
         at: now
       })

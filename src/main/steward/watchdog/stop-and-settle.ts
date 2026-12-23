@@ -45,6 +45,8 @@ export type StopAndSettleInput = {
   at: number
   reason: 'silent' | 'no-progress' | 'look-timeout'
   detail: string
+  /** Structured facts the caller read at stop time; carried into the termination record's payload. */
+  facts?: Readonly<Record<string, unknown>>
   /** The runtime's stop, answering whether the process it closed is proven dead. */
   stop(runId: string): Promise<StopAdmission>
   /**
@@ -90,7 +92,8 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     run: { id: input.run.id, projectId: input.run.projectId },
     at: input.at,
     reason: input.reason,
-    detail: input.detail
+    detail: input.detail,
+    ...(input.facts === undefined ? {} : { facts: input.facts })
   })
   const answer = await askToStop(input)
   // `refused`: the runtime would not stop it and the run is still there. Nothing was killed, so the
@@ -117,6 +120,7 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
       at: input.at,
       reason: input.reason,
       detail: input.detail,
+      ...(input.facts === undefined ? {} : { facts: input.facts }),
       settle: 'failed',
       ...(settlementCard === null ? {} : { card: settlementCard })
     })

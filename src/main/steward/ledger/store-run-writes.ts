@@ -14,6 +14,13 @@ export type WatchdogSettleInput = {
   reason: string
   detail: string
   card?: Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'>
+  /**
+   * Structured facts the caller read off the ledger at the moment of the stop (e.g. a look's
+   * `noCommandsAtStop`). Merged into the `watchdog-terminated` payload beside `reason` and `detail`:
+   * the sentence is for a person, the fields are for anything that must name the fact, not guess it
+   * from wording — and on this host the record is the only row a stop leaves behind.
+   */
+  facts?: Readonly<Record<string, unknown>>
 }
 
 /** What `finishRun` did: the terminal write this call made, or the one it found already there. */

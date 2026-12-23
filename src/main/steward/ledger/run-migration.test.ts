@@ -128,7 +128,9 @@ describe('runLedgerMigration', () => {
     )
     expect(JSON.parse(String(done?.payload))).toMatchObject({
       fromVersion: 8,
-      toVersion: LEDGER_SCHEMA_VERSION
+      toVersion: LEDGER_SCHEMA_VERSION,
+      // The timeline renders a note from `payload.text`; without it the row shows as raw JSON.
+      text: expect.any(String)
     })
   })
 

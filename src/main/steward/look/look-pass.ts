@@ -18,6 +18,7 @@ import {
   lookTimeoutNote,
   lookAwakeCapMinutesOf,
   pastStallMargin,
+  pausedNoteText,
   reportStalledStop
 } from './look-stall'
 
@@ -118,7 +119,10 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       run,
       'look-timeout',
       lookTimeoutDetail(capMinutes, silent),
-      lookTimeoutNote(run, capMinutes, silent)
+      lookTimeoutNote(run, capMinutes, silent),
+      // The note is skipped whenever the run's own exit settles first (the usual shape on a wrapped
+      // pty), so the termination record has to carry the fact as well or the diagnosis never lands.
+      silent ? { noCommandsAtStop: true } : undefined
     )
     // A stop that keeps failing to conclude past the margin is a permanent stall, not a transient
     // refusal: the run stays in flight, the day slot never frees, and nothing else will move it —
@@ -258,7 +262,8 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       payload: JSON.stringify({
         reason: state.pausedReason,
         streak: state.failureStreak,
-        pausedAt: state.pausedAt
+        pausedAt: state.pausedAt,
+        text: pausedNoteText(state.failureStreak, state.pausedReason)
       }),
       at: now
     })

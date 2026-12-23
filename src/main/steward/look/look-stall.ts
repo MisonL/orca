@@ -35,6 +35,15 @@ export function lookAwakeCapMinutesOf(
 }
 
 /**
+ * The pause line in words. The timeline shows a note's `payload.text` and nothing else, so a pause
+ * that only carries `{reason, streak}` reads as raw JSON to the person it is meant to inform.
+ */
+export function pausedNoteText(streak: number, reason: string | null | undefined): string {
+  const basis = reason === null || reason === undefined || reason === '' ? '' : ` (${reason})`
+  return `the look paused after ${String(streak)} consecutive failed looks${basis}`
+}
+
+/**
  * How long past the cap a stop may keep failing to conclude before the pass says so. A refusal is
  * transient by contract (the next minute retries); ten minutes of refusals — the same window the
  * stalled-claim report uses — means the stop is not coming back.

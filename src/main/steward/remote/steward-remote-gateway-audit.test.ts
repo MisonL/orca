@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openLedgerDatabase } from '../ledger/open-ledger'
 import { ledgerStoreOn, type LedgerStore } from '../ledger/store'
+import { remoteRefFor } from '../ledger/store-remote-refs'
 import type { StewardLeaseOwner } from '../lease/lease-owner'
 import { createStewardRemoteGateway } from './steward-remote-gateway'
 
@@ -87,5 +88,39 @@ describe('the global control audit', () => {
     ).toEqual({ ok: true })
     const rows = db.prepare('SELECT who, at FROM steward_control_audit').all()
     expect(rows.map((row) => [row.who, row.at])).toEqual([['local', 7_000]])
+  })
+
+  it('leaves a note a person can read for a per-project control action', () => {
+    const { ledger, db } = store()
+    ledger.upsertProject({
+      id: 'p7',
+      kind: 'git',
+      worktreeId: '/w',
+      permissionLevel: 'standard'
+    })
+    const ref = remoteRefFor(db, 'project', 'p7', 1)
+    const gateway = createStewardRemoteGateway({
+      store: ledger,
+      router: null,
+      lease: HELD_LEASE,
+      now: () => 9_000
+    })
+    expect(
+      gateway.control({ action: 'pause-project', projectRef: ref, until: 12_000 }, CALLER)
+    ).toEqual({ ok: true })
+    // The timeline renders a note from `payload.text` and shows the raw JSON without it, so an audit
+    // row that carries only machine keys is one nobody reads — and an unread audit row is the exact
+    // failure §8.2 was written against.
+    const notes = db.prepare("SELECT payload FROM steward_project_events WHERE kind = 'note'").all()
+    expect(notes).toHaveLength(1)
+    const payload = String(notes[0]?.payload ?? '')
+    expect(payload.includes('"text":"')).toBe(true)
+    expect(payload).toContain('device-1')
+    expect(gateway.control({ action: 'resume-project', projectRef: ref }, CALLER)).toEqual({
+      ok: true
+    })
+    expect(
+      db.prepare("SELECT COUNT(*) AS n FROM steward_project_events WHERE kind = 'note'").get()
+    ).toEqual({ n: 2 })
   })
 })

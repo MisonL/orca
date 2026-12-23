@@ -26,7 +26,7 @@ export abstract class SerializedWatchdogWriter extends SerializedSuggestionWrite
     return this.runSerializedWrite(() => {
       const event = {
         kind: 'watchdog-terminated' as const,
-        payload: JSON.stringify({ reason: input.reason, detail: input.detail }),
+        payload: JSON.stringify({ reason: input.reason, detail: input.detail, ...input.facts }),
         at: input.at
       }
       // The settlement belongs to whoever is writing it: `failed` when a watchdog proved the kill, and
@@ -61,7 +61,7 @@ export abstract class SerializedWatchdogWriter extends SerializedSuggestionWrite
       this.insertEvent({
         runId: input.run.id,
         kind: 'watchdog-terminated',
-        payload: JSON.stringify({ reason: input.reason, detail: input.detail }),
+        payload: JSON.stringify({ reason: input.reason, detail: input.detail, ...input.facts }),
         at: input.at
       })
     })

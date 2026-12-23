@@ -106,6 +106,7 @@ export function createStewardRemoteGateway(input: StewardGatewayInput): StewardR
     why: string
   ): void => {
     try {
+      const who = caller.deviceId ?? caller.kind
       input.store.appendProjectEventOnce({
         projectId,
         kind: 'note',
@@ -114,8 +115,11 @@ export function createStewardRemoteGateway(input: StewardGatewayInput): StewardR
           audit: true,
           what,
           why,
-          who: caller.deviceId ?? caller.kind,
-          at: now()
+          who,
+          at: now(),
+          // The timeline shows a note's `payload.text` and falls back to raw JSON without it, so an
+          // audit row a person cannot read is an audit row that did not happen.
+          text: why === '' ? `${what} by ${who}` : `${what} by ${who} · ${why}`
         }),
         at: now()
       })
