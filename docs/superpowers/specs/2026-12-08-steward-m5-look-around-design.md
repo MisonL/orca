@@ -139,6 +139,20 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - 既有非 look 路径零改动（判定函数对非 look 恒 false）。
 - v1 **不跨远端**：建议与 look 状态不进 remote projection（新表不登记远端白名单；远端看到的是既有视图，不含 look 区）；如将来要跨，另出 DTO（P3-3）。
 
+### 4.9 无 pane 的停止（D-M5-10）
+
+- **事实（真机）**：停止通道只认一条路——`run.ptyId → ptyPaneKey → getTerminalHandleForPaneKey`（`router-stop-run.ts:59-60`）。pane 先没了、PTY 仍活着时 `handle === null` 而 run 还在飞，该分支恒返回 `{stopped:false, kind:'failed'}`（`:61-69`），`stopAndSettle` 于是在 `askToStop` 之后 `retractWatchdogTermination` 并原样退出（`stop-and-settle.ts:104-107`）——**下一轮从头再来，永远停不住**。测试机账本存着这个形态的两例：`a839d6ea`（12-17）与 `f7dd3d30`，二者的 `stalled` 卡正文即「every stop attempt failed to conclude」；`/tmp/orca-dev-20261217d.log` 里同一行 `maps to no terminal handle` 出现 18 次。look 的 `note` 也因此无从落账（§4.5 的卡片走的是终止结算分支）。
+- **裁决**：handle 落空且 run 确在飞时，改按 **pty id** 请宿主停——宿主本来就有这个能力（`RuntimePtyController.stopAndWait` `runtime-pty-controller-contract.ts:159-162`、`kill` `:156`、`probePtyLiveness` `:228`），缺的只是「pane 不在了也要能指名进程」这条入口。宿主给出三值裁决，逐一折进 C-M4-22 **已有**的 admission 形状，`stop-and-settle` 一行不改：
+  - `killed` → `ptyKilled:true` → 结算 `failed`（`stop-and-settle.ts:112-129`）。
+  - `live` → `ptyStopVerdict:'live'` → 不写状态、终止记录撤回、交人（`:131-161`）。
+  - `unverifiable` → `ptyStopVerdict:'unverifiable'` → 记录留着，随后来的一条退出把它结算成 `failed`（`:163-167`）。
+- **裁决怎么来（不夸大证据强度）**：`stopAndWait(ptyId,{deadlineMs})` 返回 true 即为证明（helper 只在 `verifyPtyStopped` 过后才 true，`ipc/pty/runtime/kill.ts:282`）；返回 false 时**不猜**，读 `probePtyLiveness`：`false`（owner 侧证明该 pty 不在）→ `killed`；`true` → `live`；`null`/无该探测 → `unverifiable`。宿主没有 `stopAndWait` 时退回同步 `kill(ptyId)`，其返回值只表示「请求接下了」，故仍须走探测才能定 `killed`。
+- **不静默降级**：宿主根本没装 pty controller、`kill` 直接拒绝、或调用在发出请求前抛错 → 返回 `null`，停止通道**保留今天的行为**（`console.error` + `failed`）。把「答不了」写成「停过了」是本节最要防的事：它会让一个仍在跑的 worker 与它的替代者同时活着，正是 C-M4-22「stopped ≠ dead」要避免的形态。
+- **有界**：等待用绝对截止 `Date.now() + 10_000`（与 `kill.ts:25 OBSERVED_EXIT_RECORD_WAIT_MS` 同源；`deadlineMs` 按 helper 口径是 epoch 毫秒，不是时长）。look pass 一分钟一跳，不能被一次停止长期占住。
+- **pty id 为空**的 run（建行前就崩，`run.ptyId === ''`）不进本节：没有可指名的进程，仍按 §4.5 既有分支处理。
+- **与 boot 恢复的关系**：本节的 `killed` 会把「PTY 已死、账本仍开放」的 run 结算成 `failed`；这不算第二份终局——`terminateRunForWatchdog` 经 `settleRunWithoutRecord` 只在 run 仍开放时改状态（`store-watchdog-writes.ts:37`），已终局的 run 只留下终止记录、状态不动。
+- **跨宿主一致**：桌面与 orcad 都经 `installPtyRuntimeController`（`ipc/pty/register-handlers.ts:250`）装入同一 controller，`ptyController` 字段见 `runtime-identity-state.ts:389`；远端/SSH 的 pty 探测按其自身口径返回 `null`（`operations.ts:97-99`：本地 provider 不能证明远端缺席），落到 `unverifiable` 而非当作已杀。
+
 ## 5. 验收（每条注明判别点）
 
 - A-M5-1 派发：look 分支 intent = 固定 `restricted` + `readonly` + 模板 goal（判别：把 v3 分支退回项目级派生 → 红）；跳过草拟（draftPlan 调用数 0，判别：删 draftOf 分支 → 记录到一次草拟调用/其抛错路径 → 红）；非 look external 的决策与冻结 v2 逐字节一致（判别：对照冻结副本，不是自己比自己——P2-1）。
@@ -150,6 +164,7 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - A-M5-7 结算与卡豁免：成功 look **零 pending 卡**（look 自身；系统卡——升级打断的 `interrupted`、判定滞留的 `stalled-claim`——按 §4.8 例外照写；判别：构造升级/滞留 → 卡被吞则红）且 outcome 仍记；失败 look（not-verified / spawn 失败 / 停止）**逐路径**无卡（判别：逐个删除豁免点对应用例红）；豁免时决策的 `produced.escalation` 必须缺席（判别：返回 0 而非 null → 决策引用不存在的卡，红）；两个完整系统里够不到的旁路（`stalled`、launch-unclaimed）在 helper/单元级构造（直接调 stall scan 让 look run 静默 ≥120 分钟、构造 takeover 失败）断言无卡；非 look 成功仍出 evidence-passed 卡（隔离性）；look 结算释放 origin claim。
 - A-M5-8 重试闭路：报告被拒的 look **不自动重跑**、不以项目权限起任何 run（判别：删 refuse 分支 → 出现 retry intent 且权限为项目级，红）；规则层 retry-run 对 look 不生效（判别：删 v3 豁免 → retry-run 决策出现，红）。人工入口：在 look run 的 `interrupted`/`stalled-claim` 卡上按 retry-once → 派发的重跑 intent 必须是 `restricted`（判别：删 planDispatch 收口 → 以项目权限重跑，红）。
 - A-M5-9 eval 旅程：到期 → trigger 记账 → intent（restricted/readonly/模板/跳过草拟）→ 假结算 evidence-passed → 无卡、look 状态成功、claim 释放。eval 的 dispatch double 不启动进程，旅程止于派发与结算（如实边界）；建议写入的判别在 handler 级（真账本 + 假 env）。
+- A-M5-10 无 pane 的停止（§4.9）：三值裁决逐一判——`killed` → run 落 `failed` 且留一条 `watchdog-terminated`（判别：删 fallback 调用 → 停止仍答 `failed`、状态不变、记录被撤回，红；把 `killed` 错映射成 `live` → 不落 `failed`，红）；`live` → 状态不写、终止记录撤回、按 `still-live` 交人；`unverifiable` → 记录留着，随后该 run 的退出被结算成 `failed`。宿主答不了时必须仍报错并答 `failed`（判别：把 `null` 当成 stopped → 断言宿主错误日志与 `failed` 的红），且 `ptyId === ''` 的 run 不去指名进程（`stopPtyById` 调用数 0）。裁决来源在单元级钉住：`stopAndWait` true 不再探测、false 时按 probe 三分（false→killed / true→live / null→unverifiable）、无 `stopAndWait` 时经同步 `kill` + probe、controller 缺失或 `kill` 拒绝 → `null`。
 
 ## 6. 改动面（如实的加性扩展清单）
 
@@ -158,6 +173,8 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 **规则与结算**：**v2 冻结**（把今天的 `evaluate`/`rules`/`evaluate-escalation` 复制为 `ruleset-v2-*`，`RULESET_VERSIONS[2]` 指向冻结副本，`CURRENT_RULESET_VERSION = 3`；要改的是版本断言与清单——`CURRENT_RULESET_VERSION === 2` 断言、冻结版本清单 `[1,2] → [1,2,3]`、新增 `ruleset-v2-*` 哈希测试；`ROUTER_RULE_TABLE` 长度不变、保持 8，v3 不新增规则名——P2-1/P3-5，与 v3 同提交）；`external-task` 内 look 分支；`retryWanted` 的 look 排除；`refuse()` 最前的 look 终局分支；`planDispatch` 的 look 权限收口（强制 restricted）；`runner.ts` 的 `draftOf` 跳过；`writeCard` 的 look 豁免（trigger 回退判定 + kind 白名单 + `number | null` 返回）与 `recordEvidencePassed`/`recordNotVerified`/`failClaim`/`launch-failed`（dispatch-failure）/`stop-and-settle`/`progress-watchdog`/`stall-watchdog` 的接入与 note 覆盖；`workspaceOf` 的 look 分支（trigger 判定）；`toStewardTask` 映射与两处 task SELECT、`insertTask`、`beginAttemptRun` 的 task 入参；look 结算分支的 origin claim 释放；look pass 的停止接线复用 `watchdog-scan` 的 `act`。
 
 **look pass**（新模块：排程/上限检查/终局分类与暂停/过期清理/note 卡）；`steward suggest` CLI handler；RPC：建议 list/dismiss/start、`clearLookAroundPause`、建议区未读设置键；profile 设置块。
+
+**§4.9 的加性面（D-M5-10，批次九十五）**：`shared/runtime-terminal-contracts.ts` 加 `RuntimePtyStopVerdict`；新模块 `runtime/pty-stop-without-pane.ts`（三值裁决的唯一出处）+ `orca-runtime-pty-controller.ts` 的 `stopPtyById` 转发；`StewardDispatchRuntime` 加**可选** `stopPtyById?`（可选即「宿主答不了」的判据，与 `getTerminalHandleForPaneKey?` 同一手法）；`router-stop-run.ts` 在 `handle === null` 分支接该通路并把三值折进现有 `RuntimeTerminalClose`（不扩 `RuntimeStop` 形状、不动 `stop-and-settle.ts`）。
 
 **账本 store 方法（P2-4）**：`getTask(id)`（现在只有 `listTasks()`）；`steward_look_state` 的 upsert/读、终局分类事务（含 `lastClassifiedRunId` 幂等闸；同事务读该 run 的 outcome 与挂起判定——§4.6 的结算屏障）、暂停清除；终局 run 扫描用 `listRuns()` 的有界 limit（不每分钟扫全账本）；`steward_suggestions` 的事务化 suggest（`runSerializedWrite` 是 protected、没有公开裸事务 API——新方法内部完成 source 校验、outcome 未定、每轮计数、唯一索引与 30 天窗）、list/dismiss/过期清理；look 结算的 origin claim 释放（`releaseOriginClaimsOfRun` 是模块函数、`RELEASING_OUTCOMES` 不含 evidence-passed——新增 store 方法而不是改释放集合，改集合会动非 look）。
 
