@@ -11,6 +11,9 @@ import { ipcMain } from 'electron'
 import type { StewardError, StewardWriteResult } from '../../shared/steward-view-types'
 import type {
   StewardClearLookAroundPauseArgs,
+  StewardDismissSuggestionArgs,
+  StewardListDismissedSuggestionsArgs,
+  StewardListDismissedSuggestionsResult,
   StewardListSuggestionsArgs,
   StewardListSuggestionsResult,
   StewardLookStatusResult,
@@ -33,6 +36,9 @@ import {
 /** The row is gone, or a lifecycle write found it no longer open (both writes are open-only). */
 const SUGGESTION_NOT_FOUND: StewardError = { error: { code: 'steward_suggestion_not_found' } }
 
+/** How many dismissed rows the pane may read back (M5 §4.10): the recent reasons, not an archive. */
+const DISMISSED_LIST_LIMIT = 10
+
 /** The row as the view reads it: one field list for the IPC answer, pinned by a test. */
 export function toSuggestionView(row: SuggestionRow): StewardSuggestionView {
   return {
@@ -44,7 +50,9 @@ export function toSuggestionView(row: SuggestionRow): StewardSuggestionView {
     ask: row.ask,
     link: row.link,
     status: row.status,
-    createdAt: row.createdAt
+    createdAt: row.createdAt,
+    resolvedAt: row.resolvedAt,
+    resolutionNote: row.resolutionNote
   }
 }
 
@@ -63,6 +71,15 @@ function isTargetArgs(value: unknown): value is StewardSuggestionTargetArgs {
     return false
   }
   return isNonBlankString(value.projectId) && isEventId(value.id)
+}
+
+/**
+ * Dismissal is the target shape plus one optional string (§4.10). Only the shape is checked here:
+ * the note's length is the store's single verdict, and a second copy of that rule at this edge would
+ * let the two drift — the CLI handler `steward-suggest.ts` follows the same split.
+ */
+function isDismissArgs(value: unknown): value is StewardDismissSuggestionArgs {
+  return isTargetArgs(value) && (!('note' in value) || typeof value.note === 'string')
 }
 
 function isClearPauseArgs(value: unknown): value is StewardClearLookAroundPauseArgs {
@@ -109,15 +126,49 @@ export function registerStewardLookHandlers(): void {
 
   ipcMain.handle(
     'steward:dismissSuggestion',
-    (_event, args?: StewardSuggestionTargetArgs): StewardWriteResult => {
-      if (!isTargetArgs(args)) {
+    (_event, args?: StewardDismissSuggestionArgs): StewardWriteResult => {
+      if (!isDismissArgs(args)) {
         return INVALID_INPUT
       }
       return withLedger((ledger) => {
-        if (!ledger.dismissSuggestion(args.projectId, args.id, Date.now())) {
-          return SUGGESTION_NOT_FOUND
+        const answer = ledger.dismissSuggestion(
+          args.projectId,
+          args.id,
+          Date.now(),
+          args.note ?? ''
+        )
+        if (answer.dismissed) {
+          return { ok: true as const }
         }
-        return { ok: true as const }
+        // A refused note says the person's words were the problem; a stale row says the row was not
+        // open. Collapsing the first into the second would leave them staring at the card, unable to
+        // tell why. (M5 §4.10.)
+        return answer.reason === 'note-too-long' ? INVALID_INPUT : SUGGESTION_NOT_FOUND
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'steward:listDismissedSuggestions',
+    (_event, args?: StewardListDismissedSuggestionsArgs): StewardListDismissedSuggestionsResult => {
+      // Same argument shape as the open list; the predicate reads structurally on purpose.
+      if (!isListSuggestionsArgs(args)) {
+        return INVALID_INPUT
+      }
+      return withLedger((ledger) => {
+        const rows =
+          args?.projectId === undefined
+            ? ledger
+                .listProjects()
+                .flatMap((project) =>
+                  ledger.listDismissedSuggestions(project.id, DISMISSED_LIST_LIMIT)
+                )
+            : ledger.listDismissedSuggestions(args.projectId, DISMISSED_LIST_LIMIT)
+        // Newest dismissal first; the merged cross-project answer keeps the window at ten rows.
+        const sorted = rows.toSorted(
+          (left, right) => (right.resolvedAt ?? 0) - (left.resolvedAt ?? 0) || right.id - left.id
+        )
+        return { suggestions: sorted.slice(0, DISMISSED_LIST_LIMIT).map(toSuggestionView) }
       })
     }
   )

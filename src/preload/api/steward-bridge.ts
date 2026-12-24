@@ -29,6 +29,9 @@ import type {
 } from '../../shared/steward-view-types'
 import type {
   StewardClearLookAroundPauseArgs,
+  StewardDismissSuggestionArgs,
+  StewardListDismissedSuggestionsArgs,
+  StewardListDismissedSuggestionsResult,
   StewardListSuggestionsArgs,
   StewardListSuggestionsResult,
   StewardLookStatusResult,
@@ -80,8 +83,12 @@ export const stewardApi = {
   // M5 §4.6/§4.7: the suggestions' lifecycle and the look's per-project state, desktop-local.
   listSuggestions: (args?: StewardListSuggestionsArgs): Promise<StewardListSuggestionsResult> =>
     ipcRenderer.invoke('steward:listSuggestions', args),
-  dismissSuggestion: (args: StewardSuggestionTargetArgs): Promise<StewardWriteResult> =>
+  dismissSuggestion: (args: StewardDismissSuggestionArgs): Promise<StewardWriteResult> =>
     ipcRenderer.invoke('steward:dismissSuggestion', args),
+  listDismissedSuggestions: (
+    args?: StewardListDismissedSuggestionsArgs
+  ): Promise<StewardListDismissedSuggestionsResult> =>
+    ipcRenderer.invoke('steward:listDismissedSuggestions', args),
   startSuggestion: (args: StewardSuggestionTargetArgs): Promise<StewardStartSuggestionResult> =>
     ipcRenderer.invoke('steward:startSuggestion', args),
   lookStatus: (): Promise<StewardLookStatusResult> => ipcRenderer.invoke('steward:lookStatus'),

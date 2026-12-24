@@ -19,6 +19,10 @@ export type StewardSuggestionView = {
   link: string | null
   status: 'open' | 'dismissed' | 'expired' | 'started'
   createdAt: number
+  /** When the row left open (M5 §4.10); null while it still asks. */
+  resolvedAt: number | null
+  /** The note a person left on dismissal; '' when none was written (§4.10, D-M5-11). */
+  resolutionNote: string
 }
 
 export type StewardListSuggestionsArgs = {
@@ -30,6 +34,19 @@ export type StewardListSuggestionsResult = { suggestions: StewardSuggestionView[
 
 /** One suggestion named for a lifecycle write; a project id keeps another project's row out of reach. */
 export type StewardSuggestionTargetArgs = { projectId: string; id: number }
+
+/**
+ * Dismissal is the one write that may carry a note (§4.10): a shape check only lives at this edge —
+ * the length is the store's to judge, one verdict for one input.
+ */
+export type StewardDismissSuggestionArgs = StewardSuggestionTargetArgs & { note?: string }
+
+/** The dismissed rows a person can read back; omitted names every project. */
+export type StewardListDismissedSuggestionsArgs = { projectId?: string }
+
+export type StewardListDismissedSuggestionsResult =
+  | { suggestions: StewardSuggestionView[] }
+  | StewardError
 
 /** 开始 answers the `ask` the store held, which the compose pre-fills (the person may edit it). */
 export type StewardStartSuggestionResult = { goal: string } | StewardError

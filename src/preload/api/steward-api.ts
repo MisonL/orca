@@ -30,6 +30,9 @@ import type {
 } from '../../shared/steward-view-types'
 import type {
   StewardClearLookAroundPauseArgs,
+  StewardDismissSuggestionArgs,
+  StewardListDismissedSuggestionsArgs,
+  StewardListDismissedSuggestionsResult,
   StewardListSuggestionsArgs,
   StewardListSuggestionsResult,
   StewardLookStatusResult,
@@ -96,8 +99,15 @@ export type StewardApi = {
    * M5 §4.7: the open suggestions, newest first; `projectId` omitted lists every project's.
    */
   listSuggestions: (args?: StewardListSuggestionsArgs) => Promise<StewardListSuggestionsResult>
-  /** M5 §4.7: dismiss one open suggestion; a row that is not open answers `steward_suggestion_not_found`. */
-  dismissSuggestion: (args: StewardSuggestionTargetArgs) => Promise<StewardWriteResult>
+  /**
+   * M5 §4.7: dismiss one open suggestion; a row that is not open answers `steward_suggestion_not_found`.
+   * §4.10: an optional note rides along; a note the store refuses answers `steward_invalid_input`.
+   */
+  dismissSuggestion: (args: StewardDismissSuggestionArgs) => Promise<StewardWriteResult>
+  /** M5 §4.10: the recent dismissals with their notes, newest first, capped by the handler. */
+  listDismissedSuggestions: (
+    args?: StewardListDismissedSuggestionsArgs
+  ) => Promise<StewardListDismissedSuggestionsResult>
   /** M5 §4.7: start one open suggestion — the store answers the `ask` the compose pre-fills. */
   startSuggestion: (args: StewardSuggestionTargetArgs) => Promise<StewardStartSuggestionResult>
   /** M5 §4.6: every project's look facts (last look, streak, the pause the streak earned). */
