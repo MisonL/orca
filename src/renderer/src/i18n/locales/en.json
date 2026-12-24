@@ -19640,7 +19640,12 @@
             "unread": "{{count}} new",
             "empty": "No suggestions right now.",
             "start": "Start",
-            "dismiss": "Dismiss"
+            "dismiss": "Dismiss",
+            "dismissNotePlaceholder": "Why are you skipping this? (optional)",
+            "dismissConfirm": "Dismiss anyway",
+            "dismissCancel": "Cancel",
+            "dismissFailed": "The suggestion could not be dismissed; it may already have been handled.",
+            "dismissedTitle": "Dismissed ({{count}})"
           }
         },
         "StewardPermissionSelect": {

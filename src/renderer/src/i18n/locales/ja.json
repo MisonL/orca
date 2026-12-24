@@ -18661,7 +18661,12 @@
             "unread": "新着 {{count}} 件",
             "empty": "現在、提案はありません。",
             "start": "開始",
-            "dismiss": "閉じる"
+            "dismiss": "閉じる",
+            "dismissNotePlaceholder": "スキップする理由（任意）",
+            "dismissConfirm": "そのまま閉じる",
+            "dismissCancel": "キャンセル",
+            "dismissFailed": "提案を閉じできませんでした。すでに処理された可能性があります。",
+            "dismissedTitle": "閉じた提案 {{count}} 件"
           }
         },
         "StewardPermissionSelect": {

@@ -113,6 +113,7 @@ function createHarness() {
       listDecisions: vi.fn().mockResolvedValue({ decisions: [] }),
       // M5 §4.6/§4.7: the suggestions pane and the look block read on mount.
       listSuggestions: vi.fn(async () => ({ suggestions: [] })),
+      listDismissedSuggestions: vi.fn(async () => ({ suggestions: [] })),
       dismissSuggestion: vi.fn(async () => ({ ok: true })),
       startSuggestion: vi.fn(async () => ({ goal: '' })),
       lookStatus: vi.fn(async () => ({ statuses: [] })),
@@ -438,7 +439,11 @@ describe('StewardPage entry tab', () => {
       )
     })
     // The entry rule is derived, not a preference: writing it would overwrite the stored tab.
-    expect(harness.api.ui.set).not.toHaveBeenCalled()
+    // (Other ui.set traffic — the suggestions pane's seen-anchor write — is by design, so the
+    // assertion is scoped to the tab patch, not to every call.)
+    expect(harness.api.ui.set).not.toHaveBeenCalledWith(
+      expect.objectContaining({ stewardActiveTab: expect.any(String) })
+    )
   })
 
   it('persists the tab the user picks', async () => {

@@ -102,6 +102,7 @@ function createHarness(initial: Partial<LedgerState> = {}) {
       listDecisions: vi.fn(async () => ({ decisions: [] })),
       // M5 §4.6/§4.7: the suggestions pane and the look block read on mount.
       listSuggestions: vi.fn(async () => ({ suggestions: [] })),
+      listDismissedSuggestions: vi.fn(async () => ({ suggestions: [] })),
       dismissSuggestion: vi.fn(async () => ({ ok: true })),
       startSuggestion: vi.fn(async () => ({ goal: '' })),
       lookStatus: vi.fn(async () => ({ statuses: [] })),

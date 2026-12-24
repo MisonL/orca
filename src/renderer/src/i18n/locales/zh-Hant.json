@@ -19060,7 +19060,12 @@
             "unread": "{{count}} 則新建議",
             "empty": "目前沒有建議。",
             "start": "開始",
-            "dismiss": "忽略"
+            "dismiss": "忽略",
+            "dismissNotePlaceholder": "為什麼不做？（可留空）",
+            "dismissConfirm": "仍要關閉",
+            "dismissCancel": "取消",
+            "dismissFailed": "未能關閉，這條可能已被處理。",
+            "dismissedTitle": "已關閉 {{count}} 條"
           }
         },
         "StewardPermissionSelect": {

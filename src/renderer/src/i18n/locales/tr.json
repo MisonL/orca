@@ -19305,7 +19305,12 @@
             "unread": "{{count}} yeni",
             "empty": "Şu anda öneri yok.",
             "start": "Başlat",
-            "dismiss": "Yoksay"
+            "dismiss": "Yoksay",
+            "dismissNotePlaceholder": "Neden atlıyorsunuz? (isteğe bağlı)",
+            "dismissConfirm": "Yine de yoksay",
+            "dismissCancel": "İptal",
+            "dismissFailed": "Öneri yoksayılamadı; zaten işlenmiş olabilir.",
+            "dismissedTitle": "Yoksayılan ({{count}})"
           }
         },
         "StewardPermissionSelect": {

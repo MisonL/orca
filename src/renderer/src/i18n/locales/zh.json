@@ -18644,7 +18644,12 @@
             "unread": "{{count}} 条新建议",
             "empty": "现在没有建议。",
             "start": "开始",
-            "dismiss": "关闭"
+            "dismiss": "关闭",
+            "dismissNotePlaceholder": "为什么不做？（可留空）",
+            "dismissConfirm": "仍要关闭",
+            "dismissCancel": "取消",
+            "dismissFailed": "没能关闭，这条可能已被处理过。",
+            "dismissedTitle": "已关闭 {{count}} 条"
           }
         },
         "StewardPage": {

@@ -3,12 +3,19 @@ import { translate } from '@/i18n/i18n'
 import { useEffect, useRef, useState } from 'react'
 import type React from 'react'
 import type { StewardSuggestionView } from '../../../../shared/steward-look-view-types'
+import { formatLedgerTime } from './steward-ledger-model'
 
 /**
  * The suggestions a look left behind (M5 §4.7): the one visible output of 四处看看. Self-contained
  * like the outcomes pane — it reads once per `refreshKey`, keeps its own list, and re-reads after
  * either lifecycle write. 开始 hands the store's `ask` to the page, which pre-fills the compose: the
  * suggestion becomes work only when a person sends it (they may edit the words first).
+ *
+ * §4.10 (D-M5-11) shapes the two ends of a dismissal. 关闭 no longer writes on the first click: it
+ * expands into an optional note with 仍要关闭 / 取消, because a dismissal is silent and unrepeatable —
+ * the step is the confirmation, and the reason the ledger could never keep now has a place. The cost
+ * is one extra click, paid on purpose. The group 已关闭 reads back the recent dismissals with their
+ * notes, collapsed by default.
  *
  * Unread is measured against `stewardSuggestionsSeenAt`, the stored anchor this pane advances once
  * the list is on screen. The anchor is best-effort (a failed write only costs a repeated count).
@@ -23,6 +30,13 @@ export type StewardSuggestionsPaneProps = {
   onReadFailed?: () => void
 }
 
+/**
+ * The textarea's cap mirrors `SUGGESTION_NOTE_MAX` in the store, which holds the only verdict (§4.10):
+ * the store answers `note-too-long` and refuses the dismissal if this ever drifts, so the UI bound is
+ * a courtesy, not the rule. (The renderer may not import from `src/main`, so the number rides twice.)
+ */
+const NOTE_INPUT_MAX = 500
+
 export function StewardSuggestionsPane({
   refreshKey,
   projectName,
@@ -30,6 +44,11 @@ export function StewardSuggestionsPane({
   onReadFailed
 }: StewardSuggestionsPaneProps): React.JSX.Element | null {
   const [rows, setRows] = useState<StewardSuggestionView[] | null>(null)
+  const [dismissedRows, setDismissedRows] = useState<StewardSuggestionView[]>([])
+  const [showDismissed, setShowDismissed] = useState(false)
+  const [dismissTarget, setDismissTarget] = useState<number | null>(null)
+  const [noteText, setNoteText] = useState('')
+  const [dismissRefused, setDismissRefused] = useState(false)
   const [epoch, setEpoch] = useState(0)
   // The anchor as it stood when this pane opened: unread is measured against it, and the pane then
   // advances it, so reopening shows a zero count for what was just seen.
@@ -61,30 +80,32 @@ export function StewardSuggestionsPane({
 
   useEffect(() => {
     let cancelled = false
-    window.api.steward
-      .listSuggestions()
-      .then((result) => {
+    void Promise.all([
+      window.api.steward.listSuggestions(),
+      window.api.steward.listDismissedSuggestions()
+    ]).then(
+      ([openResult, dismissedResult]) => {
         if (cancelled) {
           return
         }
-        if ('error' in result) {
+        if ('error' in openResult) {
           onReadFailed?.()
           setRows(null)
           return
         }
-        setRows(result.suggestions)
+        setRows(openResult.suggestions)
+        // The read-back is the pane's own addendum: a failed one hides the group, not the list.
+        setDismissedRows('error' in dismissedResult ? [] : dismissedResult.suggestions)
         // The list is in front of the person now; the next visit starts from this moment.
         window.api.ui.set({ stewardSuggestionsSeenAt: Date.now() }).catch(() => undefined)
-      })
-      .catch(() => {
+      },
+      () => {
         if (!cancelled) {
           onReadFailed?.()
           setRows(null)
         }
-      })
-    return () => {
-      cancelled = true
-    }
+      }
+    )
     // `refreshKey` is the ledger's change signal; `epoch` re-reads after this pane's own writes.
   }, [refreshKey, epoch, onReadFailed])
 
@@ -92,11 +113,35 @@ export function StewardSuggestionsPane({
     return null
   }
 
-  const dismiss = (row: StewardSuggestionView): void => {
-    void window.api.steward.dismissSuggestion({ projectId: row.projectId, id: row.id }).then(
-      () => setEpoch((value) => value + 1),
-      () => undefined
-    )
+  const openDismiss = (row: StewardSuggestionView): void => {
+    setDismissTarget(row.id)
+    setNoteText('')
+    setDismissRefused(false)
+  }
+
+  const cancelDismiss = (): void => {
+    setDismissTarget(null)
+    setNoteText('')
+    setDismissRefused(false)
+  }
+
+  const confirmDismiss = (row: StewardSuggestionView): void => {
+    void window.api.steward
+      .dismissSuggestion({ projectId: row.projectId, id: row.id, note: noteText })
+      .then(
+        (result) => {
+          if ('error' in result) {
+            // The row is kept expanded with the reason visible: a refused dismissal must not look
+            // like a dismissed one (§4.10; the stale-card case is exactly why the note is separate).
+            setDismissRefused(true)
+            return
+          }
+          setDismissTarget(null)
+          setNoteText('')
+          setEpoch((value) => value + 1)
+        },
+        () => setDismissRefused(true)
+      )
   }
 
   const start = (row: StewardSuggestionView): void => {
@@ -149,17 +194,87 @@ export function StewardSuggestionsPane({
                   {row.link === null ? '' : ` · ${row.link}`}
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Button size="sm" onClick={() => start(row)}>
-                  {translate('auto.components.steward.steward.suggestions.start', 'Start')}
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => dismiss(row)}>
-                  {translate('auto.components.steward.steward.suggestions.dismiss', 'Dismiss')}
-                </Button>
+              <div className="flex shrink-0 flex-col items-end gap-1.5">
+                {dismissTarget === row.id ? (
+                  <>
+                    <textarea
+                      rows={2}
+                      className="w-52 rounded-md border border-border/60 bg-transparent px-2 py-1 text-[11px] text-foreground"
+                      maxLength={NOTE_INPUT_MAX}
+                      placeholder={translate(
+                        'auto.components.steward.steward.suggestions.dismissNotePlaceholder',
+                        'Why are you skipping this? (optional)'
+                      )}
+                      value={noteText}
+                      onChange={(event) => setNoteText(event.target.value)}
+                    />
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" onClick={() => confirmDismiss(row)}>
+                        {translate(
+                          'auto.components.steward.steward.suggestions.dismissConfirm',
+                          'Dismiss anyway'
+                        )}
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={cancelDismiss}>
+                        {translate(
+                          'auto.components.steward.steward.suggestions.dismissCancel',
+                          'Cancel'
+                        )}
+                      </Button>
+                    </div>
+                    {dismissRefused ? (
+                      <p className="text-[10px] text-destructive">
+                        {translate(
+                          'auto.components.steward.steward.suggestions.dismissFailed',
+                          'The suggestion could not be dismissed; it may already have been handled.'
+                        )}
+                      </p>
+                    ) : null}
+                  </>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" onClick={() => start(row)}>
+                      {translate('auto.components.steward.steward.suggestions.start', 'Start')}
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => openDismiss(row)}>
+                      {translate('auto.components.steward.steward.suggestions.dismiss', 'Dismiss')}
+                    </Button>
+                  </div>
+                )}
               </div>
             </li>
           ))}
         </ul>
+      )}
+      {dismissedRows.length === 0 ? null : (
+        <div className="space-y-1 pb-4">
+          <button
+            type="button"
+            className="text-[11px] font-medium text-muted-foreground"
+            onClick={() => setShowDismissed((value) => !value)}
+          >
+            {translate(
+              'auto.components.steward.steward.suggestions.dismissedTitle',
+              'Dismissed ({{count}})',
+              { count: dismissedRows.length }
+            )}
+          </button>
+          {showDismissed ? (
+            <ul className="space-y-1.5">
+              {dismissedRows.map((row) => (
+                <li key={`${row.projectId}:${String(row.id)}`} className="space-y-0.5">
+                  <p className="text-[11px] text-foreground">{row.title}</p>
+                  {row.resolutionNote === '' ? null : (
+                    <p className="text-[11px] text-muted-foreground">{row.resolutionNote}</p>
+                  )}
+                  <p className="text-[10px] text-muted-foreground">
+                    {formatLedgerTime(row.resolvedAt ?? row.createdAt)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       )}
     </section>
   )

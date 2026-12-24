@@ -18661,7 +18661,12 @@
             "unread": "새 제안 {{count}}개",
             "empty": "현재 제안이 없습니다.",
             "start": "시작",
-            "dismiss": "닫기"
+            "dismiss": "닫기",
+            "dismissNotePlaceholder": "건너뛰는 이유 (선택)",
+            "dismissConfirm": "계속 닫기",
+            "dismissCancel": "취소",
+            "dismissFailed": "제안을 닫을 수 없습니다. 이미 처리되었을 수 있습니다.",
+            "dismissedTitle": "닫힌 제안 {{count}}건"
           }
         },
         "StewardPermissionSelect": {

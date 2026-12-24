@@ -19135,7 +19135,12 @@
             "unread": "Nuevas: {{count}}",
             "empty": "Ahora mismo no hay sugerencias.",
             "start": "Empezar",
-            "dismiss": "Descartar"
+            "dismiss": "Descartar",
+            "dismissNotePlaceholder": "¿Por qué omitir esto? (opcional)",
+            "dismissConfirm": "Descartar de todos modos",
+            "dismissCancel": "Cancelar",
+            "dismissFailed": "La sugerencia no se pudo descartar; puede que ya se haya gestionado.",
+            "dismissedTitle": "Descartadas ({{count}})"
           }
         },
         "StewardPermissionSelect": {

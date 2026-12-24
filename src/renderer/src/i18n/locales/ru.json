@@ -19893,7 +19893,12 @@
             "unread": "Новых: {{count}}",
             "empty": "Сейчас предложений нет.",
             "start": "Начать",
-            "dismiss": "Скрыть"
+            "dismiss": "Скрыть",
+            "dismissNotePlaceholder": "Почему пропускаете? (необязательно)",
+            "dismissConfirm": "Всё равно отклонить",
+            "dismissCancel": "Отмена",
+            "dismissFailed": "Не удалось отклонить предложение; возможно, оно уже обработано.",
+            "dismissedTitle": "Отклонённые ({{count}})"
           }
         },
         "StewardPermissionSelect": {

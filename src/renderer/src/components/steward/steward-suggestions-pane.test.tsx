@@ -9,13 +9,16 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type {
+  StewardListDismissedSuggestionsResult,
   StewardListSuggestionsResult,
   StewardStartSuggestionResult
 } from '../../../../shared/steward-look-view-types'
 import { StewardSuggestionsPane } from './steward-suggestions-pane'
 
 const listSuggestions = vi.fn<() => Promise<StewardListSuggestionsResult>>()
-const dismissSuggestion = vi.fn<(args: { projectId: string; id: number }) => Promise<unknown>>()
+const dismissSuggestion =
+  vi.fn<(args: { projectId: string; id: number; note?: string }) => Promise<unknown>>()
+const listDismissedSuggestions = vi.fn<() => Promise<StewardListDismissedSuggestionsResult>>()
 const startSuggestion =
   vi.fn<(args: { projectId: string; id: number }) => Promise<StewardStartSuggestionResult>>()
 const uiGet = vi.fn<() => Promise<{ stewardSuggestionsSeenAt?: number } | undefined>>()
@@ -32,7 +35,23 @@ const ROW = {
   ask: 'fix the retry loop',
   link: 'https://github.com/acme/app/issues/7',
   status: 'open' as const,
-  createdAt: 2_000
+  createdAt: 2_000,
+  resolvedAt: null,
+  resolutionNote: ''
+}
+
+const DISMISSED_ROW = {
+  id: 8,
+  projectId: 'p1',
+  runId: 'r0',
+  title: 'old news',
+  why: 'the reason it was raised',
+  ask: 'do it',
+  link: null,
+  status: 'dismissed' as const,
+  createdAt: 900,
+  resolvedAt: 1_500,
+  resolutionNote: 'already shipped upstream'
 }
 
 beforeEach(() => {
@@ -42,13 +61,15 @@ beforeEach(() => {
   uiGet.mockReset()
   uiSet.mockReset()
   onStart = vi.fn()
+  listDismissedSuggestions.mockReset()
+  listDismissedSuggestions.mockResolvedValue({ suggestions: [] })
   listSuggestions.mockResolvedValue({ suggestions: [ROW] })
   dismissSuggestion.mockResolvedValue({ ok: true })
   startSuggestion.mockResolvedValue({ goal: 'fix the retry loop' })
   uiGet.mockResolvedValue({ stewardSuggestionsSeenAt: 1_000 })
   uiSet.mockResolvedValue()
   ;(globalThis as unknown as { window: { api: unknown } }).window.api = {
-    steward: { listSuggestions, dismissSuggestion, startSuggestion },
+    steward: { listSuggestions, dismissSuggestion, startSuggestion, listDismissedSuggestions },
     ui: { get: uiGet, set: uiSet }
   }
 })
@@ -81,10 +102,81 @@ describe('StewardSuggestionsPane', () => {
     await screen.findByText('flake in build')
 
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss anyway' }))
 
-    await waitFor(() => expect(dismissSuggestion).toHaveBeenCalledWith({ projectId: 'p1', id: 7 }))
+    await waitFor(() =>
+      expect(dismissSuggestion).toHaveBeenCalledWith({ projectId: 'p1', id: 7, note: '' })
+    )
     expect(await screen.findByText('No suggestions right now.')).toBeTruthy()
     expect(listSuggestions.mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('expands the dismiss row instead of writing', async () => {
+    render(<StewardSuggestionsPane refreshKey={1} projectName={projectName} onStart={onStart} />)
+    await screen.findByText('flake in build')
+
+    // Mutation: dropping the expand step (click writes straight away) → the call-count assertion reddens.
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(dismissSuggestion).not.toHaveBeenCalled()
+    expect(screen.getByPlaceholderText('Why are you skipping this? (optional)')).toBeTruthy()
+  })
+
+  it('sends a typed note unchanged', async () => {
+    render(<StewardSuggestionsPane refreshKey={1} projectName={projectName} onStart={onStart} />)
+    await screen.findByText('flake in build')
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    fireEvent.change(screen.getByPlaceholderText('Why are you skipping this? (optional)'), {
+      target: { value: 'already shipped' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss anyway' }))
+    await waitFor(() =>
+      expect(dismissSuggestion).toHaveBeenCalledWith({
+        projectId: 'p1',
+        id: 7,
+        note: 'already shipped'
+      })
+    )
+  })
+
+  it('cancel writes nothing and collapses', async () => {
+    render(<StewardSuggestionsPane refreshKey={1} projectName={projectName} onStart={onStart} />)
+    await screen.findByText('flake in build')
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(dismissSuggestion).not.toHaveBeenCalled()
+    expect(screen.queryByPlaceholderText('Why are you skipping this? (optional)')).toBeNull()
+  })
+
+  it('a refused dismissal says so and keeps the row expanded', async () => {
+    dismissSuggestion.mockResolvedValue({ error: { code: 'steward_invalid_input' } })
+    render(<StewardSuggestionsPane refreshKey={1} projectName={projectName} onStart={onStart} />)
+    await screen.findByText('flake in build')
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss anyway' }))
+
+    expect(await screen.findByText(/could not be dismissed/)).toBeTruthy()
+    expect(screen.getByPlaceholderText('Why are you skipping this? (optional)')).toBeTruthy()
+  })
+
+  it('shows dismissed rows with their notes under a collapsed group', async () => {
+    listDismissedSuggestions.mockResolvedValue({ suggestions: [DISMISSED_ROW] })
+    render(<StewardSuggestionsPane refreshKey={1} projectName={projectName} onStart={onStart} />)
+    await screen.findByText('flake in build')
+
+    const toggle = await screen.findByRole('button', { name: 'Dismissed (1)' })
+    expect(screen.queryByText('old news')).toBeNull()
+    expect(screen.queryByText('already shipped upstream')).toBeNull()
+    fireEvent.click(toggle)
+    expect(await screen.findByText('old news')).toBeTruthy()
+    expect(screen.getByText('already shipped upstream')).toBeTruthy()
+  })
+
+  it('the dismissed group is absent when the store has none', async () => {
+    render(<StewardSuggestionsPane refreshKey={1} projectName={projectName} onStart={onStart} />)
+    await screen.findByText('flake in build')
+    expect(screen.queryByText(/Dismissed/)).toBeNull()
   })
 
   it('shows the empty copy and advances the seen anchor', async () => {

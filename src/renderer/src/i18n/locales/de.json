@@ -19319,7 +19319,12 @@
             "unread": "{{count}} neu",
             "empty": "Derzeit keine Vorschläge.",
             "start": "Starten",
-            "dismiss": "Verwerfen"
+            "dismiss": "Verwerfen",
+            "dismissNotePlaceholder": "Warum überspringen? (optional)",
+            "dismissConfirm": "Trotzdem verwerfen",
+            "dismissCancel": "Abbrechen",
+            "dismissFailed": "Der Vorschlag konnte nicht verworfen werden; er wurde möglicherweise bereits bearbeitet.",
+            "dismissedTitle": "Verworfen ({{count}})"
           }
         },
         "StewardPermissionSelect": {

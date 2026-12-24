@@ -19355,7 +19355,12 @@
             "unread": "Nouvelles : {{count}}",
             "empty": "Aucune suggestion pour le moment.",
             "start": "Démarrer",
-            "dismiss": "Ignorer"
+            "dismiss": "Ignorer",
+            "dismissNotePlaceholder": "Pourquoi ignorer ? (facultatif)",
+            "dismissConfirm": "Ignorer quand même",
+            "dismissCancel": "Annuler",
+            "dismissFailed": "La suggestion n'a pas pu être ignorée ; elle a peut-être déjà été traitée.",
+            "dismissedTitle": "Ignorées ({{count}})"
           }
         },
         "StewardPermissionSelect": {
