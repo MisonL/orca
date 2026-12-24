@@ -4134,3 +4134,23 @@ pty 壳还活），于是每晚的 look 一定活满 `awakeCapMinutes`（该机 
   正是记忆 `shell-pipe-masks-exit-code` 记的那条，同一个坑我今晚第二次踩。核对 `git ls-remote` 才发现远端仍是 `8deb5b7955`。
 - **处置**：改用「输出写文件 → 单独取 `$?` → 再 tail」的口径重推，且**推送成功只认 `ls-remote` 的 tip 等于本地 HEAD**。
   本机 GitHub 走 22 端口被代理拦（`Connection closed by 198.18.0.47 port 22`），`ssh.github.com:443` 认证可用但 send-pack 断，HTTPS 是当前唯一走通过的路径。
+
+### 批次九十九的形状裁决（2026-12-25 01:40，写进 §4.11，未落码）
+
+**裁决形状取 S1 + S2，S3 写成给上游的形状**：
+
+- **S1 早评审**：报告已在盘上就用今天 run-ended 那套收割+判据立刻评审，不等任何退出事件。读文件复用 `evidence.ts` 既有读法
+  （不在 look 侧新增 `readFileSync`，避开 `config/daemon-blocking-call-baseline.txt` 棘轮）。这一条单独就消灭「整轮产出没被读」。
+- **S2 验收通过即按完成收尾**：`evidence-passed` 之后把 run 结算成 `finished` + 一条自己的项目事件，随后才把终端当清场关掉。
+  **不走 `stopAndSettle` 的 watchdog 通道**——「被哨位结束的 run 一律 `failed`」是 C-M4-22 不变量，由 `settledStateFor`
+  （`watchdog-facts.ts:43-48`）守；给它开 `reason` 豁免口子等于用共享状态机的破口换一个批次的可读性，**不做**。
+- **S3（不做，留给上游）**：`exec claude …` 让 agent 退即 pty 退。语义最干净，但动的是宿主终端行为，且补充 21 已把「pty 壳 lingering」
+  登记为 owner 项，fork 单方面改派发形状会在升级时与上游打架。
+- **预答了评审必问的一条**（S2 写 `finished` 时壳还活着，是否违背「stopped ≠ dead」）：不违背——该不变量防的是同任务再放替补 worker，
+  look 由 §4.6 在飞闸保证同一时刻只有一个 run，且 S2 紧接着关终端；写 `finished` 的依据是**验收已通过**，不是「进程消失了」。
+
+**落地前必须先读清的一处矛盾（已写进 §4.11）**：`dispatch-plan.ts:62-71` 的注释说「top-level `command` is what the host spawns」，
+按字面宿主直接 spawn 该命令、agent 退即 pty 退——**与真机时序矛盾**（真机是壳活到最后、`session-exited` 只在 operator_close 时来）。
+S1/S2 不依赖这条，但 S3 的可行性依赖，所以别照注释设计，先读实际 spawn 形状。
+
+**A-M5-15 已按 S1/S2 重写成 ①–⑦**（每条带判别点；②的判别点专门钉住「不走 watchdog 通道」＝出现 `watchdog-terminated` 即红）。
