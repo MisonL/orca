@@ -212,15 +212,23 @@ export function createStopRun(
   }
 }
 
-/** The host's close, in the terms the settlement reads: whether a kill was proven, and its verdict. */
+/**
+ * The host's close, in the terms the settlement reads: whether a kill was proven, its verdict, and the
+ * sentence the host gave about the process. The sentence is kept because the settlement is the only
+ * place that turns it into a ledger field, and a close that answered nothing must stay distinguishable
+ * from one that answered with an empty string (M5 §4.9, D-M5-12).
+ */
 export function admissionOf(close: RuntimeTerminalClose): StopAdmission {
+  const reason = close.ptyStopReason
+  const carried = typeof reason === 'string' && reason !== '' ? { ptyStopReason: reason } : {}
   if (close.ptyKilled) {
-    return { stopped: true, ptyKilled: true }
+    return { stopped: true, ptyKilled: true, ...carried }
   }
   return {
     stopped: true,
     ptyKilled: false,
-    ...(close.ptyStopVerdict === undefined ? {} : { ptyStopVerdict: close.ptyStopVerdict })
+    ...(close.ptyStopVerdict === undefined ? {} : { ptyStopVerdict: close.ptyStopVerdict }),
+    ...carried
   }
 }
 

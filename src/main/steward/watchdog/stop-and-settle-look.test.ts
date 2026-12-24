@@ -246,3 +246,155 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['interrupted'])
   })
 })
+
+/**
+ * What the host said about the process has to reach the ledger, not only the console (M5 §4.9,
+ * D-M5-12): each of the settlement's three answers writes its evidence in the one place that survives
+ * its own branch — the record it settles with, the record it leaves behind, the card it asks with.
+ */
+describe('the stop evidence the settlement writes (M5 §4.9)', () => {
+  const terminatedPayload = (store: LedgerStore, runId = 'r1') =>
+    JSON.parse(
+      store.listEvents(runId).find((event) => event.kind === 'watchdog-terminated')?.payload ?? '{}'
+    )
+  const projectPayload = (store: LedgerStore, kind: string) => {
+    const event = store.listProjectEvents('p1').find((row) => row.kind === kind)
+    return event === undefined ? undefined : JSON.parse(event.payload)
+  }
+
+  it('writes what the host proved into the record a proven kill settles', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    const run = store.listRuns()[0]
+
+    await stopAndSettle({
+      store,
+      run,
+      at: NOW,
+      reason: 'look-timeout',
+      detail: 'the look used its awake window',
+      facts: { noCommandsAtStop: true },
+      cardKey: watchdogCardKey,
+      card: timeoutNote(),
+      stop: () =>
+        Promise.resolve({
+          stopped: true,
+          ptyKilled: true,
+          ptyStopReason: 'paneless-pty-stop:killed'
+        } satisfies StopAdmission)
+    })
+
+    // Mutation: `admissionOf` dropping the sentence, or the settlement not merging it in → the record
+    // cannot be told apart from one the exit settled, which is the whole point of the field.
+    expect(terminatedPayload(store)).toEqual({
+      reason: 'look-timeout',
+      detail: 'the look used its awake window',
+      noCommandsAtStop: true,
+      ptyKilled: true,
+      ptyStopReason: 'paneless-pty-stop:killed'
+    })
+    expect(watchdogOf(store, 'r1')).toBe('look-timeout')
+  })
+
+  it('annotates the record it left behind with an answer that proved nothing', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    const run = store.listRuns()[0]
+
+    const outcome = await stopAndSettle({
+      store,
+      run,
+      at: NOW,
+      reason: 'look-timeout',
+      detail: 'the look used its awake window',
+      cardKey: watchdogCardKey,
+      card: timeoutNote(),
+      stop: () =>
+        Promise.resolve({
+          stopped: true,
+          ptyKilled: false,
+          ptyStopVerdict: 'unverifiable',
+          ptyStopReason: 'its SSH provider is no longer registered'
+        } satisfies StopAdmission)
+    })
+
+    expect(outcome).toEqual({ kind: 'await-exit' })
+    expect(store.getRun('r1')?.state).toBe('running')
+    // The record was written before the host was asked, so this is a merge into that row: one stop, one
+    // record, now saying what the stop's answer was.
+    expect(
+      store.listEvents('r1').filter((event) => event.kind === 'watchdog-terminated')
+    ).toHaveLength(1)
+    expect(terminatedPayload(store)).toEqual({
+      reason: 'look-timeout',
+      detail: 'the look used its awake window',
+      ptyKilled: false,
+      ptyStopVerdict: 'unverifiable',
+      ptyStopReason: 'its SSH provider is no longer registered'
+    })
+  })
+
+  it('names the verdict on the card that asks a person, since a live stop keeps no record', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1' })
+    const run = store.listRuns()[0]
+
+    await stopAndSettle({
+      store,
+      run,
+      at: NOW,
+      reason: 'silent',
+      detail: 'the run went quiet',
+      cardKey: watchdogCardKey,
+      stop: () =>
+        Promise.resolve({
+          stopped: true,
+          ptyKilled: false,
+          ptyStopVerdict: 'live',
+          ptyStopReason: 'the daemon still lists it'
+        } satisfies StopAdmission)
+    })
+
+    expect(store.listEvents('r1').filter((event) => event.kind === 'watchdog-terminated')).toEqual(
+      []
+    )
+    // Mutation: write only the sentence → a reader that must name a live stop is left parsing prose,
+    // which is what §4.9's known distortion cannot afford.
+    expect(projectPayload(store, 'interrupted')).toMatchObject({
+      reason: 'silent',
+      runId: 'r1',
+      ptyKilled: false,
+      ptyStopVerdict: 'live',
+      ptyStopReason: 'the daemon still lists it'
+    })
+  })
+
+  it('leaves the note a look built exactly as that pass built it', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    const run = store.listRuns()[0]
+    const note = timeoutNote()
+
+    await stopAndSettle({
+      store,
+      run,
+      at: NOW,
+      reason: 'look-timeout',
+      detail: 'the look used its awake window',
+      cardKey: watchdogCardKey,
+      card: note,
+      stop: () =>
+        Promise.resolve({
+          stopped: true,
+          ptyKilled: false,
+          ptyStopVerdict: 'unverifiable',
+          ptyStopReason: 'paneless-pty-stop:unverifiable'
+        } satisfies StopAdmission)
+    })
+
+    // The note's payload belongs to the look pass (`look-stall.ts` builds it, `look-pass.test.ts` pins
+    // it byte for byte). Evidence lands on the record; merging it into somebody else's card is how two
+    // writers end up owning one row.
+    expect(store.listProjectEvents('p1').at(-1)?.payload).toBe(note.payload)
+  })
+})

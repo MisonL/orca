@@ -33,10 +33,20 @@ export type StopAndSettleOutcome =
   /** The run was already terminal: the termination is still recorded, its state is not touched. */
   | { kind: 'already-ended' }
 
-/** The host's answer to one stop: whether it proved the process died, and the card that may explain it. */
+/**
+ * The host's answer to one stop: whether it proved the process died, what it said about the process,
+ * and the card that may explain it. `ptyStopReason` is the host's own words (M5 §4.9, D-M5-12) and the
+ * settlement is where they are turned into ledger fields — a close that answered nothing leaves the
+ * field absent, which is a different statement from one that answered with an empty string.
+ */
 export type StopAdmission =
-  | { stopped: true; ptyKilled: true }
-  | { stopped: true; ptyKilled: false; ptyStopVerdict?: 'live' | 'unverifiable' }
+  | { stopped: true; ptyKilled: true; ptyStopReason?: string }
+  | {
+      stopped: true
+      ptyKilled: false
+      ptyStopVerdict?: 'live' | 'unverifiable'
+      ptyStopReason?: string
+    }
   | { stopped: false; kind: 'already-ended' | 'failed' }
 
 export type StopAndSettleInput = {
@@ -45,7 +55,10 @@ export type StopAndSettleInput = {
   at: number
   reason: 'silent' | 'no-progress' | 'look-timeout'
   detail: string
-  /** Structured facts the caller read at stop time; carried into the termination record's payload. */
+  /**
+   * Structured facts the caller read at stop time; carried into the termination record's payload beside
+   * the stop's own evidence, which the settlement writes from the host's answer (M5 §4.9, D-M5-12).
+   */
   facts?: Readonly<Record<string, unknown>>
   /** The runtime's stop, answering whether the process it closed is proven dead. */
   stop(runId: string): Promise<StopAdmission>
@@ -120,7 +133,7 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
       at: input.at,
       reason: input.reason,
       detail: input.detail,
-      ...(input.facts === undefined ? {} : { facts: input.facts }),
+      facts: { ...input.facts, ...stopEvidence(admission) },
       settle: 'failed',
       ...(settlementCard === null ? {} : { card: settlementCard })
     })
@@ -149,7 +162,8 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
       payload: JSON.stringify({
         detail: `${input.detail} The host says the process is still alive; it was not stopped.`,
         reason: input.reason,
-        runId: input.run.id
+        runId: input.run.id,
+        ...stopEvidence(admission)
       }),
       runId: input.run.id,
       taskId: input.run.taskId,
@@ -163,8 +177,28 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
   // Unverifiable (or no verdict at all): the kill was asked for and the process may already be gone.
   // The record stays; the exit that follows is what settles the run. The caller's note lands here
   // too — a stop that never concludes must not leave the reason unsaid (final review F1).
+  // The record itself predates the answer, so the answer is merged into it here (M5 §4.9, D-M5-12):
+  // without this the ledger's only row for an unproven kill reads exactly like one for a proven one.
+  input.store.annotateWatchdogTermination(input.run.id, stopEvidence(admission))
   writeStopNote(input)
   return { kind: 'await-exit' }
+}
+
+/**
+ * The stop's own evidence (M5 §4.9, D-M5-12), in the words the close contract uses. `ptyKilled` is
+ * always written, because it is the value this settlement acted on; a verdict or a sentence is written
+ * only when the host gave one — an absent field keeps meaning "the host never said", which is a
+ * different fact from an empty one. Descriptive only: nothing that decides a run's state reads these.
+ */
+function stopEvidence(
+  admission: Extract<StopAdmission, { stopped: true }>
+): Record<string, unknown> {
+  const verdict = admission.ptyKilled ? undefined : admission.ptyStopVerdict
+  return {
+    ptyKilled: admission.ptyKilled,
+    ...(verdict === undefined ? {} : { ptyStopVerdict: verdict }),
+    ...(admission.ptyStopReason === undefined ? {} : { ptyStopReason: admission.ptyStopReason })
+  }
 }
 
 /** The host's answer to one stop: a proven/attempted close, or why it did not close anything. */

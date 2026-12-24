@@ -59,7 +59,8 @@ describe('stopping a run whose pty holds no pane', () => {
 
     await expect(detailedStopOf(store, runtime)(RUN)).resolves.toEqual({
       stopped: true,
-      ptyKilled: true
+      ptyKilled: true,
+      ptyStopReason: 'paneless-pty-stop:killed'
     })
     expect(asked).toHaveLength(1)
     expect(asked[0]?.[0]).toBe(PTY)
@@ -88,7 +89,8 @@ describe('stopping a run whose pty holds no pane', () => {
     await expect(detailedStopOf(store, runtime)(RUN)).resolves.toEqual({
       stopped: true,
       ptyKilled: false,
-      ptyStopVerdict: 'live'
+      ptyStopVerdict: 'live',
+      ptyStopReason: 'paneless-pty-stop:live'
     })
     await expect(settleStop(store, runtime)).resolves.toEqual({
       kind: 'still-live',
@@ -154,7 +156,8 @@ describe('stopping a run whose pty holds no pane', () => {
     await expect(detailedStopOf(store, runtime)(RUN)).resolves.toEqual({
       stopped: true,
       ptyKilled: false,
-      ptyStopVerdict: 'live'
+      ptyStopVerdict: 'live',
+      ptyStopReason: 'paneless-pty-stop:live'
     })
     expect(await createStopRun(store, runtime)(RUN)).toBe('failed')
     expect(error).toHaveBeenCalledWith(
@@ -239,8 +242,16 @@ describe('stopping a run whose pty holds no pane', () => {
     // One answer serves both, so both settlements read the same verdict and neither can retract a
     // record the other is relying on.
     release('killed')
-    await expect(first).resolves.toEqual({ stopped: true, ptyKilled: true })
-    await expect(second).resolves.toEqual({ stopped: true, ptyKilled: true })
+    await expect(first).resolves.toEqual({
+      stopped: true,
+      ptyKilled: true,
+      ptyStopReason: 'paneless-pty-stop:killed'
+    })
+    await expect(second).resolves.toEqual({
+      stopped: true,
+      ptyKilled: true,
+      ptyStopReason: 'paneless-pty-stop:killed'
+    })
 
     // The join is only for the stop in flight: the next round asks again.
     const third = detailed(RUN)
@@ -249,7 +260,8 @@ describe('stopping a run whose pty holds no pane', () => {
     await expect(third).resolves.toEqual({
       stopped: true,
       ptyKilled: false,
-      ptyStopVerdict: 'live'
+      ptyStopVerdict: 'live',
+      ptyStopReason: 'paneless-pty-stop:live'
     })
   })
 })
