@@ -214,13 +214,12 @@ export function createStopRun(
 
 /**
  * The host's close, in the terms the settlement reads: whether a kill was proven, its verdict, and the
- * sentence the host gave about the process. The sentence is kept because the settlement is the only
- * place that turns it into a ledger field, and a close that answered nothing must stay distinguishable
- * from one that answered with an empty string (M5 §4.9, D-M5-12).
+ * sentence the host gave about the process (M5 §4.9, D-M5-12). An answer that is missing, empty or not
+ * text is normalized to **no field at all**: the settlement is what turns a present field into ledger
+ * text, so "the host said nothing" is the one thing it must not have two spellings of.
  */
 export function admissionOf(close: RuntimeTerminalClose): StopAdmission {
-  const reason = close.ptyStopReason
-  const carried = typeof reason === 'string' && reason !== '' ? { ptyStopReason: reason } : {}
+  const carried = carriedReasonOf(close)
   if (close.ptyKilled) {
     return { stopped: true, ptyKilled: true, ...carried }
   }
@@ -229,6 +228,27 @@ export function admissionOf(close: RuntimeTerminalClose): StopAdmission {
     ptyKilled: false,
     ...(close.ptyStopVerdict === undefined ? {} : { ptyStopVerdict: close.ptyStopVerdict }),
     ...carried
+  }
+}
+
+/**
+ * How much of a host's sentence the ledger keeps (batch-97 review P3-4). The text is whatever the owning
+ * host answered — a paired or remote receipt is external input with no bound of its own — so without a
+ * ceiling one misbehaving host could grow every ledger row this process stops. A person's own dismissal
+ * note is never cut (M5 §4.10): this bound is for machine evidence only.
+ */
+export const PTY_STOP_REASON_MAX_CHARS = 512
+
+function carriedReasonOf(close: RuntimeTerminalClose): { ptyStopReason?: string } {
+  const reason = close.ptyStopReason
+  if (typeof reason !== 'string' || reason === '') {
+    return {}
+  }
+  return {
+    ptyStopReason:
+      reason.length > PTY_STOP_REASON_MAX_CHARS
+        ? `${reason.slice(0, PTY_STOP_REASON_MAX_CHARS - 3)}...`
+        : reason
   }
 }
 

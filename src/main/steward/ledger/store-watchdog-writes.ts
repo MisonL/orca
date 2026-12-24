@@ -98,10 +98,13 @@ export abstract class SerializedWatchdogWriter extends SerializedSuggestionWrite
    * already there rather than filed as a second one: readers take existence or the last row, and a
    * count of records is a count of kills.
    *
+   * The row chosen is the row `watchdog-facts.ts` reads: `listEvents` orders by (`at`, `id`) descending
+   * and reverses, so the subquery orders the same way rather than by insert order alone.
+   *
    * No-op where there is nothing honest to merge into: no record (a refused or a live stop takes it
    * back, and annotating after that would invent a termination that was withdrawn), or a payload that
-   * is not JSON (a row this store did not write is not this write's to repair — `json_patch` would
-   * raise over it, and a raising watchdog write turns one corrupt row into a stopped pass).
+   * is not an object (`json_patch` raises over text that is not JSON at all, and merge-patch **replaces**
+   * a JSON scalar or array wholesale — which would erase the `reason` every reader of this row needs).
    */
   annotateWatchdogTermination(runId: string, facts: Readonly<Record<string, unknown>>): void {
     this.runSerializedWrite(() => {
@@ -112,10 +115,11 @@ export abstract class SerializedWatchdogWriter extends SerializedSuggestionWrite
             WHERE id = (
               SELECT id FROM steward_events
                WHERE runId = ? AND kind = 'watchdog-terminated'
-               ORDER BY id DESC
+               ORDER BY at DESC, id DESC
                LIMIT 1
             )
-              AND json_valid(payload)`
+              AND json_valid(payload)
+              AND json_type(payload) = 'object'`
         )
         .run(JSON.stringify(facts), runId)
     })

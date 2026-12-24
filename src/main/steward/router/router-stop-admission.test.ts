@@ -5,7 +5,7 @@
  * the ledger must re-derive which kind of proof ended a run from wording written for a person.
  */
 import { describe, expect, it } from 'vitest'
-import { admissionOf } from './router-stop-run'
+import { admissionOf, PTY_STOP_REASON_MAX_CHARS } from './router-stop-run'
 import type { RuntimeTerminalClose } from '../../../shared/runtime-terminal-contracts'
 
 function closeOf(input: {
@@ -78,5 +78,36 @@ describe("the close's answer carried into an admission", () => {
         ptyStopReason: 42
       })
     ).toEqual({ stopped: true, ptyKilled: false })
+  })
+
+  // Review batch-97 P3: `undefined` and `''` both fold into "the host said nothing", and the docstring
+  // must not promise more than that. Pinned so a later reader does not add a second spelling.
+  it('reads an empty answer as no answer at all', () => {
+    const admission = admissionOf(
+      closeOf({ ptyKilled: false, ptyStopVerdict: 'live', ptyStopReason: '' })
+    )
+    expect('ptyStopReason' in admission).toBe(false)
+    expect(admission).toEqual({ stopped: true, ptyKilled: false, ptyStopVerdict: 'live' })
+  })
+
+  // A paired host's receipt text is external input with no bound of its own (batch-97 review P3-4): it
+  // must not reach the ledger at an arbitrary length. The bound is for machine evidence — a person's own
+  // dismissal note is never truncated (§4.10).
+  it('bounds a host sentence before it becomes ledger text', () => {
+    const unbounded = 'x'.repeat(PTY_STOP_REASON_MAX_CHARS * 3)
+    const admission = admissionOf(
+      closeOf({ ptyKilled: true, ptyStopReason: 'u'.repeat(PTY_STOP_REASON_MAX_CHARS) })
+    )
+    expect(admission).toEqual({
+      stopped: true,
+      ptyKilled: true,
+      ptyStopReason: 'u'.repeat(PTY_STOP_REASON_MAX_CHARS)
+    })
+    const bounded = admissionOf(closeOf({ ptyKilled: true, ptyStopReason: unbounded }))
+    expect(bounded).toEqual({
+      stopped: true,
+      ptyKilled: true,
+      ptyStopReason: `${'x'.repeat(PTY_STOP_REASON_MAX_CHARS - 3)}...`
+    })
   })
 })

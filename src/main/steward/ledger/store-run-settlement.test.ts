@@ -284,4 +284,50 @@ describe('annotateWatchdogTermination', () => {
     expect(() => store.annotateWatchdogTermination('r1', { ptyKilled: true })).not.toThrow()
     expect(terminated(store)[0]?.payload).toBe('not-json')
   })
+
+  // Review batch-97 P3 (both paths): `json_valid` admits JSON that is not an object, and merge-patch
+  // replaces a scalar or array target **wholesale** — the record would lose the `reason` every reader
+  // needs while looking like a successful annotation.
+  it('refuses to replace a payload that is JSON but not an object', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    store.appendEvent({
+      runId: 'r1',
+      kind: 'watchdog-terminated',
+      payload: '"a sentence"',
+      at: NOW
+    })
+    store.appendEvent({ runId: 'r1', kind: 'watchdog-terminated', payload: '[1,2]', at: NOW + 1 })
+    store.annotateWatchdogTermination('r1', { ptyKilled: true })
+    // Mutation: keep only `json_valid` → the array row becomes `{"ptyKilled":true}` and its history is
+    // gone, which is the failure this method exists not to cause.
+    expect(terminated(store).map((event) => event.payload)).toEqual(['"a sentence"', '[1,2]'])
+  })
+
+  // The row this write must reach is the row `watchdog-facts.ts` reads: `listEvents` orders by
+  // (`at`, `id`) descending and reverses, so insert order alone is not the reader's last row.
+  it('annotates the row a reader takes as last when event time and insert order disagree', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    store.appendEvent({
+      runId: 'r1',
+      kind: 'watchdog-terminated',
+      payload: '{"reason":"latest-stamp"}',
+      at: NOW
+    })
+    store.appendEvent({
+      runId: 'r1',
+      kind: 'watchdog-terminated',
+      payload: '{"reason":"latest-insert"}',
+      at: NOW - 60_000
+    })
+    store.annotateWatchdogTermination('r1', { ptyKilled: true })
+    const payloadWith = (reason: string) =>
+      JSON.parse(terminated(store).find((event) => event.payload.includes(reason))?.payload ?? '{}')
+    // Mutation: order the subquery by `id DESC` → the older-stamped row (inserted last) is the one that
+    // changes, and the evidence lands where no reader looks.
+    expect(payloadWith('latest-stamp')).toEqual({ reason: 'latest-stamp', ptyKilled: true })
+    expect(payloadWith('latest-insert')).toEqual({ reason: 'latest-insert' })
+    expect(store.listEvents('r1').at(-1)?.payload).toContain('"ptyKilled":true')
+  })
 })

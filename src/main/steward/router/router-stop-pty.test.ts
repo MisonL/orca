@@ -31,6 +31,14 @@ function termination(store: LedgerStore): number {
   return store.listEvents(RUN).filter((event) => event.kind === 'watchdog-terminated').length
 }
 
+// Review batch-97 P3-3: the three layers each had their own test (admission shape, record count,
+// settlement payload), so a wrapper added between the stop channel and the settlement could drop the
+// evidence and leave all three green. This reads the ledger row a real stop channel produced.
+function terminationPayload(store: LedgerStore) {
+  const record = store.listEvents(RUN).find((event) => event.kind === 'watchdog-terminated')
+  return JSON.parse(record?.payload ?? '{}')
+}
+
 function settleStop(store: LedgerStore, runtime: ReturnType<typeof stopRuntime>) {
   return stopAndSettle({
     store,
@@ -80,6 +88,13 @@ describe('stopping a run whose pty holds no pane', () => {
     expect(stopped(store)).toBe('failed')
     // One kill, one record: the pre-stop record is taken back by the settlement that writes the state.
     expect(termination(store)).toBe(1)
+    // And that one record says what the host proved, not only what the pass decided to call it.
+    expect(terminationPayload(store)).toEqual({
+      reason: 'look-timeout',
+      detail: 'the look was still running after 30 minutes awake',
+      ptyKilled: true,
+      ptyStopReason: 'paneless-pty-stop:killed'
+    })
   })
 
   it('asks a person instead of writing an ending when the host proves the pty alive', async () => {
@@ -99,7 +114,14 @@ describe('stopping a run whose pty holds no pane', () => {
     // A live worker keeps its state and its record goes: "still running" is the opposite of a kill.
     expect(stopped(store)).toBe('running')
     expect(termination(store)).toBe(0)
-    expect(store.listProjectEvents('p1').some((event) => event.kind === 'interrupted')).toBe(true)
+    const asked = store.listProjectEvents('p1').find((event) => event.kind === 'interrupted')
+    expect(asked).toBeDefined()
+    // With no record left, the card is the row that says what the host answered.
+    expect(JSON.parse(asked?.payload ?? '{}')).toMatchObject({
+      ptyKilled: false,
+      ptyStopVerdict: 'live',
+      ptyStopReason: 'paneless-pty-stop:live'
+    })
   })
 
   it('leaves the record for the exit to settle when the host cannot prove either way', async () => {
@@ -109,6 +131,14 @@ describe('stopping a run whose pty holds no pane', () => {
     await expect(settleStop(store, runtime)).resolves.toEqual({ kind: 'await-exit' })
     expect(stopped(store)).toBe('running')
     expect(termination(store)).toBe(1)
+    // The record written before the host answered is the one the answer was merged into.
+    expect(terminationPayload(store)).toEqual({
+      reason: 'look-timeout',
+      detail: 'the look was still running after 30 minutes awake',
+      ptyKilled: false,
+      ptyStopVerdict: 'unverifiable',
+      ptyStopReason: 'paneless-pty-stop:unverifiable'
+    })
   })
 
   it('keeps the loud refusal for a host that cannot stop a pane-less pty', async () => {

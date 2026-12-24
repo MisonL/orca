@@ -19,6 +19,10 @@ export type WatchdogSettleInput = {
    * `noCommandsAtStop`). Merged into the `watchdog-terminated` payload beside `reason` and `detail`:
    * the sentence is for a person, the fields are for anything that must name the fact, not guess it
    * from wording — and on this host the record is the only row a stop leaves behind.
+   *
+   * Not only the caller's: the settlement also merges the stop's own evidence (what the host answered —
+   * `ptyKilled`, and the verdict or sentence it gave) into this same payload, so a proven kill and an
+   * unproven one are told apart by fields rather than by wording (M5 §4.9, D-M5-12).
    */
   facts?: Readonly<Record<string, unknown>>
 }
