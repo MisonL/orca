@@ -190,8 +190,11 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - **根因已分开（12-25 凌晨取到证据）**：该 pty 会话 00:00:15.819 建立、**00:30:17.692 才 `session-exited`（code 0、cause `operator_close`）**，
   而同 run 的 agent 会话（`providerSessionId=aa12ded7…`）最后一条记录写在 **00:04:07.215**、报告文件 mtime 00:03:58。成立的是「**pty 的子进程在 agent 干完后又多活了 26 分钟**」
   （`[pty:history] worktreeId=… shell=zsh`），不是「宿主能区分却不上报」——它确实没有可报的退出。仍未直接测到 claude 进程自身是否在 00:04:07 退出（`-p` 语义应当退，无 pid 证据）。
-  **一处待读码核的矛盾登记在此**：`dispatch-plan.ts:62-71` 的注释写「top-level `command` is what the host spawns」，按字面该是宿主直接 spawn 该命令、agent 退即 pty 退，
-  与真机时序不合（真机是壳活到最后）。**落地前先读清派发→宿主 spawn 的实际形状**，别照注释设计 S3。
+  **那句注释的矛盾已读清**：`dispatch-plan.ts:62-71` 写「top-level `command` is what the host spawns」是**措辞不准**——`startupCommandDelivery` 的取值是
+  `'fast' | 'shell-ready'`（`shared/agent-launch/startup/codex-startup-delivery.ts:4`），**两者都是把命令投递进一个已起的交互壳**，差别只在等不等壳就绪。
+  于是 pty 的子进程是 zsh、agent 是孙子进程，与真机时序一致：agent 退 → 壳回到提示符 → pty 一直活到 pane 被关。
+  S3 的具体落点因此是**在 argv 前加 `exec`**（账本里 `launchCommand` 的 `'claude'` 本就是带引号的命令词，加 `exec` 不改引号口径），
+  但**动手前要在真机验一次**：加 exec 后 agent 退出是否立刻产生 `session-exited(cause: exited, code 0)`、以及 Orca 的 agent 会话跟踪/prompt 就绪判定是否受影响。
 
 - **收割与停止方式是竞态，输的一方可整轮不被评审（读码 + 真机两条对照）**：`stopAndSettle` 的 proven-kill 分支直接 `terminateRunForWatchdog` 写 `failed`
   （`stop-and-settle.ts:126-143`），**自己不再叫醒 router**；router 的唯一唤醒来自 `observeRunExit` → `notifyRunExit`，而它按 `listRuns({ onlyOpen: true })` 过滤
