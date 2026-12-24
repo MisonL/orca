@@ -204,9 +204,11 @@ export type LedgerStore = StewardImReplyStore &
      */
     retractWatchdogTermination(runId: string): void
     /**
-     * Merge structured facts into the run's newest `watchdog-terminated` payload without rewriting the
-     * row: what the host answered arrives after the record was written (M5 §4.9, D-M5-12). No record,
-     * or a payload that is not JSON, and nothing is written — an annotation never files a termination.
+     * Merge structured facts into the `watchdog-terminated` payload a reader takes as last, without
+     * rewriting the row: what the host answered arrives after the record was written (M5 §4.9, D-M5-12).
+     * Nothing is written when there is no record, or its payload is not JSON, or it is JSON but not an
+     * object — a merge there would replace the row and take `reason` back out. An annotation never
+     * files a termination.
      */
     annotateWatchdogTermination(runId: string, facts: Readonly<Record<string, unknown>>): void
     appendEvent(input: Omit<StewardEvent, 'id'>): void

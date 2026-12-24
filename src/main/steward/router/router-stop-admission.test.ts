@@ -110,4 +110,21 @@ describe("the close's answer carried into an admission", () => {
       ptyStopReason: `${'x'.repeat(PTY_STOP_REASON_MAX_CHARS - 3)}...`
     })
   })
+
+  it('ends a cut sentence on a whole character, not half of one', () => {
+    // A character outside the basic plane takes two UTF-16 units. Placed so the ceiling falls inside
+    // it, a cut by units alone leaves half behind: the ledger then holds a fragment no host said.
+    const astral = '\u{1F600}'
+    const reason = `${'x'.repeat(PTY_STOP_REASON_MAX_CHARS - 4)}${astral}${'y'.repeat(40)}`
+    expect(
+      admissionOf(
+        closeOf({ ptyKilled: false, ptyStopVerdict: 'unverifiable', ptyStopReason: reason })
+      )
+    ).toEqual({
+      stopped: true,
+      ptyKilled: false,
+      ptyStopVerdict: 'unverifiable',
+      ptyStopReason: `${'x'.repeat(PTY_STOP_REASON_MAX_CHARS - 4)}...`
+    })
+  })
 })

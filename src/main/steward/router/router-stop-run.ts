@@ -4,6 +4,7 @@ import {
   type RuntimePtyStopVerdict
 } from '../../runtime/pty-stop-without-pane'
 import type { RuntimeTerminalClose } from '../../../shared/runtime-terminal-contracts'
+import { sliceAtCodeUnitLimit } from '../../../shared/surrogate-safe-text-slice'
 import type { StewardDispatchRuntime } from '../dispatch/dispatch-task'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { LedgerStore } from '../ledger/store'
@@ -244,12 +245,19 @@ function carriedReasonOf(close: RuntimeTerminalClose): { ptyStopReason?: string 
   if (typeof reason !== 'string' || reason === '') {
     return {}
   }
-  return {
-    ptyStopReason:
-      reason.length > PTY_STOP_REASON_MAX_CHARS
-        ? `${reason.slice(0, PTY_STOP_REASON_MAX_CHARS - 3)}...`
-        : reason
+  return { ptyStopReason: boundReasonText(reason) }
+}
+
+/**
+ * Keep the sentence inside the ceiling. The cut lands on a character boundary: a raw code-unit slice
+ * can split an astral character and leave half of one in the row, which reads back as a replacement
+ * character rather than as what the host said (batch-97 delta review P3).
+ */
+function boundReasonText(reason: string): string {
+  if (reason.length <= PTY_STOP_REASON_MAX_CHARS) {
+    return reason
   }
+  return `${sliceAtCodeUnitLimit(reason, PTY_STOP_REASON_MAX_CHARS - 3)}...`
 }
 
 /** The stop the watchdogs and the look pass hand to a settlement: the detailed close, admitted. */

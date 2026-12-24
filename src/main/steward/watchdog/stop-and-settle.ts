@@ -36,8 +36,9 @@ export type StopAndSettleOutcome =
 /**
  * The host's answer to one stop: whether it proved the process died, what it said about the process,
  * and the card that may explain it. `ptyStopReason` is the host's own words (M5 §4.9, D-M5-12) and the
- * settlement is where they are turned into ledger fields — a close that answered nothing leaves the
- * field absent, which is a different statement from one that answered with an empty string.
+ * settlement is where they are turned into ledger fields. It is absent when the host had nothing to say:
+ * an answer that is missing, empty or not text is normalized to no field by `admissionOf`, so the
+ * settlement never sees one claim written two ways.
  */
 export type StopAdmission =
   | { stopped: true; ptyKilled: true; ptyStopReason?: string }
