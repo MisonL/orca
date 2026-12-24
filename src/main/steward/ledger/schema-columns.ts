@@ -55,7 +55,8 @@ export const LEDGER_TABLE_COLUMNS: Readonly<
     'status',
     'createdAt',
     'resolvedAt',
-    'updatedAt'
+    'updatedAt',
+    'resolutionNote'
   ],
   steward_runs: [
     'id',

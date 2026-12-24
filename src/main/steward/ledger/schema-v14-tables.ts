@@ -2,6 +2,8 @@
  * v14: look identity and look's own runtime facts (M5 §4.2/§4.7). `steward_tasks.source` (added by
  * the migration step, not here) says who created a task; these two tables hold the per-project look
  * state and the suggestions a look run recorded. Both are additive; no existing row is rewritten.
+ * The suggestions table also carries v15's `resolutionNote` (§4.10): fresh builds create the current
+ * shape, and `migrate-v14-to-v15` adds the column to files already stamped v14.
  */
 export const V14_TABLE_DDL = `
 CREATE TABLE IF NOT EXISTS steward_look_state (
@@ -26,7 +28,9 @@ CREATE TABLE IF NOT EXISTS steward_suggestions (
   status TEXT NOT NULL,
   createdAt INTEGER NOT NULL,
   resolvedAt INTEGER,
-  updatedAt INTEGER
+  updatedAt INTEGER,
+  -- v15 (D-M5-11): the note a person leaves on dismissal; '' means no reason was written.
+  resolutionNote TEXT NOT NULL DEFAULT ''
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS steward_suggestions_run_key

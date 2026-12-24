@@ -58,10 +58,8 @@ function createV13Ledger(path: string): void {
 }
 
 describe('schema v14', () => {
-  it('is version 14', () => {
-    expect(LEDGER_SCHEMA_VERSION).toBe(14)
-  })
-
+  // The version stamp itself is pinned by `store-schema-v15.test.ts` now: this file proves a
+  // stamped-13 (and, via it, every older) file still opens and gains the v14 objects.
   it('opens a v13 file by upgrading it, keeps its tasks, and serves the source column', () => {
     const path = freshPath('steward-v14-')
     createV13Ledger(path)
@@ -120,7 +118,8 @@ describe('schema v14', () => {
       'status',
       'createdAt',
       'resolvedAt',
-      'updatedAt'
+      'updatedAt',
+      'resolutionNote'
     ])
     const indexes = raw(path, (db) =>
       db

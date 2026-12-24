@@ -6,7 +6,7 @@ import { V9_TABLES_ADDED_IN, V9_TABLE_DDL } from './schema-v9-tables'
 
 /** Steward ledger DDL. Bump LEDGER_SCHEMA_VERSION with every shape change; the store stamps it into `PRAGMA user_version`. */
 
-export const LEDGER_SCHEMA_VERSION = 14
+export const LEDGER_SCHEMA_VERSION = 15
 
 /** One column a migration adds: enough to rebuild `ADD COLUMN x TYPE [NOT NULL] [DEFAULT v]` exactly. */
 export type LedgerColumn = {
