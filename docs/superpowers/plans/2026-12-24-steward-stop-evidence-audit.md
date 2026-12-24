@@ -1,5 +1,7 @@
 # 停止证据落账（D-M5-12）实现计划
 
+状态（2026-12-24）：已执行完毕并收口——提交 `26f9bc20fe..f717c53f01`，两路独立评审 + delta 复评 + 收口确认 P0~P3 清零，台账见 `.superpowers/sdd/2026-11-15-steward-m4/progress.md` 第九十七批。复选框按仓库惯例不逐条回勾。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task (this run executes inline). Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 把停止通道从宿主拿到的证据类别（`ptyKilled` / `ptyStopVerdict` / `ptyStopReason`）写进账本自己的终止记录，使事后审计分得开「证明杀掉了」与「请过了、交给退出结算」，而不必回来读代码推。

@@ -3717,3 +3717,158 @@ UI 文案随既有 zh dismiss=「关闭」走「已关闭」，设计稿写「�
 
 **本批遗留（登记，不阻塞）**：全量 `pnpm tc:node` 未跑——172.16.81.190 构建机 12-24 复测仍 100% 丢包，按约定不换机器、不占本机；
 已用 `bun check` 三个 scope（main 10,830 / shared+preload 1,108 / web 3,564 文件）0 型错替代覆盖，共享视图类型的非测试消费方逐一核过都在这三个 scope 内。
+
+## 批次九十六之后的收尾项（2026-12-24，用户「全部优化好」清单里剩下的四项）
+
+**1. 真机 UI 复验（补批次九十六登记的「点按钮一段未真机驱动」缺口）**
+
+在测试机 dev 实例（runner `54592`、CDP `127.0.0.1:9356`、renderer 页 `http://localhost:15284/`）上经 CDP 真点：
+往 live 账本（`~/Library/Application Support/orca-dev/steward-ledger.db`，写入用 `?mode=rw`）插两条 **open** 建议夹具
+（`b97-fixture-note` / `b97-fixture-overlimit`，projectId `project:920c166f-…::/Users/qdm/orca/workspaces/look-sandbox/look-wt`，
+runId `005cc542-…`，id **23 / 24**），打开「接班会」的建议区逐条走：
+
+- **成功支路**：点「关闭」→ 行内展开出 textarea（placeholder `Why are you skipping this? (optional)`）→ 用
+  `HTMLTextAreaElement.prototype` 的原生 value setter + `input` 事件填中文理由（React 受控组件，直改 `.value` 不生效）→
+  按钮变「仍要关闭 / 取消」→ 点「仍要关闭」→ 该行离开 open 列表、「已关闭」分组从 6 条变 **7 条**、展开后能看到这条理由与时刻；
+  只读 SQL 复核 `23|dismissed|1798102534053|真机复验：这条是 fixture…`。
+- **超限支路**（600 字，绕过 `maxLength` 用 JS 赋值）：点「仍要关闭」→ 行**仍在** open 列表且保持展开、输入区保留原文，
+  屏上出现拒绝文案 `没能关闭，这条可能已被处理过。`；只读 SQL 复核 `24|open|`（理由长度 0，未被截断落库）。再点「取消」→ 收起、行仍 open。
+- **收现场**：`DELETE FROM steward_suggestions WHERE id IN (23,24)`（exit 0、余 0 条）→ `location.reload()` →
+  界面回到「现在没有建议。」+「已关闭 6 条」，无夹具残留。两条记录都由本次复验创建并删除，**live 账本里没有留下它们的痕迹**。
+
+判别力：这一步真正验的是「IPC 通道在真进程里接通、渲染层状态机与 store 落库一致」，单测里那条链路是 mock 的。
+
+**2. 批次九十六评审 R2 留下的那条非 finding 注记，已落成用例（提交 `1f72389014`）**
+
+R2 当时记「读解耦后的隔离语义没有配套用例（pane 测试里 `listDismissedSuggestions` 只 mock resolve）」。新增两条：
+**延迟 30ms** 让「已关闭」那一路读取失败落在 open 列表渲染**之后**（同一 tick 失败会被后写的 open 覆盖，判不出任何东西），
+再等 100ms 断言：open 列表仍在、「已关闭」分组缺席、`onReadFailed` 未被调用；两条分别覆盖 reject 抛错与返回 `{error}` 两种失败形状。
+变异证明落点精确：在 pane 的 dismissed 失败分支里补一句 `setRows(null)` → **恰好这两条红**（10 passed），
+还原后 12/12 绿。门径（全在测试机）：`pnpm test` 12/12、`bun check src/renderer/src/components/steward` 3,564 文件 0 型错、
+oxlint 0、`check:max-lines-ratchet` OK。
+
+**3. 两份 M5 计划加状态行（提交 `32e254ccda`）**
+
+`docs/superpowers/plans/2026-12-09-steward-m5-look-around.md` 与 `2026-12-24-steward-suggestion-resolution-note.md`
+的 H1 下各加一行「状态（2026-12-24）：已执行完毕并收口」，指向提交区间与本台账；复选框按仓库惯例不逐条回勾。
+
+**4. 上游落后核对（只报数，不合并；**本节于同日更正过一次，见下**）**
+
+`git fetch upstream` 前两次失败：`curl 35 SSL_ERROR_SYSCALL`、`curl 18 transfer closed with outstanding read data remaining`（均 exit 128）。
+第三次改用 `git fetch --filter=blob:none upstream main` **成功**（exit 0），本地 `upstream/main` 由 `3e39bbc5c9`（2026-11-19）
+推进到 `4d3e62866a`（2026-12-24，`fix(lark): send a finished answer without waiting out a rate-limited progress update (#80337)`）。
+
+**上一版把这条写成了「三次均未成功」，并且引用过一个「落后 14,443 个提交」的数字——两处都错，这里改对。**
+错因是把浅克隆能看到的提交数当成了分叉距离。核对用的命令与输出（本机，全部 `GIT_NO_LAZY_FETCH=1`，不触发网络）：
+
+```
+git rev-parse --is-shallow-repository        → true            （shallow 文件 1 条 graft）
+git merge-base HEAD upstream/main            → 无输出、exit 1  （本仓视角下两条历史没有公共祖先）
+git rev-list --count HEAD                    → 19488
+git rev-list --count upstream/main           → 14443
+git rev-list --count upstream/main..HEAD     → 19488           ← 与上一行相等
+git rev-list --count HEAD..upstream/main     → 14443           ← 与上一行相等
+```
+
+后两行等于前两行，说明**一个共享提交都没被看见**：这不是「我们比上游少 14,443」，而是「上游 main 在本仓的浅窗口里有 14,443 个提交、
+我们这条分支有自己的 19,488 个，两边在可见范围内不相交」。所以本地算不出「落后多少」，`--is-shallow-repository=true` 是唯一原因；
+把它当成实际分叉规模会得出完全错误的结论（我第一次就犯了这个错）。
+
+**唯一站得住的数仍是 GitHub API 的服务端比较**：`compare/3e39bbc5c9...main` 报 `ahead_by=14243 / behind_by=0`。
+它量的是**上游自我们上次取到的那个 ref 以来前进了多少**，不是「本分支与上游的真实距离」——后者要么按完整历史 unshallow
+（`git fetch --unshallow`，代价大，本批不做），要么在别的完整克隆里算。两条都记成「未核」，别再拿本地浅窗口报数。
+
+**结论不变**：同步/合并上游是 owner 的决定，本批不动（fork 规矩：不提上游 PR、不碰 `origin/main`）。
+
+## 第九十七批（2026-12-24）：停止的证据类别落进账本（M5 §4.9 / D-M5-12，闭第九十五批评审 P2-1(c)）
+
+**动因**：第九十五批评审 R2 的 P2-1(c) 记的是「宿主给三值裁决，但这个裁决在结算处被丢掉」。当时能验的是**停止当下**的行为
+（`createStopRun` 答什么、卡面怎么写），事后读账本只看出一条 `watchdog-terminated` 的 `reason` + `detail`——
+分不清「宿主证明杀掉了它」与「请过了、只能交给退出结算」，也读不出这条停止走的是 pane 的 `closeTerminal` 还是 §4.9 新开的 pty id 通路。
+真账上就有这个形状：演练副本里两条既有记录（id 912、888）只有 `reason`/`detail` 两个键。本批把它写成字段。
+
+**裁决**（spec §4.9 D-M5-12 为准，此处只记要点）：
+
+- 三个字段进终止记录的 payload：`ptyKilled`（结算据以定夺的那一个值，恒写）、`ptyStopVerdict`（宿主给了裁决才写）、
+  `ptyStopReason`（宿主原话，paneless 通路带 `paneless-pty-stop:<verdict>` 前缀）。缺省、空串、非 text 一律折成「没有这个字段」，不给它两种写法。
+- 三条出口各落一处、互不重复：`killed` 随结算进 `terminateRunForWatchdog` 的 facts；`unverifiable` 那条记录是**停止之前**落的，
+  故就地补写（新 store 方法 `annotateWatchdogTermination(runId, facts)`）；`live` 按 §4.9 撤回记录，证据随 `stop-unconfirmed` 卡的 payload 出去。
+- **不为审计新增判据**：三个字段只描述「宿主说了什么」，不参与任何状态判定。grep 过读者：`watchdogOf` / `watchdogTerminated` /
+  `settledStateFor` / `snapshot.ts:84` 全部只按存在性与 `reason` 判定，本批一字未改。
+- look 的 note 载荷不动——那张卡的形状归 look pass 所有（§4.5、补充 25）。
+
+**提交**：`26f9bc20fe`（spec D-M5-12/A-M5-12/§6 + 计划 `docs/superpowers/plans/2026-12-24-steward-stop-evidence-audit.md`，2 文件 +135）
+→ `89e928a60e`（就地补写方法，3 文件 +138）→ `2047581061`（证据流动，5 文件 +303/−15）→ `ecd8d2ec4d`（评审修复轮，7 文件 +149/−14）。
+
+**就地补写的两条界，都是评审逼出来的**（细节见修复轮小节）：`UPDATE … json_patch(payload, ?)` 的 WHERE 里
+`ORDER BY at DESC, id DESC LIMIT 1` 必须与读者的取行口径一致（`listEvents` 就是这两列，`store.ts:122-131`；
+`watchdogOf` 取 `.at(-1)`），只按插入序会在 `at` 与 `id` 反向时把证据补进没人读的那一行；
+守卫除 `json_valid` 外还须 `json_type(payload) = 'object'`——merge-patch 对非对象目标是**整体替换**，
+那等于抹掉 `reason`，而 `reason` 正是再杀守卫与 `watchdogOf` 要读的那一个。宿主原话是**不受信外部输入**，
+入账前按 `PTY_STOP_REASON_MAX_CHARS = 512` 截断留 `...`；这条界只划机器证据，人写的处置说明按 §4.10 照旧不截。
+
+**json 函数在本仓不是新依赖**：main 进程生产 SQL 已在用 `json_valid`/`json_extract`/`json_type`/`->>`（R2 逐条核过；
+`json_set` 只出现在测试夹具，spec 里那句已按此更正）。测试机 node v24.22.1 → SQLite 3.53.4，bun → 3.43.2，`json_patch` 两版都有。
+
+**验证（全在测试机 qdm@10.0.91.217，本机不跑）**：`src/main/steward` 回归 **134 文件 / 1482 例全绿**（修复轮前后各跑一次）；
+本批 4 个改动文件 45 例、修复后 27 例，全绿；`bun check src/main/steward` **8,765 文件 0 型错**；oxlint 改动文件 0 warning 0 error，
+全仓 oxlint（js-plugins 配置）**33,279 文件 0/0**；`pnpm check:ratchets` 全过（max-lines 仍 4 项 grandfathered）；
+`ORCA_CODE_QUALITY_BASE=6d7a1c30 check-changed-code-quality.mjs` → 10 个改动文件、九项扫描 **0 新增**。
+**全量 `pnpm tc:node` 未跑**：指定宿主 172.16.81.190 仍 100% 丢包，不换机器、不拿子集冒充。
+
+**真账演练（在 `.backup` 副本上跑，live 账本未动）**：`unverifiable` 通路产出恰好 1 条记录，
+payload 为 `{reason, detail, noCommandsAtStop:true, ptyKilled:false, ptyStopVerdict:"unverifiable", ptyStopReason:"paneless-pty-stop:unverifiable"}`；
+`killed` 通路（副本里造一条 scratch run，真账 41 条 run 全是终局）落 `ptyKilled:true` + reason、run 状态 `failed`、决策卡写入；
+宿主没给记录时补写为 no-op（0 条）。副本与两个变异工作目录已删净（`/tmp/rehearse97`、`/tmp/b97mut`、`/tmp/b97mut2`，
+副本含用户账本数据，不留）。
+
+**故障注入（两轮，每处都先证明落盘再跑，还原后核 shasum）**：第一轮 M-a 删 `admissionOf` 里的 reason → 3 条 admission + 4 条
+`router-stop-pty` 红；M-b 删补写调用 → settle 用例红；M-c 去 `json_valid` → 「非 JSON 不改写」红；M-d 去卡片证据 → 「卡面点出裁决」红。
+修复轮新增三处各自精确击杀：M-e 去 `json_type='object'` → 只有「JSON 但不是对象不改写」红；M-f 改回 `ORDER BY id DESC` →
+只有「与读者同序」红；M-g 去截断 → 只有「宿主原话有长度界」红；M-b 复确认（此时 settle 用例与 router 端到端用例**同红**，
+正是补的那条组合用例要买的东西）。还原后 `router-stop-run.ts` `stop-and-settle.ts` `store-watchdog-writes.ts` 等文件
+shasum 与提交内容一致；本地与测试机四个关键文件哈希逐项相同。
+
+**未做 / 未覆盖（写清楚，不算通过）**：真机 dev 实例尚未装载本批代码，所以**线上账本里暂时还看不到这三个字段**——
+测试机部署提交要跟上（见下条），装完重启后新落的终止记录才会带；已落的历史记录按设计不回填（补写只在停止发生时跑）。
+`pendingKillRecorded` 不落账，SSH pending-kill 的 `unverifiable` 与普通 `unverifiable` 在字段层不可分、只能读句子——
+已作为「已知界限」登记进 §4.9（要分得另加第四字段，另批评估）。
+
+### 第九十七批 评审与收口（2026-12-24，两轮独立评审 + delta 复评 + 收口确认，P0~P3 清零）
+
+**评审者**：两路（R1 证据语义与判据读者、R2 账本写入与 SQL 语义），harness 子代理，只读、各评各的冻结检出。
+两份记录：`reviews/batch97-delta-rereview-stop-evidence-r1.md`、`...-r2.md`。
+
+| 轮次         | 被评稿（提交号）                                                                      | 规模               | R1          | R2          | 处置提交                        |
+| ------------ | ------------------------------------------------------------------------------------- | ------------------ | ----------- | ----------- | ------------------------------- |
+| 首轮（全量） | `2047581061`，检出 `/tmp/b97r-checkout`                                               | 13 文件 629 行新增 | 0/0/0/**4** | 0/0/0/**4** | `ecd8d2ec4d`（7 文件 +149/−14） |
+| delta 复评   | `ecd8d2ec4d`，检出 `/tmp/b97r2-checkout`                                              | 7 文件 +149/−14    | 0/0/0/**1** | 0/0/0/**3** | `f717c53f01`（5 文件 +41/−13）  |
+| 收口确认     | `f717c53f01`，包 `/tmp/b97r3-files`（逐文件 blob 核对一致）+ `/tmp/b97r3.diff` 129 行 | 5 文件 +41/−13     | **0/0/0/0** | **0/0/0/0** | —                               |
+
+delta 轮那 3 条都是**上一轮修复自己带进来的**：裸 `slice` 在代理对中间下刀（两路同报）、`StopAdmission` docstring 与折叠后的现实相反、
+`store-api.ts` 对外声明少列一支 no-op。首轮 4+4 条去重成 6 项处置（选行同序、非对象不改写、原话有长度界、端到端组合用例、
+两处文档兑现、`pendingKillRecorded` 登记为已知界限），逐条在提交信息里点名。两轮之间用 `git merge-base --is-ancestor` 核过
+被评稿是上一轮冻结提交的祖先（无 rebase），故可按 delta 复评；三轮全部按冻结提交号读稿，未在评审期间改稿。
+
+**另批处置（R1 判定，不在本批 diff 内）**：`src/main/steward/router/router-session.ts:108,150` 把证据摘录按码元
+`slice(0, EVIDENCE_EXCERPT_CHARS)`，属同族旧缺陷（切的是 agent 输出而非宿主回执）。本批不扩面，登记为下一批的顺手项。
+
+**推送**：`origin/feat/steward-m4` 最终 = `f717c53f01`（`git ls-remote` 复核），无 force。过程要记清楚，别学我：
+第一次后台 `push`（带 `-c http.postBuffer=524288000`）我误判成「包装 shell 退出后没跑起来」，因为它当时日志还是空的、
+`ls-remote` 还指着旧 tip——实际是它仍在传，随后成功推上 `2047581061..ecd8d2ec4d`。第二次推到 `f717c53f01` 成功，
+我又补了一次，被远端拒（`cannot lock ref … is at f717c53f01 but expected ecd8d2ec4d`），那是重复推、无害。
+教训：**后台 push 的判定要等它自己的退出码与 `ls-remote` 同时到手**，只看一次空日志就断「没跑」会重复劳动。
+本地 `main` 快进到 `f717c53f01`（`git branch -f`，不切工作树、不推 fork main、不提上游 PR）。
+
+**测试机部署**：`deploy-20261214b` 两笔固化提交 `888ee0ad`（10 文件 +626/−16，对应主仓 `ecd8d2ec4d`）与
+`e1f4c8be`（4 文件，对应主仓 `f717c53f01`）。两次都在提交前逐字节核对：主仓提交里的 blob 与该机工作区
+`git hash-object` 逐项相同（10 文件全对，含新文件 `router-stop-admission.test.ts`），`git diff --cached` 密钥形状扫描 0 命中，
+`workspaces/`（该机 look 沙箱）不入部署提交。
+**dev 实例已重启到新代码**：旧 runner `54592` SIGTERM（其子进程 `54597` 随其退出），**daemon `63808` 全程未动**、`~/accept` 未触碰；
+`zsh -lc` + `nohup pnpm dev` 重起（新 runner `46176`/`46197`，日志 `/tmp/orca-dev-20261224e.log`）。启动核验：
+`[steward] boot reconciliation: 14 ended run(s) re-judged, 27 not the router's to judge, 0 left`，日志里
+`steward_ledger_unreadable` / Uncaught / Unhandled **0 条**；本次构建 `out/main/index.js` 含 `annotateWatchdogTermination` 1 处、
+`ptyStopVerdict` 18 处、`paneless-pty-stop:killed` 前缀在案——即**线上主进程已装载本批通路**。
+
+**清理**：测试机 `/tmp/rehearse97`（含用户真实账本的 `.backup` 副本 `live-copy.db`）、`/tmp/b97mut`、`/tmp/b97mut2` 已删净并复核不存在，
+`find /tmp -maxdepth 1 -name '*.db'` 为空；本机 `/tmp/b97r-checkout`、`/tmp/b97r2-checkout`、`/tmp/b97r3-files` 与 `/tmp/b97*` 临时件随收口删除。
