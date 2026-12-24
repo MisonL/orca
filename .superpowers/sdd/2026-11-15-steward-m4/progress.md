@@ -3872,3 +3872,72 @@ delta 轮那 3 条都是**上一轮修复自己带进来的**：裸 `slice` 在�
 
 **清理**：测试机 `/tmp/rehearse97`（含用户真实账本的 `.backup` 副本 `live-copy.db`）、`/tmp/b97mut`、`/tmp/b97mut2` 已删净并复核不存在，
 `find /tmp -maxdepth 1 -name '*.db'` 为空；本机 `/tmp/b97r-checkout`、`/tmp/b97r2-checkout`、`/tmp/b97r3-files` 与 `/tmp/b97*` 临时件随收口删除。
+
+## 第九十八批（2026-12-24）：外部文本的截断落在字符边界（M5 §4.9 / D-M5-13）
+
+**动因**：第九十七批评审两路同报一条——给宿主回执加长度界时用的是 `str.slice(0, N)`，按 UTF-16 **码元**下刀。增补平面字符
+（emoji、CJK 扩展 B）占两个码元，界线落在它内部就在账本行里留下一枚孤立代理，读回是替换字符：账本记了一句谁都没说过的话。
+本批把同一口径推到 steward 里其余三处外部文本切口。计划 `docs/superpowers/plans/2026-12-24-steward-external-text-cuts.md`，
+spec §4.9 加 D-M5-13 段、§5 加 A-M5-13、§6 加改动面。提交 `91db7ea0c6`（6 文件 +117/−6）。
+
+**做法**：不新增机制，复用仓里既有 `sliceAtCodeUnitLimit`（`src/shared/surrogate-safe-text-slice.ts`；ai-vault、handoff、
+会话命名等 10+ 生产模块已在用它防同一件事）——
+`router-session.ts` 的 `criterionLine`（验收判据进 judge 提示词）与 `excerpt`（worker 报告 JSON 摘录）、
+`im-deliver.ts` 的 `reportBlocked` 卡面引文（界值从字面量 80 提为 `BLOCKED_QUOTE_UNITS`）。
+
+**用例的写法是本批真正的收获**：三条都**先自证夹具**（断言那个字符正好压在被切的码元上，如
+`json.charCodeAt(3_999) === 0xd83d`），再断言结果里没有半个它。不自证夹具的用例会在从未触发的分支上空转、
+红绿都说明不了东西。红→绿（宿主）：改前 `3 failed | 42 passed`，报告摘录那条直接抛
+`URIError: String contained an illegal UTF-16 sequence`，另两条 diff 里可见多出的孤立代理；改后 `45 passed`。
+变异 M98-a/b/c 各把一处退回裸 `slice`，**各恰好一条红且红的正是对应用例**；还原后两文件哈希与提交一致。
+
+**一条自己差点被骗的**：第一遍变异脚本把两个测试路径放进字符串变量再 `$T` 展开——zsh 不做单词拆分，
+vitest 收到一个含空格的假路径，报 `No test files found` 并 exit 1。只看退出码会把「根本没跑」读成「注入生效致红」，
+是日志里没有 `×` 用例名才暴露的。改成显式两参数重跑才是上面那三组结论。（已入跨 agent 记忆。）
+
+**清扫结论（Review Focus 第 3 条）**：`src/main/steward` 内 `slice(0,`/`substring` 逐条看过，除本批三处外余下都是
+数组取前 N 项或定长 ASCII 码截取（git porcelain 状态两位、内部生成 taskId 的前 8 位），不属外部文本，未动。
+提示词侧 `maxOutputBytes` 只管模型输出、prompt 走 stdin 无长度预算，故少留一个码元不影响预算。
+
+**没有顺手加的一条（登记为 owner 决定，不静默处理）**：`im-deliver.ts` 的 `summaryOf` 把整条 IM 消息写进
+`steward_triggers.summary`，而它经 `triggerOfRow` 成为派给 worker 的任务描述。它确实没有长度上界（`makeImEvent`
+不校验长度、`store-triggers` 的 INSERT 也不限），但**那是人写的话**——按 §4.10 的口径不许静默截断，截了等于悄悄丢掉
+指令尾巴。正确的收口是超限显式拒收并回执告知，上界取多大属产品决定。要拍板的两件事：要不要上界、超了是拒收还是转人工。
+
+**门禁（全在测试机 qdm@10.0.91.217，本机不跑）**：`src/main/steward` 134 文件 **1486 例全绿**；
+`bun check src/main/steward` 8,765 文件 0 型错；oxlint 四文件 0 warning 0 error；`check:ratchets` 全过；
+changed-quality 基线 `6d7a1c30` 九项扫描 0 新增。全量 `pnpm tc:node` **仍未跑**（172.16.81.190 复测不可达，
+按约定不换机器、不拿子集冒充）。
+
+**测试机部署**：`deploy-20261214b` 固化提交 `97477394`（4 文件 +57/−5，对应主仓 `91db7ea0c6`），提交前四个 blob
+与主仓提交逐项相同、密钥形状 0 命中。**dev 实例未再重启**——现运行的是批次九十七那份构建（21:33 起），
+本批两处只在「验收判据进提示词」与「IM 被拦卡片」路径上生效，今晚 00:00 的 look 不经过它们；
+下次重启（或明早复核 look 结果时）一并装载。
+
+### 第九十八批 评审（2026-12-24，单路独立评审，P0~P3 清零）
+
+**路数与理由（写清楚，不留白）**：这批走**单路**——缺陷家族在第九十七批已由两路评审定过级（P3），修法是把三处硬切换成仓内既有 helper、
+每处配一条自证夹具用例、宿主三处变异各精确击杀，无新契约也无新判据读取点。§13 的门槛（P0~P3 清零）不变，按风险缩的只是路数。
+记录在 `reviews/batch98-review-external-text-cuts.md`，被评稿 `91db7ea0c6`、冻结检出 /tmp/b98r-checkout、diff 236 行、
+六个改动文件与提交 blob 逐项核对一致。
+
+**结果 0 P0/P1/P2、2 P3，都已处置**（修复提交 `19dc265320`）：
+
+1. **F-1 是我的用例写虚了**：`excerpt` 那条真正杀裸切口的其实是 `encodeURIComponent` 探针，而 `not.toContain(astral)`
+   对「半个字符」**恒过**（半个代理对 ≠ 整枚字符序列）——后人把探针行当冗余删掉，用例仍绿、名字却还叫 surrogate 防线。
+   改成两条直接比码元片段、各点名杀一种错法：`toContain(json.slice(0, 3_999))` 与 `not.toContain(json.slice(0, 4_000))`。
+   宿主复验两种错法各**恰好一条红且红的正是该用例**：M98-b（切口退回 `text.slice(0, N)`）与「整对留下、切点越界到 4001」的写法；
+   还原后 `router-session.ts` 哈希仍为 `0abd309a…`。教训并入记忆「断言要点名杀什么」。
+2. **F-2 owner 项缺上下文**：`summaryOf` 的登记没写回执去向、没引仓内同型先例、没说明 IM 平台自身另有消息上限。
+   spec D-M5-13 段补齐三行，并把拍板要一并定的三件事列明（上界不得松于平台上限、回执回原会话还是只落卡、拒收时 trigger 行落什么态）。
+   先例是 `store-suggestions.ts:225`「truncating would put words in the person's mouth（§4.10）」：超 500 直接 `note-too-long`、
+   行保持 open——所以「拒收而非截短」是既有裁决的外推，不是推脱。
+
+**流程改进收下**：纯树冻结检出没有 `.git`，评审者只能核内容、核不了来历（他自己列进「未核」）。下一轮起随评审包附一份写明提交号的
+`REVISION`，别让人拿「看着一样」当「就是它」。
+
+**评审顺带确认的两件事**（省掉后人重查）：`acceptancePrompt` 的命令行与 `draftPlanPrompt` 的 request 是**不截**（不截不产生半字符，
+属同族但不同题）；steward 内除本批三处外再没有「外部文本 + 长度帽」的切口，余下命中全是定位符剥离、定长 ASCII 码或数组取窗。
+
+**修复后门禁**（测试机）：两文件 45 例、`src/main/steward` 134 文件 **1486 例全绿**；`bun check` 8,765 文件 0 型错；
+oxlint 0/0；ratchets 全过；changed-quality 0 新增。全量 `pnpm tc:node` 仍未跑（宿主不可达，不换机器、不拿子集冒充）。
