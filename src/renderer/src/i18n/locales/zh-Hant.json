@@ -19062,10 +19062,10 @@
             "start": "開始",
             "dismiss": "忽略",
             "dismissNotePlaceholder": "為什麼不做？（可留空）",
-            "dismissConfirm": "仍要關閉",
+            "dismissConfirm": "仍要忽略",
             "dismissCancel": "取消",
-            "dismissFailed": "未能關閉，這條可能已被處理。",
-            "dismissedTitle": "已關閉 {{count}} 條"
+            "dismissFailed": "未能忽略，這條可能已被處理。",
+            "dismissedTitle": "已忽略 {{count}} 條"
           }
         },
         "StewardPermissionSelect": {

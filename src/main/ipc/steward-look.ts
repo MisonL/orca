@@ -79,7 +79,12 @@ function isTargetArgs(value: unknown): value is StewardSuggestionTargetArgs {
  * let the two drift — the CLI handler `steward-suggest.ts` follows the same split.
  */
 function isDismissArgs(value: unknown): value is StewardDismissSuggestionArgs {
-  return isTargetArgs(value) && (!('note' in value) || typeof value.note === 'string')
+  if (!isTargetArgs(value)) {
+    return false
+  }
+  // A structured-cloned `note: undefined` keeps its key; the `?:` type says it is the same as
+  // leaving the key out, so the guard must read it the same way (review R1-P3).
+  return !('note' in value) || value.note === undefined || typeof value.note === 'string'
 }
 
 function isClearPauseArgs(value: unknown): value is StewardClearLookAroundPauseArgs {

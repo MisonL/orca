@@ -1,9 +1,13 @@
 /**
  * What the desktop's look channels answer (M5 §4.6/§4.7): the suggestions a look left behind and
  * its per-project state. Split from `steward-view-types` for its line budget; re-exported there so
- * the IPC, preload and renderer layers keep one import site.
+ * the IPC, preload and renderer layers keep one import site. One value lives here besides the types:
+ * the note cap, so the pane's input bound and the store's verdict read the same number (D-M5-11).
  */
 import type { StewardError } from './steward-view-types'
+
+/** The cap on the note a person leaves when dismissing (design §4.10); the store holds the verdict. */
+export const SUGGESTION_NOTE_MAX = 500
 
 /**
  * One suggestion as the pane reads it. `enabled` is the profile's, not the ledger's: the renderer

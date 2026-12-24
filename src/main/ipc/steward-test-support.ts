@@ -63,6 +63,8 @@ export const CHANNELS = [
   'steward:listSuggestions',
   'steward:dismissSuggestion',
   'steward:startSuggestion',
+  // §4.10: the dismissed rows a person can read back.
+  'steward:listDismissedSuggestions',
   'steward:lookStatus',
   'steward:clearLookAroundPause'
 ]

@@ -1,5 +1,10 @@
 import { nextUpdatedAt } from './ledger-cursor'
 import { SerializedLookStateWriter } from './store-look-state'
+// The note cap lives in `shared` so the pane's bound and the verdict below read one number
+// (§4.10, review R2-P3); re-exported for the ledger surface the CLI and tests import from.
+import { SUGGESTION_NOTE_MAX } from '../../../shared/steward-look-view-types'
+
+export { SUGGESTION_NOTE_MAX }
 
 /**
  * The suggestions a look leaves behind (M5 §4.7, D-M5-8): each write is one `BEGIN IMMEDIATE`
@@ -12,8 +17,6 @@ import { SerializedLookStateWriter } from './store-look-state'
 export const SUGGESTION_TITLE_MAX = 120
 export const SUGGESTION_WHY_MAX = 500
 export const SUGGESTION_ASK_MAX = 500
-/** The cap on the note a person leaves when dismissing (design §4.10). */
-export const SUGGESTION_NOTE_MAX = 500
 /** How many suggestions one look run may write. */
 export const SUGGESTIONS_PER_RUN = 3
 /** How long a dismissal keeps the same key closed. */

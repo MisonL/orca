@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { useEffect, useRef, useState } from 'react'
 import type React from 'react'
+import { SUGGESTION_NOTE_MAX } from '../../../../shared/steward-look-view-types'
 import type { StewardSuggestionView } from '../../../../shared/steward-look-view-types'
 import { formatLedgerTime } from './steward-ledger-model'
 
@@ -29,13 +30,6 @@ export type StewardSuggestionsPaneProps = {
   /** Called when the read failed, so the page can name it beside its other read failures. */
   onReadFailed?: () => void
 }
-
-/**
- * The textarea's cap mirrors `SUGGESTION_NOTE_MAX` in the store, which holds the only verdict (§4.10):
- * the store answers `note-too-long` and refuses the dismissal if this ever drifts, so the UI bound is
- * a courtesy, not the rule. (The renderer may not import from `src/main`, so the number rides twice.)
- */
-const NOTE_INPUT_MAX = 500
 
 export function StewardSuggestionsPane({
   refreshKey,
@@ -79,33 +73,53 @@ export function StewardSuggestionsPane({
   }, [])
 
   useEffect(() => {
+    // The two reads are deliberately independent (review R2-P2): the open list is the pane's spine,
+    // the dismissed read-back only feeds its group. A rejected or throwing second read must never
+    // blank a list that arrived fine — and a pane that unmounts before either lands must not advance
+    // the seen anchor for rows the person never saw (review R2-P1: `cancelled` is that guard; the
+    // cleanup below is what makes it one).
     let cancelled = false
-    void Promise.all([
-      window.api.steward.listSuggestions(),
-      window.api.steward.listDismissedSuggestions()
-    ]).then(
-      ([openResult, dismissedResult]) => {
-        if (cancelled) {
-          return
+    void Promise.resolve()
+      .then(() => window.api.steward.listDismissedSuggestions())
+      .then(
+        (result) => {
+          if (cancelled) {
+            return
+          }
+          setDismissedRows('error' in result ? [] : result.suggestions)
+        },
+        () => {
+          if (!cancelled) {
+            setDismissedRows([])
+          }
         }
-        if ('error' in openResult) {
-          onReadFailed?.()
-          setRows(null)
-          return
+      )
+    void Promise.resolve()
+      .then(() => window.api.steward.listSuggestions())
+      .then(
+        (result) => {
+          if (cancelled) {
+            return
+          }
+          if ('error' in result) {
+            onReadFailed?.()
+            setRows(null)
+            return
+          }
+          setRows(result.suggestions)
+          // The list is in front of the person now; the next visit starts from this moment.
+          window.api.ui.set({ stewardSuggestionsSeenAt: Date.now() }).catch(() => undefined)
+        },
+        () => {
+          if (!cancelled) {
+            onReadFailed?.()
+            setRows(null)
+          }
         }
-        setRows(openResult.suggestions)
-        // The read-back is the pane's own addendum: a failed one hides the group, not the list.
-        setDismissedRows('error' in dismissedResult ? [] : dismissedResult.suggestions)
-        // The list is in front of the person now; the next visit starts from this moment.
-        window.api.ui.set({ stewardSuggestionsSeenAt: Date.now() }).catch(() => undefined)
-      },
-      () => {
-        if (!cancelled) {
-          onReadFailed?.()
-          setRows(null)
-        }
-      }
-    )
+      )
+    return () => {
+      cancelled = true
+    }
     // `refreshKey` is the ledger's change signal; `epoch` re-reads after this pane's own writes.
   }, [refreshKey, epoch, onReadFailed])
 
@@ -200,7 +214,7 @@ export function StewardSuggestionsPane({
                     <textarea
                       rows={2}
                       className="w-52 rounded-md border border-border/60 bg-transparent px-2 py-1 text-[11px] text-foreground"
-                      maxLength={NOTE_INPUT_MAX}
+                      maxLength={SUGGESTION_NOTE_MAX}
                       placeholder={translate(
                         'auto.components.steward.steward.suggestions.dismissNotePlaceholder',
                         'Why are you skipping this? (optional)'

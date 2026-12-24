@@ -439,11 +439,9 @@ describe('StewardPage entry tab', () => {
       )
     })
     // The entry rule is derived, not a preference: writing it would overwrite the stored tab.
-    // (Other ui.set traffic — the suggestions pane's seen-anchor write — is by design, so the
-    // assertion is scoped to the tab patch, not to every call.)
-    expect(harness.api.ui.set).not.toHaveBeenCalledWith(
-      expect.objectContaining({ stewardActiveTab: expect.any(String) })
-    )
+    // (Strict on purpose: the transiently mounted suggestions pane must suppress its seen-anchor
+    // write on unmount — narrowing this assertion once masked a dropped cleanup; review R2-P1.)
+    expect(harness.api.ui.set).not.toHaveBeenCalled()
   })
 
   it('persists the tab the user picks', async () => {

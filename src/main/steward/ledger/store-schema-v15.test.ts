@@ -93,6 +93,28 @@ describe('schema v15', () => {
     expect(String(note?.resolutionNote)).toBe('')
   })
 
+  it('refuses a file stamped v15 that lost the note column', () => {
+    const path = freshPath('steward-v15-')
+    openLedger(path).close()
+    raw(path, (db) => {
+      db.exec('ALTER TABLE steward_suggestions DROP COLUMN resolutionNote')
+    })
+    let thrown: unknown = null
+    try {
+      openLedger(path).close()
+    } catch (error) {
+      thrown = error
+    }
+    // Mutation: drop the resolutionNote registration from LEDGER_TABLE_COLUMNS → this file would
+    // open as "ready" and fail on the first query that names the column, at run time.
+    expect(thrown instanceof Error ? thrown.message : String(thrown)).toBe(
+      'steward_ledger_unreadable'
+    )
+    const cause =
+      thrown instanceof Error && thrown.cause instanceof Error ? thrown.cause.message : ''
+    expect(cause).toContain('steward_suggestions.resolutionNote')
+  })
+
   it('re-upgrading a v14 file that already carries the column changes nothing', () => {
     const path = freshPath('steward-v15-')
     createV14Ledger(path)

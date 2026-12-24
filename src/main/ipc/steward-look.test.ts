@@ -195,6 +195,19 @@ describe('steward:dismissSuggestion', () => {
     expect(rows).toMatchObject([{ id, resolutionNote: 'already shipped upstream' }])
   })
 
+  it('reads an explicit undefined note as no note at all', async () => {
+    const store = seededStore()
+    await withLedger(store)
+    seedSuggestion(store, 'p1', 'dismiss me', 1_000)
+    const id = store.listSuggestions('p1')[0]?.id ?? 0
+
+    // structured clone keeps a `note: undefined` key; the `?:` type says that is the same as none.
+    expect(
+      await handlerFor('steward:dismissSuggestion')(null, { projectId: 'p1', id, note: undefined })
+    ).toEqual({ ok: true })
+    expect(store.listSuggestions('p1')).toEqual([])
+  })
+
   it('answers invalid input for a note that is not a string', async () => {
     const store = seededStore()
     await withLedger(store)
