@@ -4175,3 +4175,21 @@ S1/S2 不依赖这条，但 S3 的可行性依赖，所以别照注释设计，�
 宿主就是把整条命令交给一个活着的壳，壳是 pty 子进程。
 
 **推送**：五个提交全部上去，远端 tip `a52ac0e3c9` = 本地 HEAD = 本地 main。凭据走 `gh auth token` 的一次性 credential helper（不落命令行）。
+
+### 批次九十九的落点在 02:10 换掉了（F1/F2 作废，改成 S1″）
+
+读到 `reconcile-unjudged.ts:94-127`：boot 的补偿扫描本来就给「ended 但没评审」的 run 重发 `run-ended`，四道门是
+state ∈ `finished|failed`、task 行还在、router 派发的、**`runExit(...) !== null`**（第 95 行注释：`run-ended` 只描述「进程有可证的结束」）。
+`958bf9a7` 卡在第 4 道——哨位 kill 只留 `watchdog-terminated`，从没写退出事实 → 永远 `skipped` → **任何 boot 都不会补评审它**。
+
+于是：**不必起规则表 v4，也不必造第二套判据编排。**proven-kill 本身就是「进程已死」的证明，结算后由手里已有 `submit` 的调用方
+（watchdog 的 `act` / look pass）**替该 run 补发一个 `run-ended` 触发**，走今天完全一样的收割+判据。触发 id 由
+`buildRunEndedTrigger` 按 `run:ptyId:cause` 组，真退出事件晚到也自 dedupe，不会二次结算。
+
+**本批范围收缩为两处**：① 补发（消灭「整轮产出没被读」，普适、非 look 专属）；② `run-lifecycle.ts:243-245` 的日志改报实际写入状态。
+**S2（验收通过写 `finished`、把 awake 窗口还回来）推迟成独立一批**——理由写进 §4.11：收益只剩「窗口不白占 + `state` 好读」，
+代价是绕开或豁免 C-M4-22；而补发之后证据不再丢、真判据（结果行）本来就在，不值得为可读性动共享状态机。
+`state=failed` 与 `outcome=evidence-passed` 并存这件事随 S2 一起处理，包括界面的读法。
+
+**明确不做**：不给历史 run 补退出事实（`958bf9a7`/`cfb5aa69` 的报告已 10 天以上，此刻评审毫无价值），A-M5-15 ⑥ 专门钉住这条，
+防止后来者把 watchdog 记录当退出兜底塞进 `runExit` 去凑「已修」。A-M5-15 已按新范围重写成 ①–⑥，每条带判别点。
