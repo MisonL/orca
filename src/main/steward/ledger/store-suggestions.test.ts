@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { makeStore } from './store-router-fixtures.test-support'
+import { SUGGESTION_NOTE_MAX } from './store-suggestions'
 
 const NOW = 1_700_000_000_000
 const DAY = 24 * 60 * 60 * 1000
@@ -124,7 +125,7 @@ describe('suggestForRun', () => {
     if (!written.written) {
       throw new Error('the seed suggestion was refused')
     }
-    expect(s.dismissSuggestion('p1', written.id, NOW + 1000)).toBe(true)
+    expect(s.dismissSuggestion('p1', written.id, NOW + 1000, '')).toEqual({ dismissed: true })
     // Mutation: drop the window check → a dismissed suggestion returns the next day.
     expect(suggest(s, { title: 'dismiss me', runId: 'r2', now: NOW + 30 * DAY })).toEqual({
       written: false,
@@ -160,11 +161,17 @@ describe('the suggestion lifecycle', () => {
     twoOpen(s)
     expect(s.listSuggestions('p1').map((row) => row.title)).toEqual(['second', 'first'])
     const first = s.listSuggestions('p1')[1]
-    s.dismissSuggestion('p1', first.id, NOW + 2000)
+    s.dismissSuggestion('p1', first.id, NOW + 2000, '')
     expect(s.listSuggestions('p1').map((row) => row.title)).toEqual(['second'])
     // Dismissing something already dismissed, or something another project owns, changes nothing.
-    expect(s.dismissSuggestion('p1', first.id, NOW + 3000)).toBe(false)
-    expect(s.dismissSuggestion('p2', first.id, NOW + 3000)).toBe(false)
+    expect(s.dismissSuggestion('p1', first.id, NOW + 3000, '')).toEqual({
+      dismissed: false,
+      reason: 'not-open'
+    })
+    expect(s.dismissSuggestion('p2', first.id, NOW + 3000, '')).toEqual({
+      dismissed: false,
+      reason: 'not-open'
+    })
   })
 
   it('starts a suggestion once, answering the ask the compose pre-fills', () => {
@@ -193,5 +200,104 @@ describe('the suggestion lifecycle', () => {
     // The uniqueness is the index's: a second writer that slipped past the pre-check still loses.
     expect(suggest(s, { title: ' racy ' })).toEqual({ written: false, reason: 'duplicate' })
     expect(s.listSuggestions('p1')).toHaveLength(1)
+  })
+})
+
+describe('dismissal notes (D-M5-11)', () => {
+  function seedOne(s: Store, title = 'dismiss me'): number {
+    seedTask(s, { source: 'look-around' })
+    const written = suggest(s, { title })
+    if (!written.written) {
+      throw new Error('the seed suggestion was refused')
+    }
+    return written.id
+  }
+
+  it('dismisses with a note and stores it trimmed', () => {
+    const s = makeStore()
+    const id = seedOne(s)
+    expect(s.dismissSuggestion('p1', id, NOW + 1000, '  already shipped upstream  ')).toEqual({
+      dismissed: true
+    })
+    expect(s.listDismissedSuggestions('p1', 10)).toMatchObject([
+      {
+        id,
+        status: 'dismissed',
+        resolvedAt: NOW + 1000,
+        resolutionNote: 'already shipped upstream'
+      }
+    ])
+  })
+
+  it('stores an all-blank note as the empty string and still dismisses', () => {
+    const s = makeStore()
+    const id = seedOne(s)
+    expect(s.dismissSuggestion('p1', id, NOW + 1000, '   ')).toEqual({ dismissed: true })
+    expect(s.listDismissedSuggestions('p1', 10)).toMatchObject([{ resolutionNote: '' }])
+  })
+
+  it('refuses an over-long note and leaves the row open', () => {
+    const s = makeStore()
+    const id = seedOne(s)
+    const before = s.listSuggestions('p1')[0]
+    // Spaces do not buy length: the note is judged trimmed, and exactly the cap is still accepted.
+    expect(
+      s.dismissSuggestion('p1', id, NOW + 1000, ` ${'x'.repeat(SUGGESTION_NOTE_MAX + 1)} `)
+    ).toEqual({ dismissed: false, reason: 'note-too-long' })
+    // Mutation: truncate instead of refusing → the row would read dismissed and the note would be
+    // a sentence nobody wrote.
+    expect(s.listSuggestions('p1')).toEqual([before])
+    expect(s.listDismissedSuggestions('p1', 10)).toEqual([])
+    const second = suggest(s, { title: 'second', runId: 'r2', now: NOW + 1 })
+    if (!second.written) {
+      throw new Error('the second suggestion was refused')
+    }
+    expect(
+      s.dismissSuggestion('p1', second.id, NOW + 2000, `${'y'.repeat(SUGGESTION_NOTE_MAX)}  `)
+    ).toEqual({ dismissed: true })
+  })
+
+  it('keeps the first note when dismissing an already-dismissed row', () => {
+    const s = makeStore()
+    const id = seedOne(s)
+    s.dismissSuggestion('p1', id, NOW + 1000, 'first reason')
+    expect(s.dismissSuggestion('p1', id, NOW + 2000, 'second reason')).toEqual({
+      dismissed: false,
+      reason: 'not-open'
+    })
+    expect(s.listDismissedSuggestions('p1', 10)).toMatchObject([{ resolutionNote: 'first reason' }])
+  })
+
+  it('lists dismissed rows newest-resolved first, capped, open rows excluded', () => {
+    const s = makeStore()
+    seedTask(s, { source: 'look-around' })
+    for (const [i, title] of ['a', 'b', 'c'].entries()) {
+      const written = suggest(s, { title, runId: `r${i + 1}`, now: NOW + i })
+      if (!written.written) {
+        throw new Error('a seed suggestion was refused')
+      }
+      s.dismissSuggestion('p1', written.id, NOW + 5000 + i * 1000, i === 1 ? '' : `note ${title}`)
+    }
+    suggest(s, { title: 'still open', runId: 'r9', now: NOW + 50 })
+    expect(s.listDismissedSuggestions('p1', 10).map((row) => row.title)).toEqual(['c', 'b', 'a'])
+    expect(s.listDismissedSuggestions('p1', 2).map((row) => row.title)).toEqual(['c', 'b'])
+    expect(s.listDismissedSuggestions('p1', 10)).toMatchObject([
+      { title: 'c', resolutionNote: 'note c' },
+      { title: 'b', resolutionNote: '' },
+      { title: 'a', resolutionNote: 'note a' }
+    ])
+  })
+
+  it('a dismissed row with a note still holds the 30-day window', () => {
+    const s = makeStore()
+    const id = seedOne(s)
+    expect(s.dismissSuggestion('p1', id, NOW + 1000, 'not now')).toEqual({ dismissed: true })
+    expect(suggest(s, { title: 'dismiss me', runId: 'r2', now: NOW + 30 * DAY })).toEqual({
+      written: false,
+      reason: 'dismissed-window'
+    })
+    expect(suggest(s, { title: 'dismiss me', runId: 'r2', now: NOW + 31 * DAY })).toMatchObject({
+      written: true
+    })
   })
 })

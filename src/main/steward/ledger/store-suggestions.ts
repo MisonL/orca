@@ -12,6 +12,8 @@ import { SerializedLookStateWriter } from './store-look-state'
 export const SUGGESTION_TITLE_MAX = 120
 export const SUGGESTION_WHY_MAX = 500
 export const SUGGESTION_ASK_MAX = 500
+/** The cap on the note a person leaves when dismissing (design §4.10). */
+export const SUGGESTION_NOTE_MAX = 500
 /** How many suggestions one look run may write. */
 export const SUGGESTIONS_PER_RUN = 3
 /** How long a dismissal keeps the same key closed. */
@@ -22,7 +24,7 @@ export const SUGGESTION_TTL_DAYS = 3
 const DAY_MS = 24 * 60 * 60 * 1000
 
 const ROW_COLUMNS =
-  'id, projectId, runId, key, title, why, ask, link, status, createdAt, resolvedAt, updatedAt'
+  'id, projectId, runId, key, title, why, ask, link, status, createdAt, resolvedAt, updatedAt, resolutionNote'
 
 /** What one write answered: the row, or why it was refused. */
 export type SuggestionWriteResult =
@@ -37,6 +39,13 @@ export type SuggestionWriteResult =
         | 'dismissed-window'
         | 'invalid'
     }
+
+/** What one dismissal answered (§4.10). `not-open` is the row's state; `note-too-long` refused the
+ * write before the row moved — the two must stay distinguishable, or a person cannot tell a stale
+ * card from a rejected note. */
+export type StewardDismissResult =
+  | { dismissed: true }
+  | { dismissed: false; reason: 'not-open' | 'note-too-long' }
 
 /** One suggestion row, as the pane lists it. Dismissed rows are kept: the window reads them. */
 export type SuggestionRow = {
@@ -53,6 +62,8 @@ export type SuggestionRow = {
   createdAt: number
   resolvedAt: number | null
   updatedAt: number
+  /** The note a person left on dismissal; '' when none was written (a v14 dismissal, or an empty one). */
+  resolutionNote: string
 }
 
 /** The suggestion surface the ledger API exposes (v14, M5). */
@@ -73,8 +84,13 @@ export type StewardSuggestionStore = {
   }): SuggestionWriteResult
   /** The open suggestions of a project, newest first. */
   listSuggestions(projectId: string): SuggestionRow[]
-  /** A person dismissed one; `false` when it was not open (or not this project's). */
-  dismissSuggestion(projectId: string, id: number, now: number): boolean
+  /** The dismissed rows of a project, newest dismissal first, at most `limit` (M5 §4.10). */
+  listDismissedSuggestions(projectId: string, limit: number): SuggestionRow[]
+  /**
+   * A person dismissed one, with an optional note. `false` when it was not open (or not this
+   * project's); `note-too-long` refuses the whole dismissal and leaves the row open (§4.10).
+   */
+  dismissSuggestion(projectId: string, id: number, now: number, note: string): StewardDismissResult
   /** A person started one: the row closes and the `ask` comes back for the compose to pre-fill. */
   markSuggestionStarted(projectId: string, id: number, now: number): string | null
   /** Expire every open suggestion older than the TTL; returns how many rows moved. */
@@ -148,7 +164,7 @@ export abstract class SerializedSuggestionWriter extends SerializedLookStateWrit
       }
       const inserted = this.db
         .prepare(
-          `INSERT INTO steward_suggestions (${ROW_COLUMNS}) VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, ?)`
+          `INSERT INTO steward_suggestions (${ROW_COLUMNS}) VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, ?, '')`
         )
         .run(
           projectId,
@@ -177,15 +193,44 @@ export abstract class SerializedSuggestionWriter extends SerializedLookStateWrit
     return rows.map((row) => toSuggestionRow(row))
   }
 
-  dismissSuggestion(projectId: string, id: number, now: number): boolean {
+  listDismissedSuggestions(projectId: string, limit: number): SuggestionRow[] {
+    this.assertOpen()
+    const rows = this.db
+      .prepare(
+        `SELECT ${ROW_COLUMNS} FROM steward_suggestions
+          WHERE projectId = ? AND status = 'dismissed'
+          ORDER BY resolvedAt DESC, id DESC
+          LIMIT ?`
+      )
+      .all(projectId, limit)
+    return rows.map((row) => toSuggestionRow(row))
+  }
+
+  /**
+   * No SECRET_LIKE gate on the note, on purpose (§4.10, D-M5-11): title/why/ask arrive from an
+   * agent's CLI and are external input, a note is the person's own words in their own ledger — the
+   * same trust level as a project note. Do not "complete" the gate here.
+   */
+  dismissSuggestion(
+    projectId: string,
+    id: number,
+    now: number,
+    note: string
+  ): StewardDismissResult {
+    const trimmed = note.trim()
+    // Length is judged before the row is touched, and over-long refuses the whole dismissal:
+    // truncating would put words in the person's mouth (§4.10).
+    if (trimmed.length > SUGGESTION_NOTE_MAX) {
+      return { dismissed: false, reason: 'note-too-long' }
+    }
     return this.runSerializedWrite(() => {
       const { changes } = this.db
         .prepare(
-          `UPDATE steward_suggestions SET status = 'dismissed', resolvedAt = ?, updatedAt = ?
+          `UPDATE steward_suggestions SET status = 'dismissed', resolvedAt = ?, updatedAt = ?, resolutionNote = ?
             WHERE id = ? AND projectId = ? AND status = 'open'`
         )
-        .run(now, nextUpdatedAt(this.db), id, projectId)
-      return Number(changes) === 1
+        .run(now, nextUpdatedAt(this.db), trimmed, id, projectId)
+      return Number(changes) === 1 ? { dismissed: true } : { dismissed: false, reason: 'not-open' }
     })
   }
 
@@ -301,6 +346,7 @@ function toSuggestionRow(row: Record<string, unknown>): SuggestionRow {
     status: statusOf(row.status),
     createdAt: Number(row.createdAt),
     resolvedAt: row.resolvedAt == null ? null : Number(row.resolvedAt),
-    updatedAt: Number(row.updatedAt)
+    updatedAt: Number(row.updatedAt),
+    resolutionNote: String(row.resolutionNote)
   }
 }
