@@ -4030,3 +4030,43 @@ pty 壳还活），于是每晚的 look 一定活满 `awakeCapMinutes`（该机 
 是「报告文件已落盘 + 判据命令有账」，而它今天不参与任何收口判断。批次九十九的判别点因此定为两条：
 ① 报告齐了就走 §4.9 的 pty id 通路主动收尾、终局写 `finished`（验收通过时不再记 `failed`）；
 ② cap 抢在收割之前也必须先收割（**证据不丢**：cap 5 分、报告 3 分那轮，账本要有 `report` 事件与 outcome 行）。
+
+### A-M5-14 复核结果 + 批次九十九判据升进稿件（2026-12-25 凌晨）
+
+**手法（下次直接抄）**：后台看门狗任务 `bcqsk3dzi`，日志 `/tmp/m5-a14.log`，每约 2.5 分钟 ssh 到盒子查 `steward_events` 里最新一条
+`watchdog-terminated` 的日期，命中 12-25 即打印并退出。要点是**命令自己会退出**（harness 在退出时回报），别写 `sleep` 死等的循环、
+也别自己一分钟一次去 poll。00:31:17 命中。
+
+**1. D-M5-12 字段首次落生产账**：
+`2026-12-25 00:30:15 | {"reason":"look-timeout","detail":"the look was still running after 30 minutes awake","ptyKilled":true}`
+分组计数（`payload like '%ptyKilled%'`）为 `0|37`、`1|1`，共 38 条——上一节记的「37 条全旧字段」基线成立，今晚进第一条新字段。
+
+**2. 只有 `ptyKilled` 一个字段是对的，别当缺陷登记**：`stop-and-settle.ts:194-203` 的 `stopEvidence` 在 `ptyKilled` 为真时**刻意不写**
+`ptyStopVerdict`（第 197 行，该字段只描述没杀掉的两种情形），`ptyStopReason` 只在宿主给了原话时才写（第 201 行）。今晚走的是 pane
+在位的常规 `closeTerminal`，宿主没给句子，故 payload 只有 `ptyKilled`。
+
+**3. A-M5-12 仍有两条分支只有单元证据**（别凭本条宣布全项实证）：`paneless-pty-stop:killed|live|unverifiable` 的 reason
+（`router-stop-run.ts:166,176`）与 `annotateWatchdogTermination` 的就地补写（`stop-and-settle.ts:183`，要一条 `live`/`unverifiable`
+记录随后被退出结算）。真机至今 0 条此类记录，且它们不是「再等一轮」会自己出现的形态——就是计划里 Task 4 Step 3 的真机复排，**仍未做**。
+
+**4. 上一节的两处推断，今晚钉成事实**：
+
+- **通过的 look 在账本上是 `failed`**：run `708c1ee7` 的 `state=failed` 与结果行 `outcome=evidence-passed` 并存。时序：命令事件止
+  00:03:36 → 报告文件 mtime 00:03:58 → 哨位 00:30:15 停 → `failed` 与 `report` 事件同落 00:30:17 → 结果行 00:30:39。
+  即报告写好后**空转 26 分 19 秒**才被收割，且 `steward_runs.state` 不表成败（全库 42 run：`failed` 39 / `finished` 3；
+  结果行：`evidence-passed` 9 / `failed` 26 / `not-verified` 4）。
+- **连败闸没坏**：`steward_look_state` 现在 `failureStreak=0`、`lastClassifiedRunId=708c1ee7`、`pausedAt` 空——分类器读的是结果行
+  （`look-pass.ts:385-388` 的 `clearedEnding` 认 `evidence-passed`），所以 `state=failed` 不会冤枉计数。**更正**上一节「streak=0 是我
+  自己 `clearLookPause` 清掉的（推断，未取日志）」：今晚这一轮给出了正面解释，同类情形不再需要那个假设。
+
+**5. `958bf9a7` 的证据确实被抹掉了**：报告文件在盘（`…/look-wt/.orca/steward/reports/958bf9a7-….json`，4700 B，mtime 12-24 00:03:50），
+但账本里该 run 只有 `started` 与 `watchdog-terminated` 两行——**没有 `report` 事件、没有结果行，连 `failed` 事件都没有**
+（12-25 那条有 `source:"pty-exit"` 的 `failed`）。两条差别的归因未核（12-24 那轮跑的还是 D-M5-12 装载前的构建），**别照归因写批次九十九**。
+
+**6. 裁决方向已进稿件，不再只活在对话里**：设计稿新增 **§4.11（D-M5-14）+ A-M5-15 + §6 一条加性面**。两句核心：
+① look 的收口信号改成「报告已落盘 + 验收命令有账」，命中就走 §4.9 已有的 pty id 通路主动收尾，通过时终局写 `finished`；
+② **收割不得依赖停止方式**——任何把 run 写进终态的路径，先 `collectEvidence` 再写 state。判别点②就用 `958bf9a7` 的形态造用例。
+
+**7. 装载界与未做项（如实）**：今晚的记录产自**批次九十七**构建，盒子仍未装载批次九十八（按「不单独重启」的登记，等下次重启一并装）。
+仍挂着：Task 4 Step 3 真机复排、批次九十八的重启装载、全量 `pnpm tc:node`（宿主 172.16.81.190 不可达，本机禁跑重活）、
+根因两条候选（pty 壳进程一直活着 / 宿主能区分却不上报）**仍未分开**——分开它要在一轮真跑里边跑边看 dev 日志与进程表。
