@@ -183,3 +183,105 @@ describe('a person’s stop while a watchdog record exists', () => {
     expect(store.getRun('r1')?.state).toBe('failed')
   })
 })
+
+/**
+ * The stop's answer arrives **after** the record does (M5 §4.9, D-M5-12): the termination is written
+ * before the host is asked, so the verdict the host gave has to be merged into that row in place. An
+ * insert here would be a second record for one stop, and a rewrite of a row the store did not write
+ * would be the ledger inventing a termination it never recorded.
+ */
+describe('annotateWatchdogTermination', () => {
+  const terminated = (store: ReturnType<typeof makeStore>, runId = 'r1') =>
+    store.listEvents(runId).filter((event) => event.kind === 'watchdog-terminated')
+  const payloadOf = (store: ReturnType<typeof makeStore>, runId = 'r1') =>
+    JSON.parse(terminated(store, runId).at(-1)?.payload ?? '{}')
+
+  it('merges the answer into the record the stop already wrote, beside the caller’s facts', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    store.recordWatchdogTermination({
+      run: { id: 'r1', projectId: 'p1' },
+      at: NOW,
+      reason: 'look-timeout',
+      detail: 'the look used its awake window',
+      facts: { noCommandsAtStop: true }
+    })
+    store.annotateWatchdogTermination('r1', {
+      ptyKilled: false,
+      ptyStopVerdict: 'unverifiable',
+      ptyStopReason: 'paneless-pty-stop:unverifiable'
+    })
+    // Mutation: overwrite the payload instead of merging → the reason the exit observer and every card
+    // read is gone, and the caller's own fact with it.
+    expect(payloadOf(store)).toEqual({
+      reason: 'look-timeout',
+      detail: 'the look used its awake window',
+      noCommandsAtStop: true,
+      ptyKilled: false,
+      ptyStopVerdict: 'unverifiable',
+      ptyStopReason: 'paneless-pty-stop:unverifiable'
+    })
+    expect(terminated(store)).toHaveLength(1)
+  })
+
+  it('annotates the newest record when a run carries more than one', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    store.appendEvent({
+      runId: 'r1',
+      kind: 'watchdog-terminated',
+      payload: '{"reason":"older"}',
+      at: NOW
+    })
+    store.appendEvent({
+      runId: 'r1',
+      kind: 'watchdog-terminated',
+      payload: '{"reason":"newer"}',
+      at: NOW + 1
+    })
+    store.annotateWatchdogTermination('r1', { ptyKilled: true })
+    // Readers take the last row (`watchdog-facts.ts` reads `events.at(-1)`), so that is the row the
+    // evidence belongs to. Mutation: drop the ordered subquery → both rows change, and the older stop
+    // is made to answer for a verdict it never gave.
+    const [older, newer] = terminated(store)
+    expect(JSON.parse(older?.payload ?? '{}')).toEqual({ reason: 'older' })
+    expect(JSON.parse(newer?.payload ?? '{}')).toEqual({ reason: 'newer', ptyKilled: true })
+  })
+
+  it('writes nothing for a run the ledger holds no termination record for', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    // A stop that was refused, or one the host answered alive, takes its record back: annotating after
+    // that must not file a termination that was explicitly withdrawn. Mutation: insert when absent → a
+    // run nobody killed carries a watchdog's report of killing it.
+    expect(() => store.annotateWatchdogTermination('r1', { ptyKilled: false })).not.toThrow()
+    expect(terminated(store)).toEqual([])
+  })
+
+  it('leaves another run’s record alone', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    seedRunningRun(store, { runId: 'r2', taskId: 't1', lastEventAt: NOW - 1000 })
+    store.recordWatchdogTermination({
+      run: { id: 'r2', projectId: 'p1' },
+      at: NOW,
+      reason: 'no-progress',
+      detail: 'another run'
+    })
+    store.annotateWatchdogTermination('r1', { ptyKilled: true })
+    // Mutation: forget the runId in the WHERE clause → every open run's record answers for this stop.
+    expect(payloadOf(store, 'r2')).toEqual({ reason: 'no-progress', detail: 'another run' })
+    expect(terminated(store, 'r1')).toEqual([])
+  })
+
+  it('refuses to rewrite a payload that is not JSON', () => {
+    const store = makeStore()
+    seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: NOW - 1000 })
+    store.appendEvent({ runId: 'r1', kind: 'watchdog-terminated', payload: 'not-json', at: NOW })
+    // A row the store cannot read is not this write's to repair: `json_patch` would raise over it, and
+    // a raising watchdog write turns one corrupt row into a stopped pass. Mutation: drop the guard →
+    // this call throws.
+    expect(() => store.annotateWatchdogTermination('r1', { ptyKilled: true })).not.toThrow()
+    expect(terminated(store)[0]?.payload).toBe('not-json')
+  })
+})

@@ -90,4 +90,34 @@ export abstract class SerializedWatchdogWriter extends SerializedSuggestionWrite
         .run(runId)
     })
   }
+
+  /**
+   * Merge what the host answered into the termination record that was written **before** the stop
+   * (M5 §4.9, D-M5-12). The record has to go first — that is what makes an exit landing during the
+   * stop settle `failed` — so the verdict can only be attached afterwards, and it belongs on the row
+   * already there rather than filed as a second one: readers take existence or the last row, and a
+   * count of records is a count of kills.
+   *
+   * No-op where there is nothing honest to merge into: no record (a refused or a live stop takes it
+   * back, and annotating after that would invent a termination that was withdrawn), or a payload that
+   * is not JSON (a row this store did not write is not this write's to repair — `json_patch` would
+   * raise over it, and a raising watchdog write turns one corrupt row into a stopped pass).
+   */
+  annotateWatchdogTermination(runId: string, facts: Readonly<Record<string, unknown>>): void {
+    this.runSerializedWrite(() => {
+      this.db
+        .prepare(
+          `UPDATE steward_events
+              SET payload = json_patch(payload, ?)
+            WHERE id = (
+              SELECT id FROM steward_events
+               WHERE runId = ? AND kind = 'watchdog-terminated'
+               ORDER BY id DESC
+               LIMIT 1
+            )
+              AND json_valid(payload)`
+        )
+        .run(JSON.stringify(facts), runId)
+    })
+  }
 }

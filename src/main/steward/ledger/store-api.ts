@@ -203,6 +203,12 @@ export type LedgerStore = StewardImReplyStore &
      * ended, or still alive): the run's own later exit must not be read as the steward's kill.
      */
     retractWatchdogTermination(runId: string): void
+    /**
+     * Merge structured facts into the run's newest `watchdog-terminated` payload without rewriting the
+     * row: what the host answered arrives after the record was written (M5 §4.9, D-M5-12). No record,
+     * or a payload that is not JSON, and nothing is written — an annotation never files a termination.
+     */
+    annotateWatchdogTermination(runId: string, facts: Readonly<Record<string, unknown>>): void
     appendEvent(input: Omit<StewardEvent, 'id'>): void
     /**
      * Record that a person answered a blocked run, or took that answer back. Idempotent, and the run's
