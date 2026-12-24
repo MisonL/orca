@@ -493,8 +493,11 @@ describe('createRouterSession', () => {
     expect(json.charCodeAt(3_999)).toBe(0xd83d)
     expect(json.charCodeAt(4_000)).toBe(0xde00)
     const prompt = acceptancePrompt({ ...evidence, report }, ['pnpm test passes'])
-    expect(prompt).not.toContain(astral)
-    expect(() => encodeURIComponent(prompt)).not.toThrow()
+    // Two assertions, each killing one wrong cut: keeping the whole pair up to the boundary, and not
+    // keeping half of it. `not.toContain(astral)` alone would pass a raw code-unit slice, since half a
+    // pair is not the whole character, so it is deliberately not the discriminator here.
+    expect(prompt).toContain(json.slice(0, 3_999))
+    expect(prompt).not.toContain(json.slice(0, 4_000))
   })
 
   it('lets a worker text close the fence early only as an escaped literal', async () => {

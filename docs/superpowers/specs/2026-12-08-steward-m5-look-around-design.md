@@ -157,7 +157,12 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   `im-deliver.ts` 的 `reportBlocked` 卡面引文（界提为 `BLOCKED_QUOTE_UNITS = 80`）。
   **反向的一条同样重要**：`im-deliver.ts` 的 `summaryOf` 把进来的消息**整条**写进 `steward_triggers.summary`，而这条 summary 会成为
   派给 worker 的任务描述——那是人写的话，按 §4.10 的口径**不许截断**（截了就是悄悄丢掉人的指令尾巴）。它确实没有长度上界，
-  但正确的收口是「超限就明确拒收并回执告知」，不是静默截短；要不要设这个上界、定多大属产品决定，登记为 owner 项，不在本批动。look 的 note 载荷不动：那张卡的形状归 look pass 所有（§4.5、补充 25），本批不往别人的证据载荷里塞字段。**已知界限（登记，不改判）**：`pendingKillRecorded` 不落账（它是宿主「重连后补杀」的运维事实，现在的职责是卡面措辞 `describeUnconfirmedCloseStop`），所以 SSH pending-kill 的 `unverifiable` 记录与普通 `unverifiable` 在字段层不可分、只能读句子——要分就另加第四字段，另批评估。**不为审计新增判据**：这些字段只描述「宿主说了什么」，不参与任何状态判定，读者今天用的 `watchdogOf`/`watchdogTerminated` 语义一字不改。
+  但正确的收口是「超限就明确拒收并回执告知」，不是静默截短。
+  仓里对「人写的超限文本」已有同型裁决可引：`store-suggestions.ts:225` 的注释「truncating would put words in the
+  person's mouth（§4.10）」，做法是超 500 直接回 `note-too-long` 且**行保持 open**（既不截也不落）。IM 入口沿用同一形状即可，
+  因此登记为 owner 项、不在本批动；拍板时要一并定的三件事：① 上界取多大（注意 IM 平台自身对单条消息另有长度上限，
+  **各平台具体数值本批未核**，定得比平台上限松等于没定）；② 拒收后的回执去向——回到原 IM 会话（人当场看得到）
+  还是只写一张 `decision-pending` 卡（要人去界面找）；③ 拒收时 trigger 行落什么态（`skipped` 带 `skipReason`，还是根本建行）。look 的 note 载荷不动：那张卡的形状归 look pass 所有（§4.5、补充 25），本批不往别人的证据载荷里塞字段。**已知界限（登记，不改判）**：`pendingKillRecorded` 不落账（它是宿主「重连后补杀」的运维事实，现在的职责是卡面措辞 `describeUnconfirmedCloseStop`），所以 SSH pending-kill 的 `unverifiable` 记录与普通 `unverifiable` 在字段层不可分、只能读句子——要分就另加第四字段，另批评估。**不为审计新增判据**：这些字段只描述「宿主说了什么」，不参与任何状态判定，读者今天用的 `watchdogOf`/`watchdogTerminated` 语义一字不改。
 - **有界**：等待用绝对截止 `Date.now() + PANELESS_STOP_WAIT_MS`（= `RUNTIME_PTY_EXIT_WAIT_MS`，`runtime-pty-controller-contract.ts`，即 `kill.ts` 等退出记录用的同一个 10s；数字共享一个符号而不是各写一份，`deadlineMs` 按 helper 口径是 epoch 毫秒、不是时长）。截止覆盖**两个** await：`stopAndWait` 自身，以及 `stopAndWait` 说「没证明」之后那次 `probePtyLiveness`——后者在老宿主上会先 await daemon 启动，不受前者的截止约束。look pass 一分钟一跳，且 `startLookScan` 自本批起 single-flight：一轮还在等宿主时下一轮直接返回，不重复指名停止、也不把当天槽位挤到自己后面。
 - **同 run 同一次停（评审 P2-2）**：一次无 pane 停止能占满 10 秒预算，而同一分钟内 stall/progress 两个扫描是并行 fire-and-forget（`router-runtime.ts:265`），人按 Stop 与下一轮 look pass 也可能落进同一个窗口。停止通道按 `runId` 对进行中的那次停止 single-flight（`router-stop-run.ts` 以 runtime 对象为键的 in-flight 表，人/look/看门狗三路共用同一 `stopRuntime`）：后到者**加入**进行中的那一次并拿到同一 answer，不再向宿主二次指名——否则两次 `markPtyStopRequested` 的 `finally` 会互相清掉 closing 标记，而两条结算各自 `retractWatchdogTermination`（按 `runId` 全删、无实例 token，`store-watchdog-writes.ts:80-85`）会删掉对方刚写的记录：晚到者答 `live`/`refused` 时把先到者已落的 `killed` 记录删光，run 已是 `failed` 却零条 `watchdog-terminated`；或两路都 `await-exit` 留下双记录。条目在一次停止有答案后即删，下一轮照常再问。
 - **pty id 为空**的 run（建行前就崩，`run.ptyId === ''`）不进本节：没有可指名的进程，仍按 §4.5 既有分支处理。
