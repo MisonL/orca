@@ -179,6 +179,55 @@ describe('StewardSuggestionsPane', () => {
     expect(screen.queryByText(/Dismissed/)).toBeNull()
   })
 
+  // Review R2 (batch 96): the two reads are independent on purpose, and independence is only
+  // proven when the dismissed read fails *after* the open list has landed — a same-tick failure
+  // is overwritten by the later open write and discriminates nothing.
+  it('a rejected dismissed read landing late leaves the open list standing', async () => {
+    listDismissedSuggestions.mockImplementation(
+      () =>
+        new Promise<StewardListDismissedSuggestionsResult>((_resolve, reject) => {
+          setTimeout(() => reject(new Error('channel closed')), 30)
+        })
+    )
+    const onReadFailed = vi.fn()
+    render(
+      <StewardSuggestionsPane
+        refreshKey={1}
+        projectName={projectName}
+        onStart={onStart}
+        onReadFailed={onReadFailed}
+      />
+    )
+    expect(await screen.findByText('flake in build')).toBeTruthy()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.queryByText('flake in build')).toBeTruthy()
+    expect(screen.queryByText(/Dismissed/)).toBeNull()
+    expect(onReadFailed).not.toHaveBeenCalled()
+  })
+
+  it('an error-result dismissed read landing late leaves the open list standing', async () => {
+    listDismissedSuggestions.mockImplementation(
+      () =>
+        new Promise<StewardListDismissedSuggestionsResult>((resolve) => {
+          setTimeout(() => resolve({ error: { code: 'steward_ledger_unreadable' } }), 30)
+        })
+    )
+    const onReadFailed = vi.fn()
+    render(
+      <StewardSuggestionsPane
+        refreshKey={1}
+        projectName={projectName}
+        onStart={onStart}
+        onReadFailed={onReadFailed}
+      />
+    )
+    expect(await screen.findByText('flake in build')).toBeTruthy()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.queryByText('flake in build')).toBeTruthy()
+    expect(screen.queryByText(/Dismissed/)).toBeNull()
+    expect(onReadFailed).not.toHaveBeenCalled()
+  })
+
   it('shows the empty copy and advances the seen anchor', async () => {
     listSuggestions.mockResolvedValue({ suggestions: [] })
     render(<StewardSuggestionsPane refreshKey={1} projectName={projectName} onStart={onStart} />)
