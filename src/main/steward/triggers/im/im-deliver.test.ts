@@ -225,6 +225,24 @@ describe('deliverImEvent', () => {
     })
   })
 
+  it('ends a blocked message quote on a whole character, not half of one', async () => {
+    const context = input()
+    const astral = '\u{1F600}'
+    // The card quote cuts the incoming text at 80 units. Placing an astral character on that line
+    // means a cut by units alone writes half a character into the note a person reads.
+    const message = event({
+      from: { kind: 'feishu-open-id', value: 'ou-2' },
+      text: `${'x'.repeat(79)}${astral}${'y'.repeat(40)}`
+    })
+    expect(await deliverImEvent(context, message)).toBe('blocked')
+    const note = context.store
+      .listProjectEvents('p1')
+      .find((row) => row.kind === 'decision-pending')
+    const detail = String(JSON.parse(note?.payload ?? '{}').detail)
+    expect(detail).toContain(`IM 消息「${'x'.repeat(79)}」到了`)
+    expect(() => encodeURIComponent(detail)).not.toThrow()
+  })
+
   it('does not let a different principal kind borrow an allow-list entry', async () => {
     const context = input()
     const message = event({ from: { kind: 'dingtalk-staff-id', value: 'ou-1' } })

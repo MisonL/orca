@@ -1,5 +1,6 @@
 import { runProcess } from '@orca/process-host'
 import type { AcceptanceConclusion, RouterTrigger } from '../../../shared/steward-m3-types'
+import { sliceAtCodeUnitLimit } from '../../../shared/surrogate-safe-text-slice'
 import { resolveClaudeCommand } from '../../codex-cli/command'
 import type { StewardRun } from '../ledger/types'
 import type { RunEvidence } from './evidence'
@@ -100,12 +101,16 @@ export function draftPlanPrompt(request: { text: string }): string {
   ].join('\n')
 }
 
-/** One criterion on one line, short enough that it cannot carry a whole instruction as one item. */
+/**
+ * One criterion on one line, short enough that it cannot carry a whole instruction as one item.
+ * The cut lands on a character boundary: half of an astral character reaching the judge as a
+ * replacement glyph would misreport what the task row said.
+ */
 function criterionLine(criterion: string): string {
   const flat = criterion.replaceAll(/\s+/gu, ' ').trim()
   return flat.length <= EVIDENCE_EXCERPT_CHARS
     ? flat
-    : `${flat.slice(0, EVIDENCE_EXCERPT_CHARS)}…(truncated)`
+    : `${sliceAtCodeUnitLimit(flat, EVIDENCE_EXCERPT_CHARS)}…(truncated)`
 }
 
 /** The prompt one acceptance asks for, with the evidence the judge is allowed to read. */
@@ -147,7 +152,7 @@ export function acceptancePrompt(evidence: RunEvidence, required: string[]): str
 function excerpt(text: string): string {
   return text.length <= EVIDENCE_EXCERPT_CHARS
     ? text
-    : `${text.slice(0, EVIDENCE_EXCERPT_CHARS)}\n…(truncated)`
+    : `${sliceAtCodeUnitLimit(text, EVIDENCE_EXCERPT_CHARS)}\n…(truncated)`
 }
 
 /**

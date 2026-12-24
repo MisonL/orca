@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto'
 import type { RouterTrigger } from '../../../../shared/steward-m3-types'
 import type { StewardImConnection } from '../../../../shared/steward-settings-types'
+import { sliceAtCodeUnitLimit } from '../../../../shared/surrogate-safe-text-slice'
 import { emitStewardChanged } from '../../ledger/change-notifier'
 import type { LedgerStore } from '../../ledger/store'
 import type { StewardTriggerRow } from '../../ledger/store-triggers'
@@ -309,6 +310,9 @@ function summaryOf(text: string): string {
   return text.trim() === '' ? '(empty IM message)' : text.trim()
 }
 
+/** How much of the incoming message a blocked-delivery card quotes (batch-98: cut on a boundary). */
+const BLOCKED_QUOTE_UNITS = 80
+
 /** One card per project per reason: a misconfigured chat must not write a card per message. */
 function reportBlocked(
   projectId: string,
@@ -322,7 +326,7 @@ function reportBlocked(
     kind: 'decision-pending',
     dedupeKey: `im-blocked:${projectId}:${reason}`,
     payload: JSON.stringify({
-      detail: `IM 消息「${text.slice(0, 80)}」到了，但没有派发（原因：${reason}）。`
+      detail: `IM 消息「${sliceAtCodeUnitLimit(text, BLOCKED_QUOTE_UNITS)}」到了，但没有派发（原因：${reason}）。`
     }),
     at: input.now()
   })

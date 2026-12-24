@@ -83,7 +83,7 @@ function installHostDouble(): void {
 
 vi.mock('../../codex-cli/command', () => ({ resolveClaudeCommand: () => claudeCommand.path }))
 
-import { createRouterSession } from './router-session'
+import { acceptancePrompt, createRouterSession } from './router-session'
 
 const project = { p1: '/w/project-one', p2: null as string | null }
 
@@ -470,6 +470,31 @@ describe('createRouterSession', () => {
     expect(line).not.toContain('\n')
     expect(line?.length).toBeLessThanOrEqual(4_000 + '- …(truncated)'.length)
     expect(prompt).not.toContain('y'.repeat(20))
+  })
+
+  it('ends a cut criterion on a whole character, not half of one', () => {
+    // A character outside the basic plane takes two UTF-16 units, placed so the 4,000-unit ceiling
+    // falls inside it. A cut by units alone hands the judge a fragment instead of the worker's words.
+    const astral = '\u{1F600}'
+    const prompt = acceptancePrompt(evidence, [`${'x'.repeat(3_999)}${astral}${'y'.repeat(40)}`])
+    const line = prompt.split('\n').find((candidate) => candidate.startsWith('- xxx'))
+    expect(line).toBe(`- ${'x'.repeat(3_999)}…(truncated)`)
+  })
+
+  it('keeps half of a surrogate pair out of the report excerpt', () => {
+    const astral = '\u{1F600}'
+    const report = {
+      summary: `${'x'.repeat(3_987)}${astral}${'y'.repeat(40)}`,
+      commands: [],
+      risks: ''
+    }
+    const json = JSON.stringify(report)
+    // The fixture itself is what the assertion needs: the pair has to straddle the ceiling.
+    expect(json.charCodeAt(3_999)).toBe(0xd83d)
+    expect(json.charCodeAt(4_000)).toBe(0xde00)
+    const prompt = acceptancePrompt({ ...evidence, report }, ['pnpm test passes'])
+    expect(prompt).not.toContain(astral)
+    expect(() => encodeURIComponent(prompt)).not.toThrow()
   })
 
   it('lets a worker text close the fence early only as an escaped literal', async () => {
