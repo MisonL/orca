@@ -4207,3 +4207,24 @@ state ∈ `finished|failed`、task 行还在、router 派发的、**`runExit(...
 嵌套引号 + zsh 的 `no matches found`（glob 无匹配即报错）会把整条命令打碎——第二次才用 scp 绕开。
 盘上只有 1 个报告目录（`~/orca/workspaces/look-sandbox/look-wt/.orca/steward/reports`，19 个文件），
 且「有报告文件但账本查不到该 run」为 0 条 → 没有孤儿文件，交叉核对可信。
+
+### 顺带查出的一条：look 早就在用 sqlite3 直连管家账本（02:35，登记为 §4.12 D-M5-15）
+
+逐条对过 19 份报告的 `commands`（不是抽查）：
+
+- **12-17 起每一条 look run 都跑过** `sqlite3 -readonly "file:…orca-dev/steward-ledger.db?mode=ro"`，读 `steward_suggestions`、
+  `steward_run_outcomes`、`.tables`、`.schema steward_events`。12-17 那条先用 `substr(run_id,1,8) … state` 查，**exit 1**，
+  改用 `runId`/`status` 就通了——**它靠试错摸我们的表结构**，v16 一改名这些 run 的行为会静默变样。
+- **12-22 那次先试的是** `sh -c 'orca steward suggest --list 2>&1 | head -80'`：`--list` 不存在，CLI 按设计拒绝
+  （`steward-suggest.ts:19-20,91-94`：refusal = exit 2 + 一行 stderr + 不写行），**但 `| head` 把退出码吞成 0**（AGENTS §6 那条坑，
+  agent 自己也踩了）→ 之后改走 sqlite。**归因：CLI 没错，是我们没给「查现有建议」的受支持读。**
+- 权限层的事实也要如实写：**受限模式拦不住读 `~/Library/Application Support`**，8 天连续证据。§4.3 不能读成「agent 碰不到管家状态」。
+- **另有一条好看的自证**：12-11 的 `ea40608b` 那次，look agent 自己就提过建议
+  「每个 look run 写完报告就被 watchdog 杀掉并记为 `failed`，导致同一巡查反复重发」——**正是今晚 D-M5-14 登记的那条缺陷，
+  账本里 12-11 就有原文**，只是它后来 expired 了没人接。这条既说明 look 确实能产出，也说明 §4.10 的处置说明/读回不是装饰。
+- 建议写入的真机时间线：`orca steward suggest --title … --why …` 实际成功写入见于 12-11 → 12-22（exit 0 若干条），
+  **12-23 起再没有真实 suggest，只有 sqlite 读**——最新一条建议行停在 12-22 00:11。是否属回归未定（沙盒自 12-17 起无新提交，
+  「无新发现」是合理解释），**别据此下结论**；要下结论得先按 §4.12 给它受支持的读，再看它还需不需要翻账本。
+
+登记面：§4.12 + A-M5-16（四条判别点，含「端到端要在真机复跑看 commands 里还有没有 sqlite」）+ §7 **Q-M5-8**
+（能不能让 look 看见队列——这是产品裁决，两选一，不拍板就维持现状）。

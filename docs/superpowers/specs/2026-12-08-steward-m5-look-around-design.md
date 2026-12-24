@@ -247,6 +247,22 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   （`watchdog-facts.ts:43-48`：有终止记录一律 `failed`）。今晚那行 `[steward] closed 1 run(s) as finished …` 与同一 run 的 `state=failed` 直接矛盾——
   正处在排查这条 bug 的现场，误导成本最高。**判据**：日志报「实际写进去的状态」，一批 run 的 settled 结果不同就分开计数，别用退出推论冒充落账结果。
 
+### 4.12 look 绕开 CLI 直连账本读（D-M5-15，2026-12-25 真机查出）
+
+- **事实（报告 commands 逐条对过，非抽查）**：12-17 起**每一条** look run 都跑过
+  `sh -c 'sqlite3 -readonly "file:~/Library/Application Support/orca-dev/steward-ledger.db?mode=ro" …'`，
+  读的是 `steward_suggestions`、`steward_run_outcomes`、`.tables`、`.schema steward_events`。
+  12-22 那次先试了 `sh -c 'orca steward suggest --list 2>&1 | head -80'` —— 该 flag 不存在，CLI 按设计**拒绝**
+  （`steward-suggest.ts:19-20,91-94`：refusal 一律 exit 2、一行 stderr、不写任何行），但 `| head` 把退出码吞成 0，
+  于是 agent 之后改走 sqlite 直连。**归因写准：CLI 没做错，缺的是「查现有建议」这条受支持的读**，agent 自己找了路。
+- **同时暴露的一条边界事实**：受限权限模式**拦不住读 `~/Library/Application Support`**（8 天连续证据）。
+  §4.3 若被读成「agent 碰不到管家状态」，那是本节要补的缺口，不是 agent 越权。
+- **危害**：与内部 schema 耦合（12-17 那条 `substr(run_id,1,8) … state` 直接 exit 1，真实列名是 `runId`/`status`，agent 靠试错纠正——
+  下一次 v16 改名，它的行为会静默变样）；且它能拿队列内容去迎合 30 天去重窗口，look 的独立性因此存疑（本批不做裁决，见 §7 Q-M5-8）。
+- **方向（不含产品裁决）**：给 CLI 一条受支持的队列读（打印 `key`/`status`/`createdAt`，取自 store 既有投影，
+  不在 CLI 里硬编码表结构），派发提示词点名「要查现有建议走这条，不得直连账本文件」，并在 §4.3 如实登记今天拦不住读这一事实。
+  **不为 `--list` 放宽 refusal 的 exit 2**——那是它按设计工作。是否**允许** look 看见去重窗口是产品选择，登记为 Q-M5-8 交用户拍板。
+
 ## 5. 验收（每条注明判别点）
 
 - A-M5-1 派发：look 分支 intent = 固定 `restricted` + `readonly` + 模板 goal（判别：把 v3 分支退回项目级派生 → 红）；跳过草拟（draftPlan 调用数 0，判别：删 draftOf 分支 → 记录到一次草拟调用/其抛错路径 → 红）；非 look external 的决策与冻结 v2 逐字节一致（判别：对照冻结副本，不是自己比自己——P2-1）。
@@ -265,6 +281,12 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - A-M5-13 外部文本切口落在字符边界（§4.9 D-M5-13）：三处各一条用例，夹具本身先自证「那个字符正好压在被切的码元上」，否则用例是空转——`criterionLine` 断言进 judge 的那一行等于整字符收口的结果（判别：切口退回 `flat.slice(0, N)` → 该行多出一枚孤立高位代理、断言红）；`excerpt` 断言提示词里既无该增补字符也无半个它（判别：退回 `text.slice(0, N)` → `encodeURIComponent` 抛 `URIError`、断言红）；`reportBlocked` 断言卡面引文为 `IM 消息「…」到了` 且整串良构（判别：退回 `text.slice(0, BLOCKED_QUOTE_UNITS)` → 引文里多出半个字符、断言红）。反向判别：`summaryOf` 的整条消息仍不截（判别：给它加截断 → 任务描述被砍尾，属行为错误，须改判为拒收而非截短）。
 - A-M5-14 **真机生产实证（2026-12-25 00:31 已复验：字段落地，余两条分支仍未实证）**：基线是截至 2026-12-24 深夜，测试机 qdm@10.0.91.217 上 37 条 `watchdog-terminated` 的 payload **全部**只有 `reason`/`detail`，0 条带 `ptyKilled`/`ptyStopVerdict`/`ptyStopReason`（都产自 D-M5-12 装载之前）。**复验结果**：12-25 00:30:15 新增一条 `watchdog-terminated`，payload 为 `{"reason":"look-timeout","detail":"the look was still running after 30 minutes awake","ptyKilled":true}`，属 run `708c1ee7`（00:00:15 起、00:30:17 终）——全库 38 条中 1 条带新字段，即 D-M5-12 装载后的首次生产落地。该形状是**设计如此、不是缺字段**：`stop-and-settle.ts` 的 `stopEvidence` 在 `ptyKilled` 为真时不写 `ptyStopVerdict`（它只描述没杀掉的两种情形），`ptyStopReason` 只在宿主给了原话时才写。**仍未被生产走到的两条分支**：`paneless-pty-stop:*` 的宿主原话（本次 pane 一直在，走的是 `closeTerminal`）与 `unverifiable`/`live` 记录的就地补写（真机至今 0 条此类记录）——它们只有单元证据，**不能凭本条宣布 A-M5-12 全项实证**。装载界：本条产自批次九十七的构建，盒子至今未装载批次九十八的三处切口（按「不单独重启」的登记）。复核方法（留作后续复查）：`sqlite3 "$HOME/Library/Application Support/orca-dev/steward-ledger.db" "select at,payload from steward_events where kind='watchdog-terminated' order by at desc limit 3;"`，按 `payload like '%ptyKilled%'` 分组计数。读结果有两条界：**哨位没触发时根本不会有新记录**（正常结束的 look 不写终止记录），所以「没有新行」只说明这一轮没被停，不能当成「字段没落账」的证据；反过来出现 `unverifiable` 行但没有补写字段，才是真缺陷。同一条重启也会装载批次九十八的三处切口（本批不单独重启）。查库的两条环境界见台账：dev 实例真账本在 `orca-dev/` 而**不是** `Orca/`（后者是空实例），`sqlite3 -readonly` 打 WAL 活库直接报 14、只能普通连接只跑 select。
 - A-M5-15 哨位 kill 必须被评审（§4.11 D-M5-14，范围＝S1″ + 日志）：① **proven-kill 结算之后要出现一次 `run-ended` 提交**，并因此让该 run 有 `report` 事件与结果行（判别：删掉补发 → `958bf9a7` 形态的用例独红，即报告在盘、账本零证据；判别：真退出事件随后到达 → 触发 id 自 dedupe，结果行仍只有一条、状态不被二次改写，断言 outcome 行数 1 的用例守住）。② **只有证明进程死了的停止才补发**：`live` 与 `unverifiable` 两支一律不补（判别：给 `unverifiable` 也补发 → 「该支不提交」的用例红；这条钉的是 `reconcile-unjudged.ts:94-127` 的「有可证退出才谈 run-ended」不变量，别为了让用例好看去放宽它）。③ **普适，不只 look**：普通 worker run 被哨位 kill 同样要补发（判别：把补发写在 look 分支里 → 非 look 的那条用例红）。④ **日志说真话**：`closed N run(s) as <state>` 打的是实际写入的状态——造「有终止记录、退出码 0」的 run，断言行里是 `failed` 不是 `finished`（判别：改回 `runStateForExit` 的推论值 → 该断言红而账本仍 `failed`，正是 12-25 真机看到的矛盾）。⑤ 边界不动：cap 仍只管「活着多久」（判别：让补发参与成败判定 → §4.5 的用例红）；D-M5-12 三字段仍不参与判定（判别：某处把 `ptyKilled` 读成补发条件 → 该断言红）。⑥ **不给历史 run 补退出事实**：`runExit` 读不到进程事实的旧 run 照旧 `skipped`（判别：把 watchdog 记录当退出兜底塞进 `runExit` → 「仍 skipped」的用例红——这条防的是拿 10 天前的旧账凑出「已修」的假象）。 ⑦ **补发的适用面只到「结算后没有结果行的 run」**：已有结果行的（`bddd8b46` 的报告晚到形态）不在本批，实现若顺手给它们重发同一 id 触发，必须让「只评审一次、结果行仍一条」的用例变红。
+
+- A-M5-16 look 不再直连账本（§4.12 D-M5-15）：① 新读通道**只读且不参与任何判定**——删掉它，suggest 与结算行为不变
+  （判别：让某条判据读它 → 断言判据与它无关的用例红）。② 列名取自 store 的既有投影，CLI 内不出现表结构字面量
+  （判别：在 CLI 里硬编码 `runId`/`status` → 「改名后仍能读」的用例红）。③ 既有 refusal 口径不动：未知 flag 仍 exit 2 且写 0 行
+  （判别：为 `--list` 放行成 exit 0 空输出 → 该回归用例红）。④ **端到端判别**：改完派发提示词后在测试机复跑一轮 look，
+  报告 `commands` 里不再出现 `sqlite3` 直连 `steward-ledger.db`；**做不到就如实记「未复排 + 原因」，别拿单测冒充端到端**。
 
 ## 6. 改动面（如实的加性扩展清单）
 
@@ -295,6 +317,8 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 **远端投影**：v1 不跨远端（不登记新表白名单、不加 DTO——P3-3 如实声明，而不是「按既有权登记」）。
 
 ## 7. 开放问题（需用户拍板）与降级出口
+
+- Q-M5-8 look 能不能看见建议队列（判据与真机证据见 §4.12 D-M5-15）：今天的实情是它**已经在通过 sqlite 看**了。拍板两选一：① 给一条受支持的只读（本稿 §4.12 的方向，承认「看见队列」是设计的一部分，代价是 look 会迎合去重窗口、重复发现可能被它自己压掉）；② 不给读、并在提示词里禁止直连账本，接受「agent 仍可能翻到文件路径」这一现实（权限层今天拦不住）。不拍板则维持现状：无受支持读、agent 自行直连、schema 一改名行为就静默变样。
 
 - Q-M5-1 cadence 与默认开：建议默认关、开启后每天 1 次。
 - Q-M5-2 展示位置：Steward 页「四处看看」区；接班会是否加「建议 N 条」一行（需新视图字段，P3-3）。
