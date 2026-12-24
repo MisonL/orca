@@ -1,5 +1,7 @@
 # Steward 建议的处置说明（schema v15）— 实现计划
 
+> **状态（2026-12-24）：已执行完毕并收口。** 第九十六批行内执行（提交 `10aec6c97c..974e054c32`，台账与评审报告见 `.superpowers/sdd/2026-11-15-steward-m4/`）；下方复选框按仓库惯例不逐条回勾，以台账与 git 历史为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task (this run executes inline). Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 让人驳回 look 建议时能附一句「为什么不」，落进账本（v15 加列 `resolutionNote`），并能在建议区读回。

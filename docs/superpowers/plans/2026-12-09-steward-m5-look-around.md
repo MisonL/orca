@@ -1,5 +1,7 @@
 # Steward M5「四处看看」实现计划
 
+> **状态（2026-12-24）：已执行完毕并收口。** 第九十四批按 executing-plans 行内执行（提交 `12b75a8..3c055f23`），后续批次 95/96 的评审修复与建议处置说明同见程序级台账 `.superpowers/sdd/2026-11-15-steward-m4/progress.md`；下方复选框按仓库惯例不逐条回勾，以台账与 git 历史为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 按冻结的 v0.5 设计稿实现 M5 只读「四处看看」：daily 只读巡查 → 建议进账本 → 连败熔断，全链路不改既有非 look 行为。
