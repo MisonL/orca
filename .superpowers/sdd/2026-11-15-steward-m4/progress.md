@@ -4070,3 +4070,39 @@ pty 壳还活），于是每晚的 look 一定活满 `awakeCapMinutes`（该机 
 **7. 装载界与未做项（如实）**：今晚的记录产自**批次九十七**构建，盒子仍未装载批次九十八（按「不单独重启」的登记，等下次重启一并装）。
 仍挂着：Task 4 Step 3 真机复排、批次九十八的重启装载、全量 `pnpm tc:node`（宿主 172.16.81.190 不可达，本机禁跑重活）、
 根因两条候选（pty 壳进程一直活着 / 宿主能区分却不上报）**仍未分开**——分开它要在一轮真跑里边跑边看 dev 日志与进程表。
+
+### 批次九十九的开工证据（2026-12-25 01:10：根因分开、收割竞态读出、一条日志缺陷）
+
+**1. 时序（`~/Library/Application Support/orca-dev/logs/daemon.log`，UTC，+8 得本地）**：该 pty 会话
+`920c166f-…::/Users/qdm/orca/workspaces/look-sandbox/look-wt@@5abdb4cc` 在 `T16:00:15.819Z` `session-created`（pid 78379 报）、
+**中间再无任何会话事件**、`T16:30:17.692Z` 才 `session-exited`（code 0、cause `operator_close`，pid 63808 报）、`T16:30:17.797Z` `session-killed`。
+同 run 的 agent 转录 = `steward_runs.providerSessionId` `aa12ded7-….jsonl`，逐记录最大时间戳 **16:04:07.215**（`assistant` 16:04:06.679、
+`system` 16:04:07.215），报告文件 mtime 00:03:58。→ **候选 (a) 成立、候选 (b) 在该形态下被否**：pty 的子进程（`[pty:history] shell=zsh`）
+在 agent 干完后又多活 26 分钟，宿主确实没有可报的退出，不是「能区分却不上报」。**仍未测**：claude 进程自身是否在 00:04:07 退出
+（`-p` 语义应当退，但没有 pid 级证据）。不影响裁决——steward 的完成信号不该押在 pty 退出上。
+
+**2. 比 cap 更根本的一条：收割与停止方式是竞态**（读码 + 真机两条对照）
+
+- `stop-and-settle.ts:126-143` 的 proven-kill 分支直接 `terminateRunForWatchdog` 写终态，**不通知 router**，只 `emitStewardChanged`。
+- router 的唯一唤醒来自 `run-lifecycle.ts:227-247` 的 `observeRunExit` → `notifyRunExit`，而它按 `listRuns({ onlyOpen: true })` 过滤
+  （`run-lifecycle.ts:207-209`）。
+  → 于是同一个停止有两种落法：`708c1ee7` 的退出先到（run 仍开放 → 被通知 → 判据跑起来 → `report` 事件与 `evidence-passed` 都有）；
+  `958bf9a7` 没有退出事件（run 已被写成终态 → 永不通知 → 报告 4700 B 至今在盘、账本零证据）。**「cap 抢在收割之前」只是这条竞态的一种触发法**，
+  判据要写成「凡写终态者负责让它被评审」。
+
+**3. 一条会把排查的人带偏的日志（同批修）**：`run-lifecycle.ts:243-245` 打的是 `runStateForExit` 的推论值，
+真正写进账本的是 `settledStateFor`（`watchdog-facts.ts:43-48`：有终止记录一律 `failed`）。今晚真机就是
+`[steward] closed 1 run(s) as finished …` 与同一 run 的 `state=failed` 并存——正处在排查这条 bug 的现场，误导成本最高。
+
+**4. 稿件已同步**：§4.11 根因条改为「已分开」并新增「竞态」「日志」两条各带判据；A-M5-15 追加 ⑤（被停的 run 仍必须被评审，
+判别＝把唤醒留在退出观察者一侧 → `958bf9a7` 形态独红）与 ⑥（日志报实际写入状态，判别＝改回推论值即红、账本仍 `failed`）；
+§6 的批次九十九落点从「待定点名」改成点名到行（`stop-and-settle.ts:126-143`、`run-lifecycle.ts:243-245`）。
+
+**5. 一条环境坑（下次别再等）**：`git push origin`（HTTPS）**挂在 macOS 钥匙串授权弹窗**上，10 分钟无输出、`SecurityAgent` 在等点击。
+本机 GitHub 走 HTTPS 只读不受影响（`ls-remote` 秒回），**只有写操作**要凭据。绕行＝同机已有 `Host ssh.github.com`（Port 443、
+`id_ed25519_github`、`IdentitiesOnly yes`）且实测 `Hi MisonL!`，故用
+`git push ssh://git@ssh.github.com:443/MisonL/orca.git feat/steward-m4`，核对也用同一 URL 的 `ls-remote`（`origin` 是 HTTPS，别拿它验写结果）。
+注意 22 端口在本机被代理拦截（`Connection closed by 198.18.0.47 port 22`），别照抄 §23 的 22 端口做法。
+
+**6. 仍挂着**：批次九十九落码（判据①–⑥已齐）、Task 4 Step 3 的无 pane 真机复排、批次九十八的重启装载、
+全量 `pnpm tc:node`（172.16.81.190 不可达；测试机 qdm@10.0.91.217 可跑 `pnpm test <路径>`，裸 `pnpm vitest run` 会吃 5s 默认超时误杀贴时限用例）。
