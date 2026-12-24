@@ -4179,7 +4179,7 @@ S1/S2 不依赖这条，但 S3 的可行性依赖，所以别照注释设计，�
 ### 批次九十九的落点在 02:10 换掉了（F1/F2 作废，改成 S1″）
 
 读到 `reconcile-unjudged.ts:94-127`：boot 的补偿扫描本来就给「ended 但没评审」的 run 重发 `run-ended`，四道门是
-state ∈ `finished|failed`、task 行还在、router 派发的、**`runExit(...) !== null`**（第 95 行注释：`run-ended` 只描述「进程有可证的结束」）。
+state ∈ `finished|failed`、task 行还在、router 派发的、**`runExit(...) !== null`**（第 57 行注释（`ENDED_RUN_STATES` 上方）：`run-ended` 只描述「进程有可证的结束」）。
 `958bf9a7` 卡在第 4 道——哨位 kill 只留 `watchdog-terminated`，从没写退出事实 → 永远 `skipped` → **任何 boot 都不会补评审它**。
 
 于是：**不必起规则表 v4，也不必造第二套判据编排。**proven-kill 本身就是「进程已死」的证明，结算后由手里已有 `submit` 的调用方

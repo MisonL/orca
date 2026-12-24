@@ -229,7 +229,7 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   - **落点已定（02:10 读到 `reconcile-unjudged.ts` 后推翻上面的 F1/F2 二选一）**：boot 的补偿扫描
     `reconcileUnjudgedRuns` 本来就为「结束了却没被评审」的 run 重发 `run-ended`，但它有四道门
     （`reconcile-unjudged.ts:94-127`）：state ∈ `finished|failed`、task 行还在、是 router 派发的、
-    **且 `runExit(store, run.id) !== null`——第 95 行注释写死「the only ones a `run-ended` trigger describes」是「进程有可证的结束」**。
+    **且 `runExit(store, run.id) !== null`——第 57 行注释（`ENDED_RUN_STATES` 上方）写死「the only ones a `run-ended` trigger describes」是「进程有可证的结束」**。
     `958bf9a7` 卡在第 4 道：哨位 kill 只留下 `watchdog-terminated`，从没写过退出事实 → 扫描 `skipped` → **它在任何一次 boot 都不会被补评审**。
     所以本批不必起规则表 v4、也不必有第二套判据编排：**proven-kill 已经证明进程死了，那正是一个进程事实**，
     结算之后由调用方（watchdog 的 `act` / look pass，它们手里已有 `submit`）**替这条 run 补发一个 `run-ended` 触发**即可——
