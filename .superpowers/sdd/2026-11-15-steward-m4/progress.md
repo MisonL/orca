@@ -4106,3 +4106,31 @@ pty 壳还活），于是每晚的 look 一定活满 `awakeCapMinutes`（该机 
 
 **6. 仍挂着**：批次九十九落码（判据①–⑥已齐）、Task 4 Step 3 的无 pane 真机复排、批次九十八的重启装载、
 全量 `pnpm tc:node`（172.16.81.190 不可达；测试机 qdm@10.0.91.217 可跑 `pnpm test <路径>`，裸 `pnpm vitest run` 会吃 5s 默认超时误杀贴时限用例）。
+
+### 这条竞态的历史发生率（2026-12-25 01:20，真机 38 个被停 run 全量，不是抽样）
+
+按「有无 `report` 事件 × 有无结果行」分组（`steward_events.kind='watchdog-terminated'` 的 run 全集）：
+
+| 结果行            | `report` 事件 | 条数  | 怎么读                                                                              |
+| ----------------- | ------------- | ----- | ----------------------------------------------------------------------------------- |
+| `failed`          | 无            | 21    | 判据跑到了、结论是没交付——agent 在哨位前根本没写报告，**别读成证据被抹**            |
+| `evidence-passed` | 有            | 9     | 通过；这 9 条的 `failed` 事件都带 `source:"pty-exit"`，即都是「退出先到」才被读到的 |
+| `failed`          | 有            | 5     | 报告交了，验收没过                                                                  |
+| `not-verified`    | 有            | 1     | 报告交了，判据不足                                                                  |
+| **无**            | 无            | **1** | `958bf9a7`——报告 4700 B 在盘（12-24 00:03:50），账本零证据                          |
+| **无**            | 有            | **1** | `cfb5aa69`——报告 5978 B 在盘（12-14 16:57:48），**收割了但没有结果行**              |
+
+结论两句：① 「整轮产出没被读」确实发生 **2 次**，量级不足以推翻批次九十九（9 次通过全靠时序侥幸，不是设计），但也说明它不是天天吞；
+② `cfb5aa69` 是**第二种形态**（有 `report` 事件、无结果行），机制未核，**别并入竞态一并宣布**，批次九十九落地时单独查它。
+§4.11 的代价条已带这张分布表（同一口径），措辞上把 21 条明确写成「没交付」而不是「被抹」，防后来者误读。
+
+### 今晚这两次推送的如实交代（教训，别略过）
+
+- **第一次（HTTPS）我误判并杀掉了自己的进程**：`git push origin` 静默 10 分钟、远端 tip 未变，我看到 `SecurityAgent` 在跑就归因为「钥匙串弹窗挂住」，
+  把 49454 及其子进程 kill 了。但本仓是浅克隆 + `blob:none`，push 本身就要几分钟（这条已写在记忆 `steward-m5-look-around-design` 的新坑 ①：**判定要看退出码与
+  `ls-remote` 同时到手**）。我当时既没等到退出码，也没核那次 `SecurityAgent` 是不是同机另一个会话（`pve-ci`/huggingface 的推送）触发的。**没有证据说明它在等弹窗。**
+- **第二次（SSH:443）失败，却被我读成成功**：输出是 `Connection to ssh.github.com closed by remote host` / `send-pack: unexpected disconnect` /
+  `fatal: the remote end hung up unexpectedly`，而我写的 `echo "push_exit=${PIPESTATUS[0]:-$?}"` 在 zsh 里取到的是**管道末端 `tail` 的 0**——
+  正是记忆 `shell-pipe-masks-exit-code` 记的那条，同一个坑我今晚第二次踩。核对 `git ls-remote` 才发现远端仍是 `8deb5b7955`。
+- **处置**：改用「输出写文件 → 单独取 `$?` → 再 tail」的口径重推，且**推送成功只认 `ls-remote` 的 tip 等于本地 HEAD**。
+  本机 GitHub 走 22 端口被代理拦（`Connection closed by 198.18.0.47 port 22`），`ssh.github.com:443` 认证可用但 send-pack 断，HTTPS 是当前唯一走通过的路径。
