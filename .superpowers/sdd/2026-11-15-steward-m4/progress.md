@@ -4154,3 +4154,24 @@ pty 壳还活），于是每晚的 look 一定活满 `awakeCapMinutes`（该机 
 S1/S2 不依赖这条，但 S3 的可行性依赖，所以别照注释设计，先读实际 spawn 形状。
 
 **A-M5-15 已按 S1/S2 重写成 ①–⑦**（每条带判别点；②的判别点专门钉住「不走 watchdog 通道」＝出现 `watchdog-terminated` 即红）。
+
+### 落码前的两条硬约束与一次基线（2026-12-25 02:00）
+
+**基线（测试机 `qdm@10.0.91.217`，`~/orca` 检出 `cf8e2710`）**：批次九十九要碰的五个文件
+（`look-pass.ts`/`stop-and-settle.ts`/`run-lifecycle.ts`/`watchdog-facts.ts`/`evidence.ts`）**本机与盒子逐字节相同**（shasum 前 12 位一致），
+所以盒子是有效测试宿主。跑 `pnpm test` 三组全绿：`src/main/steward/look` 3 文件 exit 0、`src/main/steward/watchdog` 3 文件 exit 0、
+`src/main/steward/run-lifecycle.test.ts` 1 文件 exit 0。**坑（第一次白跑）**：`ssh` 的非登录 shell PATH 里没有 pnpm（exit 127），
+`zsh -lc` 也没有；pnpm 在 `/Users/qdm/.local/node/bin`，只有 `-i` 交互式 shell 才带上——跑测试要么显式 export PATH，要么 `zsh -ic`。
+
+**约束一：S1 的「复用今天那套判据」不成立**，读码发现判据绑在 `run-ended` 触发上（`snapshot.ts:42` 只在 run-ended 时调 `snapshotOf`），
+而规则表是冻结的（§6 的 v2 冻结 + 「v3 不新增规则名」）。给仍在飞的 run 造 `run-ended` 会烧掉它的 origin claim。→ 落点分叉成 **F1**（起 v4 加
+`look-report-ready` 触发，干净但要过版本冻结纪律、动判据主干）与 **F2**（look 侧独立完成通路，不碰规则表，代价是判据编排出现第二处）。
+**已写回 §4.11 要求落码前单独定**，不许在实现中途随手挑。
+
+**约束二：S3 不是「加个 `exec`」那么轻**。`extractAgentLaunchCommand`（`agent-command-line-intent.ts:11-25`）只剥 `sleep N && `，**不剥 `exec`**
+→ `resolveLaunchedAgent`（`runtime-agent-launch-resolution.ts:104-113`）对带 exec 的行认不出 agent（pane 识别与 headless one-shot 识别都落空，
+只剩 `plannedAgent` 兜底），宿主对这条 pane 的会话语义（composer / headless 判定）会跟着变。→ S3 更适合写成给上游的形状。
+**顺带在码面确认了根因**（不再只是时序推断）：`agent-command-line-intent.ts:13-14` 注释「the shell still receives the complete command」——
+宿主就是把整条命令交给一个活着的壳，壳是 pty 子进程。
+
+**推送**：五个提交全部上去，远端 tip `a52ac0e3c9` = 本地 HEAD = 本地 main。凭据走 `gh auth token` 的一次性 credential helper（不落命令行）。

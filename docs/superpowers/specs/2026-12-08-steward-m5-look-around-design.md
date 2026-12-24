@@ -193,8 +193,13 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   **那句注释的矛盾已读清**：`dispatch-plan.ts:62-71` 写「top-level `command` is what the host spawns」是**措辞不准**——`startupCommandDelivery` 的取值是
   `'fast' | 'shell-ready'`（`shared/agent-launch/startup/codex-startup-delivery.ts:4`），**两者都是把命令投递进一个已起的交互壳**，差别只在等不等壳就绪。
   于是 pty 的子进程是 zsh、agent 是孙子进程，与真机时序一致：agent 退 → 壳回到提示符 → pty 一直活到 pane 被关。
-  S3 的具体落点因此是**在 argv 前加 `exec`**（账本里 `launchCommand` 的 `'claude'` 本就是带引号的命令词，加 `exec` 不改引号口径），
-  但**动手前要在真机验一次**：加 exec 后 agent 退出是否立刻产生 `session-exited(cause: exited, code 0)`、以及 Orca 的 agent 会话跟踪/prompt 就绪判定是否受影响。
+  S3 的具体落点是**在 argv 前加 `exec`**，但读码给它加了一条硬约束：`extractAgentLaunchCommand` 只剥 `sleep N && ` 前缀
+  （`agent-command-line-intent.ts:11-25`），**不剥 `exec`** → 带 exec 的派发行在 `resolveLaunchedAgent` 里认不出 agent
+  （`runtime-agent-launch-resolution.ts:104-113`：`resolveLaunchCommandPaneAgent` 与 headless one-shot 识别都落空，只剩 `plannedAgent` 兜底），
+  宿主对这条 pane 的会话语义（composer / headless 判定）会跟着变。**因此 S3 不只是「加个词」，它动的是上游的会话识别——更应当写成给上游的形状**。
+  另有一条同时确认下来的事实：`agent-command-line-intent.ts:13-14` 的注释「the shell still receives the complete command」，
+  即**宿主是把整条命令交给一个活着的壳**，壳是 pty 子进程——这是本条根因在码面上的落点，不再只是时序推断。
+  若仍要试，**动手前要在真机验一次**：加 exec 后 agent 退出是否立刻产生 `session-exited(cause: exited, code 0)`、以及 Orca 的 agent 会话跟踪/prompt 就绪判定是否受影响。
 
 - **收割与停止方式是竞态，输的一方可整轮不被评审（读码 + 真机两条对照）**：`stopAndSettle` 的 proven-kill 分支直接 `terminateRunForWatchdog` 写 `failed`
   （`stop-and-settle.ts:126-143`），**自己不再叫醒 router**；router 的唯一唤醒来自 `observeRunExit` → `notifyRunExit`，而它按 `listRuns({ onlyOpen: true })` 过滤
@@ -215,6 +220,11 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   - **预答评审必问的一条**：S2 写 `finished` 时壳进程可能还活着，这与 C-M4-22 的「stopped ≠ dead，别把活体当已停再放替补」冲突吗——不冲突。该不变量防的是
     **同一任务上再放一个替补 worker**；look 的替补由 §4.6 的在飞闸与单轮串行挡住（同一时刻只有一个 look run 在飞），且 S2 紧接着关掉它的终端、不留活体。
     写 `finished` 的依据是**验收证据已通过**，不是「进程消失了」。
+  - **落点仍有一条未决（01:55 读码撞出来的，别当已定）**：S1 想「复用今天 run-ended 那套收割+判据」，但那套机器**绑在 `run-ended` 触发上**
+    （`snapshot.ts:42` 只在 run-ended 时调 `snapshotOf`），而规则表是**冻结的**（§6：v2 冻结、v3 不新增规则名——评审 P2-1/P3-5）。给一个仍在飞的 run
+    造 `run-ended` 触发会烧掉它的 origin claim、还可能被 runner 的终态检查挡下。于是两条路：**F1** 起规则表 v4，加一条 `look-report-ready` 触发走既有结算
+    （干净，但要先过 §6 的版本冻结纪律，动的是判据主干）；**F2** 在 look 侧做一条独立完成通路（写 `report` 事件 + 调既有 judge 函数 + 按结果结算），
+    不碰规则表，代价是判据编排出现第二处、与 router 那条要长期对齐。**这条要在落码前单独定并写回本节**，别在实现中途随手挑。
   - 不动的东西：§4.5 的单轮上限语义（它管「活着多久」，不管「多久算完」；S1/S2 只在报告存在时生效，cap 仍是兜底）；§4.6 的连败与闸位；
     D-M5-12 三字段仍是描述不是判据；不重排 `stop-and-settle` 的三条出口。本批新增的完成信号只有「报告已落盘 + 判据通过」一条。
 
