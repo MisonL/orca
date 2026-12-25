@@ -4503,3 +4503,49 @@ Q-M5-2/3/6/7/8 归用户拍板、上游同步与签名发布机归 owner。
 
 要收的证据（A-M5-15）：12-26 00:00 的 look 被哨位证明杀掉后，(a) 恰有一条 `run:…:cause:watchdog-terminated` 的 decision，
 (b) 该 run 有结果行，(c) 报告在盘则有 `report` 事件，(d) 残余 ③ 查询增量 0。
+
+### A-M5-15 真机复排复查（2026-12-26 00:20–00:45，测试机 qdm@10.0.91.217）
+
+先说结论：**12-26 00:00 的 look 被哨位证明杀掉了（`ptyKilled:true`），也被评审了恰好一次**——但那条 `run-ended` 判定的尾巴是宿主的
+`cause:operator_close`，**不是** `cause:watchdog-terminated`。原因不是补发坏了，而是**我前一天写的复查判据 (a) 把「补发独有的一支」
+当成了「任何 proven-kill 都会走的一支」**；稿里 A-M5-15① 的原文（「结算之后要出现一次 `run-ended` 提交」）今天是**成立**的。
+
+四项逐条（全程只读：`sqlite3 "file:…?mode=ro" < /tmp/am515-*.sql`，脚本留在盒子上）：
+
+| 判据                                                                        | 实际                                             | 依据                                                                                                                                         |
+| --------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| (a) 有 `cause:watchdog-terminated` 的 decision，且该 run 只一条 `run-ended` | **半成立**：条数恰为 1（满足），尾巴不是补发那个 | `WDT_TAIL_DECISIONS_ALL=0`（全库计数）；唯一一条 `run:<uuid>:<ptyId>:cause:operator_close`，rule `accept-report`、verdict `accept`、00:06:49 |
+| (b) 该 run 有结果行                                                         | 成立                                             | `evidence-passed` / `auto` / 00:06:49，evidence「the run ended and left a report to settle against its evidence」                            |
+| (c) 报告在盘则有 `report` 事件                                              | 成立                                             | 一条 `report`，00:06:22                                                                                                                      |
+| (d) 残余 ③ 查询增量 0                                                       | 成立                                             | `killed_no_outcome` 仍是同两条（`cfb5aa69`、`958bf9a7`），今天这条有结果行、没进集合                                                         |
+
+时序与码面逐条对上了（不是推断）：`started` 00:00:20（decisionId 21190）→ 17 条 `command`（00:00:46–00:02:49，非静默支）
+→ `watchdog-terminated` 戳 00:06:20、payload `{"reason":"look-timeout","detail":"the look was still running after 5 minutes awake","ptyKilled":true}`
+→ `failed` 事件 00:06:22，payload 带 `source:"pty-exit"`、`code:0`、`cause:{kind:"operator_close"}` → 判定与结果行 00:06:49。
+旧日志 `/tmp/orca-dev-20261225b.log:396`：`[steward] closed 1 run(s) as failed after pty …@@089a575b exited with code 0 (operator_close)`
+——**这条只数真正被它关掉的 run**，所以退出落地那刻 run 仍开放。
+
+机制读码（三处，逐处核过）：
+
+1. `stopAndSettle` 的 proven-kill 分支在 `await stop()` **之后**才 `terminateRunForWatchdog`，哨位记录的戳却是本轮巡检的 `now`
+   （`watchdog-scan.ts` 的 `at: input.now`）——所以「戳 00:06:20 的记录」可以晚于 00:06:22 的退出写入。
+2. `store-watchdog-writes.ts:32-43`：已终态的 run **保留原状态**、`settled:false`，而卡只在 `settled` 时写——这解释了账本里
+   **没有** `note` 行（近 4 小时 note/stalled/interrupted 全 0），与 `look-pass.ts:121-122` 那句「退出先到时跳过说明卡」一致。
+3. `reaskKilledRun` 第一道门 `runExit(store, run.id) !== null` → 退出已进账 → 界住补发，于是没有第二条判定。
+   **这正是 §4.11 末段「36 条在结算后约 2.1 秒才到 → 补发被界住」那一形，第一次在装载补发的构建上被真机复现**——以前只是历史账的统计推断。
+
+所以 S1″ 在真机上**独有**的一支，就是 §4.11 点名那 2 条的形态：哨位杀了、退出事实从来没进账。今天这台机器给不出这一形
+（daemon 2 秒即报退出）。要造它必须让 pane 先没、pty 还活着 = plan 里 Task 4 Step 3 那条未完成的复排。
+**顺带纠正该步骤的一处错误**：它写「`awakeCapMinutes` 临时设 1」——`lookAwakeCapMinutesOf` 把 profile 的 cap 夹在 [5,60]
+（`look-stall.ts:15,31-34`），1 会读成 5，设 1 不会更快。
+
+顺带取到一条 A-M5-16 的真机事实：这一轮 look 的 17 条命令里**有 4 条直接 `sqlite3 -readonly` 读本账本**（00:01:51–00:02:29，
+查 `steward_run_outcomes`/`steward_events`），另有 `orca steward ledger show 958f9716…`。即「look 拿直连账本当工作面」在这台机器上是**常态**，
+不是偶发；Q-M5-8 那条 owner 决策（给一条受支持的读，还是在提示词里禁直连、承认权限层挡不住）因此更该早定。
+
+**还原与现场**（用户已批准的只有降 cap 那次重启；本次还原是执行既定收尾，未再动别的）：
+`sh /tmp/restore-look-cap.sh` → 「已停 runner 72010」→ `set-cap-b95r2.mjs 5 30` 回 `ok:true / docRevision 512 / metaRevision 512 / hasNew:true / hasOld:false`
+→ 重启。读回 `awakeCapMinutes=30, cadence=daily, enabled=1`；新 runner 34209 → sh 34211 → 34226 → Electron 34348（我这条 ssh 退出后仍在）；
+boot 行 `16 ended run(s) re-judged, 27 not the router's to judge, 0 left for the next start`；**daemon 63808 未动**（uptime 11-00:14）；`~/accept` 未触碰。
+装的是新构建这条也核了，不是凭印象：盒子 `~/orca` 在 `deploy-20261214b` = `40cd1e7f`，源码里 `WATCHDOG_REASK_CAUSE` 3 处，
+重建产物 `out/main/index.js`（mtime 00:30:26）含 `watchdog-terminated` 6 处——**所以「0 条补发 decision」不是代码没装**。
