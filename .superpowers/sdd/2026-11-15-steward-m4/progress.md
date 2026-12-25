@@ -4229,3 +4229,130 @@ state ∈ `finished|failed`、task 行还在、router 派发的、**`runExit(...
 
 登记面：§4.12 + A-M5-16（四条判别点，含「端到端要在真机复跑看 commands 里还有没有 sqlite」）+ §7 **Q-M5-8**
 （能不能让 look 看见队列——这是产品裁决，两选一，不拍板就维持现状）。
+
+### 批次九十九落码（03:10，提交 8893248a48，范围＝S1″ 补发 + 日志说真话）
+
+**落点（与设计稿 §4.11 收缩后的范围一一对应）**
+
+- 新模块 `src/main/steward/router/watchdog-reask.ts`：`watchdogReaskTrigger` 造 `run-ended` 触发，id 为
+  `run:<runId>:<ptyId>:watchdog-terminated`（`cause` 是 `rules.ts:206-208` 的 `provesTheExit` 早就收下的词，此前**只有词没有生产者**；
+  `exitCode: null`——没人报过状态就不假报）；`reaskAfterWatchdogKill` 只在 `runExit(store, run.id) === null` 时提交，
+  且 `void submit(...).catch(log)` 不 await（哨位一轮要过所有 run，等一次模型调用会把同轮其它 run 拖住）。
+- `src/main/steward/watchdog/stop-and-settle.ts:141-147`：proven-kill 支路在 `emitStewardChanged` 之后补发，**普适，不只 look**；
+  `live` 与 `unverifiable` 两支一律不补（结局仍交给随后真到达的退出）。
+- `src/main/steward/router/router-runtime.ts:203-208`：装/清 handle，与 `setRunExitNotifier` 同形状（谁装谁清，新 router 的 handle 不被旧 router 的 dispose 抹掉）。
+- `src/main/steward/run-lifecycle.ts:243` + 新 `writtenStatesOf`：日志改报账上**实际写入**的状态，混合批次写成 `failed, finished x2` 这种一并报清。
+
+**红→绿（全部在测试机 qdm@10.0.91.217 的 `~/orca` 检出跑，本机只跑 oxlint/oxfmt/ratchet）**
+
+- 只同步测试上盒：三条按该红的原因红——`watchdog-reask.test.ts` 与 `stop-and-settle-reask.test.ts` 是 `Cannot find module './watchdog-reask'`，
+  `run-lifecycle.test.ts` 是 `expected "info" to be called with [ StringContaining "as failed" ]`。
+- 落码后：3 文件 **52 条 exit 0**（`watchdog-reask` 6、`stop-and-settle-reask` 4、`run-lifecycle` 42）。
+- 回归：`src/main/steward/watchdog src/main/steward/router src/main/steward/look src/main/steward/run-lifecycle.test.ts` →
+  **39 文件 560 条全绿**，exit 0，42.5s。
+- 门禁：`pnpm oxlint <7 文件>` exit 0、`pnpm oxfmt --check <7 文件>` exit 0、`node config/scripts/check-max-lines-ratchet.mjs` exit 0（4 处 grandfathered）。
+
+**故障注入（五处，都在盒子那份检出里做，可写工作树未被注入；每次注入前后核 sha256）**
+
+| 注入                       | 位置                                  | 期望并实际变红                                                                                            |
+| -------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 删掉补发调用               | `stop-and-settle.ts` proven-kill 支路 | `re-asks the judgement for a look the cap killed`、`re-asks for an ordinary worker run too…`（2 红 2 绿） |
+| 摘掉 `runExit` 界          | `watchdog-reask.ts` 的提前返回        | `leaves a run whose exit the host did report to the live path`（1 红 5 绿）                               |
+| 日志改回推论值             | `run-lifecycle.ts` 的 `${state}`      | `names the state it actually wrote when a watchdog had ended the run`（1 红 41 绿）                       |
+| 往 `unverifiable` 支塞补发 | `stop-and-settle.ts:187-190`          | `waits for the exit it did not prove, and leaves that run to the live path`（1 红 3 绿）                  |
+| 往 `live` 支塞补发         | `stop-and-settle.ts:155`              | `asks nobody for a stop the host proved alive, which ended nothing`（1 红 3 绿）                          |
+
+五处 `applied=` 哈希均与原文件不同（证明注入落盘），还原后 sha256 与原文件一致；还原后复跑 3 文件 52 条仍 exit 0。
+
+**A-M5-15 七条的覆盖口径（别写成「每条都有专属新用例」）**
+
+- ① 的「补发一次即有结果行」由 `stop-and-settle-reask.test.ts` 钉；「真退出晚到仍只一条结果行」这半**不另写用例**：
+  本批只钉触发 id 稳定（`watchdog-reask.test.ts` 的 `asks the same question every time…`），dedupe 本身已由既有用例钉住
+  （`runner.test.ts:854` 的 `already-settled`、`reconcile-unjudged.test.ts:149` 起「同一 id 不再进 snapshot、不再派发」），
+  在本批重述一份等于抄既有契约。
+- ②③④ 有专属用例（见上表）。⑤ 的「cap 仍只管活着多久」「D-M5-12 三字段不参与判定」由既有 §4.5 用例与 `stopEvidence` 的注释面守住，本批未放宽。
+- ⑥「不给历史 run 补退出事实」**按构造成立**：`runExit` 一个字没改，读不到进程事实的旧 run 仍走 `skipped`。
+- ⑦「报告晚到的重问」按裁决推迟（§4.11 三种形态那节），本批实现不给已有结果行的 run 重发。
+
+**两处自找的错误（记下来免得再犯）**
+
+- 同一条 `import { reaskAfterWatchdogKill } …` 被写了两遍（Edit 一次、python patch 一次），盒子上的失败是 parse error 而不是断言失败——
+  补完 import 要 `grep -c` 一遍再看测试结果，别把「测试红」直接读成「用例在等我修」。
+- `toHaveBeenCalledWith(expect.stringContaining('r1'))` 对 `console.error(msg, err)` 这种**两参数**调用不成立（vitest 比较的是整个参数列表）；
+  同文件里另一条单参数调用却是绿的，所以红得看似随机。断言要写成两参数或 `expect.any(Error)`。
+
+**独立评审**：三路（正确性与状态机 / 测试能否杀错 / 兼容与门禁），评审者读冻结包 `/tmp/m99-review-package.txt`
+（sha256 前缀 `baa5f77e306f8f09`，REVISION `8893248a48`）。本轮用 Claude 子代理（模型 opus）而非 Codex——
+**换人已记录**，原因：本会话宿主内没有可用的 Codex 通道，按 §13 不换渠道就把评审空着。结论与清零台账见下一节（待回填）。
+
+**推送事实**：第一次 `git push origin refs/heads/feat/steward-m4` **失败**——`error: RPC failed; curl 35 LibreSSL SSL_connect:
+SSL_ERROR_SYSCALL in connection to github.com:443` + `send-pack: unexpected disconnect` + `fatal: the remote end hung up unexpectedly`，
+其后那句 `Everything up-to-date` 是 fatal 之后的误导输出，**不能据此判成没东西可推**；判成败只用 `git ls-remote origin refs/heads/feat/steward-m4`
+对提交号（当时仍 `6ddf905d95`）。同一条命令原样重跑第二次成功，远端 tip = `8893248a48`，本地 `main` 快进同点。凭据走
+`git -c credential.helper=…$(gh auth token)` 的运行时 helper，令牌不落命令行、不进日志。
+
+### 落码后自核出的一条：补发与晚到的真退出**不会自己 dedupe**（03:40，评审面之前的自查）
+
+测试面评审（R2）挑出「触发 id 尾段与既有约定不一致」，我按它给的位点自己读了 `run-lifecycle.ts:147-170` 与生产账，
+结论比「格式不齐」更硬：**我写进 §4.11 的「真退出晚到也自 dedupe、不会二次结算」不成立**。
+
+- `buildRunEndedTrigger` 的尾段是 `causeSuffix(cause)`：`cause:unreported` / `cause:<kind>` / `exit:<code>`；
+  本批补发用的是裸 `watchdog-terminated`，两种 id 永不相等。claim 表按 trigger id 唯一索引去重（`runner.ts:64-70`、
+  `reconcile-unjudged.ts:17-19` 依赖的正是「同一个 id 才会撞上自己」），所以**补发之后再出现一条真退出，boot 扫描会当成新问题再判一次**。
+- 真机账上的顺序不是边角：38 条带哨位记录的 run 里，**0 条**在结算之前就有 `source:'pty-exit'` 事件，
+  **36 条**是在结算之后 **约 2.1 秒**（2.07–2.40 s）才落下退出事件，只有 2 条从来没有退出事件（`958bf9a7`、`cfb5aa69`，正是 S1″ 的目标）。
+  即「先补发、后到退出」是**默认顺序**，不是罕见竞态。
+- 生产的 run-ended 触发 id 全文形如 `run:<runId>:<ptyId>::<cwd>@@<incarnation>:cause:operator_close`
+  （ptyId 里就带 cwd 与 incarnation）；账上已有**一条**同 run 两条 run-ended 判定：`f7dd3d30` 先
+  `cause:unknown` → `escalate-ambiguous`，后（incarnation 变了）`cause:operator_close` → `accept-report`。
+  这说明「同一个 run 换一种死法 = 新问题」是 `run-lifecycle.ts:141-143` 注释里的**既定设计**，
+  所以本批的问题不是「会不会出现两个 id」，而是**我要不要为哨位杀这条路专门免掉那一次重复判定**——
+  重复判定的代价是每次 boot 一条新 decision、一次模型调用，以及（待核）该 verdict 的对外动作会不会重发。
+- 历史 run 不受影响：它们的 `cause:operator_close` claim 已 applied，boot 再投递同 id 走 `already-settled`，不重跑模型。
+  受影响的是**部署之后新被杀的每一条 run**。
+
+待办（改法要在三路评审回来后定，别一个人拍）：
+① 把补发挪到「下一次巡检」而不是结算当场（等得到那 2 秒，绝大多数 kill 就不必补发，只有 `958bf9a7` 形态才问）；
+② 或在 `reconcileUnjudgedRuns` 加一道「该 run 已有 settled 判定就跳过」——**代价要先算清**：
+`runTrigger` 的恢复路径（`repairUnstartedRun` / `completeUnstarted`）依赖同 id 重投，加这道界会让「已写结果但 run 没起来」的旧账失去修复入口；
+③ 或给哨位杀补发一条可被退出通路识别的界（写一个 durable 标记，让晚到的退出不再另起问题）。
+选 ② 之前必须先核：第二次判定除 decision 行之外会不会重复对外动作（IM 投递、替补派发、卡片），这决定它是 P1 还是 P2。
+
+### 批次九十九更正：那条「36 条 run 会被重判」的告警是我自己搞错的（04:05）
+
+我上面写「补发之后晚到的真退出会让 boot 扫描再判一次，36/38 属此形状」——**错的**，错在没读事件是怎么写进去的：
+`closeRunsForExitedPty` 只遍历 `store.listOpenRuns()`（`run-lifecycle.ts:110`），run 已被结算写成终态之后，
+晚到的退出**写不出 `pty-exit` 事件**，boot 扫描那道 `runExit !== null` 因此永远不成立 → 该 run 不会再被另起一个问题。
+R1 的 F6 指出这点，我按码核实后确认它成立。**「36 条晚到 2.1 秒」这个数没错，错的是我对它的解释**：
+那 36 条是「退出先落账、结算后跑」的形状，`runExit` 界会把补发挡掉，判定只由退出通路做，一次。
+真正会重复评审的只剩 R1 F1 那一种：宿主答的是**不证明结局**的退出（`signaled`/`unknown`/缺 cause）——事件不写、run 仍开放，
+结算再补发 → 两个 id 各判一次。真机频次：**38 条里 0 条**（41 条 run-ended 判定里只有 `f7dd3d30` 带 `cause:unknown`，
+且那是本批之前就有的交错）。已作为边界写进 §4.11，不在本批修（要修得让守卫跑进 runner 的单链内部）。
+
+### 三路评审与修订落码（04:40，提交 246a2429be）
+
+评审者：三个独立只读子代理，模型 opus（本轮**没有** Codex 通道，按 §13 记明换人）。被评稿冻结在
+`8893248a48`，评审包 `/tmp/m99-review-package.txt`，sha256 `baa5f77e306f8f09…`；三路各自先核包与工作树一致再读码。
+
+采纳并修掉的（P2 全部清零，P3 顺手清）：
+
+| 提出方                | 问题                                                                                                                                    | 处置                                                                                                                                                                                                   |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| R1 F3 / R3 F2 / R2 F9 | 模块级全局句柄，注释却写成 identity-scoped（实际无条件置空），且没有测试钉装与清                                                        | 改成注入：`StopAndSettleInput.reask` 必填、`WatchdogScanInput.submit` 由 runtime 接上，全局模块删掉；顺带满足 R3 F3（项目 AGENTS 要求复用 `reconcile-unjudged.ts:32-40` 已有的入参形状，不造平行版本） |
+| R3 F1 / R2 F4         | 触发 id 尾段是裸串，与契约 `run:<runId>:<ptyId>:cause:<cause>` 不一致；断言两侧同用常量，改串不会红                                     | id 改拼 `cause:watchdog-terminated`；用例断言换成整份字面量，注入「把常量改名」实测红 2 条（形状用例 + 端到端）                                                                                        |
+| R1 F4                 | 补发少了 boot 扫描的两道归属门，手工会话也被判、写出指向不存在任务的结果行                                                              | 复用同源两道门；注入「摘掉门」实测红「手工会话不重问」那条                                                                                                                                             |
+| R2 F1 / R1 F5         | A-M5-15 ① 要的下游与「结果行仍一条」无人守，桩句柄让真判据在测试里不存在                                                                | 新增端到端用例：真 `makeRunner` 接住补发 → 断言 `evidence-passed` 与 `report` 事件、boot 扫描提交 0、退出晚到也另起不了问题                                                                            |
+| R2 F2                 | 运行时接线无人钉                                                                                                                        | 注入式之后「接线」就是入参本身，假句柄用例直接盯住提交内容，原缺口随之消失                                                                                                                             |
+| R2 F5/F6/F7/F8        | 日志混合批次与 `x2` 分组无人守；`refused`/`already-ended` 两支没 spy；断言只绑 run id；夹具用生产给不出的 `look-timeout` 当非 look 原因 | 三条日志用例（单条 / `failed, finished` / `failed x2`）+ 两支不补用例 + 断言带区分性短语 + 非 look 改用 `silent` 并走默认卡；注入「日志改回推论值」实测红 3 条                                         |
+| R1 F9 / R3 F8         | 兜底词 `unknown` 不是账本状态名                                                                                                         | 改 `no-row`                                                                                                                                                                                            |
+| R3 F7                 | 稿子里的行号随落码漂移、新模块没有落点说明                                                                                              | §4.11 与 §6 改成按符号指向，并写清落点在 `stop-and-settle.ts` 内部                                                                                                                                     |
+| R3 F8（反向）         | 补发依赖的两条不变量只有单向注释                                                                                                        | `notifyRunExit` 上方加反向指引：终态 run 写不出退出事件正是「不会二次结算」的前提                                                                                                                      |
+
+登记为边界、不在本批做的：R1 F1 的 `unknown` 交错（频次实测 0，修法要动 runner 单链内的守卫位置）；R1 F7.5 的
+「补发链不记 `steward_run_costs`」（相对改动前不是回归，但要写下来）；R3 F6 的日志措辞断言张力（已收窄到只断状态词）；
+R3 F4 的 ⑦ 口径（实现按「无可证退出/已有结果行」界住，比稿子写的更严，稿子已改准）。
+R2 F9 提到的模块级单例污染随全局删除而不存在；R3 第 6 面核实**上游冲突面为零**（`upstream/main` 树里没有 `src/main/steward`），
+R3 第 1 面核实那行日志在全仓只有生产者与新测试，改文案不破坏任何依赖。
+
+修订后的验证：盒子 43 文件 570 条全绿（退出码 0），十处故障注入各自独红且 sha 还原（明细见提交说明），
+本机 oxfmt / oxlint / max-lines ratchet 退出码 0；`git show HEAD` 的 13 个 blob 与被测内容逐字节相同。

@@ -232,10 +232,19 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
     **且 `runExit(store, run.id) !== null`——第 57 行注释（`ENDED_RUN_STATES` 上方）写死「the only ones a `run-ended` trigger describes」是「进程有可证的结束」**。
     `958bf9a7` 卡在第 4 道：哨位 kill 只留下 `watchdog-terminated`，从没写过退出事实 → 扫描 `skipped` → **它在任何一次 boot 都不会被补评审**。
     所以本批不必起规则表 v4、也不必有第二套判据编排：**proven-kill 已经证明进程死了，那正是一个进程事实**，
-    结算之后由调用方（watchdog 的 `act` / look pass，它们手里已有 `submit`）**替这条 run 补发一个 `run-ended` 触发**即可——
-    触发 id 由 `buildRunEndedTrigger` 按 `run:ptyId:cause` 组，真退出事件若随后到达会与自己 dedupe，不会二次结算。
+    结算之后由调用方（watchdog 的 `act` / look pass，它们手里已有 `submit`）**替这条 run 补发一个 `run-ended` 触发**即可，
+    id 仍按契约的 `run:<runId>:<ptyId>:cause:<cause>` 组（`shared/steward-m3-types.ts:98`）。
+    **落码后修正（12-25 自核 + 三路评审）**：原先写的「真退出随后到达会与自己 dedupe」**不成立**——补发用的 cause 串
+    (`watchdog-terminated`) 不是宿主的 `TerminalExitCause.kind` 之一，两种 id 永不相等，而 claim 表按 triggerId 唯一索引去重
+    （`store-router-decisions.ts:58`），靠 id 相撞挡不住第二次。真正挡住第二次的是另外两处：
+    ① `notifyRunExit` 只通知**仍开放**的 run（`run-lifecycle.ts:207-209`）；② 运行进入终态后 `closeRunsForExitedPty`
+    只对 `listOpenRuns()` 写 `pty-exit` 事件（`run-lifecycle.ts:110`）——所以「先补发、后到退出」的那条退出**落不进账**，
+    boot 扫描读不到退出事实就永久跳过该 run（`reconcile-unjudged.ts:122-127`）。真机顺序也支持这条读法：38 条带哨位记录的 run 里
+    **0 条**在结算前有 `pty-exit` 事件，**36 条**在结算后约 **2.1 秒**才到（即事件写在 `terminateRunForWatchdog` 之前，
+    退出通路已经问过 → 补发被界住），只有 2 条从未有退出（S1″ 的目标）。
   - **本批范围因此收小，S2 另起一批**：批次九十九 = **S1″（结算后补发 `run-ended`，消灭「整轮产出没被读」）+ 日志说真话**，
-    两处改动、各带用例，不碰状态机。`S2`（验收通过即写 `finished`、把 awake 窗口还回来）**推迟**：它的收益只有「窗口不再白占 + `state` 好读」，
+    两处改动、各带用例，不碰状态机。落码时补发的句柄走**注入**（`StopAndSettleInput.reask`、`WatchdogScanInput.submit`），
+    不再新增模块级全局：`reconcile-unjudged.ts:32-40` 已是「把 router 作入参」的先例，项目 AGENTS 也要求复用既有形状而不是造平行版本。`S2`（验收通过即写 `finished`、把 awake 窗口还回来）**推迟**：它的收益只有「窗口不再白占 + `state` 好读」，
     代价是绕开或豁免 C-M4-22，而 S1″ 之后证据不再丢、真判据（结果行）本来就在——用不着为此改共享语义。
     推迟不等于取消：`state=failed` 与 `outcome=evidence-passed` 并存这件事，留给 S2 那批连同界面读法一起定。
     另有一条**明确不做**：不去给历史 run 补退出事实（`958bf9a7`/`cfb5aa69` 的报告已 10 天以上，此刻评审它们产出价值为零），
@@ -243,7 +252,20 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   - 不动的东西：§4.5 的单轮上限语义（它管「活着多久」，不管「多久算完」；S1/S2 只在报告存在时生效，cap 仍是兜底）；§4.6 的连败与闸位；
     D-M5-12 三字段仍是描述不是判据；不重排 `stop-and-settle` 的三条出口。本批新增的完成信号只有「报告已落盘 + 判据通过」一条。
 
-- **日志会把排查的人带偏（同批修）**：`run-lifecycle.ts:243-245` 打的是 `runStateForExit` 的 `state`，而真正写进账本的是 `settledStateFor` 的结果
+- **两种仍会重复评审/漏记的情形（12-25 评审登记，本批不修，写清边界）**：
+  ① **宿主答了「不证明结局」的退出**（`signaled` / `unknown{}` / 缺 cause）时，`notifyRunExit` 会照发触发但
+  `closeRunsForExitedPty` 因为 `runStateForExit` 返回 null 而**不写事件**，run 仍开放；随后结算把状态写成 `failed` 并补发
+  → 同一条 run 拿到两个不同 id 的 `run-ended` 判定（A=`cause:unknown` 形状、B=`cause:watchdog-terminated`）。
+  代价：多一次判定、多一张卡（`runner-records.ts` 的 `failure:<runId>`），且结果行可能从 A 的 `rejected` 被 B 改写成 `failed`
+  （`router-rows.ts` 允许该迁移）。频次：**真机 38 条里 0 条**是这个形状（41 条 run-ended 判定里只有 12-11 的 `f7dd3d30`
+  带 `cause:unknown`，且它属本批之前的既有交错）。要彻底关掉得让守卫跑在 runner 的单链内部（判定入队后 claim 才落地，
+  结算当场读不到），那是另一批的事，别在补发侧加等待或全局标记。
+  ② **补发链不记成本**：`recordRunCostAtEnd` 只挂在退出通知那条链上（`router-runtime.ts:193-204`），
+  被哨位杀掉又补发判定的 run 因此**永远不会写 `steward_run_costs`**，它的预算预留改由结果行落地时按预留估算收口
+  （`settle-reservation.ts`）。相对改动前不是回归（此前这条 run 连结果行都没有），但「同一个结算两条路、一条有价一条没价」
+  要写在这里，别让它变成隐性口径。
+
+- **日志会把排查的人带偏（同批修）**：`observeRunExit` 的日志行打的是 `runStateForExit` 推论出的 `state`，而真正写进账本的是 `settledStateFor` 的结果
   （`watchdog-facts.ts:43-48`：有终止记录一律 `failed`）。今晚那行 `[steward] closed 1 run(s) as finished …` 与同一 run 的 `state=failed` 直接矛盾——
   正处在排查这条 bug 的现场，误导成本最高。**判据**：日志报「实际写进去的状态」，一批 run 的 settled 结果不同就分开计数，别用退出推论冒充落账结果。
 
@@ -281,7 +303,7 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - A-M5-12 停止证据落账（§4.9 D-M5-12）：`killed` → 终止记录 payload 含 `"ptyKilled":true`，且走 pty id 通路时含 `"ptyStopReason":"paneless-pty-stop:killed"`（判别：`admissionOf` 丢掉 `ptyStopReason` → 断言该字段的用例红）；`unverifiable` → **停止前**已落的那一条被就地补写：`ptyKilled:false` + `ptyStopVerdict:'unverifiable'` + 宿主原话，且记录总数仍为 1、`reason`/`detail` 不被改写（判别：删 `annotateWatchdogTermination` 调用 → payload 无这些字段，红；把 UPDATE 写成 INSERT → 「一条停止一条记录」红；同 run 另有记录时只补**读者会读的那一条**——判别：造两行让 `at` 序与 `id` 序相反（早插入但 `at` 较新 / 晚插入但 `at` 较旧），子查询写成 `ORDER BY id DESC` → 证据落到没人读的那行，红）；payload 是合法 JSON 但**不是对象**（标量或数组）时同样 no-op——判别：去掉 `json_type(payload) = 'object'` → merge-patch 把整行换成事实集，「历史不被抹掉」的用例红；宿主根本没给记录时补写为 no-op，不凭空造终止记录（判别：把 no-op 改成 INSERT → 断言记录数 0 的红）；`live` → 记录撤回后证据落在 `stop-unconfirmed` 卡：payload 含 `"ptyStopVerdict":"live"`（判别：删卡片折叠 → 红），且 look 的 note 载荷**不被本批改动**（判别：往 note 里塞字段 → 钉 payload 的用例红）。宿主原话的长度界（评审 P3-4）：恰好 512 字符原样入账、超过则截到 512 并带 `...`（判别：去掉截断 → 断言长度的用例红；把界也用到人的处置说明上 → §4.10 不截断的用例红）。切口落在**字符边界**：造一个增补平面字符正好跨过界线的回执，断言收尾是整字符（判别：切口改回按码元 `slice` → 该用例独红，孤立代理对不上任何整字符写法）。**端到端组合**（评审 P3-3）：真 runtime 的无 pane 停止 × 真结算，读账本行本身——`killed` 与 `unverifiable` 各一条用例断言 `terminationPayload` 含 `ptyKilled`/`ptyStopVerdict`/`ptyStopReason`（判别：在 `detailedStopOf` 与 `stopAndSettle` 之间加一层丢掉字段的转包装 → 这两条红，而只测 admission 形状或只测手工 admission 的用例各自仍绿）。字段是描述不是判据：删掉三个字段后 run 的终局状态与 `watchdogOf` 读数不变（判别：某处把 `ptyKilled` 读成判定输入 → 该断言红）。
 - A-M5-13 外部文本切口落在字符边界（§4.9 D-M5-13）：三处各一条用例，夹具本身先自证「那个字符正好压在被切的码元上」，否则用例是空转——`criterionLine` 断言进 judge 的那一行等于整字符收口的结果（判别：切口退回 `flat.slice(0, N)` → 该行多出一枚孤立高位代理、断言红）；`excerpt` 断言提示词里既无该增补字符也无半个它（判别：退回 `text.slice(0, N)` → `encodeURIComponent` 抛 `URIError`、断言红）；`reportBlocked` 断言卡面引文为 `IM 消息「…」到了` 且整串良构（判别：退回 `text.slice(0, BLOCKED_QUOTE_UNITS)` → 引文里多出半个字符、断言红）。反向判别：`summaryOf` 的整条消息仍不截（判别：给它加截断 → 任务描述被砍尾，属行为错误，须改判为拒收而非截短）。
 - A-M5-14 **真机生产实证（2026-12-25 00:31 已复验：字段落地，余两条分支仍未实证）**：基线是截至 2026-12-24 深夜，测试机 qdm@10.0.91.217 上 37 条 `watchdog-terminated` 的 payload **全部**只有 `reason`/`detail`，0 条带 `ptyKilled`/`ptyStopVerdict`/`ptyStopReason`（都产自 D-M5-12 装载之前）。**复验结果**：12-25 00:30:15 新增一条 `watchdog-terminated`，payload 为 `{"reason":"look-timeout","detail":"the look was still running after 30 minutes awake","ptyKilled":true}`，属 run `708c1ee7`（00:00:15 起、00:30:17 终）——全库 38 条中 1 条带新字段，即 D-M5-12 装载后的首次生产落地。该形状是**设计如此、不是缺字段**：`stop-and-settle.ts` 的 `stopEvidence` 在 `ptyKilled` 为真时不写 `ptyStopVerdict`（它只描述没杀掉的两种情形），`ptyStopReason` 只在宿主给了原话时才写。**仍未被生产走到的两条分支**：`paneless-pty-stop:*` 的宿主原话（本次 pane 一直在，走的是 `closeTerminal`）与 `unverifiable`/`live` 记录的就地补写（真机至今 0 条此类记录）——它们只有单元证据，**不能凭本条宣布 A-M5-12 全项实证**。装载界：本条产自批次九十七的构建，盒子至今未装载批次九十八的三处切口（按「不单独重启」的登记）。复核方法（留作后续复查）：`sqlite3 "$HOME/Library/Application Support/orca-dev/steward-ledger.db" "select at,payload from steward_events where kind='watchdog-terminated' order by at desc limit 3;"`，按 `payload like '%ptyKilled%'` 分组计数。读结果有两条界：**哨位没触发时根本不会有新记录**（正常结束的 look 不写终止记录），所以「没有新行」只说明这一轮没被停，不能当成「字段没落账」的证据；反过来出现 `unverifiable` 行但没有补写字段，才是真缺陷。同一条重启也会装载批次九十八的三处切口（本批不单独重启）。查库的两条环境界见台账：dev 实例真账本在 `orca-dev/` 而**不是** `Orca/`（后者是空实例），`sqlite3 -readonly` 打 WAL 活库直接报 14、只能普通连接只跑 select。
-- A-M5-15 哨位 kill 必须被评审（§4.11 D-M5-14，范围＝S1″ + 日志）：① **proven-kill 结算之后要出现一次 `run-ended` 提交**，并因此让该 run 有 `report` 事件与结果行（判别：删掉补发 → `958bf9a7` 形态的用例独红，即报告在盘、账本零证据；判别：真退出事件随后到达 → 触发 id 自 dedupe，结果行仍只有一条、状态不被二次改写，断言 outcome 行数 1 的用例守住）。② **只有证明进程死了的停止才补发**：`live` 与 `unverifiable` 两支一律不补（判别：给 `unverifiable` 也补发 → 「该支不提交」的用例红；这条钉的是 `reconcile-unjudged.ts:94-127` 的「有可证退出才谈 run-ended」不变量，别为了让用例好看去放宽它）。③ **普适，不只 look**：普通 worker run 被哨位 kill 同样要补发（判别：把补发写在 look 分支里 → 非 look 的那条用例红）。④ **日志说真话**：`closed N run(s) as <state>` 打的是实际写入的状态——造「有终止记录、退出码 0」的 run，断言行里是 `failed` 不是 `finished`（判别：改回 `runStateForExit` 的推论值 → 该断言红而账本仍 `failed`，正是 12-25 真机看到的矛盾）。⑤ 边界不动：cap 仍只管「活着多久」（判别：让补发参与成败判定 → §4.5 的用例红）；D-M5-12 三字段仍不参与判定（判别：某处把 `ptyKilled` 读成补发条件 → 该断言红）。⑥ **不给历史 run 补退出事实**：`runExit` 读不到进程事实的旧 run 照旧 `skipped`（判别：把 watchdog 记录当退出兜底塞进 `runExit` → 「仍 skipped」的用例红——这条防的是拿 10 天前的旧账凑出「已修」的假象）。 ⑦ **补发的适用面只到「结算后没有结果行的 run」**：已有结果行的（`bddd8b46` 的报告晚到形态）不在本批，实现若顺手给它们重发同一 id 触发，必须让「只评审一次、结果行仍一条」的用例变红。
+- A-M5-15 哨位 kill 必须被评审（§4.11 D-M5-14，范围＝S1″ + 日志）：① **proven-kill 结算之后要出现一次 `run-ended` 提交**，并因此让该 run 有 `report` 事件与结果行（判别：删掉补发 → `958bf9a7` 形态的用例独红，即报告在盘、账本零证据；判别：补发只交给自造的假句柄、从不走真 runner → 端到端那条用例红，它要求真 `makeRunner` 判完确有 `evidence-passed` 结果行与 `report` 事件）。「真退出晚到会不会二次结算」的答案不由触发 id 相撞给出，而由「终态 run 写不出 `pty-exit` 事件」给出（见 §4.11 的修正段）——判别：让 `closeRunsForExitedPty` 也给已终态的 run 写退出事件，boot 扫描就会另起一个问题，端到端用例里「boot 不再提交」的断言红。② **只有证明进程死了的停止才补发**：`live` 与 `unverifiable` 两支一律不补（判别：给 `unverifiable` 也补发 → 「该支不提交」的用例红；这条钉的是 `reconcile-unjudged.ts:94-127` 的「有可证退出才谈 run-ended」不变量，别为了让用例好看去放宽它）。③ **普适，不只 look**：普通 worker run 被哨位 kill 同样要补发（判别：把补发写在 look 分支里 → 非 look 的那条用例红）。④ **日志说真话**：`closed N run(s) as <state>` 打的是实际写入的状态——造「有终止记录、退出码 0」的 run，断言行里是 `failed` 不是 `finished`（判别：改回 `runStateForExit` 的推论值 → 该断言红而账本仍 `failed`，正是 12-25 真机看到的矛盾）。⑤ 边界不动：cap 仍只管「活着多久」（判别：让补发参与成败判定 → §4.5 的用例红）；D-M5-12 三字段仍不参与判定（判别：某处把 `ptyKilled` 读成补发条件 → 该断言红）。⑥ **不给历史 run 补退出事实**：`runExit` 读不到进程事实的旧 run 照旧 `skipped`（判别：把 watchdog 记录当退出兜底塞进 `runExit` → 「仍 skipped」的用例红——这条防的是拿 10 天前的旧账凑出「已修」的假象）。 ⑦ **补发的适用面只到「结算后没有结果行的 run」**：已有结果行的（`bddd8b46` 的报告晚到形态）不在本批，实现若顺手给它们重发同一 id 触发，必须让「只评审一次、结果行仍一条」的用例变红。
 
 - A-M5-16 look 不再直连账本（§4.12 D-M5-15）：① 新读通道**只读且不参与任何判定**——删掉它，suggest 与结算行为不变
   （判别：让某条判据读它 → 断言判据与它无关的用例红）。② 列名取自 store 的既有投影，CLI 内不出现表结构字面量
@@ -305,7 +327,7 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 `reportBlocked` 三处截断改走既有 `shared/surrogate-safe-text-slice.ts` 的 `sliceAtCodeUnitLimit`（不新写第二套切法、不加依赖），
 `im-deliver.ts` 的卡面引文长度提为 `BLOCKED_QUOTE_UNITS = 80`（原为字面量）。不加：新事件 kind、新界值、对 `summaryOf` 的截断。
 
-**§4.11 的加性面（D-M5-14，批次九十九，登记时未落码）**：look 的收口判据（报告已落盘 + 验收命令有账）落在 `look-pass.ts` 的巡检里，停止复用 §4.9 的 `stopPtyById` 通路（不新增停止通道）；**被停 run 的评审唤醒**落在 `stop-and-settle.ts:126-143` 的 proven-kill 分支（该分支今天只 `emitStewardChanged`、不通知 router，而 `run-lifecycle.ts:207-209` 的通知只覆盖仍开放的 run）；日志修正落 `run-lifecycle.ts:243-245`（改报 `settledStateFor` 的结果）。不加：新事件 kind、新表/列、把 cap 变成成败判据。
+**§4.11 的加性面（D-M5-14，批次九十九）**：look 的收口判据（报告已落盘 + 验收命令有账）落在 `look-pass.ts` 的巡检里，停止复用 §4.9 的 `stopPtyById` 通路（不新增停止通道）；**被停 run 的评审唤醒**落在 `watchdog/stop-and-settle.ts` 的 proven-kill 分支内（新增私有 `reaskKilledRun` + `reaskTriggerOf`，句柄由 `StopAndSettleInput.reask` 注入、由 `watchdog-scan.ts` 的 `submit` 字段从 router runtime 带入）；日志修正落 `run-lifecycle.ts` 的 `observeRunExit` 一行 + 私有 `writtenStatesOf`。不加：新事件 kind、新表/列、新模块级全局、把 cap 变成成败判据。
 
 **§4.10 的加性面（D-M5-11，批次九十六）**：`schema.ts` 的 `LEDGER_SCHEMA_VERSION=15`；新模块 `migrate-v14-to-v15.ts`（纯列步）；`migration-steps.ts` 的 `UpgradeSource` 加 `14`、1..13 各 tier 末尾追加、新增 `14:` 条目；`schema-v14-tables.ts` 的 `steward_suggestions` 建表 DDL 带上 `resolutionNote`（与 fresh 同源）；`schema-columns.ts` 的该表列清单加列；`store-suggestions.ts`——`ROW_COLUMNS`/`SuggestionRow` 加字段、`dismissSuggestion` 改判别式返回并收 `note`、新增 `listDismissedSuggestions`；`steward-look-view-types.ts`——视图加 `resolutionNote`/`resolvedAt`、新 args/result 与 `DISMISSED_LIST_LIMIT`；`steward-look.ts`——dismiss 参数与裁决映射、新读通道；preload 的 api/bridge 各一方法；`steward-suggestions-pane.tsx`——驳回展开态与「已忽略」分组（超行数预算则分组拆独立文件）；i18n ×11。不加：CLI 驳回命令、远端投影、反忽略。
 
