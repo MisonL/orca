@@ -277,7 +277,6 @@ describe('the watchdogs skip look runs (M5 §4.8)', () => {
   function silentLookSetup(): {
     store: LedgerStore
     stopRun: ReturnType<typeof vi.fn>
-    submit: typeof stubRouterSubmit
     scan: WatchdogScanInput
   } {
     const store = makeStore()
@@ -296,7 +295,7 @@ describe('the watchdogs skip look runs (M5 §4.8)', () => {
       lastEventAt: NOW - SILENT_STOP_MINUTES * 60_000
     })
     const stopRun = vi.fn(killed)
-    return { store, stopRun, scan: { store, now: NOW, stopRun } }
+    return { store, stopRun, scan: { store, now: NOW, stopRun, submit: stubRouterSubmit } }
   }
 
   it('neither alerts nor kills a silent look run', async () => {

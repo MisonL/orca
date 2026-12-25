@@ -629,7 +629,8 @@ describe('a machine that slept (M4 §8.1 ruling)', () => {
         store,
         now: sleptNow,
         awakeSince: () => (PROGRESS_STOP_DELAY_MINUTES / 2) * 60_000,
-        stopRun
+        stopRun,
+        submit: stubRouterSubmit
       })
     ).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
@@ -640,7 +641,8 @@ describe('a machine that slept (M4 §8.1 ruling)', () => {
         store,
         now: sleptNow,
         awakeSince: () => PROGRESS_STOP_DELAY_MINUTES * 60_000,
-        stopRun
+        stopRun,
+        submit: stubRouterSubmit
       })
     ).toEqual(['r1'])
   })

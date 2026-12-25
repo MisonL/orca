@@ -18,7 +18,8 @@ import type { LedgerStore } from '../ledger/store'
 import * as ledgerSingleton from '../ledger/ledger-singleton'
 import * as lifecycle from '../run-lifecycle'
 import * as s from './runner.test-support'
-import { SILENT_ALERT_MINUTES } from '../watchdog/watchdog-scan'
+import { SILENT_ALERT_MINUTES, SILENT_STOP_MINUTES } from '../watchdog/watchdog-scan'
+import { markDispatched } from './runner-runs.test-support'
 import { SCHEDULE_PARSER_VERSION } from '../triggers/schedule-dialect'
 import * as tickModule from './tick'
 import * as observerModule from '../../agent-hooks/agent-tool-call-observer'
@@ -153,6 +154,27 @@ describe('startRouterRuntime and a machine that slept (M4 §8.1 ruling)', () => 
     // the sleep never gets the alert a person needed to see.
     expect(store.listProjectEvents('p1')).toMatchObject([{ kind: 'stalled', runId }])
     expect(store.getRun(runId)?.state).toBe('running')
+  })
+
+  it('gives the settlement a submit that reaches this router, so a proven kill gets judged', async () => {
+    const { store, runId } = bootLedger()
+    // The ownership gates the re-ask reads are the boot sweep's: without a dispatch decision behind
+    // the run, the missing submit would look identical to a correctly wired one.
+    markDispatched(store, runId)
+    wireWithAwakeSince(store, () => (SILENT_STOP_MINUTES + 5) * MINUTE)
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    await settle()
+
+    expect(store.getRun(runId)?.state).toBe('failed')
+    // Mutation: hand the scans `submit: async () => undefined` (router-runtime.ts) → the kill is
+    // settled and nobody ever asks the router about it again. No other case reads what the runtime
+    // passed into the scans, which is why this assertion lives at the runtime level.
+    expect(
+      store
+        .listDecisions({ projectId: 'p1' })
+        .map((decision) => decision.triggerId)
+        .filter((triggerId) => triggerId.startsWith('run:'))
+    ).toContain(`run:${runId}:pty-1:cause:watchdog-terminated`)
   })
 })
 

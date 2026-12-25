@@ -202,9 +202,15 @@ export function setRunExitNotifier(
  *
  * Who depends on the `onlyOpen` filter: the re-ask in `watchdog/stop-and-settle.ts`. A run it settles
  * is already terminal when its exit arrives, so this filter is what stops that exit from waking a
- * second judgement beside the re-ask. The router dedupes `run-ended` by trigger id, and the two ids
+ * second judgement beside the re-ask. The router dedupes `run-ended` by trigger id and the two ids
  * differ (the exit carries the provider's cause, the re-ask `watchdog-terminated`), so nothing else
- * holds the run to one judgement — drop the filter and it is judged twice.
+ * holds the run to one judgement — drop the filter and the second judgement can queue another attempt
+ * and spend `attemptCount` on a run that already has a verdict. Pinned by the case that settles first
+ * and then notifies, in `watchdog/stop-and-settle-reask.test.ts`.
+ *
+ * The filter does not cover the opposite order: an exit that arrives first and proves nothing leaves
+ * the run open, is notified here, and still earns the re-ask at settlement — two claims for one
+ * ending, registered as boundary ① in M5 §4.11 and characterized by its own case in that same file.
  */
 function notifyRunExit(ledger: LedgerStore, exit: RunExitFacts): void {
   if (runExitNotifier === null || exit.id === '') {

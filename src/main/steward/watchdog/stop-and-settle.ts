@@ -211,9 +211,12 @@ const WATCHDOG_REASK_CAUSE = 'watchdog-terminated'
 /**
  * The question, in the id shape the contract fixes for a `run-ended` trigger
  * (`run:<runId>:<ptyId>:cause:<cause>`, `shared/steward-m3-types.ts`), so it reads as a sibling of
- * `buildRunEndedTrigger`'s rather than a third spelling. `watchdog-terminated` is not one of the host's
- * `TerminalExitCause.kind` values, so this question can never collide with the trigger a real exit mints
- * — and it never has to: the run is terminal by the time it is asked, and `closeRunsForExitedPty` writes
+ * `buildRunEndedTrigger`'s rather than a third spelling. It does not collide with the trigger a real exit
+ * mints because `watchdog-terminated` is not one of `TerminalExitCause.kind` today — a dependency worth
+ * naming, since the live notification path passes the host's string through unvalidated and a host that
+ * ever adds that kind would have its exit swallow this question as `already-settled`, quietly. The second
+ * question is impossible either way: the run is terminal by the time this is asked, and
+ * `closeRunsForExitedPty` writes
  * its `pty-exit` event only for runs still open, so an exit that lands later leaves no fact for the boot
  * sweep to build a second question from either.
  */
@@ -239,11 +242,13 @@ function reaskTriggerOf(run: StewardRunSummary): RouterTrigger {
  * Four things stop it from asking, each one a case where somebody else already owns the question: the
  * host reported an exit (the observer notified while the run was open), the run already has a result row,
  * and the boot sweep's two ownership gates — no task row, or not a dispatch the router made. That pair is
- * copied on purpose from `reconcile-unjudged.ts:88-111`, which leaves a hand-started session alone
- * because nobody asked it to, and which for a run that ended without a provable exit says nothing.
+ * copied on purpose from the same gates `reconcile-unjudged.ts` reads, so the two paths cannot disagree
+ * about whose run this is; the exit-fact gate deliberately runs the other way, since this is the one
+ * shape the sweep cannot reach (a watchdog kill writes no `pty-exit` event, so its own gate stays shut).
  *
- * Never throws and never fails silently: an unreadable ledger says so and a submission the router refuses
- * says so, because the failure this exists to prevent is a run nobody ever asked about.
+ * It never throws, and every failure it hits is logged with the run id. That is not recovery: nothing
+ * retries a refused submission and no boot sweep covers a killed run, so a ledger that cannot be read
+ * here, or a router that is down at this instant, leaves the run permanently unjudged (M5 §4.11 ③).
  */
 function reaskKilledRun(input: StopAndSettleInput): void {
   const { store, run, reask } = input
@@ -251,8 +256,8 @@ function reaskKilledRun(input: StopAndSettleInput): void {
     if (runExit(store, run.id) !== null || store.getOutcome(run.id) !== null) {
       return
     }
-    // The same two facts the boot sweep checks before judging a run (`reconcile-unjudged.ts`), so the
-    // two paths cannot disagree about whose run this is. Read per run here, prebuilt as a set there.
+    // The same two facts the boot sweep checks before judging a run (`reconcile-unjudged.ts`). The task
+    // row is read per run here and prebuilt as a set there; the dispatch lookup is read per run in both.
     if (store.getTask(run.taskId) === null || store.findRouterDispatchRun(run.id) === null) {
       return
     }

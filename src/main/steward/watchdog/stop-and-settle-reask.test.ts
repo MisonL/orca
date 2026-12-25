@@ -112,6 +112,10 @@ const exitFacts = { id: 'pty-1', code: 0, cause: { kind: 'operator_close' } as c
 
 afterEach(() => {
   vi.restoreAllMocks()
+  // Restored here, not at the end of a case: a red assertion must not leave a notifier wired to a
+  // closed store, which would make the next failure look like a different bug.
+  setRunExitNotifier(null)
+  setLedger(null)
 })
 
 describe('the question a proven kill asks (M5 §4.11)', () => {
@@ -299,9 +303,30 @@ describe('the question a proven kill asks (M5 §4.11)', () => {
     // 0 of 38, which is why it is a registered boundary rather than a blocker; if a later batch teaches
     // the settlement to see the notification, THIS is the case that must change, deliberately.
     expect(asks.map((ask) => ask.id)).toEqual(['run:r1:pty-1:cause:watchdog-terminated'])
-    setRunExitNotifier(null)
-    setLedger(null)
     store.close()
+  })
+
+  it('keeps a run the settlement already ended out of the exit notification', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    setLedger(store)
+    const noticed: string[] = []
+    setRunExitNotifier((run) => {
+      noticed.push(run.id)
+    })
+    const asks: RouterTrigger[] = []
+
+    await settle(store, killed, asks)
+    expect(store.getRun('r1')?.state).toBe('failed')
+    expect(asks.map((ask) => ask.id)).toEqual(['run:r1:pty-1:cause:watchdog-terminated'])
+
+    // The invariant the re-ask is built on, in the one shape nothing else exercises: the run is
+    // already terminal when the exit arrives, so `notifyRunExit`'s open-run filter must keep it
+    // silent. Drop that filter and this notifies a second question with a different id, and the run
+    // is judged twice — the re-ask above is what the exit would otherwise have been waiting for.
+    observeRunExit(exitFacts)
+    expect(noticed).toEqual([])
+    expect(closeRunsForExitedPty(store, { ...exitFacts })).toEqual([])
   })
 
   it('says so when the ledger cannot answer what the run still needs', async () => {
@@ -437,7 +462,7 @@ describe('the router that answers the ask, end to end', () => {
     expect(store.listEvents('r1').some((e) => e.kind === 'report')).toBe(true)
     const ends = store
       .listDecisions({ projectId: 'p1' })
-      .filter((d) => d.triggerId?.startsWith('run:'))
+      .filter((decision) => decision.triggerId.startsWith('run:'))
     expect(ends.map((d) => d.triggerId)).toEqual(['run:r1:pty-1:cause:watchdog-terminated'])
 
     // A look owes nobody a card and nobody a replacement (A-M5-7, A-M5-8) — and that now has to hold on
@@ -456,7 +481,9 @@ describe('the router that answers the ask, end to end', () => {
     const handled = await reconcileUnjudgedRuns({ store, router: { submit: runner.submit } })
     expect(handled.submitted).toBe(0)
     expect(
-      store.listDecisions({ projectId: 'p1' }).filter((d) => d.triggerId?.startsWith('run:'))
+      store
+        .listDecisions({ projectId: 'p1' })
+        .filter((decision) => decision.triggerId.startsWith('run:'))
     ).toHaveLength(1)
     store.close()
   })
