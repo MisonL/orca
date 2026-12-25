@@ -4478,3 +4478,28 @@ Q-M5-2/3/6/7/8 归用户拍板、上游同步与签名发布机归 owner。
 我第一次跑的「自上次提交以来」那行用的是手算 epoch（`1766620800000`），那其实是 2025-12-24，差了一年、数字无意义，
 已改用 `strftime('%s','now','-3 days')` 重跑（近三天 1 条 = `958bf9a7`）。教训同 [[rg-r-flag-is-replace-not-recursive]]：
 查询里的字面量要机器可验，别心算。
+
+### 重启装载批次九十八/九十九 + 为 A-M5-15 复排把 look cap 临时降到 5（2026-12-25 17:40–17:57）
+
+用户回了「好的，同意」之后才动的手。停的是 dev 实例的 runner `pnpm dev`（pid 46174），Electron 主进程 46364 一秒内随退；
+**daemon 63808 全程未动**（两次停启后 uptime 连续 10-17:36），`~/accept` 未触碰。
+
+- **第一次重启**（`nohup pnpm dev`，pid 67164 / Electron 67356，日志 `/tmp/orca-dev-20261225a.log`）：
+  boot 行 `[steward] boot reconciliation: 15 ended run(s) re-judged, 27 not the router's to judge, 0 left for the next start`；
+  `a look pass failed` 0 条、`Uncaught` 0 条。启动噪音（SSL handshake -101、几个 agent CLI ENOENT）与以往相同。
+- **残余 ③ 在真机上的样子被这次重启证实**：重启后账本仍是 runs=42 / outcomes=39 / killed_no_outcome=2，且**一条
+  `cause:watchdog-terminated` 的 decision 都没有**。逐条查那两条（`958bf9a7`、`cfb5aa69`）：各有 1 条 `watchdog-terminated`
+  记录、**0 条 `pty-exit` 事件**——boot 扫描的退出门必然挡下它们。所以「15 条重判」里没有这两条，补发只治以后的 kill，
+  不回填历史。这与 §4.11 残余 ③ 写的机制逐字一致，不是推断。
+- **为复排降 cap**：今天的 look 槽已用（`lastLookAt` 12-25 00:00:15，run `708c1ee7` 00:30:17 结束，正好在 30 分钟 cap 上被停），
+  下一次自然槽是 12-26 00:00。按上一批的「停 → 备份 → 离线改 → 起」顺序：停 runner → 备份
+  `profile-state.db.bak-20261225175112` → `node set-cap-b95r2.mjs 30 5`（`docRevision 500 / metaRevision 500 / hasNew:true / hasOld:false`）
+  → 重启（pid 72010 / Electron 72236，日志 `/tmp/orca-dev-20261225b.log`）。读回：`awakeCapMinutes=5, cadence=daily, enabled=1, revision=500`。
+- **为什么不是立刻复排**：没有受支持的手动 look 触发（`lookTriggerOf(projectId, originKey)` 的 originKey 是日槽，今天已 claim）；
+  要今晚就出证据得删今天那条 trigger 行（上一批有先例、也记过代价），那是删账本数据，**没拿到明确同意我不做**。
+  所以走非破坏路径：cap=5 等 00:00 自然杀，挂了一个 12-26 00:20 的一次性复查（会话级，Claude 退出即失效），
+  盒子上留了幂等还原脚本 `/tmp/restore-look-cap.sh`（cap 5→30 + 重启，已核 cap 已是 30 则不动）。**若那次复查没跑到，cap 会停在 5**，
+  用户可直接在测试机上执行该脚本还原。
+
+要收的证据（A-M5-15）：12-26 00:00 的 look 被哨位证明杀掉后，(a) 恰有一条 `run:…:cause:watchdog-terminated` 的 decision，
+(b) 该 run 有结果行，(c) 报告在盘则有 `report` 事件，(d) 残余 ③ 查询增量 0。
