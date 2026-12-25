@@ -4435,3 +4435,28 @@ R3 第 1 面核实那行日志在全仓只有生产者与新测试，改文案�
 **一条长期未跑的门禁终于跑了，并且立刻抓到东西**：`pnpm tc:node` 在测试机 `qdm@10.0.91.217` 上 `✓ No type errors in 19,921 files`（约 11–17 秒），前提是我先核到 `run-typecheck-projects-in-parallel.mjs` 按 `admissibleHeapGib = 总内存×0.75` 准入、`config/tsconfig.node.json` 声明 7 GiB，16 GB 的盒子跑得下——**首次跑出的是 2 条真错**，全是我这批测试改动引入的：`look-card-exemption.test.ts` 给 `RouterDeps` 字面量加了不存在的 `submit`（TS2353，我批量插桩造的）、`stop-and-settle-reask.test.ts` 的 `../../shared/steward-m3-types` 少一层 `../`（TS2307）；修完再跑又抓到第三条 `ask.runId`（`RouterTrigger` 是联合类型，`runId` 只在 `run-ended` 分支，TS2339），改成按判别式窄化。三轮后 typecheck 干净。这说明前面几轮「oxfmt/oxlint 绿」从没覆盖过类型面，评审者靠读码找到的那几处只是漏出来的部分。
 
 本轮验证（一律带 `--config config/vitest.config.ts --maxWorkers=1 --no-file-parallelism`）：`pnpm tc:node` exit 0；受影响集 7 文件 137 条 exit 0；全目录待复跑确认。仍待办不变：盒子部署与重启加载、A-M5-15 真机复排、Task 4 Step 3 无 pane 停止复排、A-M5-16。
+
+### 部署快照与一条不擅自动手的服务边界（2026-12-25 08:55）
+
+**类型门禁补齐**：`pnpm tc:node` 首次在测试机跑通并 exit 0（`✓ No type errors in 19,921 files`，约 11 秒）。
+可行性核过而不是赌：`run-typecheck-projects-in-parallel.mjs` 的 `admissibleHeapGib = 总内存×0.75`、
+`config/tsconfig.node.json` 声明 `heapGib: 7`，16 GB 的盒子在准入门内。它当场抓到三条真错（见上一段），
+所以此前几轮我只报 oxfmt/oxlint 时说「门禁绿」是说过宽的——那两个从来不看类型。
+
+**盒子部署快照**：`~/orca` 分支 `deploy-20261214b` 固化提交 `40cd1e7f`（14 文件 +916/−61，主仓对应 `e20657c961`）。
+不是靠「我记得同步过」下的结论，做了两级核对：本轮 13 个文件逐个 blob 哈希相同，且整棵
+`git ls-tree -r HEAD src/main/steward` 两侧摘要相同（`80f18ca4e4d6c5f6`）。`workspaces/` 夹具按先例未入库。
+
+**dev 实例没有重启，这是我自己划的线**：机上现在跑着 `out/electron-dev/.../deploy-20261214b.app`（pid 46364，
+已 19 小时）与 `~/accept` 的 staging 实例（pid 84094）。用户对这台机说过的授权是「可以重启（机器）」，
+不等于可以随手停掉一个正在运行的 app 实例；台账里 12-14 那轮也明写过「重启服务要用户点头」。所以本轮只固化内容、
+只读地核对了树，**没有停/启任何进程**，`~/accept` 与 pid 63808 全程未碰。
+
+因此以下两项仍卡在同一个前置条件上，等一次明确点头就能做完：
+
+- **A-M5-15 真机复排**：杀掉一条 look → 账本里应出现一次 `run:r…:cause:watchdog-terminated` 判定与结果行
+  （这是 §4.11 唯一没被真机证据覆盖的一环，现在只有单测与变异）。
+- **Task 4 Step 3 的无 pane 停止复排**（12-23 那次成功后，批次 99 的改动尚未再复排）。
+
+其余待办不变：A-M5-16（用现成 `listSuggestions`/`listDismissedSuggestions` 读回支持的提案）、
+Q-M5-2/3/6/7/8 归用户拍板、上游同步与签名发布机归 owner。
