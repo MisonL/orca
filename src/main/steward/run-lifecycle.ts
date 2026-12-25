@@ -241,13 +241,30 @@ export function observeRunExit(exit: RunExitFacts): void {
     const closed = closeRunsForExitedPty(ledger, exit)
     if (closed.length > 0) {
       console.info(
-        `[steward] closed ${closed.length} run(s) as ${state} after pty ${exit.id} exited with code ${exit.code} (${exit.cause?.kind ?? 'no cause'})`
+        `[steward] closed ${String(closed.length)} run(s) as ${writtenStatesOf(ledger, closed)} after pty ${exit.id} exited with code ${String(exit.code)} (${exit.cause?.kind ?? 'no cause'})`
       )
       emitStewardChanged('run')
     }
   } catch (error) {
     console.error('[steward] failed to close runs for an exited terminal:', error)
   }
+}
+
+/**
+ * What the ledger now says for the runs just closed, which is not always what the exit implied: a run
+ * a watchdog ended is settled `failed` whatever its status read (`settledStateFor`, C-M4-22). A mixed
+ * batch is named as one, because a log line that guesses is worse than a log line that says nothing.
+ */
+function writtenStatesOf(store: LedgerStore, runIds: readonly string[]): string {
+  const tally = new Map<string, number>()
+  for (const id of runIds) {
+    const written = store.getRun(id)?.state ?? 'unknown'
+    tally.set(written, (tally.get(written) ?? 0) + 1)
+  }
+  return [...tally.entries()]
+    .sort((left, right) => (left[0] < right[0] ? -1 : 1))
+    .map(([state, count]) => (count === 1 ? state : `${state} x${String(count)}`))
+    .join(', ')
 }
 
 /** Subscribe the ledger to a source of PTY exits; returns the unsubscribe. */

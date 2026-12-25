@@ -462,6 +462,30 @@ describe('observeRunExit', () => {
   })
 })
 
+describe('the line observeRunExit logs about a close', () => {
+  it('names the state it actually wrote when a watchdog had ended the run', () => {
+    const { store, path } = temporaryStore()
+    const run = launch(store, 'run-1', 'pty-1')
+    setLedger(store)
+    store.appendEvent({
+      runId: run.id,
+      kind: 'watchdog-terminated',
+      payload: JSON.stringify({ reason: 'look-timeout', detail: 'the awake cap' }),
+      at: 1_700_000_000_000
+    })
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    observeRunExit(exit({ code: 0, cause: { kind: 'operator_close' } }))
+
+    // Mutation: log the state `runStateForExit` inferred instead of the one written → this line reads
+    // `as finished` while the row says `failed`, which is the contradiction found on the test box on
+    // 2026-12-25 while diagnosing M5 §4.11. A person chasing that bug is the one it misleads.
+    expect(stateOf(path, run.id)).toBe('failed')
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('as failed'))
+    expect(info).not.toHaveBeenCalledWith(expect.stringContaining('as finished'))
+  })
+})
+
 describe('observeRunExits', () => {
   it('subscribes the ledger to the source and returns its unsubscribe', () => {
     const { store, path } = temporaryStore()

@@ -28,6 +28,7 @@ import { startTriggerScans } from './router-runtime-trigger-scans'
 import { startLookScan } from '../look/look-pass'
 import { recoverPendingImDeliveries } from '../triggers/im/im-deliver'
 import { getSystemAwakeClock, WAKE_SETTLE_MS, type AwakeClock } from '../../power/awake-clock'
+import { setWatchdogReaskSubmit } from './watchdog-reask'
 
 export type { StopRuntime } from './router-stop-run'
 // The stop channel moved out for size (`router-stop-run.ts`); the surface stays here for importers.
@@ -202,6 +203,11 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
       // `steward_run_costs` in its own transaction, so a row arriving later would be missed.
       void recordRunCostAtEnd(store, run, exit, runUsage).finally(submit)
     })
+    // M5 §4.11: a watchdog kill is the one ending the exit observer will not ask about — it notifies
+    // open runs only — so the settlement needs this handle to re-ask the judgement it owes. Cleared by
+    // the same owner that installed it, for the same reason as the notifier above.
+    undo.push(() => setWatchdogReaskSubmit(null))
+    setWatchdogReaskSubmit((trigger) => runner.submit(trigger))
     undo.push(
       startTick({
         projects: () => store.listProjects(),

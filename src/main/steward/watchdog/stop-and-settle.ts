@@ -4,6 +4,7 @@ import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { ProjectEventInsert } from '../ledger/store-inputs'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
+import { reaskAfterWatchdogKill } from '../router/watchdog-reask'
 
 /**
  * Stopping a run for a reason that is not the agent's own (M4 C-M4-22). The watchdog stops a process
@@ -140,6 +141,10 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     })
     // One pass writes the run's ending and its card; nothing after this announces either.
     emitStewardChanged('decision', input.run.projectId)
+    // The kill may be the only process fact this run ever gets: the exit observer asks about open runs
+    // and the boot sweep needs a recorded exit, so a judgement not requested here is never requested
+    // (M5 §4.11). It is owed to every killed run, not only to a look.
+    reaskAfterWatchdogKill(input.store, input.run)
     return { kind: 'settled-failed' }
   }
   if (admission.ptyStopVerdict === 'live') {
