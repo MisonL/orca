@@ -324,7 +324,8 @@ export type LedgerStore = StewardImReplyStore &
     /**
      * A dispatch decision's run: the decision carries a `dispatch` record and the run's `started`
      * event names the decision. The one indexed answer to "did the router start this run", which the
-     * boot sweep asks of every ended run; a run started by hand has no such pair.
+     * boot sweep asks of every ended run and the watchdog asks of each run it ends; a run started by
+     * hand has no such pair.
      */
     findRouterDispatchRun(runId: string): StewardRun | null
     /** One commit: a person's `human-action` event, the card's handled marker, the decision and the outcome. */

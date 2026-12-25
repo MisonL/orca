@@ -41,7 +41,7 @@ function terminationPayload(store: LedgerStore) {
 
 function settleStop(store: LedgerStore, runtime: ReturnType<typeof stopRuntime>) {
   return stopAndSettle({
-    reask: stubSubmit,
+    reask: s.stubRouterSubmit,
     store,
     run: runOf(store),
     at: s.NOW,
@@ -51,14 +51,6 @@ function settleStop(store: LedgerStore, runtime: ReturnType<typeof stopRuntime>)
     cardKey: (kind, runId) => `watchdog:${kind}:${runId}`
   })
 }
-
-/** The settlement owes the router one question per killed run (M5 §4.11); the stubs below only
- *  have to say it was asked and hand back what a settled claim answers. */
-const stubSubmit = async (): Promise<unknown> => ({
-  handled: true,
-  decisionId: 0,
-  reason: 'submitted'
-})
 
 describe('stopping a run whose pty holds no pane', () => {
   it('reclaims it with the id the run recorded, on a bounded wait', async () => {

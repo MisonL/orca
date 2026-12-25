@@ -48,6 +48,14 @@ afterEach(() => {
   }
 })
 
+/** A router submit that accepts everything, for tests that wire the watchdog's re-ask without
+ * asserting on it. A case that does assert on the re-ask builds a spy of its own. */
+export const stubRouterSubmit = async (): Promise<unknown> => ({
+  handled: true,
+  decisionId: 0,
+  reason: 'submitted'
+})
+
 export function temporaryDirectory(prefix: string): string {
   const directory = mkdtempSync(join(tmpdir(), prefix))
   temporaryDirectories.push(directory)

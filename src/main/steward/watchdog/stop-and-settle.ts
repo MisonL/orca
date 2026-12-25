@@ -251,6 +251,8 @@ function reaskKilledRun(input: StopAndSettleInput): void {
     if (runExit(store, run.id) !== null || store.getOutcome(run.id) !== null) {
       return
     }
+    // The same two facts the boot sweep checks before judging a run (`reconcile-unjudged.ts`), so the
+    // two paths cannot disagree about whose run this is. Read per run here, prebuilt as a set there.
     if (store.getTask(run.taskId) === null || store.findRouterDispatchRun(run.id) === null) {
       return
     }

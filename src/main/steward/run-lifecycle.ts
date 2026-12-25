@@ -199,6 +199,12 @@ export function setRunExitNotifier(
  * next boot, and the process fact is the thing the ledger must not get wrong. The loss is loud, not
  * silent — the run id is in the log — and the reconciliation of runs that ended unjudged belongs to
  * the boot-time sweep, not to the exit fan-out.
+ *
+ * Who depends on the `onlyOpen` filter: the re-ask in `watchdog/stop-and-settle.ts`. A run it settles
+ * is already terminal when its exit arrives, so this filter is what stops that exit from waking a
+ * second judgement beside the re-ask. The router dedupes `run-ended` by trigger id, and the two ids
+ * differ (the exit carries the provider's cause, the re-ask `watchdog-terminated`), so nothing else
+ * holds the run to one judgement — drop the filter and it is judged twice.
  */
 function notifyRunExit(ledger: LedgerStore, exit: RunExitFacts): void {
   if (runExitNotifier === null || exit.id === '') {

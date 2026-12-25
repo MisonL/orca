@@ -4356,3 +4356,38 @@ R3 第 1 面核实那行日志在全仓只有生产者与新测试，改文案�
 
 修订后的验证：盒子 43 文件 570 条全绿（退出码 0），十处故障注入各自独红且 sha 还原（明细见提交说明），
 本机 oxfmt / oxlint / max-lines ratchet 退出码 0；`git show HEAD` 的 13 个 blob 与被测内容逐字节相同。
+
+### 复评后的修订与我自己的两处说法更正（2026-12-25 05:20）
+
+复评包是 `c01d34259d`（sha256 前缀 `f9d3a0ec770004a6`，957 行）。**R2 指出这个包漏了 5 个测试文件的 diff**，
+所以三路复评对测试面的覆盖要打折看，下面的修订里凡涉及测试的一律以我自己的实测为准，不拿复评报告当依据。
+三路都是新派的只读子代理（Codex 渠道本会话不可用，按 §13 记录换人为 Claude/opus）。三态逐条登记：
+
+| 原条目                                               | 复评态                                                                                                                                                                                                                                                                                            | 本轮处理                                                                                                                                                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1 F2/F3/F5/F6/F7/F8、R2 F1–F8 中的 8 条、R3 的 6 条 | 已过时（改动已落，或随模块级全局删除而消失）                                                                                                                                                                                                                                                      | 无需动作                                                                                                                                                                                                 |
+| R3 F8（反向）                                        | **成立，且错在我这边**：提交 246a2429be 的信息说「在 `notifyRunExit` 上方加反向指引」，`git diff 8893248a48..c01d34259d -- run-lifecycle.ts` 实测只有 `'unknown'→'no-row'` 一行，文件里 grep 不到那段注释。那次 python 补丁与 `'no-row'` 同批执行并打印了 updated，但只落了一处                   | 本轮真的加上（`run-lifecycle.ts:202-207`）；已推送的提交不重写历史，以本段与本条提交信息为更正记录                                                                                                       |
+| R3 P3 重复桩                                         | 成立：四个测试文件里的 `stubSubmit` 逐字节相同（实测 4 处一致）                                                                                                                                                                                                                                   | 合并成 `router/runner.test-support.ts` 的 `stubRouterSubmit`。仓里没找到「夹具必须共享」的成文规则（`test-antipatterns.md:13` 讲的是同一契约别层层重测），但四份同样的假句柄正是漂移的起点，还是收成一份 |
+| R3 P3 `store-api.ts` 注释                            | 成立：`findRouterDispatchRun` 的注释只提 boot 扫描                                                                                                                                                                                                                                                | 补上第二个消费者（哨位结算逐 run 询问）                                                                                                                                                                  |
+| R3 P3 两道归属门形状不同                             | 成立但非缺陷                                                                                                                                                                                                                                                                                      | 在 `stop-and-settle.ts` 写明与 `reconcile-unjudged.ts:93-106` 同源，差别只在「按 run 现读」与「整表预建集合」                                                                                            |
+| R3 P3 ⑦ 口径                                         | 成立                                                                                                                                                                                                                                                                                              | 稿子 A-M5-15⑦ 改成「读得到结果行就一个触发都不发」，并写清为什么不能靠 id 相撞                                                                                                                           |
+| R3 P3 日志格式断言                                   | 裁决保留：`failed, finished` / `failed x2` 就是 `writtenStatesOf` 的对外契约，钉格式是对的                                                                                                                                                                                                        |
+| R3 P3 `run-lifecycle.ts:264` 重复读                  | 裁决保留：回读正是这条日志的意义（12-25 真机的矛盾就是「报推论值而不读账」），代价是每条已闭合 run 一次 `getRun`                                                                                                                                                                                  |
+| R3 P3 计划稿 245 字段列表过时                        | **不成立**：`docs/superpowers/plans/2026-12-09-steward-m5-look-around.md:245` 的 `reason: 'silent' \| 'no-progress' \| 'look-timeout'` 与 `src/main/steward/watchdog/stop-and-settle.ts:73` 逐字一致，且 `look-timeout` 仍在生产路径（`look/look-stall.ts:101,103,137`、`look/look-pass.ts:120`） |
+
+合并脚本自己带进三处错，都是我先改后验才看见的，逐条记下：两条 import 少逗号（zsh 里 `${=FILES}` 之前我把整串路径当参数传过一次，见下）、
+一处漏加 import 而该处的 `submit: stubSubmit` **本来就写在类型位置**——那是我上一轮批量插桩留下的类型错误，vitest 只转译不做类型检查所以从未变红，本轮改成 `typeof stubRouterSubmit`；
+一处 `import * as s` 又叠了命名导入，改成走 `s.stubRouterSubmit`。
+
+**上一窗口那句「本机 oxfmt / oxlint / max-lines ratchet 退出码 0」的调用口径不成立**：zsh 不对未加引号的 `$FILES` 做词分割，
+那次是把九个路径当成一个参数传进去的（本轮同样写法复现出 "No files found to lint" / "Expected at least one target file"）。
+本轮用显式列表重跑：oxfmt `--check` 9 文件 exit 0、oxlint exit 0、max-lines ratchet exit 0（"4 grandfathered entr(y/ies)"）。
+
+盒子验证（qdm@10.0.91.217，13 个同步文件与本机逐字节相同已核）：
+
+- 目标集 `src/main/steward/watchdog` + `run-lifecycle.test.ts` + `router-stop-pty.test.ts` + `look-card-exemption.test.ts`：7 文件 132 条，退出码 0。
+- 顺带纠正一处会误判的地方：`--reporter=basic` 在盒子的 vitest 5.0.5 已不存在，报的是 Startup Error（退出码 1），不是测试红；去掉该参数即为默认 reporter。
+- 全目录 `src/main/steward`：135 文件 1502 条，3 红。逐条归因：`ledger/store.test.ts > defaultLedgerPath`（12-22 已登记的环境隔离既有红）；
+  `router/snapshot.test.ts > reads the queue from a bounded window…` 隔离重跑通过，是同轮资源竞态；
+  `ledger/store-write.test.ts > keeps writing after BEGIN IMMEDIATE itself fails` **隔离重跑仍 5 秒超时**，
+  把该盒 `ledger/store-api.ts` 还原到它自己的 HEAD 再跑依旧超时 → 属本批之前就存在的红，与新代码无关，另立条目查。

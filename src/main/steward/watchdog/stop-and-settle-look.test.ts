@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import { addStewardChangeListener } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
-import { makeStore, NOW } from '../router/runner.test-support'
+import { makeStore, NOW, stubRouterSubmit } from '../router/runner.test-support'
 import { watchdogOf } from './watchdog-facts'
 import type { StopAdmission } from './stop-and-settle'
 import { stopAndSettle } from './stop-and-settle'
@@ -63,14 +63,6 @@ function seedRunning(store: LedgerStore, input: { runId: string; look?: boolean 
   })
 }
 
-/** The settlement owes the router one question per killed run (M5 §4.11); the stubs below only
- *  have to say it was asked and hand back what a settled claim answers. */
-const stubSubmit = async (): Promise<unknown> => ({
-  handled: true,
-  decisionId: 0,
-  reason: 'submitted'
-})
-
 describe('the look-timeout stop (M5 §4.5)', () => {
   it("writes the caller's note card and a record the facts read back as look-timeout", async () => {
     const store = makeStore()
@@ -78,7 +70,7 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     const run = store.listRuns()[0]
 
     const outcome = await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -111,7 +103,7 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     const run = store.listRuns()[0]
 
     const outcome = await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -134,7 +126,7 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     const run = store.listRuns()[0]
 
     const outcome = await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -157,7 +149,7 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     seedRunning(store, { runId: 'r1', look: true })
     const run = store.listRuns()[0]
     const input = {
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -196,7 +188,7 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     const run = store.listRuns()[0]
 
     const outcome = await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -219,7 +211,7 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     seedRunning(store, { runId: 'r1', look: true })
     const run = store.listRuns()[0]
     const input = {
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -247,7 +239,7 @@ describe('the look-timeout stop (M5 §4.5)', () => {
     const run = store.listRuns()[0]
 
     const outcome = await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -283,7 +275,7 @@ describe('the stop evidence the settlement writes (M5 §4.9)', () => {
     const run = store.listRuns()[0]
 
     await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -318,7 +310,7 @@ describe('the stop evidence the settlement writes (M5 §4.9)', () => {
     const run = store.listRuns()[0]
 
     const outcome = await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -357,7 +349,7 @@ describe('the stop evidence the settlement writes (M5 §4.9)', () => {
     const run = store.listRuns()[0]
 
     await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,
@@ -394,7 +386,7 @@ describe('the stop evidence the settlement writes (M5 §4.9)', () => {
     const note = timeoutNote()
 
     await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run,
       at: NOW,

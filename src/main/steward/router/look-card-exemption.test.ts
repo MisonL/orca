@@ -32,7 +32,8 @@ import {
   NOW,
   seedProject,
   seedRunningRun,
-  state
+  state,
+  stubRouterSubmit
 } from './runner.test-support'
 
 /** A host that proved the process died: the only answer that lets a run be settled `failed`. */
@@ -61,7 +62,7 @@ function depsFor(store: LedgerStore): RouterDeps {
     acceptance: async () => unused(),
     dispatch: async () => unused(),
     stopRun: async () => 'stopped',
-    submit: stubSubmit
+    submit: stubRouterSubmit
   }
 }
 
@@ -113,14 +114,6 @@ function seedLookRun(store: LedgerStore): { runId: string; taskId: string } {
   store.attachLaunchPty(made.runId, 'pty-look')
   return { runId: made.runId, taskId: 't-look' }
 }
-
-/** The settlement owes the router one question per killed run (M5 §4.11); the stubs below only
- *  have to say it was asked and hand back what a settled claim answers. */
-const stubSubmit = async (): Promise<unknown> => ({
-  handled: true,
-  decisionId: 0,
-  reason: 'submitted'
-})
 
 describe('writeCard exempts look claims (M5 §4.8)', () => {
   it('writes no card for a look claim, in any kind but the day budget', () => {
@@ -284,7 +277,7 @@ describe('the watchdogs skip look runs (M5 §4.8)', () => {
   function silentLookSetup(): {
     store: LedgerStore
     stopRun: ReturnType<typeof vi.fn>
-    submit: stubSubmit
+    submit: typeof stubRouterSubmit
     scan: WatchdogScanInput
   } {
     const store = makeStore()
@@ -325,7 +318,7 @@ describe('the watchdogs skip look runs (M5 §4.8)', () => {
     })
 
     expect(
-      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubRouterSubmit })
     ).toEqual(['r1'])
     expect(store.getRun('r1')?.state).toBe('failed')
     expect(store.listProjectEvents('p1').at(-1)).toMatchObject({ kind: 'interrupted' })
@@ -361,7 +354,7 @@ describe('the watchdogs skip look runs (M5 §4.8)', () => {
     }
 
     expect(
-      await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+      await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubRouterSubmit })
     ).toEqual([])
     expect(store.listProjectEvents('p1').map((event) => event.kind)).toEqual(['progress-stalled'])
   })
@@ -380,7 +373,7 @@ describe('the watchdogs skip look runs (M5 §4.8)', () => {
       throw new Error('the seeded look run is missing')
     }
     const stopped = await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store: lookStore,
       run: lookRun,
       at: NOW,
@@ -395,7 +388,7 @@ describe('the watchdogs skip look runs (M5 §4.8)', () => {
     const plainStore = makeStore()
     seedRunningRun(plainStore, { runId: 'r1', taskId: 't1', lastEventAt: NOW })
     const plain = await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store: plainStore,
       run: plainStore.listRuns()[0],
       at: NOW,
@@ -418,7 +411,7 @@ describe('the watchdogs skip look runs (M5 §4.8)', () => {
     }
 
     const outcome = await stopAndSettle({
-      reask: stubSubmit,
+      reask: stubRouterSubmit,
       store,
       run: lookRun,
       at: NOW,

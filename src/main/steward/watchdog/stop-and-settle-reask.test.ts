@@ -13,7 +13,13 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { stewardReportPath } from '../dispatch/dispatch-plan'
 import type { RouterTrigger } from '../../shared/steward-m3-types'
-import { closeRunsForExitedPty } from '../run-lifecycle'
+import {
+  buildRunEndedTrigger,
+  closeRunsForExitedPty,
+  observeRunExit,
+  setRunExitNotifier
+} from '../run-lifecycle'
+import { setLedger } from '../ledger/ledger-singleton'
 import type { LedgerStore } from '../ledger/store'
 import {
   git,
@@ -197,6 +203,9 @@ describe('the question a proven kill asks (M5 §4.11)', () => {
   it('leaves a session the router never dispatched alone, exactly as the boot sweep does', async () => {
     const store = makeStore()
     // A hand-started terminal: its task row exists, but no `started` event names a dispatch decision.
+    // The clause's other half — no task row at all — cannot be seeded here: the store exposes no task
+    // delete, and `findRouterDispatchRun` joins on the task row anyway, so this case covers both halves
+    // of `stop-and-settle.ts`'s ownership clause rather than one of them alone.
     seedRunning(store, { runId: 'h1', dispatched: false })
     const asks: RouterTrigger[] = []
 
@@ -267,6 +276,100 @@ describe('the question a proven kill asks (M5 §4.11)', () => {
     })
     store.close()
   })
+  it('still asks when an exit arrived first without proving the ending (boundary, §4.11 ①)', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    const liveAsks: RouterTrigger[] = []
+    const asks: RouterTrigger[] = []
+    setLedger(store)
+    setRunExitNotifier((run, exit) => {
+      liveAsks.push(buildRunEndedTrigger(run, exit))
+    })
+    // The one shape where the settlement's question is a second question about one ending: the host
+    // reports an exit that proves nothing (`runStateForExit` answers null), so no `pty-exit` event is
+    // written, the run stays in flight, and the gate below reads nothing — yet the observer has asked.
+    observeRunExit({ id: 'pty-1', code: 0, cause: { kind: 'unknown', reason: 'stop_unverified' } })
+    expect(liveAsks.map((ask) => ask.id)).toEqual(['run:r1:pty-1:cause:unknown'])
+    expect(store.getRun('r1')?.state).toBe('running')
+
+    await settle(store, killed, asks)
+
+    // Characterisation, not approval: two different ids for one kill means two permanent claims and,
+    // for a worker, a second verdict able to rewrite the outcome. Measured frequency on the test box is
+    // 0 of 38, which is why it is a registered boundary rather than a blocker; if a later batch teaches
+    // the settlement to see the notification, THIS is the case that must change, deliberately.
+    expect(asks.map((ask) => ask.id)).toEqual(['run:r1:pty-1:cause:watchdog-terminated'])
+    setRunExitNotifier(null)
+    setLedger(null)
+    store.close()
+  })
+
+  it('says so when the ledger cannot answer what the run still needs', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    const asks: RouterTrigger[] = []
+    const unreadable = new Proxy(store, {
+      get(target, key, receiver) {
+        if (key === 'getOutcome') {
+          return () => {
+            throw new Error('disk unreadable')
+          }
+        }
+        const value = Reflect.get(target, key, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(
+      stopAndSettle({
+        store: unreadable,
+        run: store.listRuns()[0],
+        at: NOW,
+        reason: 'look-timeout',
+        detail: 'the run used its awake window',
+        cardKey: watchdogCardKey,
+        reask: (trigger) => {
+          asks.push(trigger)
+          return Promise.resolve('queued')
+        },
+        stop: killed
+      })
+    ).resolves.toEqual({ kind: 'settled-failed' })
+
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('could not read what killed run r1 still needs'),
+      expect.any(Error)
+    )
+    expect(asks).toEqual([])
+    store.close()
+  })
+
+  it('says so when the router throws on the way in, and the settlement still concludes', async () => {
+    const store = makeStore()
+    seedRunning(store, { runId: 'r1', look: true })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const outcome = await stopAndSettle({
+      store,
+      run: store.listRuns()[0],
+      at: NOW,
+      reason: 'look-timeout',
+      detail: 'the run used its awake window',
+      cardKey: watchdogCardKey,
+      reask: () => {
+        throw new Error('runner shutting down')
+      },
+      stop: killed
+    })
+
+    expect(outcome).toEqual({ kind: 'settled-failed' })
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('could not submit the re-ask for killed run r1'),
+      expect.any(Error)
+    )
+    store.close()
+  })
 })
 
 describe('the router that answers the ask, end to end', () => {
@@ -323,24 +426,37 @@ describe('the router that answers the ask, end to end', () => {
     // The judgement is queued behind the runner's single chain, so it is not written yet here.
     expect(outcome).toEqual({ kind: 'settled-failed' })
 
-    await vi.waitFor(() => {
-      expect(store.getOutcome('r1')?.outcome).toBe('evidence-passed')
-    })
+    // The chain spawns git for the evidence read, so this is not a microtask: give it a real budget
+    // instead of `waitFor`'s one second, or a loaded machine turns a passing change into a failure.
+    await vi.waitFor(
+      () => {
+        expect(store.getOutcome('r1')?.outcome).toBe('evidence-passed')
+      },
+      { timeout: 20_000, interval: 50 }
+    )
     expect(store.listEvents('r1').some((e) => e.kind === 'report')).toBe(true)
-    const asks = store
+    const ends = store
       .listDecisions({ projectId: 'p1' })
-      .filter((decision) => decision.triggerId === 'run:r1:pty-1:cause:watchdog-terminated')
-    expect(asks).toHaveLength(1)
+      .filter((d) => d.triggerId?.startsWith('run:'))
+    expect(ends.map((d) => d.triggerId)).toEqual(['run:r1:pty-1:cause:watchdog-terminated'])
 
-    // The boot sweep must find nothing further to ask: an exit the host never sent cannot be read,
-    // and `reconcileUnjudgedRuns` leaves a run with no recorded exit alone. A late exit after the
-    // settlement cannot write a `pty-exit` event either — `closeRunsForExitedPty` only closes runs
-    // still open — so this single judgement is the whole ending.
+    // A look owes nobody a card and nobody a replacement (A-M5-7, A-M5-8) — and that now has to hold on
+    // this path too, because the re-ask is a judgement the exit observer used to be the only way to make.
+    // Asserting the ledger's own shape rather than a filtered count: a `dispatch-task` rule would be
+    // excluded by a filter and a replacement run would hide inside the decision tally.
+    expect(store.listRuns()).toHaveLength(1)
+    expect(store.listProjectEvents('p1').map((e) => e.kind)).not.toContain('decision-pending')
+    expect(store.listProjectEvents('p1').map((e) => e.kind)).not.toContain('router-error')
+
+    // Deliver the exit the host might still send, *before* the sweep runs: only then does "nothing
+    // further to ask" test the invariant instead of an ordering accident. A terminal run cannot take a
+    // `pty-exit` event at all — `closeRunsForExitedPty` walks `listOpenRuns()` — so the sweep, which
+    // reads the same projection, has no process fact to build a second question from.
+    expect(closeRunsForExitedPty(store, exitFacts, NOW)).toEqual([])
     const handled = await reconcileUnjudgedRuns({ store, router: { submit: runner.submit } })
     expect(handled.submitted).toBe(0)
-    expect(closeRunsForExitedPty(store, exitFacts, NOW)).toEqual([])
     expect(
-      store.listDecisions({ projectId: 'p1' }).filter((d) => d.rule !== 'dispatch-task')
+      store.listDecisions({ projectId: 'p1' }).filter((d) => d.triggerId?.startsWith('run:'))
     ).toHaveLength(1)
     store.close()
   })
