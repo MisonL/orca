@@ -61,8 +61,7 @@ function depsFor(store: LedgerStore): RouterDeps {
     draftPlan: async () => unused(),
     acceptance: async () => unused(),
     dispatch: async () => unused(),
-    stopRun: async () => 'stopped',
-    submit: stubRouterSubmit
+    stopRun: async () => 'stopped'
   }
 }
 

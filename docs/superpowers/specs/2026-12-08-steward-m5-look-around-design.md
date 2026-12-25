@@ -265,10 +265,12 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   （`settle-reservation.ts`）。相对改动前不是回归（此前这条 run 连结果行都没有），但「同一个结算两条路、一条有价一条没价」
   要写在这里，别让它变成隐性口径。
   ③ **补发落空即永久落空**：`reaskKilledRun` 只试一次——门槛读不出（账本被别的写阻塞、`getOutcome` 抛错）就直接返回，
-  router 拒收或进程在排队期间退出同理，只留一行带 run id 的 `console.error`。**boot 扫描接不住它**：哨位 kill 从不写
+  router 若以 `handled:false` resolve 这次提交（`runner-context.ts` 的 `SubmitOutcome`），调用点把结果整个丢掉、**连日志都没有**；进程在排队期间退出同样无日志。只有真抛出的那几支留一行带 run id 的 `console.error`。**boot 扫描接不住它**：哨位 kill 从不写
   `pty-exit` 事件（全仓唯一写点是 `closeRunsForExitedPty`，且只遍历仍开放的 run），所以这条 run 在任何一次启动都会被
   `reconcile-unjudged.ts` 的退出门挡下。结局回到本节要消灭的形态：报告在盘、账本零证据。
-  检测口径（可复查）：`state='failed'` + 有 `watchdog-terminated` 终止记录 + 无结果行，按结算时间超过一天计数。
+  检测口径（可复查）：`state='failed'` + 有 `watchdog-terminated` 终止记录 + 无结果行，按结算时间超过一天计数；
+  只统计**本构建装载之后**被杀的 run——历史那两条（`958bf9a7`、`cfb5aa69`）在补发上线前就注定没结果行，混进来会让这条口径永远红着，
+  却证不了新代码有问题。
   修法不选「在补发侧加等待或模块级标记」（① 已否过）；要恢复就加在**扫描侧**并带部署界（只认本构建之后被杀的 run），
   否则与 A-M5-15⑥「不给历史 run 补退出事实」冲突。本批只把口径写清，并把 `stop-and-settle.ts` 的 docstring 从
   「never fails silently」改成与实现一致的说法。

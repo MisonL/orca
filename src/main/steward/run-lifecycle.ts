@@ -204,9 +204,11 @@ export function setRunExitNotifier(
  * is already terminal when its exit arrives, so this filter is what stops that exit from waking a
  * second judgement beside the re-ask. The router dedupes `run-ended` by trigger id and the two ids
  * differ (the exit carries the provider's cause, the re-ask `watchdog-terminated`), so nothing else
- * holds the run to one judgement — drop the filter and the second judgement can queue another attempt
- * and spend `attemptCount` on a run that already has a verdict. Pinned by the case that settles first
- * and then notifies, in `watchdog/stop-and-settle-reask.test.ts`.
+ * holds the run to one judgement. Drop the filter and a killed run is asked twice; what the second
+ * judgement then does depends on the snapshot it reads (`retryWanted` in `router/rules.ts` can queue a
+ * retry only while `reportOf` is still null), which is why this note stops at "asked twice". Pinned by
+ * the case that settles first and then notifies, in `watchdog/stop-and-settle-reask.test.ts` — that
+ * case proves the notification does not happen, not anything about what a second judgement would cost.
  *
  * The filter does not cover the opposite order: an exit that arrives first and proves nothing leaves
  * the run open, is notified here, and still earns the re-ask at settlement — two claims for one

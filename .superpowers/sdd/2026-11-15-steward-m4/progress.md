@@ -4416,3 +4416,22 @@ R3 第 1 面核实那行日志在全仓只有生产者与新测试，改文案�
 **我自己撤回一条上一轮的结论**：提交 `c73dcf73de` 的信息写「全目录 1502 条有 3 红，逐条归因均与本批无关（环境隔离既有红 / 竞态 / store-write 既有超时）」——归因**全错**。真实原因是我这条命令漏了 `--config config/vitest.config.ts`：项目的 `testTimeout` 是 30s、`vitest-host-ports-setup.ts` 在每条测试前装假 AppEnvironment，漏配置就退化成 vitest 默认 5s 且没有宿主端口。用正确命令重跑 `src/main/steward`：**135 文件 1502 条全过，退出码 0**。据此我另外落过的那个提交（给 store-write 用例加 20s 预算）前提不成立，已在**未推送**状态用 `git reset HEAD^` 撤掉并把盒子文件还原核 sha；`c73dcf73de` 已推送，不改写历史，以本段为更正记录。本仓跑测试的正确口径记进 memory [[orca-vitest-must-be-single-worker]]。
 
 本轮修订后的验证（全部 `--config config/vitest.config.ts --maxWorkers=1 --no-file-parallelism`）：受影响集 8 文件 148 条退出码 0；两次变异各自只红新用例并 sha 还原；watchdog 目录 4 文件 61 条退出码 0；全目录 **135 文件 1504 条全过，退出码 0**。本机 oxfmt / oxlint / max-lines ratchet 均 exit 0（这次按显式文件列表跑，见 [[zsh-unquoted-var-not-word-split]]）。
+
+### 复评第二轮的回复与我又一次「记录与落码不符」（2026-12-25 08:20，被评稿 9b1cd3739b，包 8d6602f122f32dba）
+
+三路复评都回来了（各自回到自己上轮的条目给三态）。包完整性这次由两路各自独立核过：包内 +/- 行与 `git diff` 一致、9 文件对齐、尾部不再切 hunk。
+
+**先记我自己的第二次同形犯错，别让它混过去**：上一段台账把 B 的 P3-3 写成「成立 → 注释点明依赖 JOIN」，**而代码里根本没有那句话**——我落的注释讲的是读取粒度（task 行 / dispatch 查询），通篇没有 JOIN。这与上一轮「提交说加了 `notifyRunExit` 反向注释、实测没进文件」是同一个失败模式，而且这次是带着「已处理」标记进了清零台账。本轮已把该注释真正写进 `stop-and-settle.ts:261-265`（点明子集关系只在 `store-router-run-reads.ts` 的 `JOIN steward_tasks` 期间成立）。另：上一段表格里「A P3-5 / C P3」这类归因有几处把编号记串了（C 指出），后续表格按「路 + 原编号」双写。
+
+三条新落地的口径收窄（都先自己核了码才改）：
+
+- **C N1**：`run-lifecycle.ts` 新写的「删掉过滤 → 第二次判定会另起尝试、花掉 `attemptCount`」两处不成立——`retryWanted` 还要 `reportOf(snapshot) === null`（`router/rules.ts:386-402`），且我引为「pinned by」的那条用例从不跑 runner。改成只说「会被问两次」，并写明代价取决于快照，用例钉的是「不再被通知」而非「第二次值多少」。
+- **C N2**：`stop-and-settle.ts` docstring 的「every failure is logged」过宽——router 以 `handled:false` resolve 的拒收（`runner-context.ts:25-36` 的 `SubmitOutcome`）在调用点被整个丢弃、**无日志**；进程排队期间退出同样无日志。改为「每一次被 _catch_ 的失败有日志，而这两支没有」，§4.11 残余 ③ 同调。
+- **C N3**：新用例里 `closeRunsForExitedPty(store, { ...exitFacts })` 是本文件唯一读真实时钟的调用，补上 `NOW`。
+- **A P3-a/P3-b**（我上一轮为收窄新写的两句仍偏宽）：撞名的后果原写「补发被 `already-settled` 静默吞掉」——按码走顺序，未知 kind 在 `runStateForExit`（switch 无 default）返回 `undefined`，调用点判的是 `=== null`，于是退出自己把 run 闭了、补发根本不发；真风险在那儿，不在这条 id。「第二种问题在任何顺序下都不可能」与残余 ① 顶牛，改成「**晚于**结算的退出不构成第二个问题」并指向 ①。
+- **A P3-c/P3-d**：新用例的正向对照由同文件边界用例承担，写进注释；残余 ③ 的检测口径补上「只统计本构建装载之后被杀的 run」，免得历史两条让它永远红着。
+- **B P3-2 保持部分关闭**、**B P3-4 我认同保留**（B 自己撤回了收窄建议）、**A P3-1 作为取舍关闭**（id 守契约，宿主词表依赖写进注释）。
+
+**一条长期未跑的门禁终于跑了，并且立刻抓到东西**：`pnpm tc:node` 在测试机 `qdm@10.0.91.217` 上 `✓ No type errors in 19,921 files`（约 11–17 秒），前提是我先核到 `run-typecheck-projects-in-parallel.mjs` 按 `admissibleHeapGib = 总内存×0.75` 准入、`config/tsconfig.node.json` 声明 7 GiB，16 GB 的盒子跑得下——**首次跑出的是 2 条真错**，全是我这批测试改动引入的：`look-card-exemption.test.ts` 给 `RouterDeps` 字面量加了不存在的 `submit`（TS2353，我批量插桩造的）、`stop-and-settle-reask.test.ts` 的 `../../shared/steward-m3-types` 少一层 `../`（TS2307）；修完再跑又抓到第三条 `ask.runId`（`RouterTrigger` 是联合类型，`runId` 只在 `run-ended` 分支，TS2339），改成按判别式窄化。三轮后 typecheck 干净。这说明前面几轮「oxfmt/oxlint 绿」从没覆盖过类型面，评审者靠读码找到的那几处只是漏出来的部分。
+
+本轮验证（一律带 `--config config/vitest.config.ts --maxWorkers=1 --no-file-parallelism`）：`pnpm tc:node` exit 0；受影响集 7 文件 137 条 exit 0；全目录待复跑确认。仍待办不变：盒子部署与重启加载、A-M5-15 真机复排、Task 4 Step 3 无 pane 停止复排、A-M5-16。

@@ -12,7 +12,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { stewardReportPath } from '../dispatch/dispatch-plan'
-import type { RouterTrigger } from '../../shared/steward-m3-types'
+import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import {
   buildRunEndedTrigger,
   closeRunsForExitedPty,
@@ -151,7 +151,11 @@ describe('the question a proven kill asks (M5 §4.11)', () => {
     // The stall watchdog's own reason and card path: a worker, no override card.
     await settle(store, killed, asks, 'silent')
 
-    expect(asks.map((ask) => ask.runId)).toEqual(['w1'])
+    // Narrowed on the discriminant, not asserted away: `runId` exists only on the `run-ended` variant,
+    // and what this case claims is that the re-ask is a run-ended question about THIS run.
+    expect(asks.map((ask) => (ask.kind === 'run-ended' ? ask.runId : `other:${ask.kind}`))).toEqual(
+      ['w1']
+    )
     store.close()
   })
 
@@ -324,9 +328,11 @@ describe('the question a proven kill asks (M5 §4.11)', () => {
     // already terminal when the exit arrives, so `notifyRunExit`'s open-run filter must keep it
     // silent. Drop that filter and this notifies a second question with a different id, and the run
     // is judged twice — the re-ask above is what the exit would otherwise have been waiting for.
+    // The live counterpart of this assertion — the same call, with the run still open, does notify —
+    // is the boundary case above, so an unwired notifier cannot make this one pass by accident.
     observeRunExit(exitFacts)
     expect(noticed).toEqual([])
-    expect(closeRunsForExitedPty(store, { ...exitFacts })).toEqual([])
+    expect(closeRunsForExitedPty(store, exitFacts, NOW)).toEqual([])
   })
 
   it('says so when the ledger cannot answer what the run still needs', async () => {
