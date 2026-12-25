@@ -1,10 +1,11 @@
+import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import { isLookRun } from '../look/look-identity'
 import { emitStewardChanged } from '../ledger/change-notifier'
 import { IN_FLIGHT_RUN_STATES } from '../ledger/run-states'
 import type { ProjectEventInsert } from '../ledger/store-inputs'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
-import { reaskAfterWatchdogKill } from '../router/watchdog-reask'
+import { runExit } from '../../ipc/steward-run-exit'
 
 /**
  * Stopping a run for a reason that is not the agent's own (M4 C-M4-22). The watchdog stops a process
@@ -16,6 +17,11 @@ import { reaskAfterWatchdogKill } from '../router/watchdog-reask'
  * the run afterwards reads it. A stop the host could not confirm writes no state at all: "the stop
  * request returned" does not prove the process is gone, and marking it gone would let a second
  * attempt run beside the first.
+ *
+ * What it also owes, and why the caller must hand it a router (M5 §4.11): a run proven dead here may be
+ * a run no other path will ever ask about. The exit observer notifies only runs that are still open, and
+ * the boot sweep needs a recorded exit the kill never writes. So the settlement asks the router for this
+ * run's judgement itself — see `reaskKilledRun`.
  */
 
 /** What a watchdog attempted, and what the ledger and host answered. */
@@ -51,8 +57,17 @@ export type StopAdmission =
     }
   | { stopped: false; kind: 'already-ended' | 'failed' }
 
+/** Handing the router a trigger is asking it to judge that run (M4's front door, M5 §4.11). */
+export type ReaskSubmit = (trigger: RouterTrigger) => Promise<unknown>
+
 export type StopAndSettleInput = {
   store: LedgerStore
+  /**
+   * The router this settlement may ask, once, about the run it ends. Required and never looked up from a
+   * module global: a settlement that cannot name who will answer is the defect this exists to close, so
+   * a caller without a router cannot reach this code at all.
+   */
+  reask: ReaskSubmit
   run: StewardRunSummary
   at: number
   reason: 'silent' | 'no-progress' | 'look-timeout'
@@ -144,7 +159,7 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
     // The kill may be the only process fact this run ever gets: the exit observer asks about open runs
     // and the boot sweep needs a recorded exit, so a judgement not requested here is never requested
     // (M5 §4.11). It is owed to every killed run, not only to a look.
-    reaskAfterWatchdogKill(input.store, input.run)
+    reaskKilledRun(input)
     return { kind: 'settled-failed' }
   }
   if (admission.ptyStopVerdict === 'live') {
@@ -188,6 +203,70 @@ export async function stopAndSettle(input: StopAndSettleInput): Promise<StopAndS
   input.store.annotateWatchdogTermination(input.run.id, stopEvidence(admission))
   writeStopNote(input)
   return { kind: 'await-exit' }
+}
+
+/** The cause this re-ask names: the ledger's own record of who ended the run. */
+const WATCHDOG_REASK_CAUSE = 'watchdog-terminated'
+
+/**
+ * The question, in the id shape the contract fixes for a `run-ended` trigger
+ * (`run:<runId>:<ptyId>:cause:<cause>`, `shared/steward-m3-types.ts`), so it reads as a sibling of
+ * `buildRunEndedTrigger`'s rather than a third spelling. `watchdog-terminated` is not one of the host's
+ * `TerminalExitCause.kind` values, so this question can never collide with the trigger a real exit mints
+ * — and it never has to: the run is terminal by the time it is asked, and `closeRunsForExitedPty` writes
+ * its `pty-exit` event only for runs still open, so an exit that lands later leaves no fact for the boot
+ * sweep to build a second question from either.
+ */
+function reaskTriggerOf(run: StewardRunSummary): RouterTrigger {
+  return {
+    kind: 'run-ended',
+    // Stable per run and session: a settlement replayed for the same kill asks the same question, and the
+    // claim table answers `already-settled` instead of spending a second judgement on it.
+    id: ['run', run.id, run.ptyId, `cause:${WATCHDOG_REASK_CAUSE}`].join(':'),
+    // Required, never defaulted: a trigger without a project is judged against an empty one, and the
+    // claim it writes is permanent.
+    projectId: run.projectId,
+    runId: run.id,
+    cause: WATCHDOG_REASK_CAUSE,
+    // Nothing reported a status, so nothing claims one.
+    exitCode: null
+  }
+}
+
+/**
+ * Ask the router for the judgement this kill is the last chance to get (M5 §4.11).
+ *
+ * Four things stop it from asking, each one a case where somebody else already owns the question: the
+ * host reported an exit (the observer notified while the run was open), the run already has a result row,
+ * and the boot sweep's two ownership gates — no task row, or not a dispatch the router made. That pair is
+ * copied on purpose from `reconcile-unjudged.ts:88-111`, which leaves a hand-started session alone
+ * because nobody asked it to, and which for a run that ended without a provable exit says nothing.
+ *
+ * Never throws and never fails silently: an unreadable ledger says so and a submission the router refuses
+ * says so, because the failure this exists to prevent is a run nobody ever asked about.
+ */
+function reaskKilledRun(input: StopAndSettleInput): void {
+  const { store, run, reask } = input
+  try {
+    if (runExit(store, run.id) !== null || store.getOutcome(run.id) !== null) {
+      return
+    }
+    if (store.getTask(run.taskId) === null || store.findRouterDispatchRun(run.id) === null) {
+      return
+    }
+  } catch (error) {
+    console.error(`[steward] could not read what killed run ${run.id} still needs:`, error)
+    return
+  }
+  try {
+    // Not awaited: a judgement is a model call behind a serialized queue, and a watchdog pass that waited
+    // on it would hold up every other run in the same minute. The failure is still loud.
+    void reask(reaskTriggerOf(run)).catch((error: unknown) => {
+      console.error(`[steward] re-ask of killed run ${run.id} failed:`, error)
+    })
+  } catch (error) {
+    console.error(`[steward] could not submit the re-ask for killed run ${run.id}:`, error)
+  }
 }
 
 /**

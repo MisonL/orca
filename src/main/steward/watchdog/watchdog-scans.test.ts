@@ -49,13 +49,21 @@ function silentRun(store: LedgerStore, minutesSilent: number, runId = 'r1'): voi
   seedRunningRun(store, { runId, taskId: 't1', lastEventAt: NOW - minutesSilent * 60_000 })
 }
 
+/** The settlement owes the router one question per killed run (M5 §4.11); the stubs below only
+ *  have to say it was asked and hand back what a settled claim answers. */
+const stubSubmit = async (): Promise<unknown> => ({
+  handled: true,
+  decisionId: 0,
+  reason: 'submitted'
+})
+
 describe('the stall watchdog', () => {
   it('alerts at N minutes and kills nothing', async () => {
     const store = makeStore()
     silentRun(store, SILENT_ALERT_MINUTES)
     const stopRun = vi.fn(killed)
     // Mutation: alert and kill at the same threshold → the grace M is gone and a slow worker dies at N.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual([])
+    expect(await startWatchdogScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
     expect(store.getRun('r1')?.state).toBe('running')
     expect(store.listProjectEvents('p1')).toMatchObject([{ kind: 'stalled', runId: 'r1' }])
@@ -65,7 +73,9 @@ describe('the stall watchdog', () => {
     const store = makeStore()
     silentRun(store, SILENT_STOP_MINUTES)
     // Mutation: drop the settle → the run stays `running` and the card claims a kill that never came.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual(['r1'])
+    expect(
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual(['r1'])
     expect(store.getRun('r1')?.state).toBe('failed')
     expect(store.listEvents('r1').at(-1)).toMatchObject({ kind: 'watchdog-terminated' })
     expect(store.listProjectEvents('p1').at(-1)).toMatchObject({ kind: 'interrupted', runId: 'r1' })
@@ -79,14 +89,16 @@ describe('the stall watchdog', () => {
     store.appendEvent({ runId: 'r1', kind: 'tool', payload: '{}', at: NOW - 3 * 60_000 })
     const stopRun = vi.fn(killed)
     // Mutation: alert and kill at one threshold → M is gone and the run dies at N.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual([])
+    expect(await startWatchdogScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
     silentRun(store, SILENT_STOP_MINUTES, 'r2')
     // r2's plate is past N+M and its last event was three minutes ago, so the alert-relative grace is
     // still open. Design §8.1 (line 465) makes the plate the criterion — not the progress watchdog's
     // alert age — so r2 is stopped now. Mutation: add that alert-age grace here → r2 survives another
     // M minutes it was never promised, and this assertion sees [].
-    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual(['r2'])
+    expect(await startWatchdogScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([
+      'r2'
+    ])
   })
 
   it('leaves a run inside the window, and one that already reported, alone', async () => {
@@ -100,7 +112,7 @@ describe('the stall watchdog', () => {
     const stopRun = vi.fn(killed)
     // Mutation: drop the `report` check → a worker that said what it did is killed while its report
     // waits for judging.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual([])
+    expect(await startWatchdogScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
   })
 
@@ -111,16 +123,20 @@ describe('the stall watchdog', () => {
     seedRunningRun(store, { runId: 'r1', taskId: 't1', lastEventAt: talkingSince })
     store.appendEvent({ runId: 'r1', kind: 'tool', payload: '{}', at: NOW - 60_000 })
     // Mutation: use `run.startedAt` as the plate → a long-lived working run is killed.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([])
+    expect(
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual([])
   })
 
   it('does not try the same kill twice while the exit is on the way', async () => {
     const store = makeStore()
     silentRun(store, SILENT_STOP_MINUTES)
     const stopRun = vi.fn(unverifiable)
-    await startWatchdogScan({ store, now: NOW, stopRun })
+    await startWatchdogScan({ store, now: NOW, stopRun, submit: stubSubmit })
     // `unverifiable` records the termination and waits for the exit; the run is still open until then.
-    expect(await startWatchdogScan({ store, now: NOW + 60_000, stopRun })).toEqual([])
+    expect(
+      await startWatchdogScan({ store, now: NOW + 60_000, stopRun, submit: stubSubmit })
+    ).toEqual([])
     // Mutation: drop the `watchdogOf` guard → the terminal is closed once a minute for ever.
     expect(stopRun).toHaveBeenCalledTimes(1)
     expect(store.listEvents('r1').filter((e) => e.kind === 'watchdog-terminated')).toHaveLength(1)
@@ -133,14 +149,21 @@ describe('the stall watchdog', () => {
     seedRunningRun(store, { runId: 'new', taskId: 't1', lastEventAt: NOW - 60_000 })
     // Mutation: key the judgement on the task's newest run/plate → the live run is killed because an
     // older run of the same task was silent.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([])
+    expect(
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual([])
   })
 
   it('stops the second attempt of a task too, without reading any card', async () => {
     const store = makeStore()
     // The first attempt already got its card (under its own run) and was settled.
     seedRunningRun(store, { runId: 'attempt-1', taskId: 't1', lastEventAt: NOW - 7_200_000 })
-    await startWatchdogScan({ store, now: NOW - 6_000_000, stopRun: vi.fn(killed) })
+    await startWatchdogScan({
+      store,
+      now: NOW - 6_000_000,
+      stopRun: vi.fn(killed),
+      submit: stubSubmit
+    })
     seedRunningRun(store, {
       runId: 'attempt-2',
       taskId: 't1',
@@ -148,9 +171,9 @@ describe('the stall watchdog', () => {
     })
     // Mutation: read a per-task `stall:<taskId>` card as the criterion → attempt-2 finds attempt-1's
     // card and is never stopped.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([
-      'attempt-2'
-    ])
+    expect(
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual(['attempt-2'])
   })
 })
 
@@ -164,8 +187,10 @@ describe('the report that is a gate, not a reset', () => {
     const stopRun = vi.fn(killed)
     // Mutation: treat `report` as an event like any other → a worker that said what it did and is
     // winding down is killed while its report waits to be judged.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual([])
-    expect(await startWatchdogScan({ store, now: NOW + 3_600_000, stopRun })).toEqual([])
+    expect(await startWatchdogScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([])
+    expect(
+      await startWatchdogScan({ store, now: NOW + 3_600_000, stopRun, submit: stubSubmit })
+    ).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
     expect(store.getRun('r1')?.state).toBe('running')
   })
@@ -177,9 +202,9 @@ describe('the report that is a gate, not a reset', () => {
     silentRun(store, SILENT_STOP_MINUTES, 'attempt-2')
     // Mutation: read the task's newest report instead of this run's → attempt-2 is never stopped
     // because its predecessor reported.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([
-      'attempt-2'
-    ])
+    expect(
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual(['attempt-2'])
   })
 })
 
@@ -191,7 +216,9 @@ describe('C-M4-22 against the rest of the scan', () => {
       store.listEvents('r1').filter((e) => e.kind === 'watchdog-terminated')
     const stopRun = vi.fn(killed)
     // A ledger that wrote a `prompt` row for every run once wrote two terminations for this one kill.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual(['r1'])
+    expect(await startWatchdogScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([
+      'r1'
+    ])
     expect(stopRun).toHaveBeenCalledTimes(1)
     // Mutation: let the settlement write its record beside one already on file → two, for one kill.
     expect(terminations(), 'one kill is one record').toHaveLength(1)
@@ -226,8 +253,12 @@ describe('C-M4-22 against the rest of the scan', () => {
     // for an ending that was not the steward's.
     // The race a pass really meets: the alert's grace ran out while the exit was landing, so the run is
     // due for a kill and is over at the same moment.
-    expect(await startProgressScan({ store, now: NOW + 30 * 60_000, stopRun })).toEqual([])
-    expect(await startWatchdogScan({ store, now: NOW + 3_600_000, stopRun })).toEqual([])
+    expect(
+      await startProgressScan({ store, now: NOW + 30 * 60_000, stopRun, submit: stubSubmit })
+    ).toEqual([])
+    expect(
+      await startWatchdogScan({ store, now: NOW + 3_600_000, stopRun, submit: stubSubmit })
+    ).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
     expect(store.getRun('r1')?.state).toBe('finished')
     expect(store.listEvents('r1').filter((e) => e.kind === 'watchdog-terminated')).toEqual([])
@@ -238,14 +269,18 @@ describe('C-M4-22: what the host said decides what is written', () => {
   it('a proven kill settles the run failed', async () => {
     const store = makeStore()
     silentRun(store, SILENT_STOP_MINUTES)
-    expect(await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual(['r1'])
+    expect(
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual(['r1'])
     expect(store.getRun('r1')?.state).toBe('failed')
   })
 
   it('a host that says the process is live writes no state and asks a person', async () => {
     const store = makeStore()
     silentRun(store, SILENT_STOP_MINUTES)
-    expect(await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(stillLive) })).toEqual([])
+    expect(
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(stillLive), submit: stubSubmit })
+    ).toEqual([])
     // Mutation: treat `'stopped'` as "dead" (v3's shape) → the run becomes `failed` beside a live
     // worker, and the router starts a replacement on the same worktree.
     expect(store.getRun('r1')?.state).toBe('running')
@@ -259,7 +294,9 @@ describe('C-M4-22: what the host said decides what is written', () => {
   it('an unverifiable kill records why and waits for the exit to settle it', async () => {
     const store = makeStore()
     silentRun(store, SILENT_STOP_MINUTES)
-    expect(await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(unverifiable) })).toEqual([])
+    expect(
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(unverifiable), submit: stubSubmit })
+    ).toEqual([])
     // The termination is written, the state is not: the exit observer closes the run, and settles it
     // `failed` because the record is already there.
     expect(store.getRun('r1')?.state).toBe('running')
@@ -279,7 +316,7 @@ describe('C-M4-22: what the host said decides what is written', () => {
       return { stopped: false, kind: 'failed' }
     })
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual([])
+    expect(await startWatchdogScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([])
     // Mutation: let a refused (or throwing) stop settle the run → the ledger claims a failed run
     // whose process nobody stopped, and the next attempt starts beside it. Mutation: drop the catch →
     // this call rejects and r2 is never judged.
@@ -298,7 +335,7 @@ describe('C-M4-22: what the host said decides what is written', () => {
     silentRun(store, SILENT_STOP_MINUTES)
     // Mutation: read `'stopped'` as `ptyKilled: true` → the M3 callers' answer silently becomes proof
     // of death, which is exactly the assumption C-M4-22 rejected.
-    await startWatchdogScan({ store, now: NOW, stopRun: async () => 'stopped' })
+    await startWatchdogScan({ store, now: NOW, stopRun: async () => 'stopped', submit: stubSubmit })
     expect(store.getRun('r1')?.state).toBe('running')
     expect(store.listEvents('r1').at(-1)).toMatchObject({ kind: 'watchdog-terminated' })
   })
@@ -313,7 +350,7 @@ describe('the progress watchdog', () => {
       heard.push([scope, projectId])
     })
     try {
-      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed) })
+      await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
     } finally {
       stop()
     }
@@ -335,7 +372,7 @@ describe('the progress watchdog', () => {
       heard.push([scope, projectId])
     })
     try {
-      await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed) })
+      await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
     } finally {
       stop()
     }
@@ -355,7 +392,7 @@ describe('the progress watchdog', () => {
         heard.push([scope, projectId])
       })
       try {
-        await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(answer) })
+        await startWatchdogScan({ store, now: NOW, stopRun: vi.fn(answer), submit: stubSubmit })
       } finally {
         stop()
       }
@@ -379,11 +416,11 @@ describe('the progress watchdog', () => {
     const stopRun = vi.fn(killed)
     // Mutation: measure the grace from the run's start or its plate, or kill at the first streak →
     // 3-hour-old runs are killed on this pass, before anyone was ever asked.
-    expect(await startProgressScan({ store, now: NOW, stopRun })).toEqual([])
+    expect(await startProgressScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
     expect(store.listProjectEvents('p1')).toMatchObject([{ kind: 'progress-stalled', runId: 'r1' }])
     // And the second pass is the alert's own age, not the run's: L has not passed since it was written.
-    expect(await startProgressScan({ store, now: NOW, stopRun })).toEqual([])
+    expect(await startProgressScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
   })
 
@@ -395,13 +432,17 @@ describe('the progress watchdog', () => {
       commandEvent(store, 'r1', code, plate + index * 1000)
     }
     // First pass: stage one only.
-    expect(await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([])
+    expect(
+      await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual([])
     // L minutes after the alert, still nothing: the stop is now the answer.
     const later = NOW + PROGRESS_STOP_DELAY_MINUTES * 60_000
     const stopRun = vi.fn(killed)
     // Mutation: measure L from the run's plate instead of the alert → a long run that only just
     // started failing is killed on the first pass, and this assertion sees ['r1'] above.
-    expect(await startProgressScan({ store, now: later, stopRun })).toEqual(['r1'])
+    expect(await startProgressScan({ store, now: later, stopRun, submit: stubSubmit })).toEqual([
+      'r1'
+    ])
     expect(store.getRun('r1')?.state).toBe('failed')
     expect(store.listProjectEvents('p1').at(-1)?.payload).toContain('"reason":"no-progress"')
   })
@@ -413,7 +454,7 @@ describe('the progress watchdog', () => {
     for (const [index, code] of [1, 2, 127].entries()) {
       commandEvent(store, 'r1', code, plate + index * 1000)
     }
-    await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed) })
+    await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
     // Something new happened well after the alert: it answered the question by acting.
     store.appendEvent({ runId: 'r1', kind: 'tool', payload: '{}', at: NOW + 25 * 60_000 - 60_000 })
     // Mutation: measure L from the alert alone → a run that is visibly working again is killed.
@@ -421,7 +462,8 @@ describe('the progress watchdog', () => {
       await startProgressScan({
         store,
         now: NOW + PROGRESS_STOP_DELAY_MINUTES * 60_000,
-        stopRun: vi.fn(killed)
+        stopRun: vi.fn(killed),
+        submit: stubSubmit
       })
     ).toEqual([])
   })
@@ -435,7 +477,9 @@ describe('the progress watchdog', () => {
     }
     // Mutation: count failures instead of a trailing streak → any long run with three failures in its
     // history is killed.
-    expect(await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([])
+    expect(
+      await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual([])
   })
 
   it('does not stop a run whose commands cannot be read', async () => {
@@ -446,7 +490,9 @@ describe('the progress watchdog', () => {
       store.appendEvent({ runId: 'r1', kind: 'command', payload, at: plate + index * 1000 })
     }
     // Mutation: treat an unreadable exit code as a failure → a payload-shape change kills every run.
-    expect(await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([])
+    expect(
+      await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual([])
   })
 
   it('leaves a run alone inside its grace window', async () => {
@@ -456,7 +502,9 @@ describe('the progress watchdog', () => {
     for (const index of [0, 1, 2]) {
       commandEvent(store, 'r1', 1, plate + index * 1000)
     }
-    expect(await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed) })).toEqual([])
+    expect(
+      await startProgressScan({ store, now: NOW, stopRun: vi.fn(killed), submit: stubSubmit })
+    ).toEqual([])
   })
 })
 
@@ -482,7 +530,9 @@ describe('a stop that fails', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     // Mutation: drop the catch around `stopRun` → the first run's throw rejects the whole pass and r2
     // is never settled.
-    expect(await startWatchdogScan({ store, now: NOW, stopRun })).toEqual(['r2'])
+    expect(await startWatchdogScan({ store, now: NOW, stopRun, submit: stubSubmit })).toEqual([
+      'r2'
+    ])
     expect(store.getRun('r2')?.state).toBe('failed')
   })
 })
@@ -496,7 +546,13 @@ describe('a machine that slept (M4 §8.1 ruling)', () => {
     // Mutation: judge with the wall clock → the first scan after the wake kills a run that was in
     // flight the whole time, settles it `failed`, and bills the day for it.
     expect(
-      await startWatchdogScan({ store, now: NOW, awakeSince: () => 5 * 60_000, stopRun })
+      await startWatchdogScan({
+        store,
+        now: NOW,
+        awakeSince: () => 5 * 60_000,
+        stopRun,
+        submit: stubSubmit
+      })
     ).toEqual([])
     expect(stopRun).not.toHaveBeenCalled()
     expect(store.getRun('r1')?.state).toBe('running')
@@ -510,7 +566,13 @@ describe('a machine that slept (M4 §8.1 ruling)', () => {
     // sleep (130 awake minutes here) never gets its alert.
     const awakeSince = (): number => (SILENT_ALERT_MINUTES + 10) * 60_000
     expect(
-      await startWatchdogScan({ store, now: NOW, awakeSince, stopRun: vi.fn(killed) })
+      await startWatchdogScan({
+        store,
+        now: NOW,
+        awakeSince,
+        stopRun: vi.fn(killed),
+        submit: stubSubmit
+      })
     ).toEqual([])
     expect(store.listProjectEvents('p1')).toMatchObject([{ kind: 'stalled', runId: 'r1' }])
   })
@@ -523,7 +585,13 @@ describe('a machine that slept (M4 §8.1 ruling)', () => {
       commandEvent(store, 'r1', code, plate + index * 1000)
     }
     expect(
-      await startProgressScan({ store, now: NOW, awakeSince: () => 10 * 60_000, stopRun: vi.fn() })
+      await startProgressScan({
+        store,
+        now: NOW,
+        awakeSince: () => 10 * 60_000,
+        stopRun: vi.fn(),
+        submit: stubSubmit
+      })
     ).toEqual([])
     // Seven hours later on the wall, but the machine only stayed awake half of L after the alert.
     const stopRun = vi.fn(killed)

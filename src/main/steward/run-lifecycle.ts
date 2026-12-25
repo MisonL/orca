@@ -258,7 +258,7 @@ export function observeRunExit(exit: RunExitFacts): void {
 function writtenStatesOf(store: LedgerStore, runIds: readonly string[]): string {
   const tally = new Map<string, number>()
   for (const id of runIds) {
-    const written = store.getRun(id)?.state ?? 'unknown'
+    const written = store.getRun(id)?.state ?? 'no-row'
     tally.set(written, (tally.get(written) ?? 0) + 1)
   }
   return [...tally.entries()]

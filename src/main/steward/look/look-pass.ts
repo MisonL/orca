@@ -115,7 +115,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
     }
     const silent = !lookRanAnything(store, run.id)
     const outcome = await act(
-      { store, now, awakeSince: input.awakeSince, stopRun: input.stopRun },
+      { store, now, awakeSince: input.awakeSince, stopRun: input.stopRun, submit: input.submit },
       run,
       'look-timeout',
       lookTimeoutDetail(capMinutes, silent),

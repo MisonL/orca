@@ -1,3 +1,4 @@
+import type { RouterTrigger } from '../../../shared/steward-m3-types'
 import type { LedgerStore } from '../ledger/store'
 import type { ProjectEventInsert } from '../ledger/store-inputs'
 import type { StewardRunSummary } from '../ledger/types'
@@ -39,6 +40,12 @@ export type WatchdogScanInput = {
    * so it is read as "unverifiable" and the exit callback settles the run.
    */
   stopRun(runId: string): Promise<'stopped' | 'already-ended' | 'failed' | StopAdmission>
+  /**
+   * The router's front door, named as it is at every other scan the runtime wires (`startTick`,
+   * `startTriggerScans`, `startLookScan`). A run the settlement proves dead is a run the router has to be
+   * told about, because no other path will ask (M5 §4.11).
+   */
+  submit(trigger: RouterTrigger): Promise<unknown>
   /** The stall watchdog's N (minutes without an event). */
   silentMinutes?: number
   /** The extra time the stall watchdog still waits before killing, after the alert. */
@@ -86,6 +93,7 @@ export function act(
     reason,
     detail,
     cardKey: watchdogCardKey,
+    reask: input.submit,
     ...(card === undefined ? {} : { card }),
     ...(facts === undefined ? {} : { facts }),
     stop: async (runId) => normaliseAdmission(await input.stopRun(runId))

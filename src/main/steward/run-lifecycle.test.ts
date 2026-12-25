@@ -477,12 +477,57 @@ describe('the line observeRunExit logs about a close', () => {
 
     observeRunExit(exit({ code: 0, cause: { kind: 'operator_close' } }))
 
-    // Mutation: log the state `runStateForExit` inferred instead of the one written → this line reads
-    // `as finished` while the row says `failed`, which is the contradiction found on the test box on
-    // 2026-12-25 while diagnosing M5 §4.11. A person chasing that bug is the one it misleads.
+    // Mutation: log the state `runStateForExit` inferred instead of the one written → this line names
+    // `finished` while the row says `failed`, which is the contradiction found on the test box on
+    // 2026-12-25 while diagnosing M5 §4.11. A person chasing that bug is the one it misleads. Only the
+    // state words are pinned, not the sentence around them: this is a fact about the ledger, not copy.
     expect(stateOf(path, run.id)).toBe('failed')
-    expect(info).toHaveBeenCalledWith(expect.stringContaining('as failed'))
-    expect(info).not.toHaveBeenCalledWith(expect.stringContaining('as finished'))
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('failed'))
+    expect(info).not.toHaveBeenCalledWith(expect.stringContaining('finished'))
+  })
+
+  it('names each state a mixed batch wrote, and how many of each', () => {
+    const { store, path } = temporaryStore()
+    const killedRun = launch(store, 'run-1', 'pty-1')
+    const cleanRun = launch(store, 'run-2', 'pty-1')
+    setLedger(store)
+    store.appendEvent({
+      runId: killedRun.id,
+      kind: 'watchdog-terminated',
+      payload: JSON.stringify({ reason: 'silent', detail: 'no events' }),
+      at: 1_700_000_000_000
+    })
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    observeRunExit(exit({ code: 0, cause: { kind: 'operator_close' } }))
+
+    // One exit, two runs, two endings: C-M4-22 moves only the killed one. A line that reported the
+    // batch as one state — or as only the first run's — is the thing this change exists to stop.
+    expect(stateOf(path, killedRun.id)).toBe('failed')
+    expect(stateOf(path, cleanRun.id)).toBe('finished')
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('failed, finished'))
+  })
+
+  it('counts runs that ended the same way instead of naming the state twice', () => {
+    const { store, path } = temporaryStore()
+    const first = launch(store, 'run-1', 'pty-1')
+    const second = launch(store, 'run-2', 'pty-1')
+    setLedger(store)
+    for (const run of [first, second]) {
+      store.appendEvent({
+        runId: run.id,
+        kind: 'watchdog-terminated',
+        payload: JSON.stringify({ reason: 'silent', detail: 'no events' }),
+        at: 1_700_000_000_000
+      })
+    }
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    observeRunExit(exit({ code: 0, cause: { kind: 'operator_close' } }))
+
+    expect(stateOf(path, first.id)).toBe('failed')
+    expect(stateOf(path, second.id)).toBe('failed')
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('failed x2'))
   })
 })
 

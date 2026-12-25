@@ -28,7 +28,6 @@ import { startTriggerScans } from './router-runtime-trigger-scans'
 import { startLookScan } from '../look/look-pass'
 import { recoverPendingImDeliveries } from '../triggers/im/im-deliver'
 import { getSystemAwakeClock, WAKE_SETTLE_MS, type AwakeClock } from '../../power/awake-clock'
-import { setWatchdogReaskSubmit } from './watchdog-reask'
 
 export type { StopRuntime } from './router-stop-run'
 // The stop channel moved out for size (`router-stop-run.ts`); the surface stays here for importers.
@@ -203,11 +202,6 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
       // `steward_run_costs` in its own transaction, so a row arriving later would be missed.
       void recordRunCostAtEnd(store, run, exit, runUsage).finally(submit)
     })
-    // M5 §4.11: a watchdog kill is the one ending the exit observer will not ask about — it notifies
-    // open runs only — so the settlement needs this handle to re-ask the judgement it owes. Cleared by
-    // the same owner that installed it, for the same reason as the notifier above.
-    undo.push(() => setWatchdogReaskSubmit(null))
-    setWatchdogReaskSubmit((trigger) => runner.submit(trigger))
     undo.push(
       startTick({
         projects: () => store.listProjects(),
@@ -272,13 +266,19 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
           // The silence each scan judges is awake milliseconds between a plate and now (M4 §8.1
           // ruling): a laptop's overnight sleep neither alerts nor kills a run that was in flight
           // through it, while events keep their wall timestamps.
-          scan({ store, now, awakeSince: (wall) => awakeClock.awakeSince(wall), stopRun }).catch(
-            (error: unknown) => {
-              // A rejected scan would otherwise surface as an unhandled rejection in the main process;
-              // the next minute re-reads the same ledger, so nothing is lost by dropping this pass.
-              console.error('[steward] a watchdog pass failed:', error)
-            }
-          )
+          scan({
+            store,
+            now,
+            awakeSince: (wall) => awakeClock.awakeSince(wall),
+            stopRun,
+            // A run this minute's watchdog proves dead is judged only if someone asks (M5 §4.11), so the
+            // settlement is handed this runner rather than a handle on the module.
+            submit: (trigger) => runner.submit(trigger)
+          }).catch((error: unknown) => {
+            // A rejected scan would otherwise surface as an unhandled rejection in the main process;
+            // the next minute re-reads the same ledger, so nothing is lost by dropping this pass.
+            console.error('[steward] a watchdog pass failed:', error)
+          })
         }
       } catch (error) {
         // A closed ledger throws here; letting it escape the interval would reach the main-process
