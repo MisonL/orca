@@ -256,9 +256,17 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
     （`pty-exit` code 0 / `operator_close`）→ 又是「退出先到」那一形，界门①照样界住，全库 `cause:watchdog-terminated` 仍 0 条。
     **判别条件是「谁下的 kill」，不是「有没有 pane」**：一个还活着的进程去 kill pty，就一定会听到它自己的退出；
     要让退出从不进账，得让 pty 在**没有进程在听**的窗口里死掉（12-24 那条 `958bf9a7` 即此形）——调小 cap 或抹掉 pane 都造不出它。
-    该 run 的输出没丢：19:15:23 那条 `run-ended` 落到了规则表的兜底 `wait`（`evaluate.ts:238-246`，无 intent、无结果行），
-    下一次 boot 的 `reconcileUnjudgedRuns` 把它重判成 `accept-report` → `evidence-passed`（19:16:38），残余③计数因此回到 2——
-    **「退出进了账但第一判没结论」由 boot 扫描自愈，真正补不上的只剩「退出从不进账」那一形**（它为何在报告已在盘时落到 `wait`，本次未核到）。
+    该 run 的输出没丢，但**判决落地是靠下一次 boot**：19:15:23 那条 `run-ended` 被进程 B 领取后没判完（我 19:15:39
+    读到的 `stage=pending rule=wait verdict=wait` 是 `claimTrigger` 插入的**占位行**——它把 `rule`/`verdictKind`
+    预写成 `wait`，`store-router-decisions.ts:53-57`；真判成 `wait` 的结论按设计**不落账**，`recordWait` 直接释放
+    claim，`runner-actions.ts:162-182`——所以这本账里根本读不出任何 `wait` 判决，别拿 `rule='wait'` 当「规则表判了 wait」）。
+    B 停在这个结算窗口里被停掉（不是异常：`accept-report` 的结算要 `await ctx.deps.acceptance(...)`，一次真模型会话、
+    上限 120s，`runner-settlement.ts:83`、`router-session.ts:51`；§4.2 的结算屏障 P1-1 钉的正是「run 已终局、outcome 未落地」这段），
+    C 的 boot 扫描用**同一个触发 id** 重新领取，`stage` 仍是 `pending` 于是判了**第一次**
+    （不是「重判」）→ `accept-report` → `evidence-passed`（19:16:38；`writeDecisionRow` 会把 `at` 改写成结论时刻，
+    `store-router-answers.ts:218-231`，所以这一行事后看不出 B 那次领取的痕迹）→ 残余③计数回到 2。
+    **「退出进了账但判决没落地」由 boot 扫描补上，真正补不上的只剩「退出从不进账」那一形**。
+    本次撤回一句早先写下的推断（原文称第一判「落到规则表的兜底 `wait`」）：那是把占位行读成了判决，不成立。
 
   - **本批范围因此收小，S2 另起一批**：批次九十九 = **S1″（结算后补发 `run-ended`，消灭「整轮产出没被读」）+ 日志说真话**，
     两处改动、各带用例，不碰状态机。落码时补发的句柄走**注入**（`StopAndSettleInput.reask`、`WatchdogScanInput.submit`），
@@ -285,7 +293,8 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   ③ **补发落空即永久落空**：`reaskKilledRun` 只试一次——门槛读不出（账本被别的写阻塞、`getOutcome` 抛错）就直接返回，
   router 若以 `handled:false` resolve 这次提交（`runner-context.ts` 的 `SubmitOutcome`），调用点把结果整个丢掉、**连日志都没有**；进程在排队期间退出同样无日志。只有真抛出的那几支留一行带 run id 的 `console.error`。**boot 扫描接不住它**：哨位 kill 从不写
   `pty-exit` 事件（全仓唯一写点是 `closeRunsForExitedPty`，且只遍历仍开放的 run），所以这条 run 在任何一次启动都会被
-  `reconcile-unjudged.ts` 的退出门挡下。结局回到本节要消灭的形态：报告在盘、账本零证据。
+  `reconcile-unjudged.ts` 的退出门挡下。**挡下的前提是「退出从不进账」**：12-26 晚那次（见上段）宿主把退出报了回来，
+  于是那一形虽在结算窗口内被打断，仍由下一次 boot 的扫描判完——补发落空本身并不永久落空，永久落空只属于查不到退出事实的 run。结局回到本节要消灭的形态：报告在盘、账本零证据。
   检测口径（可复查）：`state='failed'` + 有 `watchdog-terminated` 终止记录 + 无结果行，按结算时间超过一天计数；
   只统计**本构建装载之后**被杀的 run——历史那两条（`958bf9a7`、`cfb5aa69`）在补发上线前就注定没结果行，混进来会让这条口径永远红着，
   却证不了新代码有问题。

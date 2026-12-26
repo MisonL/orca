@@ -4561,6 +4561,7 @@ boot 行 `16 ended run(s) re-judged, 27 not the router's to judge, 0 left for th
 才看清的**「谁下的 kill」**：只要下令 kill 的进程还活着，它就一定会收到自己那一下的退出报告。另外本次撞出一个此前
 没记过的事实：**第一判落到规则表兜底 `wait` 的 run，会被下一次 boot 的补偿扫描重判成 `accept-report`**，所以
 「退出进了账却没结论」这一类并不永久丢证据，残余③真正补不上的只剩「退出从不进账」。
+（此句**不成立**，12-26 22:20 更正，见下一节：账本里读不出 `wait` 判决，那一行是没判完的领取占位。）
 
 **现场与做法**（改动只有配置文件里那一处，账本一个字没改）：
 
@@ -4598,7 +4599,8 @@ boot 行 `16 ended run(s) re-judged, 27 not the router's to judge, 0 left for th
 一个没有进程在听的窗口里（12-24 的 `958bf9a7` 正是那种情形：那次 kill 之后账本里既无 `failed` 也无 `pty-exit`）。
 这条判别我已回写 §4.11 末段与 §5 A-M5-15①，把昨天写的「要造它得先没 pane」改掉。
 
-**未核**：报告 19:08:41 就在盘上，19:15:23 那次快照却仍落到兜底 `wait`。`accept-report` 的四个合取条件
+**未核**（12-26 22:20 **撤销**，见下一节）：报告 19:08:41 就在盘上，19:15:23 那次快照却仍落到兜底 `wait`。
+`accept-report` 的四个合取条件
 （`trigger.kind==='run-ended'`、`hasEnded(targetRun)`、`snapshot.evidence !== null`、`reportOf(snapshot) !== null`，
 `evaluate.ts:60-66`）里必有一条当场为假，但那条 decision 行的 `snapshotJson` 已被 19:16:38 的重判就地覆盖，事后读不到
 第一判的快照——所以我只记事实，不下结论。要定它得在单测里照这个顺序摆一次（活进程 kill → 退出先到 → 结算后到），
@@ -4614,3 +4616,37 @@ C 进程起来后读回 `"stewardLookAround":{"enabled":true,"cadence":"daily","
 daemon 63808 未动（etime 11-18:58:28），`~/accept` 未碰，`failureStreak` 本就 0、无需按 12-24 那样清；
 临时件留在盒子 `/tmp/b100-scratch/`（`set-look.mjs`、`b100.sh`、`chain.sh`、`verify.sql`、`verify2.sql`）与
 `/tmp/b100-*.db` 两份备份，日志 `/tmp/orca-dev-b100{a,b,c}.log`。
+
+### 批次九十九 · 更正（12-26 22:20，同一测试机、同一账本，只读取证）
+
+上一节有两句话错了，根子是同一个：**我把「还没判完」读成了「判成了 `wait`」**。错在哪里、凭什么改，逐条写清。
+
+- 错一：「第一判落到规则表兜底 `wait`，boot 把它**重判**成 `accept-report`」。真相是 B 领了那条 `run-ended` 后结算没跑完
+  就被停，C 的 boot 扫描以同一触发 id 重新领取、判的是**第一次**（claim 仍 `pending`，不构成「已判」）。
+- 错二：「报告已在盘、快照却仍落到兜底 `wait`，原因未核」——这个问题本身不成立，因为**账本里根本读不出 `wait` 判决**。
+
+三条代码事实（本次都读了原文，不是凭印象）：
+
+1. `ledger/store-router-decisions.ts:53-57`：`claimTrigger` 的 INSERT 就写着
+   `stage='pending' … rule='wait' verdictKind='wait' reason='' snapshotJson='' producedJson=NULL`。
+   所以「`stage=pending rule=wait verdict=wait` 无结果行」是一个**刚领取、还没判**的形状，不是一个判决。
+2. `router/runner-actions.ts:162-182`：`recordWait` 对 `wait` 判决**不落账**——它 `releaseClaim` 后返回
+   `nothing-to-do`，注释的理由是「每个 tick 都走到这里，落账会用同一份 13 KB 快照塞满决策表」。
+   因此一条 `rule='wait'` 只可能是占位，绝不可能是判决。旁证：该账本现存 62 条决策，`rule='wait'` 的行**一条都没有**
+   （`escalate-ambiguous` 27 / `external-task` 19 / `accept-report` 16）。
+3. `ledger/store-router-answers.ts:218-231`：`writeDecisionRow` 落结论时把 `at` 一起改写成结论时刻。
+   所以 `dec 22393` 现在的 `at=19:16:38` 是 boot 的结论戳，**看不出 B 在 19:15:23 领取过**——我原先拿 `at` 当领取时刻，
+   这是第二处误读。
+
+顺带把「为什么 16 秒还没判完」钉住，它不是异常：`accept-report` 的结算要 `await ctx.deps.acceptance(...)`
+（`router/runner-settlement.ts:83`，一次真模型会话，上限 120s，`router/router-session.ts:51`），
+§4.2 的结算屏障 P1-1 钉的正是这段「run 已终局、outcome 未落地」的窗口。我在窗口中间停了进程。
+
+**对残余③的影响（口径收窄，不是放宽）**：补发落空不等于永久落空——只要退出事实落了账，下一次 boot 的
+`reconcileUnjudgedRuns` 就以同一触发 id 把它判完（本次实测：该 run 的结果行 `evidence-passed` / `decidedBy=auto`
+的 `at=1798283798918`，即 19:16:38，晚于 19:15:23 的退出、属 boot 那一次结论，不是 B 写的）。
+真正永久落空的只剩**查不到退出事实**那一形（`reconcile-unjudged.ts` 的退出门必然挡下），
+与 `stop-and-settle.ts` 里「no boot sweep covers a killed run」那句说的是同一件事。§4.11 的两处已按此改写。
+
+**留给后来者的一条读数纪律**：查 `steward_decisions` 时 `rule`/`verdictKind` 必须和 `stage` 一起读；
+`stage='pending'` 的行不代表任何判决。我自己就是先破了这条才写下上面两句话。
