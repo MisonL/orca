@@ -4549,3 +4549,68 @@ Q-M5-2/3/6/7/8 归用户拍板、上游同步与签名发布机归 owner。
 boot 行 `16 ended run(s) re-judged, 27 not the router's to judge, 0 left for the next start`；**daemon 63808 未动**（uptime 11-00:14）；`~/accept` 未触碰。
 装的是新构建这条也核了，不是凭印象：盒子 `~/orca` 在 `deploy-20261214b` = `40cd1e7f`，源码里 `WATCHDOG_REASK_CAUSE` 3 处，
 重建产物 `out/main/index.js`（mtime 00:30:26）含 `watchdog-terminated` 6 处——**所以「0 条补发 decision」不是代码没装**。
+
+### 批次九十九 · A-M5-15 ①「退出从不进账」那一支的无 pane 复排（2026-12-26 19:04–19:18，测试机 qdm@10.0.91.217）
+
+**目标**：拿到补发（S1″）独有那一支的真机样本——即「哨位证明杀掉了 pty，但退出从来没进账」，只有那一支会落下
+`triggerId` 尾巴为 `cause:watchdog-terminated` 的 decision。12-26 凌晨那次（run `958f9716`）走的是「退出先到」支，
+界门①把补发界住了；我在 §4.11 写的复排配方是「让 pane 先没、pty 还活着」，本次就是去验这条配方。
+
+**结论先说**：配方**不成立**。无 pane 通路本身在真机上第二次成立（且这次记录里带上了 D-M5-12 的三字段），
+但它仍然落到「退出先到」那一支，全库 `cause:watchdog-terminated` 的 decision 依旧 0 条。真正的判别条件是我在复排后
+才看清的**「谁下的 kill」**：只要下令 kill 的进程还活着，它就一定会收到自己那一下的退出报告。另外本次撞出一个此前
+没记过的事实：**第一判落到规则表兜底 `wait` 的 run，会被下一次 boot 的补偿扫描重判成 `accept-report`**，所以
+「退出进了账却没结论」这一类并不永久丢证据，残余③真正补不上的只剩「退出从不进账」。
+
+**现场与做法**（改动只有配置文件里那一处，账本一个字没改）：
+
+- 动手前备份：`sqlite3 "file:<ledger>?mode=ro" .backup` → `/tmp/b100-ledger-20261226190434.db`（3,063,808 B）、
+  `/tmp/b100-state-20261226190434.db`（139,264 B）。
+- 脚本 `/tmp/b100-scratch/set-look.mjs`（照 `/tmp/rehearse95/set-cap-b95r2.mjs` 改的通用版：整段字符串一处替换 + 重算
+  `content_hash` + 同步 `profile_state_meta` 的 revision，替换串出现次数≠1 就抛错）、驱动 `/tmp/b100-scratch/b100.sh`
+  （`read|backup|apply|restore|stop|start`）。
+- 一次替换同时改两项，避免两次改配置：`"cadence":"daily"`→`"hourly6"`、`"awakeCapMinutes":30`→`8`（doc revision 515）。
+- **cap 取 8 而不是 5**：`lookAwakeCapMinutesOf` 夹在 [5,60]（`look-stall.ts:15,31-34`），而 cap=5 时第一个进程自己在
+  5 分钟处就会用「有 pane」那条路杀掉，抢在我重启之前——12-26 那次就是这么走的。8 分钟留出重启窗口。
+- **切 cadence 就免掉了回拨账本**：19:06 切到 `hourly6` 后槽位是 `2026-12-26-18`（`lookSlotKeyOf` 用 `dayKey-windowHour`），
+  这串 `steward_triggers` 里没有（当天日档 `…:2026-12-26` 已占，但不撞），而 `lastLookAt` 仍是 00:00:20 < 18:00:00 → `lookDueOf` 天然成立。
+  实测：boot 后 26 秒即派发——`trig state=accepted at=19:06:35`、`dec 22352 stage=applied verdict=dispatch`、`steward_origin_claims` 同键。
+
+**时间线**（盒子 CST）：
+
+- 19:06:09 A 进程起（`/tmp/orca-dev-b100a.log`）→ 19:06:35 run `0490a1f4-d7e8-4152-b3ad-1879c0edf45a` 起，pty `…@@14376c8f`。
+- 19:08:28 该 run 最后一条命令，19:08:41 报告落盘（`stat` mtime），之后一直醒着。
+- 19:13:46 停 A（`kill -TERM 96583 96586 96603`，整树退）→ 19:13:54 B 起（`/tmp/orca-dev-b100b.log`）。
+- 19:15:20 B 的巡检（戳 = 本轮 `now`）→ `panelessStopOf` → 日志 388 行
+  `[steward] stop-run 0490a1f4…: pty …@@14376c8f stopped without a pane: killed`。
+- 19:15:23 账本依次落下：`failed`（`pty-exit` code 0 / `incarnationId 189abac1…` / `cause:operator_close`）、`report`；
+  终止记录戳 19:15:20，载荷 `{"reason":"look-timeout","detail":"the look was still running after 8 minutes awake","ptyKilled":true,"ptyStopReason":"paneless-pty-stop:killed"}`。
+  日志 387 行 `closed 1 run(s) as failed after pty … exited with code 0 (operator_close)`。
+- 19:15:39 我读到的该 run 判定是 `dec 22393 stage=pending rule=wait verdict=wait`，无结果行，残余③计数 2→3。
+- 19:15:48 收尾链自动还原并起 C（`/tmp/orca-dev-b100c.log`，doc revision 527）。
+- 19:16:38 C 的 boot 补偿扫描（日志 `17 ended run(s) re-judged`）**就地重判同一行** `dec 22393` →
+  `stage=applied rule=accept-report verdict=accept`，理由 `the run ended and left a report to settle against its evidence`，
+  结果行 `evidence-passed / auto`；`steward_look_state` 的 `lastClassifiedRunId=0490a1f4`、`failureStreak=0`；残余③回到 2。
+
+**为什么这一支还是没走到补发**（写下来，免得下次又按错的配方排）：界门① `runExit(store, run.id) !== null` 在
+19:15:23 已经成立——退出是 B 自己那次 kill 的直接后果，宿主把它报回了同一个进程。所以「pane 有没有」只决定
+**用哪条通路停**（`closeTerminal(handle)` 还是 `stopPtyById`），不决定**退出进不进账**。要「退出从不进账」，pty 必须死在
+一个没有进程在听的窗口里（12-24 的 `958bf9a7` 正是那种情形：那次 kill 之后账本里既无 `failed` 也无 `pty-exit`）。
+这条判别我已回写 §4.11 末段与 §5 A-M5-15①，把昨天写的「要造它得先没 pane」改掉。
+
+**未核**：报告 19:08:41 就在盘上，19:15:23 那次快照却仍落到兜底 `wait`。`accept-report` 的四个合取条件
+（`trigger.kind==='run-ended'`、`hasEnded(targetRun)`、`snapshot.evidence !== null`、`reportOf(snapshot) !== null`，
+`evaluate.ts:60-66`）里必有一条当场为假，但那条 decision 行的 `snapshotJson` 已被 19:16:38 的重判就地覆盖，事后读不到
+第一判的快照——所以我只记事实，不下结论。要定它得在单测里照这个顺序摆一次（活进程 kill → 退出先到 → 结算后到），
+看是哪一条挡住；顺带说一句，`report` 事件的唯一写点是 `router/evidence.ts:86`，即那次证据读**确实**看到了报告。
+
+**顺带一条对 A-M5-16 的证据**（不改结论，只补样本）：本次 run 的 16 条 `command` 里**没有一条直连账本的 sqlite 读**，
+它用的是 `orca steward suggest`（4 次，其中一次参数错、看过 `--help` 后重试）与 `git`/`gh`。而 12-25、12-26 两次分别留 4 条。
+盒子跑的是批次九十九那个构建（`~/orca` 仍在 `40cd1e7f`，没有 `look-suggestion-read.ts`），所以这不是「新代码生效」，
+而是**这个数并不恒定**——A-M5-16 的验收口径不能写成「直连读恒为 4」，得按「有可受支持入口时不再出现直连读」来判。
+
+**还原与核对**：`b100.sh restore` 反向替换回 `"cadence":"daily","awakeCapMinutes":30`（doc revision 527 / meta 528），
+C 进程起来后读回 `"stewardLookAround":{"enabled":true,"cadence":"daily","awakeCapMinutes":30}`；
+daemon 63808 未动（etime 11-18:58:28），`~/accept` 未碰，`failureStreak` 本就 0、无需按 12-24 那样清；
+临时件留在盒子 `/tmp/b100-scratch/`（`set-look.mjs`、`b100.sh`、`chain.sh`、`verify.sql`、`verify2.sql`）与
+`/tmp/b100-*.db` 两份备份，日志 `/tmp/orca-dev-b100{a,b,c}.log`。
