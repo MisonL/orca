@@ -314,7 +314,6 @@ function requireRunId(flags: HandlerContext['flags']): string {
  * fail is reported as the ledger-unreadable family, so a caller can tell "this ledger cannot be
  * read" apart from its own mistakes.
  */
-/** Open the snapshot and read it, mapping every failure onto the ledger-unreadable family. */
 export function readLedger<TResult>(
   dbPath: string,
   read: (store: LedgerReader) => TResult

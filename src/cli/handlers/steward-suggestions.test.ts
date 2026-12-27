@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,20 +20,23 @@ import type { HandlerContext } from '../dispatch'
 import { RuntimeClient } from '../runtime-client'
 import { LEDGER_FILE_NAME, openLedger, type LedgerStore } from '../../main/steward/ledger/store'
 import { STEWARD_RUN_ENV } from '../../main/steward/ledger/record-launch'
+import type { SuggestionLine } from './steward-suggestions'
 import { STEWARD_HANDLERS } from './steward'
 
 /**
  * `orca steward ledger suggestions` (M5 §4.12, Q-M5-8 ①): the supported queue read a look uses
  * instead of opening `steward-ledger.db` with sqlite itself. It names one project's open keys and the
- * dismissed ones inside the 30-day window, reads a snapshot copy, and writes nothing.
+ * dismissed keys that still close theirs, reads a snapshot copy, and writes nothing.
  */
 
 const USER_DATA_ENV = 'ORCA_USER_DATA_PATH'
+const DAY_MS = 24 * 60 * 60 * 1000
 const previousUserDataPath = process.env[USER_DATA_ENV]
 const previousRun = process.env[STEWARD_RUN_ENV]
 const previousExitCode = process.exitCode
 const directories: string[] = []
 let userDataPath = ''
+let ledgerPath = ''
 let stdout: string[] = []
 let stderr: string[] = []
 
@@ -45,14 +49,49 @@ function withLedger<T>(read: (store: LedgerStore) => T): T {
   }
 }
 
-/** A look run with two open suggestions and one dismissed. */
+/** One suggestion, with its id back so the seed can dismiss exactly the row it means. */
+function seedOne(
+  store: LedgerStore,
+  taskId: string,
+  runId: string,
+  title: string,
+  at: number
+): number {
+  const written = store.suggestForRun({
+    taskId,
+    runId,
+    title,
+    why: 'the look found something a person could act on',
+    ask: 'take a look when there is a minute',
+    link: null,
+    now: at
+  })
+  if (!written.written) {
+    throw new Error(`the seed wrote no suggestion for ${title}`)
+  }
+  return written.id
+}
+
+/**
+ * Two open suggestions, one dismissed inside the 30-day window and one dismissed outside it, plus a
+ * second project a contradicting `--project` can be pointed at.
+ */
 function seedQueue(): void {
+  const clock = Date.now()
   withLedger((store) => {
     store.upsertProject({ id: 'p1', worktreeId: 'w1', kind: 'git', permissionLevel: 'standard' })
+    store.upsertProject({ id: 'p2', worktreeId: 'w2', kind: 'git', permissionLevel: 'standard' })
     store.createTask({
       id: 't1',
       projectId: 'p1',
       goal: 'the daily read-only look',
+      acceptance: '{}',
+      source: 'look-around'
+    })
+    store.createTask({
+      id: 't2',
+      projectId: 'p1',
+      goal: 'the earlier look that got dismissed',
       acceptance: '{}',
       source: 'look-around'
     })
@@ -65,37 +104,23 @@ function seedQueue(): void {
       cwd: '/w',
       environmentId: '/w'
     })
-    const first = store.suggestForRun({
-      taskId: 't1',
-      runId: 'r1',
-      title: 'flake in build',
-      why: 'the build failed twice',
-      ask: 'fix the retry loop',
-      link: 'https://github.com/acme/app/actions',
-      now: 1_700_000_000_000
+    store.startRun({
+      id: 'r2',
+      taskId: 't2',
+      agent: 'claude',
+      providerSessionId: null,
+      launchCommand: 'claude',
+      cwd: '/w',
+      environmentId: '/w'
     })
-    store.suggestForRun({
-      taskId: 't1',
-      runId: 'r1',
-      title: 'stale docs',
-      why: 'the setup page names a removed flag',
-      ask: 'update the page',
-      link: null,
-      now: 1_700_000_001_000
-    })
-    store.suggestForRun({
-      taskId: 't1',
-      runId: 'r1',
-      title: 'untracked scratch dir',
-      why: 'the worktree carries a directory nothing ignores',
-      ask: 'add it to .gitignore',
-      link: null,
-      now: 1_700_000_001_500
-    })
-    if (!first.written) {
-      throw new Error('the seed wrote no suggestion')
-    }
-    store.dismissSuggestion('p1', first.id, 1_700_000_002_000, 'already tracked elsewhere')
+    seedOne(store, 't1', 'r1', 'stale docs', clock - 2000)
+    seedOne(store, 't1', 'r1', 'untracked scratch dir', clock - 1000)
+    const justDismissed = seedOne(store, 't1', 'r1', 'flake in build', clock - 3000)
+    const longDismissed = seedOne(store, 't2', 'r2', 'old news', clock - 41 * DAY_MS)
+    // Dismissed moments ago: the key still closes a suggestion, so it belongs in the answer.
+    store.dismissSuggestion('p1', justDismissed, clock - 500, 'already tracked elsewhere')
+    // Dismissed past the window: the key is free again, so listing it would tell a look a lie.
+    store.dismissSuggestion('p1', longDismissed, clock - 40 * DAY_MS, 'declined last month')
   })
 }
 
@@ -115,9 +140,14 @@ async function run(
   return process.exitCode
 }
 
+function digestOfLedger(): string {
+  return createHash('sha256').update(readFileSync(ledgerPath)).digest('hex')
+}
+
 beforeEach(() => {
   userDataPath = mkdtempSync(join(tmpdir(), 'steward-suggestions-data-'))
   directories.push(userDataPath)
+  ledgerPath = join(userDataPath, LEDGER_FILE_NAME)
   process.env[USER_DATA_ENV] = userDataPath
   delete process.env[STEWARD_RUN_ENV]
   stdout = []
@@ -151,14 +181,16 @@ afterEach(() => {
 })
 
 describe('orca steward ledger suggestions', () => {
-  it('names the run’s project and lists open and dismissed keys', async () => {
+  it('names the run’s project and lists its open keys and the dismissal that still closes one', async () => {
     process.env[STEWARD_RUN_ENV] = 'r1'
     expect(await run()).toBeUndefined()
     const text = stdout.join('\n')
     expect(text).toContain('p1: 2 open, 1 dismissed')
-    expect(text).toContain('flake in build')
     expect(text).toContain('stale docs')
-    expect(text).toContain('dismissed')
+    expect(text).toContain('untracked scratch dir')
+    expect(text).toContain('flake in build')
+    // Mutation: list every dismissal the store returns → "old news" reappears and this is red.
+    expect(text).not.toContain('old news')
   })
 
   it('takes --project when the environment names no run', async () => {
@@ -166,34 +198,45 @@ describe('orca steward ledger suggestions', () => {
     expect(stdout.join('\n')).toContain('p1: 2 open, 1 dismissed')
   })
 
+  it('prints when a dismissed key closed, which is what the window is judged on', async () => {
+    process.env[STEWARD_RUN_ENV] = 'r1'
+    await run()
+    const dismissedLine = stdout.find((line) => line.startsWith('dismissed'))
+    if (dismissedLine === undefined) {
+      throw new Error('no dismissed row was printed')
+    }
+    expect(dismissedLine).toContain('closed 20')
+  })
+
   it('prints the same rows as JSON on request', async () => {
     process.env[STEWARD_RUN_ENV] = 'r1'
     await run({}, { json: true })
-    const parsed = JSON.parse(stdout.join('')) as {
+    const parsed: {
       projectId: string
-      open: { key: string; status: string }[]
-      dismissed: { key: string; status: string; resolvedAt: number | null }[]
-    }
+      open: SuggestionLine[]
+      dismissed: SuggestionLine[]
+    } = JSON.parse(stdout.join(''))
     expect(parsed.projectId).toBe('p1')
     expect(parsed.open).toHaveLength(2)
     expect(parsed.dismissed).toHaveLength(1)
     expect(parsed.dismissed[0].status).toBe('dismissed')
-    expect(parsed.dismissed[0].resolvedAt).toBe(1_700_000_002_000)
+    expect(parsed.dismissed[0].resolvedAt).toBeGreaterThan(Date.now() - DAY_MS)
   })
 
-  it('reads without writing: the queue and the event rows come back unchanged', async () => {
+  it('reads a copy: the queue, the event rows and the ledger file itself do not move', async () => {
     process.env[STEWARD_RUN_ENV] = 'r1'
     const before = withLedger((store) => ({
       open: store.listSuggestions('p1').length,
       events: store.listProjectEvents('p1').length
     }))
+    const digest = digestOfLedger()
     await run()
     const after = withLedger((store) => ({
       open: store.listSuggestions('p1').length,
       events: store.listProjectEvents('p1').length
     }))
-    // Mutation: let the read record a command event or touch a row → the counts move.
     expect(after).toEqual(before)
+    expect(digestOfLedger()).toBe(digest)
   })
 
   it('refuses, and reads nothing, when neither --project nor a run names a project', async () => {
@@ -202,26 +245,52 @@ describe('orca steward ledger suggestions', () => {
     expect(stderr.join('\n')).toContain('--project')
   })
 
+  it('refuses an empty --project instead of falling back to another project', async () => {
+    process.env[STEWARD_RUN_ENV] = 'r1'
+    expect(await run({ project: '   ' })).toBe(2)
+    expect(stderr.join('\n')).toContain('needs a value')
+    expect(stdout).toHaveLength(0)
+  })
+
   it('refuses a run the ledger does not hold', async () => {
     process.env[STEWARD_RUN_ENV] = 'ghost-run'
     expect(await run()).toBe(2)
-    expect(stderr.join('\n')).toContain('not in the ledger')
+    expect(stderr.join('\n')).toContain('is not in the ledger')
+  })
+
+  it('refuses a --project that contradicts the run’s own project rather than retargeting', async () => {
+    // The hazard this closes: a look naming some other project id would read that queue, exit 0.
+    process.env[STEWARD_RUN_ENV] = 'r1'
+    expect(await run({ project: 'p2' })).toBe(2)
+    expect(stderr.join('\n')).toContain('is not the project of run')
+    expect(stdout).toHaveLength(0)
+  })
+
+  it('refuses a --project the ledger does not hold, instead of an empty queue that reads as no history', async () => {
+    expect(await run({ project: 'p-ghost' })).toBe(2)
+    expect(stderr.join('\n')).toContain('is not in the ledger')
+  })
+
+  it('rejects a remote selector like its sibling ledger reads do', async () => {
+    // `--environment` is a global flag, so nothing above the handler would notice it being ignored.
+    await expect(run({ environment: 'other-host' })).rejects.toThrow(/does not retarget/)
   })
 
   it('lists nothing for a named project when there is no ledger yet', async () => {
-    rmSync(join(userDataPath, LEDGER_FILE_NAME), { force: true })
-    expect(existsSync(join(userDataPath, LEDGER_FILE_NAME))).toBe(false)
+    rmSync(ledgerPath, { force: true })
+    expect(existsSync(ledgerPath)).toBe(false)
     expect(await run({ project: 'p9' })).toBeUndefined()
     expect(stdout.join('\n')).toContain('p9: 0 open, 0 dismissed')
   })
 
-  it('has not loosened the write command: an unknown flag on `suggest` still exits 2 and writes 0', async () => {
-    // A-M5-16 ③ — the read joins the surface; the refusal behaviour of `steward suggest` stays put.
+  it('has not loosened the write command: a bare `steward suggest` call still exits 2 and writes 0', async () => {
+    // A-M5-16 ③ — the read joins the surface; `steward suggest`'s own refusal口径 stays put. An
+    // unknown flag is stopped one layer above (the CLI reports it as exit 1 before dispatch).
     process.env[STEWARD_RUN_ENV] = 'r1'
     process.exitCode = undefined
     const before = withLedger((store) => store.listSuggestions('p1').length)
     const ctx: HandlerContext = {
-      flags: new Map([['list', true]]),
+      flags: new Map([['title', 'flake in build']]),
       client: new RuntimeClient(userDataPath),
       cwd: userDataPath,
       json: false,

@@ -21,6 +21,8 @@ export const SUGGESTION_ASK_MAX = 500
 export const SUGGESTIONS_PER_RUN = 3
 /** How long a dismissal keeps the same key closed. */
 export const DISMISS_WINDOW_DAYS = 30
+/** How many dismissed rows a reader lists back (the pane and the CLI): the recent reasons, not an archive. */
+export const DISMISSED_LIST_LIMIT = 10
 /** How long an open suggestion survives before the pass expires it. */
 export const SUGGESTION_TTL_DAYS = 3
 

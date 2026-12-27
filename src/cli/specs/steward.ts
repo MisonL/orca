@@ -70,8 +70,8 @@ export const STEWARD_COMMAND_SPECS: CommandSpec[] = [
     ],
     notes: [
       'Read-only: the ledger is read from a snapshot copy, so the file on disk is never opened and nothing next to it changes. The queue’s own store projection answers — this command holds no SQL of its own.',
-      'Answers one project: its open suggestions, then the ten most recently dismissed. A dismissed key still blocks a new suggestion for 30 days, so this is what a look reads before it proposes.',
-      'Inside a dispatched steward run the project comes from that run’s ledger row; outside one, name --project. Neither: exit 2, nothing read. A named project with no ledger file is an empty listing, like `steward ledger list`.',
+      'Answers one project: its open suggestions, then the dismissed ones that still sit inside the 30-day window (the store lists dismissals resolution-first, so this is the same set `steward suggest` refuses a repeat against). That is what a look reads before it proposes.',
+      'Inside a dispatched steward run the project comes from that run’s ledger row; outside one, name --project. A --project that names another project than the run’s own row is refused rather than quietly retargeted, as is a project the ledger does not hold. Neither given: exit 2, nothing read. A named project with no ledger file is an empty listing, like `steward ledger list`.',
       'Nothing here is a judgement input: no verdict, card, budget or look state reads this output.'
     ]
   },

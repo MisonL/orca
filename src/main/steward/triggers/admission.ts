@@ -44,10 +44,19 @@ export type AdmissionFacts = {
 export const IM_CHAT_EVENTS_PER_MINUTE = 5
 
 /**
- * Q-M5-7: the bound an IM message's text may not cross, in UTF-8 bytes. 2048 is the tightest
- * single-message text limit among the supported platforms — WeCom's `Content` field (official doc,
- * path/90241: "最长不超过 2048 个字节，超过将截断") — and the rule is the bound may not be looser
- * than any platform's own. Bytes, not code units: WeCom counts bytes.
+ * Q-M5-7: the bound an IM message's text may not cross, in UTF-8 bytes.
+ *
+ * No platform this build connects to publishes an *inbound* text limit for the path we use: WeCom's
+ * smart-robot callback (`aibot_msg_callback`, developer.work.weixin.qq.com/document/path/100719)
+ * states none. So 2048 is this product's own choice, taken from the tightest published text figure in
+ * the WeCom family — its outbound `Content` field, "最长不超过 2048 个字节，超过将截断" (path/90241
+ * passive reply, path/96458 app message), verified 12-27. Slack's own figure is far looser (40,000
+ * characters) and DingTalk's 4,096 came only from third-party docs, so no supported platform would
+ * have delivered a longer message whole anyway.
+ *
+ * Bytes, not code units: that is the unit the cited limit counts. An oversized message is refused,
+ * never truncated (§4.10 forbids silent truncation). The cap says nothing about the *write-back*
+ * direction — `aibot_send_msg` still has no bound here, and that is a separate item (§7 Q-M5-7).
  */
 export const IM_MESSAGE_MAX_UTF8_BYTES = 2048
 

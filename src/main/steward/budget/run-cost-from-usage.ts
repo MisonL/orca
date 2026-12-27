@@ -1,5 +1,6 @@
 import type { StewardRunSummary } from '../ledger/types'
 import type { RunCostInput } from '../ledger/store-run-costs'
+import type { AutomationRunUsageUnavailableReason } from '../../../shared/automations-types'
 
 /**
  * What an agent's usage store answers about one terminal session, as the cost writer reads it
@@ -13,11 +14,13 @@ export type AgentRunUsage = {
   outputTokens: number | null
   estimatedCostUsd: number | null
   /**
-   * Which gate said no, when the answer is `unavailable` (Q-M5-9, 12-27): `usage_not_enabled`,
-   * `scan_failed`, `no_matching_session`, `ambiguous_session`. Absent means the host's answer did not
-   * name one — the cost writer then records a reason of its own rather than inventing a gate.
+   * Which gate said no, when the answer is `unavailable` (Q-M5-9, 12-27). Absent or null means the
+   * host's answer did not name one — the cost writer then records a reason of its own rather than
+   * inventing a gate. The Claude path in this build names `usage_not_enabled`, `scan_failed`,
+   * `no_matching_session`, `ambiguous_session`; the union is the usage report's own, so a new gate
+   * reaches the marker without a change here.
    */
-  unavailableReason?: string | null
+  unavailableReason?: AutomationRunUsageUnavailableReason | null
 }
 
 /** Where a host resolves one ended run's usage; absent means this host cannot price runs. */

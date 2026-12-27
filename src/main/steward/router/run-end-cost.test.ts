@@ -122,6 +122,24 @@ describe('recordRunCostAtEnd leaves the reason an unpriced run had no bill (Q-M5
     vi.restoreAllMocks()
   })
 
+  it('says unnamed when a reading came back with no gate named on it', async () => {
+    const { store, run } = seed()
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    await recordRunCostAtEnd(store, run, exited, async () => ({
+      status: 'known',
+      provider: null,
+      inputTokens: 10,
+      outputTokens: 5,
+      estimatedCostUsd: null
+    }))
+
+    // Mutation: fall back to `provider`, or to the run id, as the reason → the marker quotes a thing
+    // the host never answered.
+    expect(store.costUnavailable()).toMatchObject({ reason: 'unnamed', runId: 'run-1' })
+    vi.restoreAllMocks()
+  })
+
   it('leaves the marker alone when the reading was priced', async () => {
     const { store, run } = seed()
     store.noteCostUnavailable({ reason: 'usage_not_enabled', runId: 'run-0' }, 5)

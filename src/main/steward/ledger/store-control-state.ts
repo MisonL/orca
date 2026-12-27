@@ -18,6 +18,11 @@ const COST_UNAVAILABLE_KEY = 'cost-unavailable'
 /** Why an ended run left no `steward_run_costs` row, and which run that was. */
 export type StewardCostUnavailable = { reason: string; runId: string; at: number }
 
+/** A stored JSON object is the only shape a marker can come back in; anything else is no marker. */
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
  * The one fold from a stored value to the marker. A row this build cannot read is no marker at all:
  * a cost failure is a fact a person acts on, and quoting a half-parsed one would invent a reason.
@@ -32,11 +37,10 @@ function costUnavailableOfValue(value: unknown): StewardCostUnavailable | null {
   } catch {
     return null
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isJsonObject(parsed)) {
     return null
   }
-  const entry = parsed as Record<string, unknown>
-  const { reason, runId, at } = entry
+  const { reason, runId, at } = parsed
   if (typeof reason !== 'string' || reason === '' || typeof runId !== 'string') {
     return null
   }

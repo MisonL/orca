@@ -22,7 +22,7 @@ import type {
   StewardSuggestionTargetArgs,
   StewardSuggestionView
 } from '../../shared/steward-look-view-types'
-import type { SuggestionRow } from '../steward/ledger/store-suggestions'
+import { DISMISSED_LIST_LIMIT, type SuggestionRow } from '../steward/ledger/store-suggestions'
 import type { LedgerStore } from '../steward/ledger/store'
 import {
   INVALID_INPUT,
@@ -35,9 +35,6 @@ import {
 
 /** The row is gone, or a lifecycle write found it no longer open (both writes are open-only). */
 const SUGGESTION_NOT_FOUND: StewardError = { error: { code: 'steward_suggestion_not_found' } }
-
-/** How many dismissed rows the pane may read back (M5 §4.10): the recent reasons, not an archive. */
-const DISMISSED_LIST_LIMIT = 10
 
 /** The row as the view reads it: one field list for the IPC answer, pinned by a test. */
 export function toSuggestionView(row: SuggestionRow): StewardSuggestionView {

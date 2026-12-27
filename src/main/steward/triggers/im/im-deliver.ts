@@ -74,9 +74,10 @@ export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Pro
     // Merging is the router's decision; the delivery does not look up task ids.
     inFlightTaskId: null
   })
-  // Q-M5-7: a refused-for-length row keeps a bounded digest, not the oversized text it refused.
+  // Q-M5-7: an oversized message keeps a bounded digest, whichever gate answered first — an
+  // unauthorized or rate-limited sender must not be able to fill a trigger row with the full text.
   const summary =
-    admitted.state.kind === 'skipped' && admitted.state.reason === 'message-too-long'
+    messageBytes > IM_MESSAGE_MAX_UTF8_BYTES
       ? refusedSummaryOf(event.text, messageBytes)
       : summaryOf(event.text)
   if (admitted.state.kind !== 'accepted') {
@@ -148,13 +149,17 @@ export async function deliverImRejection(
     identity !== null && projectId !== '' && input.store.getProject(projectId) !== null
   const state: ExternalEventState = { kind: 'skipped', reason: rejection.reason }
   const localId = `local:${randomUUID()}`
+  const rejectionBytes = Buffer.byteLength(rejection.text, 'utf8')
   const recorded = input.store.recordTrigger({
     id: randomUUID(),
     projectId,
     source: 'im',
     externalId: identity?.externalId ?? localId,
     originKey: identity?.originKey ?? localId,
-    summary: summaryOf(rejection.text),
+    summary:
+      rejectionBytes > IM_MESSAGE_MAX_UTF8_BYTES
+        ? refusedSummaryOf(rejection.text, rejectionBytes)
+        : summaryOf(rejection.text),
     state,
     at: rejection.receivedAt
   })
@@ -317,9 +322,9 @@ function summaryOf(text: string): string {
 }
 
 /**
- * Q-M5-7: what a refused-for-length row keeps. The full text is not stored — a bound that let the
- * message fill the ledger would protect the dispatch and nothing else — but the size and a short
- * quote stay, so the sender can be told what to split.
+ * Q-M5-7: what an oversized message keeps in its trigger row, whichever gate refused it. The full
+ * text is not stored — a bound that let the message fill the ledger would protect the dispatch and
+ * nothing else — but the size and a short quote stay, so the sender can be told what to split.
  */
 function refusedSummaryOf(text: string, bytes: number): string {
   const quote = sliceAtCodeUnitLimit(text.trim(), BLOCKED_QUOTE_UNITS)
