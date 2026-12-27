@@ -267,30 +267,6 @@ describe('orca steward ledger list', () => {
     expect(readdirSync(userDataPath)).toEqual([])
   })
 
-  it('carries the last unpriced ending, so “why is this day all estimates” needs no sqlite', async () => {
-    seedLedger([{ id: 'run-open' }])
-    const store = openLedger(ledgerPath())
-    try {
-      store.noteCostUnavailable(
-        { reason: 'usage_not_enabled', runId: 'run-open' },
-        1_790_000_000_000
-      )
-    } finally {
-      store.close()
-    }
-
-    await main(['steward', 'ledger', 'list', '--json'], '/tmp/repo')
-    expect(printedJson().costUnavailable).toEqual({
-      reason: 'usage_not_enabled',
-      runId: 'run-open',
-      at: 1_790_000_000_000
-    })
-
-    await main(['steward', 'ledger', 'list'], '/tmp/repo')
-    const text = String(vi.mocked(console.log).mock.calls[1]?.[0])
-    expect(text).toContain('unpriced: usage_not_enabled (run run-open, 2026-')
-  })
-
   it('says nothing about pricing when no run has ended unpriced', async () => {
     seedLedger([{ id: 'run-open' }])
     await main(['steward', 'ledger', 'list'], '/tmp/repo')

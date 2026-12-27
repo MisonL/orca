@@ -111,7 +111,8 @@ function readEverything(reader: LedgerReader): void {
     'note'
   ])
   // D-M5-17: `steward ledger list` reads the cost marker through this snapshot, so the forwarded
-  // method must reach it too (an un-forwarded key would type-error, then read as absent).
+  // method must reach it too (an un-forwarded key is a type error, and without the type checker it
+  // throws at the first call rather than reading as absent).
   expect(reader.costUnavailable()).toBeNull()
 }
 

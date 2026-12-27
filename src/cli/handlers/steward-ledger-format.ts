@@ -187,5 +187,11 @@ function formatEvents(events: readonly StewardEvent[], includePayload: boolean):
 }
 
 export function formatTimestamp(at: number): string {
-  return Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : 'unknown'
+  if (!Number.isFinite(at) || at <= 0) {
+    return 'unknown'
+  }
+  const stamp = new Date(at)
+  // `toISOString` throws past the representable range, and a ledger row is external input: one
+  // unparseable instant must not take a whole listing down with it.
+  return Number.isNaN(stamp.getTime()) ? 'unknown' : stamp.toISOString()
 }

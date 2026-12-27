@@ -434,6 +434,11 @@ describe('writeBackScheduleNotice', () => {
   })
 })
 
+/** The structural discriminator for a truncation note: its dedupe key family, not its wording. */
+function isTruncationNote(event: { kind: string; dedupeKey: string | null }): boolean {
+  return event.kind === 'note' && event.dedupeKey?.startsWith('im-writeback-truncated') === true
+}
+
 describe('the outbound write-back bound (D-M5-16)', () => {
   const WECOM_CHAT: ImReplyTarget = {
     kind: 'chat',
@@ -450,15 +455,19 @@ describe('the outbound write-back bound (D-M5-16)', () => {
     const sent = send.mock.calls[0][1]
     // Mutation: hand the raw text through → 21,000 bytes go to a platform whose bound is 20,480.
     expect(Buffer.byteLength(sent, 'utf8')).toBeLessThanOrEqual(20_480)
-    expect(sent).toContain('已截断')
-    expect(sent).toContain('21000 字节')
-    expect(sent).toContain('20480 字节')
+    expect(sent.startsWith('a'.repeat(20_000))).toBe(true)
+    // What reached the person is not what the agent wrote: the cut has to say so, with both sizes.
+    expect(sent).not.toBe('a'.repeat(21_000))
+    expect(sent).toContain(String(21_000))
+    expect(sent).toContain(String(20_480))
   })
 
   it('records one visible note per source and window, and none for a reply that fit', async () => {
     const store = makeStore()
     const { registry } = adapters()
     const context = { store, adapters: registry, now: () => NOW }
+    const truncationNotes = (): number =>
+      store.listProjectEvents('p1').filter(isTruncationNote).length
     await writeBackScheduleNotice(context, {
       projectId: 'p1',
       externalId: 'schedule:s1:1',
@@ -478,18 +487,13 @@ describe('the outbound write-back bound (D-M5-16)', () => {
       text: 'b'.repeat(21_000),
       target: WECOM_CHAT
     })
-    const truncated = store
-      .listProjectEvents('p1')
-      .filter((event) => event.kind === 'note' && event.payload.includes('截断'))
     // Mutation: key the note per write-back instead of per window → two rows for one outage.
-    expect(truncated).toHaveLength(1)
+    expect(truncationNotes()).toBe(1)
     await writeBackScheduleNotice(
       { ...context, now: () => NOW + 3_600_000 },
       { projectId: 'p1', externalId: 'schedule:s4:1', text: 'c'.repeat(21_000), target: WECOM_CHAT }
     )
-    expect(
-      store.listProjectEvents('p1').filter((event) => event.payload.includes('截断'))
-    ).toHaveLength(2)
+    expect(truncationNotes()).toBe(2)
   })
 
   it('does not record a truncation the platform never received', async () => {
@@ -510,9 +514,7 @@ describe('the outbound write-back bound (D-M5-16)', () => {
     ).rejects.toThrow('answered 500')
     // The note tells the reader the cut text went out. Writing it before the send would leave that
     // claim in the ledger for a reply the platform rejected; the failure note is the true record.
-    expect(
-      store.listProjectEvents('p1').filter((event) => event.payload.includes('截断'))
-    ).toHaveLength(0)
+    expect(store.listProjectEvents('p1').filter(isTruncationNote)).toHaveLength(0)
     expect(
       store
         .listProjectEvents('p1')

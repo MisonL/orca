@@ -6,14 +6,22 @@
  * both sizes.
  *
  * Each bound is the platform's own published outbound figure for the payload this build sends:
- * - wecom: `aibot_send_msg` markdown `content`, 20,480 bytes (developer.work.weixin.qq.com path/101463).
+ * - wecom: `aibot_send_msg` markdown `content`, 20,480 bytes (developer.work.weixin.qq.com path/101463);
+ *   that is the string the gateway sends verbatim (`wecom-sdk-gateway.ts`), so it is counted as is.
  * - dingtalk: robot group-message `msgParam`, 15,000 bytes (open.dingtalk.com the-robot-sends-a-group-message);
- *   the custom-robot webhook publishes no figure, so the same bound covers it.
- * - feishu: text message request body, 150 KB (open.feishu.cn im-v1/message/create, error 230025).
+ *   the webhook path sends a slightly larger wrapper and publishes no figure of its own, so the
+ *   larger wrapper is measured against the same number — both paths then fit.
+ * - feishu: text message request body, 150 KB (open.feishu.cn im-v1/message/create, error 230025),
+ *   read as the smaller decimal 150,000 bytes. What is measured is the whole body the gateway posts
+ *   (`{receive_id, msg_type:'text', content}` with `content` as an escaped JSON string), not the
+ *   inner `{text}`: every quote and newline in the text is escaped once more inside `content`.
  * - slack: `chat.postMessage` text, 40,000 characters (api.slack.com/methods/chat.postMessage).
+ *   The page names the number without saying how a character is counted; these are counted as code
+ *   points, which is the reading stable for astral text but is not confirmed against the platform.
  *
- * What is counted is what the platform counts: wecom says bytes of the markdown content, dingtalk
- * bytes of the `msgParam` JSON string, feishu bytes of the `content` JSON string, slack characters.
+ * What is counted is what the platform counts, or the larger thing when the platform's page is
+ * silent about the wrapper: wecom bytes of the markdown content, dingtalk bytes of the larger send
+ * wrapper, feishu bytes of the request body, slack code points.
  */
 import { sliceAtCodeUnitLimit } from '../../../../shared/surrogate-safe-text-slice'
 import type { ImSource } from './im-types'
@@ -26,15 +34,30 @@ export type ImWritebackBound = { limit: number; unit: ImWritebackUnit }
 export const IM_WRITEBACK_BOUNDS: Record<ImSource, ImWritebackBound> = {
   wecom: { limit: 20_480, unit: 'bytes' },
   dingtalk: { limit: 15_000, unit: 'bytes' },
-  feishu: { limit: 150 * 1024, unit: 'bytes' },
+  feishu: { limit: 150_000, unit: 'bytes' },
   slack: { limit: 40_000, unit: 'characters' }
 }
+
+/** A feishu chat id (`oc_` plus 32 hex) and the quoting around `receive_id`; the id is not known
+ *  here, so the bound reserves this much of the body for it. */
+const FEISHU_RECEIVE_ID_ALLOWANCE = 64
 
 /** The size the platform will count for `content` after the gateway wraps it for that platform. */
 const SIZE_OF: Record<ImSource, (content: string) => number> = {
   wecom: (content) => Buffer.byteLength(content, 'utf8'),
-  dingtalk: (content) => Buffer.byteLength(JSON.stringify({ content }), 'utf8'),
-  feishu: (content) => Buffer.byteLength(JSON.stringify({ text: content }), 'utf8'),
+  // The webhook wrapper is larger than the robot `msgParam` (`{content}`) for the same text, so
+  // measuring it keeps both send paths inside the one published figure.
+  dingtalk: (content) =>
+    Buffer.byteLength(JSON.stringify({ msgtype: 'text', text: { content } }), 'utf8'),
+  feishu: (content) =>
+    Buffer.byteLength(
+      JSON.stringify({
+        receive_id: '',
+        msg_type: 'text',
+        content: JSON.stringify({ text: content })
+      }),
+      'utf8'
+    ) + FEISHU_RECEIVE_ID_ALLOWANCE,
   slack: (content) => [...content].length
 }
 
@@ -73,7 +96,7 @@ export function boundWritebackText(source: ImSource, text: string): BoundedWrite
   const mark = truncationMark(original, limit, unit)
   // Every bound here is at least 15,000, so the marker fits with room to spare; a hypothetical
   // bound smaller than the marker would still rather send a cut text bare than a message over it.
-  const marked = sizeOf(mark) < limit
+  const marked = sizeOf(mark) <= limit
   const fits = (units: number): boolean =>
     sizeOf(marked ? sliceAtCodeUnitLimit(text, units) + mark : sliceAtCodeUnitLimit(text, units)) <=
     limit

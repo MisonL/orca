@@ -1,26 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import {
-  boundWritebackText,
-  IM_WRITEBACK_BOUNDS,
-  type ImWritebackBound
-} from './im-writeback-bound'
-import type { ImSource } from './im-types'
+import { boundWritebackText } from './im-writeback-bound'
 
 /**
  * D-M5-16 (M5 §4.13): what the steward writes back is bounded by the platform's own published
  * outbound figure, cut at a character boundary, and the cut is announced in the message itself.
+ * Assertions are behavioral: sizes are measured on the payload each gateway actually sends, and
+ * the announcement is checked by what it carries (a shorter text, the two sizes) not by wording.
  */
 
-const BOUND_OF: Record<ImSource, ImWritebackBound> = IM_WRITEBACK_BOUNDS
-
-describe('the write-back bounds are the published figures', () => {
-  it('carries one bound per platform, in the unit that platform counts', () => {
-    expect(BOUND_OF.wecom).toEqual({ limit: 20_480, unit: 'bytes' })
-    expect(BOUND_OF.dingtalk).toEqual({ limit: 15_000, unit: 'bytes' })
-    expect(BOUND_OF.feishu).toEqual({ limit: 150 * 1024, unit: 'bytes' })
-    expect(BOUND_OF.slack).toEqual({ limit: 40_000, unit: 'characters' })
+/** The request body feishu-sdk-gateway posts, with a realistic chat id standing in for the real one. */
+function feishuBody(text: string): string {
+  return JSON.stringify({
+    receive_id: `oc_${'a'.repeat(32)}`,
+    msg_type: 'text',
+    content: JSON.stringify({ text })
   })
-})
+}
+
+/** The body dingtalk-sdk-gateway posts on the webhook path; the robot `msgParam` is smaller. */
+function dingtalkBody(text: string): string {
+  return JSON.stringify({ msgtype: 'text', text: { content: text } })
+}
 
 describe('boundWritebackText leaves what fits alone', () => {
   it('returns the text untouched, with truncated false, at exactly the bound', () => {
@@ -38,6 +38,18 @@ describe('boundWritebackText leaves what fits alone', () => {
     expect(boundWritebackText('wecom', text).truncated).toBe(true)
     expect(boundWritebackText('wecom', '汉'.repeat(6826)).truncated).toBe(false)
   })
+
+  it('counts slack characters, not bytes, so an emoji is one unit to the platform', () => {
+    // 40,000 astral emoji are 160,000 bytes and 80,000 UTF-16 units, but 40,000 characters.
+    // Mutation: measure bytes or code units → the first assertion goes red.
+    const fits = '🙂'.repeat(40_000)
+    expect(Buffer.byteLength(fits, 'utf8')).toBeGreaterThan(40_000)
+    expect(fits.length).toBeGreaterThan(40_000)
+    expect(boundWritebackText('slack', fits).truncated).toBe(false)
+    const over = boundWritebackText('slack', `${fits}🙂`)
+    expect(over.truncated).toBe(true)
+    expect([...over.text].length).toBeLessThanOrEqual(40_000)
+  })
 })
 
 describe('boundWritebackText cuts an over-long reply visibly', () => {
@@ -46,37 +58,39 @@ describe('boundWritebackText cuts an over-long reply visibly', () => {
     const bounded = boundWritebackText('wecom', text)
     expect(bounded.truncated).toBe(true)
     expect(Buffer.byteLength(bounded.text, 'utf8')).toBeLessThanOrEqual(20_480)
-    expect(bounded.text).toContain('已截断')
-    expect(bounded.text).toContain('30000 字节')
-    expect(bounded.text).toContain('20480 字节')
-    expect(bounded.text).toContain('管家视图')
-    // Mutation: measure the cut text without the marker → the marker is what makes the cut visible.
-    expect(bounded.text.endsWith('管家视图）')).toBe(true)
+    expect(bounded.text.startsWith(text.slice(0, 20_000))).toBe(true)
+    // The cut says what happened: the size it was and the bound it hit.
+    expect(bounded.text).toContain(String(text.length))
+    expect(bounded.text).toContain(String(20_480))
+    // Mutation: exclude the marker from the measure → the head fills all 20,480 bytes and the
+    // sentence has nowhere to go, so the sent text is over the bound.
+    expect(bounded.text.length).toBeGreaterThan(20_000)
+    expect(bounded.text.length).toBeLessThan(21_000)
   })
 
-  it('measures dingtalk the way the robot API does, on the msgParam JSON string', () => {
-    // 14,001 raw bytes fit the 15,000-byte bound; the escaped newlines push the msgParam JSON over
-    // it. Mutation: count the raw text → this reply goes out past the bound the platform enforces.
+  it('measures dingtalk the way its senders wrap the text, so escapes count', () => {
+    // 14,001 raw bytes fit 15,000; the JSON escaping pushes the webhook body over it.
+    // Mutation: count the raw text → this reply goes out past the bound the platform enforces.
     const text = `${'a\n'.repeat(7000)}b`
     expect(Buffer.byteLength(text, 'utf8')).toBeLessThan(15_000)
-    expect(Buffer.byteLength(JSON.stringify({ content: text }), 'utf8')).toBeGreaterThan(15_000)
+    expect(Buffer.byteLength(dingtalkBody(text), 'utf8')).toBeGreaterThan(15_000)
     const bounded = boundWritebackText('dingtalk', text)
     expect(bounded.truncated).toBe(true)
+    expect(Buffer.byteLength(dingtalkBody(bounded.text), 'utf8')).toBeLessThanOrEqual(15_000)
     expect(
       Buffer.byteLength(JSON.stringify({ content: bounded.text }), 'utf8')
     ).toBeLessThanOrEqual(15_000)
   })
 
-  it('counts slack characters, not bytes, so an emoji is one unit to the platform', () => {
-    // 40,000 astral emoji are 160,000 bytes and 80,000 UTF-16 units, but 40,000 characters: slack's
-    // own count. Mutation: measure bytes or code units → the first assertion goes red.
-    const fits = '🙂'.repeat(40_000)
-    expect(Buffer.byteLength(fits, 'utf8')).toBeGreaterThan(40_000)
-    expect(fits.length).toBeGreaterThan(40_000)
-    expect(boundWritebackText('slack', fits).truncated).toBe(false)
-    const over = boundWritebackText('slack', `${fits}🙂`)
-    expect(over.truncated).toBe(true)
-    expect([...over.text].length).toBeLessThanOrEqual(40_000)
+  it('measures feishu on the request body, where the content string is escaped a second time', () => {
+    // 149,981 bytes of content JSON fit 150,000 on their own; in the posted body every newline's
+    // backslash is escaped again, which pushes it over. Mutation: measure only `{text}` → not cut.
+    const text = 'a\n'.repeat(49_990)
+    expect(Buffer.byteLength(JSON.stringify({ text }), 'utf8')).toBe(149_981)
+    expect(Buffer.byteLength(feishuBody(text), 'utf8')).toBeGreaterThan(150_000)
+    const bounded = boundWritebackText('feishu', text)
+    expect(bounded.truncated).toBe(true)
+    expect(Buffer.byteLength(feishuBody(bounded.text), 'utf8')).toBeLessThanOrEqual(150_000)
   })
 
   it('never cuts in the middle of a surrogate pair', () => {
@@ -107,11 +121,10 @@ describe('boundWritebackText cuts an over-long reply visibly', () => {
       limit: 40_000,
       unit: 'characters'
     })
-    const feishu = boundWritebackText('feishu', 'a'.repeat(150 * 1024))
+    const feishu = boundWritebackText('feishu', 'a'.repeat(160_000))
     expect(feishu.unit).toBe('bytes')
     expect(feishu.truncated).toBe(true)
-    expect(Buffer.byteLength(JSON.stringify({ text: feishu.text }), 'utf8')).toBeLessThanOrEqual(
-      150 * 1024
-    )
+    expect(feishu.limit).toBe(150_000)
+    expect(Buffer.byteLength(feishuBody(feishu.text), 'utf8')).toBeLessThanOrEqual(150_000)
   })
 })

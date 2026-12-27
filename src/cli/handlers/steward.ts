@@ -18,6 +18,7 @@ import {
   formatProjectEventLine,
   formatRun,
   formatRunLine,
+  formatTimestamp,
   toEventView,
   toProjectEventView,
   toRunView
@@ -86,8 +87,8 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
           // Ledger order (oldest first, `(at, id)` ascending), the same order the IPC view reads:
           // the CLI is the recomputation tool, so it must not present a different sequence.
           store.listProjects().flatMap((project) => projectEventsForListing(store, project.id)),
-          // D-M5-17: why the last run ended without a bill, read out of the control plane so a
-          // person does not need sqlite to answer "why is this day all estimates".
+          // D-M5-17: why the last unpriced run ended without a bill, read out of the control plane
+          // so a person does not need sqlite to answer "why is this day all estimates".
           store.costUnavailable()
         ])
       : [[], [], null]
@@ -106,12 +107,14 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
       )
       return
     }
-    // D-M5-17: the marker answers "why is this day all estimates" without opening sqlite.
+    // D-M5-17: the marker answers "why is this day all estimates" without opening sqlite. It names
+    // the last run that ended without a bill — a later priced ending does not clear it, so the
+    // timestamp is what tells a person how old the answer is.
     const unpricedLine =
       costUnavailable === null
         ? []
         : [
-            `unpriced: ${costUnavailable.reason} (run ${costUnavailable.runId}, ${new Date(costUnavailable.at).toISOString()})`
+            `unpriced: ${costUnavailable.reason} (run ${costUnavailable.runId}, ${formatTimestamp(costUnavailable.at)})`
           ]
     console.log(
       runs.length === 0 && projectEvents.length === 0
