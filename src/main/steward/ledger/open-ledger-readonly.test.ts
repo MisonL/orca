@@ -110,6 +110,9 @@ function readEverything(reader: LedgerReader): void {
     'launch-failed',
     'note'
   ])
+  // D-M5-17: `steward ledger list` reads the cost marker through this snapshot, so the forwarded
+  // method must reach it too (an un-forwarded key would type-error, then read as absent).
+  expect(reader.costUnavailable()).toBeNull()
 }
 
 afterEach(() => {

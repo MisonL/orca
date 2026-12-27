@@ -13,6 +13,7 @@
 import { emitStewardChanged } from '../../ledger/change-notifier'
 import type { LedgerStore } from '../../ledger/store'
 import { isImTriggerId } from '../origin-keys'
+import { boundWritebackText, type BoundedWriteback } from './im-writeback-bound'
 import type { ImAdapter, ImChat, ImReplyTarget, ImSource } from './im-types'
 
 /**
@@ -155,16 +156,26 @@ async function sendThrough(
   key: { dedupeKey: string }
 ): Promise<ImWritebackResult> {
   const chat = target.kind === 'chat' ? target.chat : null
-  const adapter = isImSource(source) ? context.adapters(chat, source) : null
+  if (!isImSource(source)) {
+    return skip(context, projectId, key.dedupeKey, 'no-writeback-channel')
+  }
+  const adapter = context.adapters(chat, source)
   if (adapter === null) {
     return skip(context, projectId, key.dedupeKey, 'no-writeback-channel')
   }
+  // D-M5-16: an over-long reply is cut here, with a visible marker, not by the platform silently.
+  const bounded = boundWritebackText(source, text)
   try {
-    await adapter.send(target, text)
+    await adapter.send(target, bounded.text)
   } catch (error) {
     // A platform failure must be as visible as a missing channel: console alone reads as delivered.
     recordFailure(context, projectId, source)
     throw error
+  }
+  // Recorded after the send: the note claims the cut text reached the person, and a rejected reply
+  // never did.
+  if (bounded.truncated) {
+    recordTruncation(context, projectId, source, bounded)
   }
   return { outcome: 'sent' }
 }
@@ -198,6 +209,13 @@ function parseTarget(targetJson: string): ImReplyTarget | null {
 }
 
 /**
+ * A truncation is a fact about what the person received, so it gets a note of its own — but one per
+ * project, source and window, like a failure: an agent writing long replies all day must not bury
+ * the project's other events in identical rows.
+ */
+export const IM_TRUNCATION_NOTE_WINDOW_MS = 60 * 60 * 1000
+
+/**
  * A failed send, recorded once per project, source and window; the caller still sees the
  * rejection. The source stays in the key: two platforms failing in one hour are two facts the
  * briefing must be able to tell apart, and the source panel names them individually.
@@ -209,6 +227,31 @@ function recordFailure(context: ImWritebackContext, projectId: string, source: s
     dedupeKey: `im-writeback-error:${projectId}:${source}:${Math.floor(context.now() / IM_FAILURE_NOTE_WINDOW_MS)}`,
     payload: JSON.stringify({
       detail: 'IM 写回发送失败（平台侧错误）。这条记录在接班会上可见，不会被当作已发送。'
+    }),
+    at: context.now()
+  })
+  if (wrote) {
+    emitStewardChanged('project', projectId)
+  }
+}
+
+/** D-M5-16: the note and log line for a reply that went out cut to the platform's own bound. */
+function recordTruncation(
+  context: ImWritebackContext,
+  projectId: string,
+  source: ImSource,
+  bounded: BoundedWriteback
+): void {
+  const label = bounded.unit === 'bytes' ? '字节' : '字符'
+  console.info(
+    `[steward] IM write-back to ${source} was truncated: ${bounded.original} ${bounded.unit} over the ${bounded.limit} ${bounded.unit} bound`
+  )
+  const wrote = context.store.appendProjectEventOnce({
+    projectId,
+    kind: 'note',
+    dedupeKey: `im-writeback-truncated:${projectId}:${source}:${Math.floor(context.now() / IM_TRUNCATION_NOTE_WINDOW_MS)}`,
+    payload: JSON.stringify({
+      detail: `IM 写回内容超过平台上限（原文 ${bounded.original} ${label}，上限 ${bounded.limit} ${label}），已截断后发出；这条记录在接班会上可见。`
     }),
     at: context.now()
   })

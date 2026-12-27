@@ -80,21 +80,25 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
     const onlyOpen = flags.has('open')
     const includePayload = flags.has('include-payload')
     // A missing ledger is not an error for a listing: nothing has been recorded yet.
-    const [runs, projectEvents] = ledgerFileExists(ledgerPath)
+    const [runs, projectEvents, costUnavailable] = ledgerFileExists(ledgerPath)
       ? readLedger(ledgerPath, (store) => [
           store.listRuns({ onlyOpen }),
           // Ledger order (oldest first, `(at, id)` ascending), the same order the IPC view reads:
           // the CLI is the recomputation tool, so it must not present a different sequence.
-          store.listProjects().flatMap((project) => projectEventsForListing(store, project.id))
+          store.listProjects().flatMap((project) => projectEventsForListing(store, project.id)),
+          // D-M5-17: why the last run ended without a bill, read out of the control plane so a
+          // person does not need sqlite to answer "why is this day all estimates".
+          store.costUnavailable()
         ])
-      : [[], []]
+      : [[], [], null]
 
     if (json) {
       console.log(
         JSON.stringify(
           {
             runs: runs.map((run) => toRunView(run, includePayload)),
-            projectEvents: projectEvents.map((event) => toProjectEventView(event, includePayload))
+            projectEvents: projectEvents.map((event) => toProjectEventView(event, includePayload)),
+            costUnavailable
           },
           null,
           2
@@ -102,9 +106,16 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
       )
       return
     }
+    // D-M5-17: the marker answers "why is this day all estimates" without opening sqlite.
+    const unpricedLine =
+      costUnavailable === null
+        ? []
+        : [
+            `unpriced: ${costUnavailable.reason} (run ${costUnavailable.runId}, ${new Date(costUnavailable.at).toISOString()})`
+          ]
     console.log(
       runs.length === 0 && projectEvents.length === 0
-        ? `${onlyOpen ? 'No open steward runs.' : 'No steward runs recorded.'}\nledger: ${ledgerPath}`
+        ? `${onlyOpen ? 'No open steward runs.' : 'No steward runs recorded.'}\n${[...unpricedLine, `ledger: ${ledgerPath}`].join('\n')}`
         : [
             // The human-readable list carries the same detail the JSON view does, so the spec's
             // promise about --include-payload holds in both shapes.
@@ -113,6 +124,7 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
               ...(includePayload ? formatLaunchDetail(run) : [])
             ]),
             ...projectEvents.map((event) => formatProjectEventLine(event, includePayload)),
+            ...unpricedLine,
             `ledger: ${ledgerPath}`
           ].join('\n')
     )

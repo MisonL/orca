@@ -107,7 +107,8 @@ function withCleanup(reader: LedgerReader, cleanup: () => void): LedgerReader {
     listTasks: () => reader.listTasks(),
     listSuggestions: (projectId) => reader.listSuggestions(projectId),
     listDismissedSuggestions: (projectId, limit) =>
-      reader.listDismissedSuggestions(projectId, limit)
+      reader.listDismissedSuggestions(projectId, limit),
+    costUnavailable: () => reader.costUnavailable()
   }
 }
 

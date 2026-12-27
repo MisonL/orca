@@ -19,6 +19,7 @@ export const STEWARD_COMMAND_SPECS: CommandSpec[] = [
       'The ledger is read from a snapshot copy, so the file on disk is never opened: a ledger that crashed with frames still to replay keeps them for the recovery that needs them.',
       'Every run and every project event carries `handled`, the same marker the steward view reads (`handledAt !== null`). The view’s pending count is: runs with state needs-human and handled false, plus project events with kind launch-failed and handled false. —open narrows only the runs, so a pending count recomputed from an --open listing is not the view’s number.',
       'The JSON view carries the 20 most recent project events per project (`projectEvents`) plus every unhandled launch-failed event, however old: a launch that failed before it became a run is a pending decision too, and a window alone would drop an old one. A pending count is therefore complete on this listing, while the event list as a whole is not a full history. Project events never hold argv, prompts or environment.',
+      'When the last ended run could not be priced, the listing names why (`unpriced: <reason> (run <id>, <time>)` in text; `costUnavailable` in JSON, null when every ending was priced): the ledger records that gate in `steward_control_state`, so “why is this day all estimates” is answered here rather than by opening the database.',
       '--include-payload adds the recorded command line, launch arguments, environment and raw event payloads. Those can contain prompts and credentials.'
     ]
   },
