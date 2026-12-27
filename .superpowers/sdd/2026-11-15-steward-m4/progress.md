@@ -4877,7 +4877,7 @@ slack 量码点字符数），超限取「带标记仍放得下的最长前缀�
 `withCleanup` 转发 `costUnavailable`；handler 的 `readLedger` 三元组多读一项，`--json` 出 `costUnavailable`（无记录 `null`），
 文本模式仅在**有**记录时打 `unpriced: <reason> (run <id>, <ISO>)`；`src/cli/specs/steward.ts` 的 `ledger list` note 同步。
 不新开子命令、不动 schema、不开 UI 面。
-**验证（宿主 `40cd1e7f` 部署树 + 本批 10 个文件）**：`src/main/steward` + `src/cli` + `src/main/ipc` 全量 **877 文件 9013 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`（第一次红在 `im-writeback.test.ts(519,28) TS18047: 'event.dedupeKey' is possibly 'null'`，改 `?.startsWith(…) === true` 后绿——测试文件同样在宿主 tc 范围内，本地门禁挡不住这类错）。
+**验证（宿主 `40cd1e7f` 部署树 + 本批 10 个文件）**：`src/main/steward` + `src/cli` + `src/main/ipc` 全量 **877 文件 9013 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`（第一次红在 `im-writeback.test.ts(519,28) TS18047: 'event.dedupeKey' is possibly 'null'`，改 `?.startsWith(…) === true` 后绿——**注意口径（批次一百零六评审 B 更正）**：`tc:node` 覆盖 `src/main`/`src/shared` 及其测试文件，**不含 `src/cli/**`**（那是 `pnpm tc:cli` 的范围），本地门禁挡不住这类错，CLI 改动必须另跑 `pnpm tc:cli`）。
 **本地门禁**：`check-max-lines-ratchet` exit 0；`ORCA_CODE_QUALITY_BASE=b73a412dee node config/scripts/check-changed-code-quality.mjs` 九路全 0、exit 0（10 个改动文件）；`oxfmt --check`、`oxlint` exit 0。
 **界与载荷形状逐一对过实际发送代码**：企微 `wecom-sdk-gateway.ts:77` 发 `{msgtype:'markdown',markdown:{content}}`（对 20,480 字节界）、钉钉 `dingtalk-robot.ts:67,73` 发 `msgParam: JSON.stringify({content})`（对 15,000 字节界）、飞书 `feishu-sdk-gateway.ts:103` 发 `content: JSON.stringify({text})`、Slack `slack-adapter.ts:70,77` → `slack-sdk-gateway.ts:86`（`web.chat.postMessage({channel, text})`）直发 text（按码点计）。**（12-27 评审 B 更正两处：Slack 原指到 `:107` 那是入站；钉钉还漏了 `dingtalk-sdk-gateway.ts:68-72` 的 webhook 通路、飞书量的只是 content——量法在批次一百零六改，见下。）**
 **变异（7 处，注入先确认落盘、还原后复绿）**：M1 原样发 `adapter.send(target, text)` → `cuts an over-long reply to the platform bound, with the marker inside the bound` 红（1 failed | 20 passed）；M2 Slack 改按字节 → `counts slack characters, not bytes, so an emoji is one unit to the platform` 红；M3 钉钉改量裸文本 → `measures dingtalk the way the robot API does, on the msgParam JSON string` 红；M4 `fits`/`head` 退回裸码元 `text.slice(0, units)` → **第一次不红**：无前缀时裸切恰好落在代理对边界，用例空转；把用例改成扫 pad 0..5（pad 1 与 pad 5 在裸切下断在代理对中间）后红在 `never cuts in the middle of a surrogate pair`；M5 note 键按次计 → `records one visible note per source and window, and none for a reply that fit` 红；M6 无条件打 `unpriced:` → `says nothing about pricing when no run has ended unpriced` 红；M7 删 `withCleanup` 的 `costUnavailable` 转发 → `openLedgerReadOnly` 的三条用例以 `costUnavailable is not a function` 红。
@@ -4889,7 +4889,7 @@ slack 量码点字符数），超限取「带标记仍放得下的最长前缀�
 评审：两路（评审 A = 出站界与写回通路；评审 B = 读出口 + 稿件/台账一致性），被评提交 `6af8f771a4`（范围 `b73a412dee..6af8f771a4`）。无 P0/P1；P2 三条、P3 七条，全部处置；一处分歧按本机复算收口（见 §9）。
 
 - **P2-A 飞书量法**：150 KB 是请求体界，"content JSON" 单独量会漏掉再转义一层（引号/换行），且 "150 KB" 取十进制 150,000。`SIZE_OF.feishu` 改量整个请求体 + `FEISHU_RECEIVE_ID_ALLOWANCE = 64`。
-- **P2-A 测文案/钉常量**：删 `the write-back bounds are the published figures`（纯常量表）；截断 note 改按 `dedupeKey` 前缀 `im-writeback-truncated` 认；标记断言改为"带着原文大小与上限两个数" + 前缀/长度/界内，不再钉 `已截断`/`管家视图` 句子。
+- **P2-A 测文案/钉常量**：删 describe 块 `the write-back bounds are the published figures`（其唯一 it 为 `carries one bound per platform, in the unit that platform counts`）；截断 note 改按 `dedupeKey` 前缀 `im-writeback-truncated` 认；标记断言改为"带着原文大小与上限两个数" + 前缀/长度/界内，不再钉 `已截断`/`管家视图` 句子。
 - **P3-A 钉钉**：量更大的 webhook 包装（`{msgtype,text:{content}}`），测试改名 `measures dingtalk the way its senders wrap the text, so escapes count`。
 - **P3-A Slack 口径未确认**：注释与 §4.13 标为未确认（官方页只写 40,000 characters）。
 - **P3-A `sizeOf(mark) < limit` → `<=`**（与实际行为一致，注释不再矛盾）。
@@ -4903,3 +4903,15 @@ slack 量码点字符数），超限取「带标记仍放得下的最长前缀�
 **变异（批次一百零六新增，全部先确认注入）**：M8 飞书只量 `{text}` → `measures feishu on the request body…` + `reports the original size…` 红（2 failed）；M9 钉钉量裸文本 → 改名后的钉钉用例红（1 failed）；M13 标记只拼在有行那支 → 无 run 分支用例独红（1 failed）；`formatTimestamp` 去掉范围守卫 → `keeps listing when…` 红（旧模块直接运行，`logs[0]` 为 undefined）。M10 `recordTruncation` 提前已在批次一百零五证红。
 
 **验证（宿主 `40cd1e7f` 部署树）**：`src/main/steward` + `src/cli` + `src/main/ipc` 全量 **878 文件 9015 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`、`tc_exit=0`；相关套件（im + cli/handlers + cli/specs + ledger/open-ledger-readonly）**100 文件 956 通过**；本地 `check-max-lines-ratchet` exit 0、changed-quality（base `6af8f771a4`）exit 0、`oxlint` 全部改动文件 exit 0、`oxfmt --check` exit 0。
+
+### 批次一百零七 · 批次一百零六 delta 复评的两路 P3 收口（12-28）
+
+delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现全部 RESOLVED；pad 分歧由评审 A 撤回（混合变异所致；真变异只有 pad 1、5；评审 B 独立模拟同）。新 P3 五条（A 三条、B 两条）本批修：
+
+- A：代理对用例 `markerAt > 0` 断言（防标记改词后 `indexOf` 返回 -1 静默空转）；删两条恒真断言（`length < 21_000`、`not.toBe(原文)`）；`FEISHU_RECEIVE_ID_ALLOWANCE` 注释改对（余量只算 id 的转义字节）。
+- B：§9 与台账把 describe 标题 `the write-back bounds are the published figures` 当用例名 → 写明 describe 块及其唯一 it `carries one bound per platform, in the unit that platform counts`；**`pnpm tc:node` 不含 `src/cli/**`** → 宿主补跑 **`pnpm tc:cli`：`✓ No type errors in 4,174 files`、exit 0**（首次跑红 5 条 TS2307，根因是上批我误放进宿主 `src/cli/handlers/im-writeback.ts` 的多源 scp 落点——一份 triggers 的 `im-writeback.ts` 副本；未跟踪、已删，随后 tc:cli 绿）；批次一百零五台账的 tc 覆盖句收窄到 `src/main` 测试文件。
+- 两路：钉钉 webhook 包装差实测恒 26 字节（非「约 27」）→ §4.13/§9 改 26。
+
+验证：批次一百零七改了 3 个 `src/main` 文件（bound.ts、bound.test.ts、im-writeback.test.ts）——宿主 `pnpm test src/main/steward/triggers/im` 21 文件 167 通过；`pnpm tc:node` / `tc:cli` 均绿（见上）；本地 oxlint/oxfmt exit 0。全量套件在最终树上再跑一遍的数字记在收口行。
+
+**批次一百零五至一百零七收口（12-28）**：最终树在宿主再跑一遍全量 `src/main/steward` + `src/cli` + `src/main/ipc` = **878 文件 9015 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`、`tcnode_exit=0`；`pnpm tc:cli` → `✓ No type errors in 4,174 files`、`tccli_exit=0`。本地 `check-max-lines-ratchet` exit 0、changed-quality（base `0a9697a989`）exit 0、`oxlint`/`oxfmt --check` exit 0。三批提交：批次一百零五 `3fab752952`（代码）+ `6af8f771a4`（稿/台账）、批次一百零六 `97d3dce642` + `0a9697a989`、批次一百零七（本批）。P0~P3 清零：批次一百零五两路评审的 P2×3 + P3×7 在批次一百零六修，delta 复评的两路新 P3×5（A 三、B 二）在批次一百零七修，无未采纳项；仍挂着的只有需要 owner 动作的真机项（盒子未部署 → `cost-unavailable` 与写回界的真机覆盖、飞书 230025 到底数 content 还是整 body 的一次贴界实测）。

@@ -350,7 +350,7 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   飞书文本消息请求体 ≤ 150 KB（open.feishu.cn im-v1/message/create，错误码 230025）；Slack `chat.postMessage` text ≤ 40,000 字符
   （api.slack.com/methods/chat.postMessage）。**量什么按平台怎么量，平台没写清的按更大的那个量**（12-27 评审 P2 后改）：
   企微量 content 的 UTF-8 字节（网关原样发它）；钉钉量两条发送通路里**更大的那个包装**（webhook 的 `{msgtype,text:{content}}` 比
-  `msgParam` 的 `{content}` 大约 27 字节，同一数字罩住两条通路）；飞书量**整个请求体**——`{receive_id,msg_type,content}` 而 `content`
+  `msgParam` 的 `{content}` 恒多 26 字节（实测与文本内容无关），同一数字罩住两条通路）；飞书量**整个请求体**——`{receive_id,msg_type,content}` 而 `content`
   是转义过一层的 JSON 串（文本里的每个引号、换行在请求体里再被转义一次，`content` 单独量少算的是随文本增长的部分、不是几十字节），
   另留 64 字节 `receive_id` 余量（`oc_`+32 位），150 KB 取较小的十进制 150,000；
   Slack 量码点（官方页只写 40,000 characters、未说怎么数，码点是对增补平面文本更宽的那种读法，**未真机确认**，字素簇不另算）。
@@ -641,8 +641,8 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 **批次一百零五的独立评审（12-27，两路：出站界与写回通路一路，读出口 + 稿件/台账一致性一路）**：无 P0/P1。P2 三条、P3 七条，处置在批次一百零六：
 
 - **P2（评审 A）飞书量的不是它引的那个界**：稿与代码把 150 KB 说成「请求体」，`SIZE_OF.feishu` 却只量 `{text}` 的 content JSON——文本里的引号与换行在进入请求体时还要被转义一次，少算的部分**随文本增长**，不是台账原先写的「几十字节信封」。已改为量整个请求体（`{receive_id:'',msg_type:'text',content}`，`content` 是转义后的 JSON 串）+ 64 字节 `receive_id` 余量，并把 150 KB 取较小的十进制 150,000；用例 `measures feishu on the request body, where the content string is escaped a second time` 钉住（变异「只量 content」→ 该用例与 `reports the original size…` 同红）。**仍未真机确认**：230025 到底数的是 `content` 还是整个 body——按更大的量是安全方向，真机一次「贴界发送」留作 owner 项（要飞书测试机器人）。
-- **P2（评审 A）新测试踩了仓库红线（测文案、钉常量）**：删掉纯常量表用例（`the write-back bounds are the published figures`），界值改由四条行为用例各自钉；截断的存在改按 `dedupeKey` 前缀 `im-writeback-truncated` 认，标记只断言「带着原文大小与上限两个数」，不再断言固定句子。
-- **P3（评审 A）钉钉两条发送通路形状不同**：`msgParam` 的 `{content}` 与 webhook 的 `{msgtype,text:{content}}`，后者大约 27 字节，官方只给前者数字 → 改量**更大的那个包装**，两条通路都在同一数字内；用例改名 `measures dingtalk the way its senders wrap the text, so escapes count`。
+- **P2（评审 A）新测试踩了仓库红线（测文案、钉常量）**：删掉纯常量表的 describe 块 `the write-back bounds are the published figures`（里面唯一的 it 是 `carries one bound per platform, in the unit that platform counts`），界值改由四条行为用例各自钉；截断的存在改按 `dedupeKey` 前缀 `im-writeback-truncated` 认，标记只断言「带着原文大小与上限两个数」，不再断言固定句子。
+- **P3（评审 A）钉钉两条发送通路形状不同**：`msgParam` 的 `{content}` 与 webhook 的 `{msgtype,text:{content}}`，后者恒多 26 字节（delta 复评实测），官方只给前者数字 → 改量**更大的那个包装**，两条通路都在同一数字内；用例改名 `measures dingtalk the way its senders wrap the text, so escapes count`。
 - **P3（评审 A）Slack 的「字符」口径官方页没写**：40,000 只出现在 `chat.postMessage` 页，未说按码点还是码元。按码点计（对增补平面更宽），**在代码注释与 §4.13 里标为未确认**，不再写成「Slack 自己的数法」。
 - **P3（评审 A）`sizeOf(mark) < limit` 的严格号**与注释「标记总是整条留下」矛盾 → 改 `<=`。该分支在四家现有界下都到不了，不作可红判别。
 - **P2（评审 B）`unpriced:` 的语义被 spec note 写错**：标记只在没出价时被覆盖，**后来的出价不会清掉它**，note 原先写「the last ended run could not be priced」会把一周前的旧账读成今天的故障；`null` 也不只意味着「全都出到价」（标记读不懂时也是 null）。spec note、两处代码注释与 §4.14 一并改口径，并写明 `--open` 不收窄这一行。
@@ -651,3 +651,12 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 - **P3（评审 B）`open-ledger-readonly.test.ts` 的注释说漏转发「读成 absent」**，实际在没跑类型检查时是 `costUnavailable is not a function` 抛错（台账 M7 也是这么记的）→ 注释改对。
 - **P3（评审 B）台账把 Slack 出站指到 `slack-adapter.ts:107`**，那是入站事件构造；出站是 `:70,77` → `slack-sdk-gateway.ts:86` → 台账改线号。
 - **一处评审分歧，按实测收**：评审 A 模拟称代理对用例的六个 pad 在裸码元切下**全部**落在对中间；本机复算只有 pad 1 与 pad 5 落中间（同一 fixture、同一 `fits` 口径）。用例本身扫 0..5 任一中招即红，所以两种说法都不改变判别强度——§4.13/A-M5-20 ④ 按复算写并注明分歧。
+
+**批次一百零六的 delta 复评（同一两路评审，范围 `6af8f771a4..0a9697a989`）**：两路的原发现全部判 RESOLVED；pad 分歧由评审 A 自己撤回（它的「六个 pad 全中」来自把 `fits` 与 `head` 混着切的变异；真实变异下只有 pad 1 与 5，与复算一致），评审 B 独立模拟亦得 1、5。两路共提新 P3 五条，批次一百零七修完：
+
+- （评审 A）`never cuts in the middle of a surrogate pair` 用 `indexOf('\n\n…')` 切头尾——标记若改开头，`indexOf` 返回 -1、`slice(0,-1)` 让孤立代理对检查静默空转 → 记下 `markerAt` 并断言 `> 0`。
+- （评审 A）两条恒真断言：`length < 21_000`（由 `byteLength ≤ 20_480` 必然推出）与 `not.toBe(原文)`（同理由）→ 删。
+- （评审 A）`FEISHU_RECEIVE_ID_ALLOWANCE` 的注释说余量含 `receive_id` 的引号——引号已算在 `receive_id: ''` 的基线里，余量只是 id 的转义字节 → 注释改对。
+- （评审 B）§9 与台账把删掉的 describe 标题当成了用例名 → 写明 describe 块 `the write-back bounds are the published figures` 与其唯一 it `carries one bound per platform, in the unit that platform counts`。
+- （评审 B）**`pnpm tc:node` 不含 `src/cli/**`**（那是 `pnpm tc:cli` 的范围，`config/tsconfig.tc.cli.json`）——批次一百零五/一百零六的 CLI 文件此前没被类型门禁跑过，批次一百零七在宿主补跑 `pnpm tc:cli` → `✓ No type errors in 4,174 files`、exit 0；批次一百零五台账里「测试文件同样在宿主 tc 范围内」收窄到 `src/main` 的测试文件。
+- （两路）钉钉 webhook 包装与 `{content}` 的差实测**恒 26 字节**（不是「约 27」）→ §4.13/§9 改 26。
