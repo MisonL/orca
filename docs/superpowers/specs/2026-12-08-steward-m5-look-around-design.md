@@ -300,7 +300,7 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   （`router-runtime.ts:310` 按 `runUsage !== undefined` 写），不表示真能出价——本机正是 basis 写 `session`、成本行 0 条。
   四种不可用原因（未开 / 扫描失败 / 无匹配 / 多条候选）既不落账也不写日志，登记为 §7 Q-M5-9。
   ③ **补发落空且退出从不进账，才是永久落空**：`reaskKilledRun` 只试一次——门槛读不出（账本被别的写阻塞、`getOutcome` 抛错）就直接返回，
-  router 若以 `handled:false` resolve 这次提交（`runner-context.ts` 的 `SubmitOutcome`），调用点把结果整个丢掉、**连日志都没有**；进程在排队期间退出同样无日志。只有真抛出的那几支留一行带 run id 的 `console.error`。**boot 扫描接不住它**：哨位 kill 从不写
+  router 若以 `handled:false` resolve 这次提交（`runner-context.ts` 的 `SubmitOutcome`），调用点把结果整个丢掉、**连日志都没有**；进程在排队期间退出同样无日志。只有真抛出的那几支留一行带 run id 的 `console.error`。**boot 扫描只在退出落了账之后才接得住它**：哨位 kill 从不写
   `pty-exit` 事件（全仓唯一写点是 `closeRunsForExitedPty`，且只遍历仍开放的 run），所以这条 run 在任何一次启动都会被
   `reconcile-unjudged.ts` 的退出门挡下。**挡下的前提是「退出从不进账」**：12-26 晚那次（见上段）宿主把退出报了回来，
   于是那一形虽在结算窗口内被打断，仍由下一次 boot 的扫描判完——补发落空本身并不永久落空，永久落空只属于查不到退出事实的 run。结局回到本节要消灭的形态：报告在盘、账本零证据。
