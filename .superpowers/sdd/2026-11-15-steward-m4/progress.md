@@ -4656,3 +4656,39 @@ daemon 63808 未动（etime 11-18:58:28），`~/accept` 未碰，`failureStreak`
 新 run 0 条、决策行仍 62 条，本轮没有新样本。顺带修一处读数：基线那两条的时刻原先按 UTC 写（12-23 16:05:46 /
 12-14 09:03:42），与本机 `+0800 CST` 的其余时间不是一套，正确值 12-24 00:05:46 / 12-14 17:03:42（`date` 与
 `datetime(at/1000,'unixepoch','localtime')` 双向核过）。
+
+### 批次一百 · 日常槽真样本与成本链读数（12-27，测试机 `qdm@10.0.91.217`，只读）
+
+号说明：这个批次号此前被一份在任何检出里都找不到的 `b100-p4.md` 用过（它声称 A-M5-16 已实现、提交 `03458990e6`——
+本地所有 ref、远端、测试机、各挂载卷都查过，无该提交、无 `look-suggestion-read.ts`，未采信）。本批次记的是 12-27 实际做的这件。
+
+**真样本（第一条无人干预的日常槽 run）**：`45c2e09e` 00:00:14 起、00:30:15 落 `watchdog-terminated`（cap 30 分打满）、
+00:30:17 `failed` 与 `report` 同刻、00:30:45 决策 `accept-report` → `evidence-passed`，触发 id 尾巴是宿主的
+`cause:operator_close`。全库 `cause:watchdog-terminated` 的决策仍 **0 条**，残余③ 的复查查询重跑仍是历史那两条、
+**无新增**——这是「退出先到」在自然槽位下的第四份证据（前三份：12-26 00:06 复现、12-26 晚两次复排）。
+
+**成本链查出新问题**：`steward_run_costs` 全表 **0 行**（45 条 run）。定位到根因不在 §4.11 残余② 说的补发支路——
+`45c2e09e` 走的正是挂 `recordRunCostAtEnd` 的退出通知链（`router-runtime.ts:190-204`），仍没有成本行：
+
+- `run.worktree_id` 与 `providerSessionId` 都在（`run-usage-lookup.ts:34` 那道门过），盘上转录也在
+  （`~/.claude/projects/-Users-qdm-orca-workspaces-look-sandbox-look-wt/3642c7f2-….jsonl`，00:30 刚写）；
+- 但测试机从未开过 Claude 用量跟踪：`orca-claude-usage.json` 不存在，`claude-usage/store.ts:44` 默认 `enabled:false`；
+- 于是 `resolveAutomationRunUsage` 每次在 `usage_not_enabled` 处返回不可用（`claude-usage-automation-attribution.ts:63-65`），
+  `runCostOfUsage` 对不可用一律不记行（`run-cost-from-usage.ts:38-40`）——这是设计，不写 0 元行、预留按估算收口。
+
+两条读数坑要记住：`steward_control_state` 的 `budget-basis=session` 只表示**查找已接线**（`router-runtime.ts:310` 按
+`runUsage !== undefined` 写），不表示真能出价；而四种不可用原因既不落账也不写日志（只有抛异常那一路有
+`console.error`），事后只看得到「没有成本行」。§4.11 残余② 已按此改窄，并登记 Q-M5-9（留痕方式两选一 +
+是否在这台机打开用量跟踪，均待 owner）。本批未动实现，也未开那台机的跟踪开关。
+
+**本批用到的查询**（复查照抄即可，路径含空格要引号）：
+
+```bash
+ssh qdm@10.0.91.217 'D="/Users/qdm/Library/Application Support/orca-dev/steward-ledger.db";
+  sqlite3 "$D" "SELECT id,state,datetime(startedAt/1000,\"unixepoch\",\"localtime\") FROM steward_runs WHERE startedAt>1798283760000;"
+  sqlite3 "$D" "SELECT COUNT(*) FROM steward_run_costs;"
+  sqlite3 "$D" "SELECT kind,COUNT(*) FROM steward_events GROUP BY kind;"'
+```
+
+过程里我自己踩了一次并发 git 写命令（上一条 `git commit` 还在 pre-commit hook 里就跑 `--amend`），导致提交信息与内容不一致，
+已重做；教训写进记忆 `git-concurrent-write-commands-race`。
