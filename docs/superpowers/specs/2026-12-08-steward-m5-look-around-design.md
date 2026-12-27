@@ -340,6 +340,37 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   不在 CLI 里硬编码表结构），派发提示词点名「要查现有建议走这条，不得直连账本文件」，并在 §4.3 如实登记今天拦不住读这一事实。
   **不为 `--list` 放宽 refusal 的 exit 2**——那是它按设计工作。是否**允许** look 看见去重窗口是产品选择，登记为 Q-M5-8 交用户拍板。
 
+### 4.13 出站写回的长度界（D-M5-16，批次一百零五）
+
+- **事实**：Q-M5-7 给进来的消息上了界（§7），但管家写回去的那条没有任何界。`im-writeback.ts` 的 `sendThrough` 把文本原样交给
+  `adapter.send`；超过平台上限时由平台截或拒（企微对出站 text 明写「超过将截断」），人读到的是断句、账本里没有痕迹——正是 §4.10 不许的静默。
+  覆盖面核对（12-27）：`src/main/steward/triggers` 下非测试代码只有 `im-writeback.ts` 这一处 `adapter.send`，界挂在这一个出口即全覆盖。
+  官方**出站**界按本仓实际发的载荷取：企微 `aibot_send_msg` markdown `content` ≤ 20,480 字节（path/101463）；
+  钉钉群机器人 `msgParam` ≤ 15,000 字节（open.dingtalk.com the-robot-sends-a-group-message；自定义机器人 webhook 页未给数，按同一界覆盖）；
+  飞书文本消息请求体 ≤ 150 KB（open.feishu.cn im-v1/message/create，错误码 230025）；Slack `chat.postMessage` text ≤ 40,000 字符
+  （api.slack.com/methods/chat.postMessage）。量什么按平台怎么量：企微量 content 的 UTF-8 字节；钉钉量 `msgParam`（`JSON.stringify({content})`）的字节；
+  飞书量 `{text}` content JSON 的字节（150 KB 是请求体界，信封 `receive_id`/`msg_type` 那几十字节不在界内，界远大于它）；
+  Slack 量字符（按码点，不是 UTF-16 码元也不是字节——一个 emoji 在 Slack 算 1，字素簇不另算）。
+- **裁决：超限就截，截得看得见，然后发**。界与单位是一张表 `IM_WRITEBACK_BOUNDS`（新模块 `triggers/im/im-writeback-bound.ts`，四家各一项）；
+  `boundWritebackText` 取「带标记仍放得下的最长前缀」，切法复用 `sliceAtCodeUnitLimit`（不切进代理对）；
+  标记写在正文里：`…（已截断：原文 N 单位，本平台上限 M 单位；完整内容见 Orca 的管家视图）`——人当场知道被截、原文多大、全文在哪。
+  另记一条 note（键 `im-writeback-truncated:<project>:<source>:<小时窗>`，`appendProjectEventOnce`，与失败记录同一小时窗口径：
+  一个 agent 一天写很多长回复不能把项目的其他事件埋掉）加一行 `console.info`；放得下的文本一字不动、不写 note。
+  留痕写在**发送成功之后**：那条 note 说的是「已截断后发出」，平台拒收时账本该留下的是失败记录，不是一条没发生过的送达。
+  `sendThrough` 把 `isImSource(source)` 的判定提到取 adapter 之前，非 IM 来源走原 `skip(no-writeback-channel)`、不经过界。
+  **不选拒发**：写回是人要读的通知，拒发等于没通知；**不选拆多条发**：adapter 的契约是单次 `send(target, text)`，
+  拆条要动四家适配器与到达顺序的语义，留作将来。代价（接受）：标记本身几十字节、算在界内；平台若改数字，只改这一张表。
+
+### 4.14 `cost-unavailable` 的读出口（D-M5-17，批次一百零五）
+
+- **事实**：批次一百零一按 Q-M5-9 把不可用原因写进 `steward_control_state` 的 `cost-unavailable` 键，但只有写没有读——
+  人想知道「这天的成本为什么全是估算」仍要开 sqlite（§6 落地段「已知未做」②）。
+- **裁决：把读出口挂在 `orca steward ledger list`**。该命令已用 `readLedger`（只读快照）读运行与项目事件，同一把钥匙多读一项：
+  `--json` 多一个 `costUnavailable` 字段（无记录时 `null`），文本模式只在**有**记录时多打一行
+  `unpriced: <reason> (run <runId>, <ISO 时刻>)`，没有记录时输出与之前逐字节一致（不打空行）。
+  `LedgerReader` 的 Pick 与 `open-ledger-readonly.ts` 的 `withCleanup` 同步转发 `costUnavailable`，快照读与直读同形（漏转发是类型错误，读成 absent 才是坑）。
+  不新开子命令、不改 schema、不加 UI 面：问这个问题的人在终端；UI 面要视图字段与新 IPC，等有了再谈。
+
 ## 5. 验收（每条注明判别点）
 
 - A-M5-1 派发：look 分支 intent = 固定 `restricted` + `readonly` + 模板 goal（判别：把 v3 分支退回项目级派生 → 红）；跳过草拟（draftPlan 调用数 0，判别：删 draftOf 分支 → 记录到一次草拟调用/其抛错路径 → 红）；非 look external 的决策与冻结 v2 逐字节一致（判别：对照冻结副本，不是自己比自己——P2-1）。
@@ -388,6 +419,8 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   该用例红）；③ 账本在、项目不在时拒绝，而不是打一份空队列（判别：删掉项目存在性检查 → exit 0 空队列，红）；④ `--project` 给了空值算缺参
   （判别：`trim()` 后静默回落 run → 红）；⑤ 全局旗标 `--environment`/`--pairing-code` 与三条同族读命令同口径显式拒（判别：删
   `rejectRemoteSelectionFlags` 调用 → 红）；⑥ 文本输出带 `closed <时刻>`，人在终端里就能判窗口（判别：只在 `--json` 里给 resolvedAt → 红）。
+- A-M5-20 出站写回的长度界（§4.13 D-M5-16，批次一百零五）：① 四平台的界与单位逐一对表（判别：Slack 改按字节或码元量 → `counts slack characters, not bytes, so an emoji is one unit to the platform` 红；钉钉改量裸文本而非 `msgParam` JSON → `measures dingtalk the way the robot API does, on the msgParam JSON string` 红）；② 放得下的文本原样返回 `truncated:false`、恰好等于界也算放得下（判别：把 `<=` 写成 `<` → `returns the text untouched, with truncated false, at exactly the bound` 红）；企微按 UTF-8 字节量中文（判别：按码元量 → `counts CJK as bytes for wecom, so a Chinese reply is measured the way the platform measures it` 红）；③ 超界的文本带标记发出且整条不超界：写回层 `cuts an over-long reply to the platform bound, with the marker inside the bound` 钉住 `sendThrough` 交出去的是截后文本（判别：把 `bounded.text` 换成原文 → 21,000 字节照发、红）；④ 切在字符边界：`never cuts in the middle of a surrogate pair` 扫 0..5 的字节前缀——**pad 1 与 pad 5 在裸码元切下正好落在代理对中间**（12-27 变异实测：最初只取无前缀的一种，裸切恰好落在对边界上、用例不红；补齐前缀后裸切才红），判别：`fits`/`head` 退回 `text.slice(0, units)` → 红；⑤ 截断留痕每项目每源每窗一条：`records one visible note per source and window, and none for a reply that fit`（判别：键按次计 → 同一窗两条、红；放得下的也写 → 红）；⑥ 留痕在送达之后：`does not record a truncation the platform never received` 要求发送抛错时**只有**失败 note、没有截断 note（判别：把 `recordTruncation` 挪回 `adapter.send` 之前 → 红；12-27 该缺陷正是这样被这条用例先测红的）。
+- A-M5-21 `cost-unavailable` 的读出口（§4.14 D-M5-17，批次一百零五）：① `steward ledger list` 的文本输出在键存在时含 `unpriced: <reason> (run <id>, <ISO>)`、`--json` 带 `costUnavailable`（判别：不读该键或字段漏给 → `carries the last unpriced ending, so “why is this day all estimates” needs no sqlite` 红）；② 无记录时文本输出逐字节不变（判别：无条件打 `unpriced:` → `says nothing about pricing when no run has ended unpriced` 红）；③ 只读快照转发同名方法（判别：删 `withCleanup` 的转发 → `readEverything` 的三条用例以 `costUnavailable is not a function` 红）。
 
 ## 6. 改动面（如实的加性扩展清单）
 
@@ -421,9 +454,18 @@ run 行与 `--project` 冲突拒绝、项目存在性检查、空 `--project` �
 `budget/run-cost-from-usage.ts` 的 `AgentRunUsage.unavailableReason`（跨模块类型，12-27 评审补列；批次一百零四收成
 `AutomationRunUsageUnavailableReason` 而不是松 `string`）。`DISMISSED_LIST_LIMIT` 现为 `store-suggestions.ts` 的导出常量，IPC
 （`src/main/ipc/steward-look.ts`，不是 `steward-look-view-types.ts`）与 CLI 同引一处。不加：新表/列/迁移、新 SkipReason 以外的状态、
-IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一闸）。**已知未做**：① 出站回写 `aibot_send_msg` 的长度界（那才是有官方界的方向）；
-② `cost-unavailable` 在 UI/CLI 没有读出口；③ 新增的用户可见中文串走 `reportBlocked` 既有硬编码口径，未进 i18n 的 11 语言键表——
-与同函数原句同性质，登记为口径缺口，不留作「下次顺手补」。
+IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一闸）。**已知未做**：① 出站回写 `aibot_send_msg` 的长度界（那才是有官方界的方向）——
+**已落，批次一百零五 D-M5-16（§4.13）**；② `cost-unavailable` 在 UI/CLI 没有读出口——**CLI 读出口已落，批次一百零五 D-M5-17（§4.14）**，UI 面仍无；
+③ 新增的用户可见中文串走 `reportBlocked` 既有硬编码口径，未进 i18n 的 11 语言键表——
+与同函数原句同性质，登记为口径缺口，不留作「下次顺手补」（批次一百零五的截断标记与截断 note 文案同此口径，见 §4.13）。
+
+**§4.13 / §4.14 的加性面（D-M5-16 / D-M5-17，批次一百零五）**：新模块 `triggers/im/im-writeback-bound.ts`
+（`IM_WRITEBACK_BOUNDS` 四平台的官方出站界 + `boundWritebackText`，切法复用 `sliceAtCodeUnitLimit`）；`im-writeback.ts` 的
+`sendThrough` 在 `adapter.send` 前过界、`recordTruncation`（`IM_TRUNCATION_NOTE_WINDOW_MS`，note 键 `im-writeback-truncated:<project>:<source>:<window>`，
+`appendProjectEventOnce` + `console.info`），并把 `isImSource(source)` 判定提到取 adapter 之前；`store.ts` 的 `LedgerReader` Pick 加
+`costUnavailable`、`open-ledger-readonly.ts` 的 `withCleanup` 转发同名方法；`cli/handlers/steward.ts` 的 `steward ledger list` 多读一项
+（`--json` 加 `costUnavailable` 字段，文本模式在有值时打 `unpriced: …` 一行），`cli/specs/steward.ts` 的对应 note。
+不加：新表/列/迁移、新事件 kind、拆多条发送、回写拒发、`cost-unavailable` 的 UI 读出口。
 
 **§4.10 的加性面（D-M5-11，批次九十六）**：`schema.ts` 的 `LEDGER_SCHEMA_VERSION=15`；新模块 `migrate-v14-to-v15.ts`（纯列步）；`migration-steps.ts` 的 `UpgradeSource` 加 `14`、1..13 各 tier 末尾追加、新增 `14:` 条目；`schema-v14-tables.ts` 的 `steward_suggestions` 建表 DDL 带上 `resolutionNote`（与 fresh 同源）；`schema-columns.ts` 的该表列清单加列；`store-suggestions.ts`——`ROW_COLUMNS`/`SuggestionRow` 加字段、`dismissSuggestion` 改判别式返回并收 `note`、新增 `listDismissedSuggestions`；`steward-look-view-types.ts`——视图加 `resolutionNote`/`resolvedAt`、新 args/result 与 `DISMISSED_LIST_LIMIT`；`steward-look.ts`——dismiss 参数与裁决映射、新读通道；preload 的 api/bridge 各一方法；`steward-suggestions-pane.tsx`——驳回展开态与「已忽略」分组（超行数预算则分组拆独立文件）；i18n ×11。不加：CLI 驳回命令、远端投影、反忽略。
 
@@ -466,7 +508,7 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
   text「建议 500 字以内」），稿里原先的 4,096 只在第三方文档里见过、未取到官方数；飞书自定义机器人建议 JSON ≤30k
   （open.feishu.cn/document/faq/bot.md）。按字节而不是码元比：借的那个数就是字节界。
   因此「超过 2048 是对方截断、无法分辨」这句不成立——**是我们自己拒的**；入站既无官方界，超限即拒是本产品的选择。
-  出站回写（`aibot_send_msg`）那边才有官方界，本批没管，登记为下一批事项（见 §6 落地段「未做」）。
+  出站回写（`aibot_send_msg`）那边才有官方界，Q-M5-7 那批没管，**批次一百零五已落（§4.13 D-M5-16）**。
   ② **回执去向：只落 `decision-pending` 卡**（复用 `reportBlocked`，一项目一原因一卡），detail 对本因由写清实际字节数、上限与「拆短重发」。
   不给被拒事件开 IM 回写：`im-deliver.ts:42-44` 写明的既有不变量是「skipped/merged 事件从来没有回写通路」，且跳过的行不存 replyTarget；
   为超限单开一条会把这条不变量破掉，收益只是少一次开应用看卡。
@@ -497,6 +539,7 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
   （`reason: usage_not_enabled`，前提是那次 run 的会话能归属；归属不上时先落 `unattributed`），这本身就是留痕生效的证据。
   **已登记的缺口**：`costUnavailable()` 目前只有测试读它，IPC/CLI/UI 都没有出口——人现在仍要直连 sqlite 才看得到这一行。
   要么补一个读出口（下批与 §6 的 CLI 出口一并考虑），要么把它当成「日志的持久副本」看待，别写成已经可见。
+  **批次一百零五已补 CLI 读出口（§4.14 D-M5-17）**：`orca steward ledger list` 的 `unpriced:` 行与 `--json` 的 `costUnavailable` 字段；IPC/UI 仍无出口。
 
 ## 8. 留给实现者的判断
 

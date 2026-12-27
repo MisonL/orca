@@ -4854,3 +4854,32 @@ M15 `unnamed` 改用 provider → 1 条红。每条都点名它该杀的用例�
 最终树在宿主再跑一遍全量：`src/main/steward` + `src/cli` + `src/main/ipc` = 876 文件 9000 通过 / 23 跳过（3 文件 skipped），与改动前同数。
 另：§9 那条「docs 与台账都是受版本文件、不是 gitignored」的评审结论经复核改了口径——忽略规则确实命中（`.gitignore:89 docs/**`、
 `.superpowers/sdd/.gitignore:1:*`），但两文件早先被 `-f` 进过库、受跟踪，`git add` 不带 `-f` 仍被拒；`git add -f` 的做法照旧。
+
+### 批次一百零五 · IM 出站写回界 + `cost-unavailable` 的 CLI 读出口（12-27，续 owner 授权的「按推荐处理」）
+
+**动因**：批次一百零四收尾时登记的两条残留——① 出站回写没有长度界（Q-M5-7 只上了入站界），② `cost-unavailable` 只有写没有读。
+
+**① D-M5-16（§4.13）出站界按各平台自己的官方数字与自己怎么量**：企微 `aibot_send_msg` markdown `content` ≤ 20,480 字节
+（developer.work.weixin.qq.com path/101463）、钉钉群机器人 `msgParam` ≤ 15,000 字节（open.dingtalk.com
+the-robot-sends-a-group-message；自定义机器人 webhook 页未给数，按同界覆盖）、飞书文本消息请求体 ≤ 150 KB（open.feishu.cn
+im-v1/message/create，错误码 230025）、Slack `chat.postMessage` text ≤ 40,000 字符。新模块
+`src/main/steward/triggers/im/im-writeback-bound.ts`：`IM_WRITEBACK_BOUNDS` 一表四值 + `boundWritebackText`，
+量法分平台（wecom 量 content 的 UTF-8 字节、dingtalk 量 `JSON.stringify({content})` 的字节、feishu 量 `{text}` 的字节、
+slack 量码点字符数），超限取「带标记仍放得下的最长前缀」，切口走 `sliceAtCodeUnitLimit`，标记写明原文/上限/「完整内容见 Orca 的管家视图」。
+`im-writeback.ts` 的 `sendThrough`：`isImSource` 判定提到取 adapter 之前，界在 `adapter.send` 前过，note
+（`im-writeback-truncated:<project>:<source>:<小时窗>`，`appendProjectEventOnce`）与 `console.info` 在**发送成功之后**才写。
+**不拒发**（写回是人要读的通知）、**不拆多条**（adapter 契约是单次 `send`）。
+
+**本批自己查出并修掉的一处**：`recordTruncation` 原先写在 `adapter.send` 之前，于是平台拒收时账本留下一条「已截断后发出」的假事实。
+新用例 `does not record a truncation the platform never received` 先红（`1 failed | 21 passed`）证明该缺陷真实，移到发送之后转绿。
+
+**② D-M5-17（§4.14）读出口挂在 `orca steward ledger list`**：`LedgerReader` 的 Pick 与 `open-ledger-readonly.ts` 的
+`withCleanup` 转发 `costUnavailable`；handler 的 `readLedger` 三元组多读一项，`--json` 出 `costUnavailable`（无记录 `null`），
+文本模式仅在**有**记录时打 `unpriced: <reason> (run <id>, <ISO>)`；`src/cli/specs/steward.ts` 的 `ledger list` note 同步。
+不新开子命令、不动 schema、不开 UI 面。
+**验证（宿主 `40cd1e7f` 部署树 + 本批 10 个文件）**：`src/main/steward` + `src/cli` + `src/main/ipc` 全量 **877 文件 9013 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`（第一次红在 `im-writeback.test.ts(519,28) TS18047: 'event.dedupeKey' is possibly 'null'`，改 `?.startsWith(…) === true` 后绿——测试文件同样在宿主 tc 范围内，本地门禁挡不住这类错）。
+**本地门禁**：`check-max-lines-ratchet` exit 0；`ORCA_CODE_QUALITY_BASE=b73a412dee node config/scripts/check-changed-code-quality.mjs` 九路全 0、exit 0（10 个改动文件）；`oxfmt --check`、`oxlint` exit 0。
+**界与载荷形状逐一对过实际发送代码**：企微 `wecom-sdk-gateway.ts:77` 发 `{msgtype:'markdown',markdown:{content}}`（对 20,480 字节界）、钉钉 `dingtalk-robot.ts:67,73` 发 `msgParam: JSON.stringify({content})`（对 15,000 字节界）、飞书 `feishu-sdk-gateway.ts:103` 发 `content: JSON.stringify({text})`、Slack `slack-adapter.ts:107` 直发 text（按码点计）。
+**变异（7 处，注入先确认落盘、还原后复绿）**：M1 原样发 `adapter.send(target, text)` → `cuts an over-long reply to the platform bound, with the marker inside the bound` 红（1 failed | 20 passed）；M2 Slack 改按字节 → `counts slack characters, not bytes, so an emoji is one unit to the platform` 红；M3 钉钉改量裸文本 → `measures dingtalk the way the robot API does, on the msgParam JSON string` 红；M4 `fits`/`head` 退回裸码元 `text.slice(0, units)` → **第一次不红**：无前缀时裸切恰好落在代理对边界，用例空转；把用例改成扫 pad 0..5（pad 1 与 pad 5 在裸切下断在代理对中间）后红在 `never cuts in the middle of a surrogate pair`；M5 note 键按次计 → `records one visible note per source and window, and none for a reply that fit` 红；M6 无条件打 `unpriced:` → `says nothing about pricing when no run has ended unpriced` 红；M7 删 `withCleanup` 的 `costUnavailable` 转发 → `openLedgerReadOnly` 的三条用例以 `costUnavailable is not a function` 红。
+**本批自己测红的一条缺陷**：`recordTruncation` 原先在 `adapter.send` 之前调用，平台拒收时账本会留下「已截断后发出」的假事实；新用例 `does not record a truncation the platform never received` 先红（1 failed | 21 passed），把留痕移到发送成功之后转绿（22/22）。
+**边界与未做（如实）**：飞书的 150 KB 是**请求体**界，本批量的是 `content` JSON，少算 `receive_id`/`msg_type` 那几十字节信封（界远大于它，接受）；Slack 按码点计、不按字素簇；`cost-unavailable` 的 UI 读出口仍无；新增中文串（截断标记与 note）未进 i18n 的 11 语言键表，与 `reportBlocked` 同口径。
