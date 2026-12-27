@@ -4681,6 +4681,12 @@ daemon 63808 未动（etime 11-18:58:28），`~/accept` 未碰，`failureStreak`
 `console.error`），事后只看得到「没有成本行」。§4.11 残余② 已按此改窄，并登记 Q-M5-9（留痕方式两选一 +
 是否在这台机打开用量跟踪，均待 owner）。本批未动实现，也未开那台机的跟踪开关。
 
+**随后把 `stop-and-settle.ts` 的 docstring 对齐到收窄后的口径**（同一节里两处旧说法）：「this is the one shape the sweep
+cannot reach」改成「cannot reach **alone**（哨位 kill 自己不写退出事件，只有宿主后来报的退出能让扫描接得上）」；「no boot
+sweep covers a killed run，所以账本读不出/此刻 router 挂着就永久未判」改成「扫描只在退出落了账之后才会重判，退出从不进账
+那一形才永久落空」。只改注释、不动行为，本批未跑测试（该文件由 pre-commit 的 oxfmt/oxlint 覆盖）。批次九十九当时承诺的
+「把 never fails silently 改成与实现一致」已在前一批落过，这次是把同一注释里剩下的两处旧推断一并修掉。
+
 **本批用到的查询**（复查照抄即可，路径含空格要引号）：
 
 ```bash

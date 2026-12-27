@@ -246,13 +246,13 @@ function reaskTriggerOf(run: StewardRunSummary): RouterTrigger {
  * and the boot sweep's two ownership gates — no task row, or not a dispatch the router made. That pair is
  * copied on purpose from the same gates `reconcile-unjudged.ts` reads, so the two paths cannot disagree
  * about whose run this is; the exit-fact gate deliberately runs the other way, since this is the one
- * shape the sweep cannot reach (a watchdog kill writes no `pty-exit` event, so its own gate stays shut).
+ * shape the sweep cannot reach alone (the kill writes no exit event; only a later host exit lets it in).
  *
  * It never throws, and every failure it *catches* is logged with the run id — which is not all of them.
  * A submission the router resolves as refused (`handled: false`) is dropped without a word, and a process
- * that ends while the judgement is queued logs nothing either. Nor is there recovery: nothing retries a
- * refused submission and no boot sweep covers a killed run, so a ledger that cannot be read here, or a
- * router that is down at this instant, leaves the run permanently unjudged (M5 §4.11 ③).
+ * that ends while the judgement is queued logs nothing either. Nor is there full recovery: nothing retries
+ * a refused submission, and the boot sweep only re-judges once the host's exit reached the ledger — a killed
+ * run whose exit never landed is left unjudged forever (M5 §4.11 ③, narrowed by the 12-26 rehearsal).
  */
 function reaskKilledRun(input: StopAndSettleInput): void {
   const { store, run, reask } = input
