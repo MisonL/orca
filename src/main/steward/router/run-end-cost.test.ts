@@ -86,3 +86,74 @@ describe('recordRunCostAtEnd', () => {
     expect(store.getRunCost('run-1')).toBeNull()
   })
 })
+
+describe('recordRunCostAtEnd leaves the reason an unpriced run had no bill (Q-M5-9)', () => {
+  it('records the unavailable reason and says it in the log', async () => {
+    const { store, run } = seed()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    await recordRunCostAtEnd(store, run, exited, async () => ({
+      status: 'unavailable',
+      provider: 'claude',
+      inputTokens: null,
+      outputTokens: null,
+      estimatedCostUsd: null,
+      unavailableReason: 'usage_not_enabled'
+    }))
+
+    // Mutation: drop the marker call → the ledger again says nothing about why no row was written.
+    expect(store.costUnavailable()).toEqual({
+      reason: 'usage_not_enabled',
+      runId: 'run-1',
+      at: expect.any(Number)
+    })
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('usage_not_enabled'))
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('run-1'))
+    info.mockRestore()
+  })
+
+  it('calls a lookup that answered nothing unattributed, not a made-up reason', async () => {
+    const { store, run } = seed()
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    await recordRunCostAtEnd(store, run, exited, async () => null)
+
+    expect(store.costUnavailable()).toMatchObject({ reason: 'unattributed', runId: 'run-1' })
+    vi.restoreAllMocks()
+  })
+
+  it('leaves the marker alone when the reading was priced', async () => {
+    const { store, run } = seed()
+    store.noteCostUnavailable({ reason: 'usage_not_enabled', runId: 'run-0' }, 5)
+
+    await recordRunCostAtEnd(store, run, exited, async () => ({
+      status: 'known',
+      provider: 'claude',
+      inputTokens: 10,
+      outputTokens: 5,
+      estimatedCostUsd: 0.25
+    }))
+
+    // Mutation: write the marker on every ending → a priced run claims the last failure as its own.
+    expect(store.costUnavailable()).toMatchObject({ runId: 'run-0' })
+  })
+
+  it('keeps the judgement coming when the marker itself fails', async () => {
+    const { store, run } = seed()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(store, 'noteCostUnavailable').mockImplementation(() => {
+      throw new Error('ledger busy')
+    })
+
+    await expect(
+      recordRunCostAtEnd(store, run, exited, async () => ({
+        status: 'unavailable',
+        provider: 'claude',
+        inputTokens: null,
+        outputTokens: null,
+        estimatedCostUsd: null
+      }))
+    ).resolves.toBeUndefined()
+    vi.restoreAllMocks()
+  })
+})

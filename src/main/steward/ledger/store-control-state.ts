@@ -12,6 +12,40 @@ import type { StewardBudgetBasis } from '../../../shared/steward-run-list-view-t
 /** The control-state row §9's basis lives in; one key, so a re-read can never disagree with a write. */
 const BUDGET_BASIS_KEY = 'budget-basis'
 
+/** The control-state row Q-M5-9's cost marker lives in: the last run that could not be priced. */
+const COST_UNAVAILABLE_KEY = 'cost-unavailable'
+
+/** Why an ended run left no `steward_run_costs` row, and which run that was. */
+export type StewardCostUnavailable = { reason: string; runId: string; at: number }
+
+/**
+ * The one fold from a stored value to the marker. A row this build cannot read is no marker at all:
+ * a cost failure is a fact a person acts on, and quoting a half-parsed one would invent a reason.
+ */
+function costUnavailableOfValue(value: unknown): StewardCostUnavailable | null {
+  if (typeof value !== 'string') {
+    return null
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    return null
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null
+  }
+  const entry = parsed as Record<string, unknown>
+  const { reason, runId, at } = entry
+  if (typeof reason !== 'string' || reason === '' || typeof runId !== 'string') {
+    return null
+  }
+  if (typeof at !== 'number' || !Number.isFinite(at)) {
+    return null
+  }
+  return { reason, runId, at }
+}
+
 /**
  * The one fold from a stored value to §9's basis. The ledger's reader and the remote projection
  * both call it, so a viewer can never quote a value the judging host's own read would refuse.
@@ -39,6 +73,18 @@ export abstract class SerializedControlStateReader extends SerializedLedgerWrite
       .prepare("SELECT value FROM steward_control_state WHERE key = 'global-paused-until'")
       .get()
     return row !== undefined && Number(row.value) > midnight
+  }
+
+  /**
+   * Q-M5-9: the last ended run that left no `steward_run_costs` row because pricing said no, and
+   * the gate that said it. Null when nothing has failed to price since this marker existed — an
+   * absent marker claims nothing, like an absent basis.
+   */
+  costUnavailable(): StewardCostUnavailable | null {
+    const row = this.db
+      .prepare('SELECT value FROM steward_control_state WHERE key = ?')
+      .get(COST_UNAVAILABLE_KEY)
+    return costUnavailableOfValue(row === undefined ? null : row.value)
   }
 
   /** When a global pause ends, or null when none is set: the queue's retry time after a pause. */
@@ -117,6 +163,26 @@ export abstract class SerializedControlStateWriter extends SerializedControlStat
            ON CONFLICT (key) DO UPDATE SET value = excluded.value, at = excluded.at`
         )
         .run(BUDGET_BASIS_KEY, basis, now)
+    })
+  }
+
+  /**
+   * Q-M5-9: record that this run ended without a bill and which gate refused to price it. The latest
+   * occurrence replaces the last — the marker answers "why was the last unpriced run unpriced",
+   * not a history (the history is every run with no cost row).
+   */
+  noteCostUnavailable(entry: { reason: string; runId: string }, now: number = Date.now()): void {
+    this.runSerializedWrite(() => {
+      this.db
+        .prepare(
+          `INSERT INTO steward_control_state (key, value, at) VALUES (?, ?, ?)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value, at = excluded.at`
+        )
+        .run(
+          COST_UNAVAILABLE_KEY,
+          JSON.stringify({ reason: entry.reason, runId: entry.runId, at: now }),
+          now
+        )
     })
   }
 

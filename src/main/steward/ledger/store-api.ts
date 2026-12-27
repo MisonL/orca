@@ -25,6 +25,7 @@ import type { FinishRunResult, WatchdogSettleInput } from './store-run-writes'
 import type { BeginAttemptRunInput, TakeoverLaunchFacts } from './store-router-dispatch'
 import type { AnswerPendingInput, SettleDecisionInput } from './store-router-decisions'
 import type { StewardBudgetBasis } from '../../../shared/steward-run-list-view-types'
+import type { StewardCostUnavailable } from './store-control-state'
 
 export type StartRunInput = Omit<
   StewardRun,
@@ -145,6 +146,9 @@ export type LedgerStore = StewardImReplyStore &
      */
     budgetBasis(): StewardBudgetBasis | null
     setBudgetBasis(basis: StewardBudgetBasis, now?: number): void
+    /** Q-M5-9: the last run that could not be priced and why; null when nothing failed to price. */
+    costUnavailable(): StewardCostUnavailable | null
+    noteCostUnavailable(entry: { reason: string; runId: string }, now?: number): void
     /** Whether the project's own pause has not yet expired (v9, design §8.2). */
     isProjectAutoPaused(projectId: string, now: number): boolean
 

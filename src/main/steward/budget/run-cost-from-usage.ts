@@ -12,6 +12,12 @@ export type AgentRunUsage = {
   inputTokens: number | null
   outputTokens: number | null
   estimatedCostUsd: number | null
+  /**
+   * Which gate said no, when the answer is `unavailable` (Q-M5-9, 12-27): `usage_not_enabled`,
+   * `scan_failed`, `no_matching_session`, `ambiguous_session`. Absent means the host's answer did not
+   * name one — the cost writer then records a reason of its own rather than inventing a gate.
+   */
+  unavailableReason?: string | null
 }
 
 /** Where a host resolves one ended run's usage; absent means this host cannot price runs. */

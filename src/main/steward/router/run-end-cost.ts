@@ -15,7 +15,9 @@ import { runCostOfUsage, type RunUsageLookup } from '../budget/run-cost-from-usa
  * priced at their next, real ending.
  *
  * Never throws: failing to price a run must not hold its judgement — the reservation settles at
- * its estimate and the briefing names the run, which is the fallback §9 chose.
+ * its estimate and the briefing names the run, which is the fallback §9 chose. An unpriced ending
+ * also records which gate said no (Q-M5-9, 12-27): `noteCostUnavailable` in the ledger's control
+ * state, plus one log line, so the absent cost row reads as a reason rather than a gap.
  */
 export async function recordRunCostAtEnd(
   store: LedgerStore,
@@ -31,7 +33,16 @@ export async function recordRunCostAtEnd(
     const cost = usage === null ? null : runCostOfUsage(run.id, usage, Date.now())
     if (cost !== null) {
       store.recordRunCost(cost)
+      return
     }
+    // Q-M5-9: an unpriced ending used to leave nothing but the absent row, so "why is this day all
+    // estimates" was a dig through the host's files. Name the gate once in the ledger and once in the
+    // log; the marker is the latest occurrence, and a priced run never writes one.
+    const reason = usage === null ? 'unattributed' : (usage.unavailableReason ?? 'unnamed')
+    store.noteCostUnavailable({ reason, runId: run.id }, Date.now())
+    console.info(
+      `[steward] run ${run.id} ends unpriced (${reason}); its reservation settles at the estimate`
+    )
   } catch (error) {
     console.error(
       '[steward] run cost collection failed; the reservation settles at its estimate:',
