@@ -296,6 +296,7 @@ function fireDue(
       projectKnown: true,
       senderAllowed: true,
       chatEventsThisMinute: 0,
+      messageBytes: null, // Q-M5-7: a source with no user text has no length to bound
       available: capabilities,
       // Merging is the router's own decision (its snapshot reads the origin claims); answering it
       // here would need a task id this file does not look up.

@@ -17,7 +17,7 @@ import { sliceAtCodeUnitLimit } from '../../../../shared/surrogate-safe-text-sli
 import { emitStewardChanged } from '../../ledger/change-notifier'
 import type { LedgerStore } from '../../ledger/store'
 import type { StewardTriggerRow } from '../../ledger/store-triggers'
-import { admitEvent, IM_CHAT_EVENTS_PER_MINUTE } from '../admission'
+import { admitEvent, IM_CHAT_EVENTS_PER_MINUTE, IM_MESSAGE_MAX_UTF8_BYTES } from '../admission'
 import { imExternalId, imOriginKey, type ImOrigin } from '../origin-keys'
 import type { AvailablePrerequisites, ExternalEventState } from '../trigger-model'
 import type { ImAck, ImEvent, ImRejection } from './im-types'
@@ -64,15 +64,21 @@ export async function deliverImEvent(input: ImDeliverInput, event: ImEvent): Pro
     chatEventsThisMinute = underShare ? 0 : IM_CHAT_EVENTS_PER_MINUTE
   }
 
+  const messageBytes = Buffer.byteLength(event.text, 'utf8')
   const admitted = admitEvent({
     projectKnown,
     senderAllowed,
     chatEventsThisMinute,
+    messageBytes,
     available: input.capabilities(),
     // Merging is the router's decision; the delivery does not look up task ids.
     inFlightTaskId: null
   })
-  const summary = summaryOf(event.text)
+  // Q-M5-7: a refused-for-length row keeps a bounded digest, not the oversized text it refused.
+  const summary =
+    admitted.state.kind === 'skipped' && admitted.state.reason === 'message-too-long'
+      ? refusedSummaryOf(event.text, messageBytes)
+      : summaryOf(event.text)
   if (admitted.state.kind !== 'accepted') {
     const recorded = input.store.recordTrigger({
       id: randomUUID(),
@@ -310,6 +316,16 @@ function summaryOf(text: string): string {
   return text.trim() === '' ? '(empty IM message)' : text.trim()
 }
 
+/**
+ * Q-M5-7: what a refused-for-length row keeps. The full text is not stored — a bound that let the
+ * message fill the ledger would protect the dispatch and nothing else — but the size and a short
+ * quote stay, so the sender can be told what to split.
+ */
+function refusedSummaryOf(text: string, bytes: number): string {
+  const quote = sliceAtCodeUnitLimit(text.trim(), BLOCKED_QUOTE_UNITS)
+  return `(too long: ${bytes} bytes, limit ${IM_MESSAGE_MAX_UTF8_BYTES}) ${quote}`
+}
+
 /** How much of the incoming message a blocked-delivery card quotes (batch-98: cut on a boundary). */
 const BLOCKED_QUOTE_UNITS = 80
 
@@ -321,12 +337,17 @@ function reportBlocked(
   input: ImDeliveryReporter
 ): void {
   const reason = state.kind === 'skipped' ? state.reason : state.kind
+  // Q-M5-7: the length refusal is the one blocked reason a sender can act on, so name both sizes.
+  const sizeHint =
+    reason === 'message-too-long'
+      ? `；消息 ${Buffer.byteLength(text, 'utf8')} 字节，上限 ${IM_MESSAGE_MAX_UTF8_BYTES} 字节，拆短后重发即可`
+      : ''
   const wrote = input.store.appendProjectEventOnce({
     projectId,
     kind: 'decision-pending',
     dedupeKey: `im-blocked:${projectId}:${reason}`,
     payload: JSON.stringify({
-      detail: `IM 消息「${sliceAtCodeUnitLimit(text, BLOCKED_QUOTE_UNITS)}」到了，但没有派发（原因：${reason}）。`
+      detail: `IM 消息「${sliceAtCodeUnitLimit(text, BLOCKED_QUOTE_UNITS)}」到了，但没有派发（原因：${reason}${sizeHint}）。`
     }),
     at: input.now()
   })

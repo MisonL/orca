@@ -89,6 +89,7 @@ export function deliverEvent(
     // whether it was *meant for me*; a configured author list is the one narrowing on top of it.
     senderAllowed: senderAllowedOf(watch, event),
     chatEventsThisMinute: 0,
+    messageBytes: null, // Q-M5-7: a source with no user text has no length to bound
     available: input.capabilities(),
     // Merging is the router's decision (its snapshot reads the origin claims); answering it here
     // would need a task id this pass does not look up.

@@ -71,6 +71,8 @@ export type SkipReason =
   | 'no-writeback-channel'
   /** The platform delivered a content type this version does not consume (image/voice/file/video). */
   | 'unsupported-content'
+  /** Q-M5-7: the text crossed `IM_MESSAGE_MAX_UTF8_BYTES`; refused whole, never truncated. */
+  | 'message-too-long'
 
 /**
  * The gate (C-M4-21): every prerequisite the build has, and which of them are not in place right

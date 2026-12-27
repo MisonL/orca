@@ -8,8 +8,12 @@
  * 2. an account not on the project's allow-list is never run — "someone in the group said @steward"
  *    is not authorization (§5.3 #1);
  * 3. a chat that is over its per-minute share has the extra messages recorded, not run (#4);
- * 4. a missing prerequisite stops everything, whatever the event is (C-M4-21);
- * 5. an object that already has a task in flight is `merged` into it, and nothing new starts.
+ * 4. a message whose text crosses `IM_MESSAGE_MAX_UTF8_BYTES` is refused whole, never truncated
+ *    (Q-M5-7, 12-27) — it goes after the rate share so a flood of long messages is still bounded to
+ *    the share's rows per minute, and before the prerequisites so a person learns their message was
+ *    too big rather than that the build is not ready;
+ * 5. a missing prerequisite stops everything, whatever the event is (C-M4-21);
+ * 6. an object that already has a task in flight is `merged` into it, and nothing new starts.
  *
  * The result never throws and never mutates: the caller records it and acts on it.
  */
@@ -24,6 +28,12 @@ export type AdmissionFacts = {
   senderAllowed: boolean
   /** How many events this chat already delivered in the current minute, before this one. */
   chatEventsThisMinute: number
+  /**
+   * Q-M5-7: the UTF-8 size of the user's own message text, or null for a source that carries no
+   * user text (GitHub, schedules, look). Over the tightest platform bound the event is refused
+   * whole — never truncated — because the summary becomes the worker's task description.
+   */
+  messageBytes: number | null
   /** The capabilities this build has in place right now — or no record of it. */
   available: AvailablePrerequisites
   /** For a `merged` answer: the task already working on this object. */
@@ -32,6 +42,14 @@ export type AdmissionFacts = {
 
 /** Per-chat share: after this many events in one minute, the rest are recorded and not run. */
 export const IM_CHAT_EVENTS_PER_MINUTE = 5
+
+/**
+ * Q-M5-7: the bound an IM message's text may not cross, in UTF-8 bytes. 2048 is the tightest
+ * single-message text limit among the supported platforms — WeCom's `Content` field (official doc,
+ * path/90241: "最长不超过 2048 个字节，超过将截断") — and the rule is the bound may not be looser
+ * than any platform's own. Bytes, not code units: WeCom counts bytes.
+ */
+export const IM_MESSAGE_MAX_UTF8_BYTES = 2048
 
 /** What the gate answered, and the state the event is recorded with. */
 export type AdmissionDecision = { state: ExternalEventState }
@@ -50,6 +68,11 @@ export function admitEvent(facts: AdmissionFacts): AdmissionDecision {
   }
   if (facts.chatEventsThisMinute >= IM_CHAT_EVENTS_PER_MINUTE) {
     return { state: { kind: 'skipped', reason: 'rate-limited' } }
+  }
+  // Q-M5-7: the whole message is refused rather than cut — a truncated task description would be a
+  // silently different job. `null` means the source carries no user text, so nothing to bound.
+  if (facts.messageBytes !== null && facts.messageBytes > IM_MESSAGE_MAX_UTF8_BYTES) {
+    return { state: { kind: 'skipped', reason: 'message-too-long' } }
   }
   // "Not recorded" fails closed. An empty set would let an event dispatch behind nothing at all,
   // and the person who sees it would never learn which guarantee was absent (C-M4-21).

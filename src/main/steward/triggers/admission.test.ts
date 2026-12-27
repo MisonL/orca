@@ -3,13 +3,19 @@
  * because each one answers a different question and a wrong order reports the wrong reason.
  */
 import { describe, expect, it } from 'vitest'
-import { IM_CHAT_EVENTS_PER_MINUTE, admitEvent, type AdmissionFacts } from './admission'
+import {
+  IM_CHAT_EVENTS_PER_MINUTE,
+  IM_MESSAGE_MAX_UTF8_BYTES,
+  admitEvent,
+  type AdmissionFacts
+} from './admission'
 import { ADMISSION_PREREQUISITES } from './trigger-model'
 
 const all: AdmissionFacts = {
   projectKnown: true,
   senderAllowed: true,
   chatEventsThisMinute: 0,
+  messageBytes: null,
   available: { known: true, available: new Set(ADMISSION_PREREQUISITES) },
   inFlightTaskId: null
 }
@@ -88,5 +94,25 @@ describe('admitEvent', () => {
 
   it('merges an event for an object that already has a task in flight, naming that task', () => {
     expect(state({ inFlightTaskId: 'task-7' })).toEqual({ kind: 'merged', into: 'task-7' })
+  })
+
+  it('accepts a message at the byte bound and refuses one byte over it (Q-M5-7)', () => {
+    expect(state({ messageBytes: IM_MESSAGE_MAX_UTF8_BYTES })).toEqual({ kind: 'accepted' })
+    // Mutation: `>=` or a code-unit bound → the exact-bound event is refused or a wider one passes.
+    expect(state({ messageBytes: IM_MESSAGE_MAX_UTF8_BYTES + 1 })).toEqual({
+      kind: 'skipped',
+      reason: 'message-too-long'
+    })
+  })
+
+  it('lets the rate share answer before the length, so a flood stays rate-limited', () => {
+    // Mutation: move the length gate above the share → every long message of a flood reads
+    // `message-too-long` and the share never explains the burst.
+    expect(
+      state({
+        chatEventsThisMinute: IM_CHAT_EVENTS_PER_MINUTE,
+        messageBytes: IM_MESSAGE_MAX_UTF8_BYTES + 1
+      })
+    ).toEqual({ kind: 'skipped', reason: 'rate-limited' })
   })
 })
