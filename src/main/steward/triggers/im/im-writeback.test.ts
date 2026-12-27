@@ -457,7 +457,6 @@ describe('the outbound write-back bound (D-M5-16)', () => {
     expect(Buffer.byteLength(sent, 'utf8')).toBeLessThanOrEqual(20_480)
     expect(sent.startsWith('a'.repeat(20_000))).toBe(true)
     // What reached the person is not what the agent wrote: the cut has to say so, with both sizes.
-    expect(sent).not.toBe('a'.repeat(21_000))
     expect(sent).toContain(String(21_000))
     expect(sent).toContain(String(20_480))
   })

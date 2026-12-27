@@ -38,8 +38,8 @@ export const IM_WRITEBACK_BOUNDS: Record<ImSource, ImWritebackBound> = {
   slack: { limit: 40_000, unit: 'characters' }
 }
 
-/** A feishu chat id (`oc_` plus 32 hex) and the quoting around `receive_id`; the id is not known
- *  here, so the bound reserves this much of the body for it. */
+/** A feishu chat id (`oc_` plus 32 hex) is not known where the text is bounded, so the measure
+ *  reserves this many bytes of the body for it; the `receive_id` key and its quotes are counted. */
 const FEISHU_RECEIVE_ID_ALLOWANCE = 64
 
 /** The size the platform will count for `content` after the gateway wraps it for that platform. */

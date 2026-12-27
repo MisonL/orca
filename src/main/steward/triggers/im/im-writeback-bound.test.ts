@@ -65,7 +65,6 @@ describe('boundWritebackText cuts an over-long reply visibly', () => {
     // Mutation: exclude the marker from the measure → the head fills all 20,480 bytes and the
     // sentence has nowhere to go, so the sent text is over the bound.
     expect(bounded.text.length).toBeGreaterThan(20_000)
-    expect(bounded.text.length).toBeLessThan(21_000)
   })
 
   it('measures dingtalk the way its senders wrap the text, so escapes count', () => {
@@ -100,15 +99,20 @@ describe('boundWritebackText cuts an over-long reply visibly', () => {
     const cuts = [0, 1, 2, 3, 4, 5].map((pad) => {
       const text = `${'a'.repeat(pad)}${'漢'.repeat(6000)}${'🙂'.repeat(2000)}`
       const bounded = boundWritebackText('wecom', text)
-      const head = bounded.text.slice(0, bounded.text.indexOf('\n\n…'))
+      // Where the announced tail starts; asserted below so a reworded marker cannot turn the
+      // surrogate check vacuous (indexOf → -1 would slice off only the last character).
+      const markerAt = bounded.text.indexOf('\n\n…')
+      const head = bounded.text.slice(0, markerAt)
       return {
         pad,
         truncated: bounded.truncated,
+        markerAt,
         lone: /[\uD800-\uDBFF]$/.test(head),
         bytes: Buffer.byteLength(bounded.text, 'utf8')
       }
     })
     expect(cuts.every((cut) => cut.truncated)).toBe(true)
+    expect(cuts.filter((cut) => cut.markerAt <= 0).map((cut) => cut.pad)).toEqual([])
     expect(cuts.filter((cut) => cut.lone).map((cut) => cut.pad)).toEqual([])
     expect(cuts.filter((cut) => cut.bytes > 20_480).map((cut) => cut.pad)).toEqual([])
   })
