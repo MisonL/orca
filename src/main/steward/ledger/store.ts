@@ -53,6 +53,8 @@ export type LedgerReader = Pick<
   | 'listDecisions'
   | 'getDecision'
   | 'listTasks'
+  | 'listSuggestions'
+  | 'listDismissedSuggestions'
 >
 
 export const LEDGER_FILE_NAME = 'steward-ledger.db'

@@ -32,6 +32,7 @@ import {
 import { verifyRules } from './steward-verify-rules'
 import { migrateCommand } from './steward-migrate'
 import { runSuggestCommand } from './steward-suggest'
+import { runSuggestionsCommand } from './steward-suggestions'
 import { runVerifyCommand } from './steward-verify'
 
 /** How many of a run's most recent events `show` prints; the ledger keeps every one of them. */
@@ -166,6 +167,9 @@ export const STEWARD_HANDLERS: Record<string, CommandHandler> = {
     const views = decisions.map((decision) => toDecisionView(decision, includeSensitive))
     console.log(json ? JSON.stringify(views, null, 2) : formatDecisions(views, ledgerPath))
   },
+  // Q-M5-8 ①: the queue read a look uses instead of opening the ledger file itself. Reads a snapshot
+  // like every other listing, and is no judgement input anywhere.
+  'steward ledger suggestions': runSuggestionsCommand,
   // The only steward subcommands that write: verify records one command event, suggest one
   // suggestion, and migrate upgrades the file at the drain point. Everything else reads a snapshot.
   'steward verify': runVerifyCommand,
@@ -310,7 +314,11 @@ function requireRunId(flags: HandlerContext['flags']): string {
  * fail is reported as the ledger-unreadable family, so a caller can tell "this ledger cannot be
  * read" apart from its own mistakes.
  */
-function readLedger<TResult>(dbPath: string, read: (store: LedgerReader) => TResult): TResult {
+/** Open the snapshot and read it, mapping every failure onto the ledger-unreadable family. */
+export function readLedger<TResult>(
+  dbPath: string,
+  read: (store: LedgerReader) => TResult
+): TResult {
   let store: LedgerReader
   try {
     store = openLedgerReadOnly(dbPath)

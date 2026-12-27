@@ -8,6 +8,7 @@ export const STEWARD_HANDLER_GROUP: HandlerGroup = {
     'steward ledger list',
     'steward ledger show',
     'steward ledger decisions',
+    'steward ledger suggestions',
     'steward verify',
     'steward suggest',
     'steward migrate'

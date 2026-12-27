@@ -60,6 +60,22 @@ export const STEWARD_COMMAND_SPECS: CommandSpec[] = [
     ]
   },
   {
+    path: ['steward', 'ledger', 'suggestions'],
+    summary: 'Read the suggestion queue a look must not duplicate (read-only)',
+    usage: 'orca steward ledger suggestions [--project <id>] [--json]',
+    allowedFlags: [...LOCAL_COMMAND_FLAGS, 'project'],
+    examples: [
+      'orca steward ledger suggestions --project project-1',
+      'orca steward ledger suggestions --json'
+    ],
+    notes: [
+      'Read-only: the ledger is read from a snapshot copy, so the file on disk is never opened and nothing next to it changes. The queue’s own store projection answers — this command holds no SQL of its own.',
+      'Answers one project: its open suggestions, then the ten most recently dismissed. A dismissed key still blocks a new suggestion for 30 days, so this is what a look reads before it proposes.',
+      'Inside a dispatched steward run the project comes from that run’s ledger row; outside one, name --project. Neither: exit 2, nothing read. A named project with no ledger file is an empty listing, like `steward ledger list`.',
+      'Nothing here is a judgement input: no verdict, card, budget or look state reads this output.'
+    ]
+  },
+  {
     path: ['steward', 'suggest'],
     summary: 'Record one suggestion from a look (only inside a dispatched look run)',
     usage: 'orca steward suggest --title <text> --why <text> --ask <text> [--link <url>]',
