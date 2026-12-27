@@ -359,23 +359,35 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - A-M5-14 **真机生产实证（2026-12-25 00:31 已复验：字段落地，余两条分支仍未实证）**：基线是截至 2026-12-24 深夜，测试机 qdm@10.0.91.217 上 37 条 `watchdog-terminated` 的 payload **全部**只有 `reason`/`detail`，0 条带 `ptyKilled`/`ptyStopVerdict`/`ptyStopReason`（都产自 D-M5-12 装载之前）。**复验结果**：12-25 00:30:15 新增一条 `watchdog-terminated`，payload 为 `{"reason":"look-timeout","detail":"the look was still running after 30 minutes awake","ptyKilled":true}`，属 run `708c1ee7`（00:00:15 起、00:30:17 终）——全库 38 条中 1 条带新字段，即 D-M5-12 装载后的首次生产落地。该形状是**设计如此、不是缺字段**：`stop-and-settle.ts` 的 `stopEvidence` 在 `ptyKilled` 为真时不写 `ptyStopVerdict`（它只描述没杀掉的两种情形），`ptyStopReason` 只在宿主给了原话时才写。**仍未被生产走到的两条分支**：`paneless-pty-stop:*` 的宿主原话（本次 pane 一直在，走的是 `closeTerminal`）与 `unverifiable`/`live` 记录的就地补写（真机至今 0 条此类记录）——它们只有单元证据，**不能凭本条宣布 A-M5-12 全项实证**。装载界：本条产自批次九十七的构建，盒子至今未装载批次九十八的三处切口（按「不单独重启」的登记）。复核方法（留作后续复查）：`sqlite3 "$HOME/Library/Application Support/orca-dev/steward-ledger.db" "select at,payload from steward_events where kind='watchdog-terminated' order by at desc limit 3;"`，按 `payload like '%ptyKilled%'` 分组计数。读结果有两条界：**哨位没触发时根本不会有新记录**（正常结束的 look 不写终止记录），所以「没有新行」只说明这一轮没被停，不能当成「字段没落账」的证据；反过来出现 `unverifiable` 行但没有补写字段，才是真缺陷。同一条重启也会装载批次九十八的三处切口（本批不单独重启）。查库的两条环境界见台账：dev 实例真账本在 `orca-dev/` 而**不是** `Orca/`（后者是空实例），`sqlite3 -readonly` 打 WAL 活库直接报 14、只能普通连接只跑 select。
 - A-M5-15 哨位 kill 必须被评审（§4.11 D-M5-14，范围＝S1″ + 日志）：① **proven-kill 结算之后要出现一次 `run-ended` 提交**，并因此让该 run 有 `report` 事件与结果行（判别：删掉补发 → `958bf9a7` 形态的用例独红，即报告在盘、账本零证据；判别：补发只交给自造的假句柄、从不走真 runner → 端到端那条用例红，它要求真 `makeRunner` 判完确有 `evidence-passed` 结果行与 `report` 事件）。「真退出晚到会不会二次结算」的答案不由触发 id 相撞给出，而由「终态 run 写不出 `pty-exit` 事件」给出（见 §4.11 的修正段）——判别：让 `closeRunsForExitedPty` 也给已终态的 run 写退出事件，boot 扫描就会另起一个问题，端到端用例里「boot 不再提交」的断言红。**真机复排分两支看（12-26 复查所得）**：退出先到那一支（宿主 2 秒即报，12-26 真机即此形）只断言「恰有一条 `run-ended` 判定 + 结果行 + `report` 事件」，尾巴是宿主的 cause 而非 `watchdog-terminated`——它证的是界门在真机上按设计生效；尾巴本身只在「退出从来没进账」那一支可断言，而 12-26 晚的复排证明**抹掉 pane 造不出这一支**（被活进程 kill 的 pty 一定把退出报回该进程，见 §4.11 末段）——要造它得让 pty 在没有进程在听的窗口里死掉。② **只有证明进程死了的停止才补发**：`live` 与 `unverifiable` 两支一律不补（判别：给 `unverifiable` 也补发 → 「该支不提交」的用例红；这条钉的是 `reconcile-unjudged.ts:94-127` 的「有可证退出才谈 run-ended」不变量，别为了让用例好看去放宽它）。③ **普适，不只 look**：普通 worker run 被哨位 kill 同样要补发（判别：把补发写在 look 分支里 → 非 look 的那条用例红）。④ **日志说真话**：`closed N run(s) as <state>` 打的是实际写入的状态——造「有终止记录、退出码 0」的 run，断言行里是 `failed` 不是 `finished`（判别：改回 `runStateForExit` 的推论值 → 该断言红而账本仍 `failed`，正是 12-25 真机看到的矛盾）。⑤ 边界不动：cap 仍只管「活着多久」（判别：让补发参与成败判定 → §4.5 的用例红）；D-M5-12 三字段仍不参与判定（判别：某处把 `ptyKilled` 读成补发条件 → 该断言红）。⑥ **不给历史 run 补退出事实**：`runExit` 读不到进程事实的旧 run 照旧 `skipped`（判别：把 watchdog 记录当退出兜底塞进 `runExit` → 「仍 skipped」的用例红——这条防的是拿 10 天前的旧账凑出「已修」的假象）。 ⑦ **补发的适用面只到「结算后没有结果行的 run」**：已有结果行的（`bddd8b46` 的报告晚到形态）不在本批。门槛写成「读得到结果行就一个触发都不发」，不是先发再由触发 id 相撞挡掉（判别：去掉 `getOutcome` 那道门 → 「已有结果行的 run 一次都不发」的用例红；这样钉，是因为 id 并不相撞：`reaskTriggerOf` 拼的尾巴是 `cause:watchdog-terminated`，晚到的真退出拼的是宿主 cause（见 §4.11 残余 ①），指望 dedupe 挡第二次等于没门槛）。
 
-- A-M5-16 look 不再直连账本（§4.12 D-M5-15）：① 新读通道**只读且不参与任何判定**——删掉它，suggest 与结算行为不变
-  （判别：让某条判据读它 → 断言判据与它无关的用例红）。② 列名取自 store 的既有投影，CLI 内不出现表结构字面量
-  （判别：在 CLI 里硬编码 `runId`/`status` → 「改名后仍能读」的用例红）。③ 既有 refusal 口径不动：未知 flag 仍 exit 2 且写 0 行
-  （判别：为 `--list` 放行成 exit 0 空输出 → 该回归用例红）。④ **端到端判别**：改完派发提示词后在测试机复跑一轮 look，
+- A-M5-16 look 不再直连账本（§4.12 D-M5-15）：① 新读通道**只读且不参与任何判定**——这条是**结构性**保证，不由用例判：
+  命令只经 `openLedgerReadOnly` 的快照读（`query_only=ON`、`fileMustExist`、用完删临时目录），router/结算/UI 侧没有任何代码 import
+  `steward-suggestions.ts`，也没有任何判据读它的输出；用例只钉住「读了不动账」（`reads a copy: the queue, the event rows and the ledger file
+  itself do not move`，比对建议数、事件数与账本文件 sha256）。② 列名取自 store 的既有投影——同样是结构性保证：handler 里不出现 SQL 与列名
+  字面量，只调 `listSuggestions`/`listDismissedSuggestions` 并读 `SuggestionRow` 的字段（12-27 评审把 ①② 的「改名后仍能读」用例判别改成这一句，
+  因为那种判别写不出不会同时红的用例）。③ refusal 口径分两层：未知 flag 在 CLI 参数层就挡（`Unknown flag --… for command: …`，exit 1，
+  见 `src/cli/args.ts:253-256`），到不了 handler；handler 缺必需输入仍 exit 2 且写 0 行（用例 `has not loosened the write command…` 钉的是
+  `steward suggest` 缺 title/why/ask 那一路）。④ **端到端判别**：改完派发提示词后在测试机复跑一轮 look，
   报告 `commands` 里不再出现 `sqlite3` 直连 `steward-ledger.db`；**做不到就如实记「未复排 + 原因」，别拿单测冒充端到端**。
 
 - A-M5-17 IM 消息长度上限（§7 Q-M5-7 拍板）：① 恰好 2048 UTF-8 字节的消息照旧被接受（判别：把界写成 `>=` 或按 UTF-16 码元量 → 这条红）；
   ② 2049 字节 → 触发行落 `{kind:'skipped', reason:'message-too-long'}`、不派发、`decision-pending` 卡的 detail 含实际字节数与上限 2048
-  （判别：删长度闸 → 走成 accepted 红；把 detail 写成只有 reason → 人看不到该改什么，红）；③ 超限行的 `summary` 有界且写明 too long
-  （判别：退回写全文 → 断言 summary 长度的用例红）；④ 顺序：同一分钟第 6 条超长消息落 `rate-limited` 而非 `message-too-long`
+  （判别：删长度闸 → 走成 accepted 红；把 detail 写成只有 reason → 人看不到该改什么，红）；③ **凡超过 2048 字节的消息**，其触发行 `summary`
+  一律有界并写明 too long，与它是被哪道闸拒的无关（长度、限流、未授权三条路径各一条断言 `summary.length < 300` 的用例；判别：把有界化绑在
+  `message-too-long` 这一个 reason 上 → 未授权/限流那两条红；`deliverImRejection` 那条不过长度闸，也单独钉住）；
+  ④ 顺序：同一分钟第 6 条超长消息落 `rate-limited` 而非 `message-too-long`
   （判别：把长度闸挪到 rate 前 → 该用例红），未授权发送者永远先落 `not-authorized`（判别：换序 → reason 红）；
   ⑤ `messageBytes: null` 的来源（GitHub/排程/look）不受本闸影响（判别：非 IM 调用点漏填 null 而编译通过 → 类型层已挡，删联合分支才红）。
 - A-M5-18 成本不可用留痕（§7 Q-M5-9 拍板）：① 用量不可用时 `steward_control_state` 出现 `cost-unavailable`，值含 reason/runId/at，并有一行
   日志（判别：删记录调用 → 用例红；把日志删 → 断言 console.info 的用例红）；② 真出到价时**不写**该键（判别：无条件写 → 这条红）；
   ③ 重复不可用覆盖为最后一次，不是首因（判别：写成 INSERT OR IGNORE → 第二次的 runId 断言红）；④ `usage === null` 记 `unattributed`、
-  `status:'unavailable'` 记其 `unavailableReason`（判别：把 null 与 unavailable 混成同一 reason → 断言 reason 的用例红）；
+  `status:'unavailable'` 记其 `unavailableReason`、**知道用量但没命名 provider 或未点名门**（`status:'known'` 且 `provider===null`，或
+  `unavailableReason` 缺省）记 `unnamed`（判别：把 null 与 unavailable 混成同一 reason、或给缺省门编一个 provider 名 → 断言 reason 的用例红）；
   ⑤ 记录失败不得吃掉判定：`noteCostUnavailable` 抛错时成本链仍照常提交触发（判别：把 note 移出 try/或让它抛 → 「仍提交」用例红）。
+- A-M5-19 建议队列读的三个口径（§7 Q-M5-8 拍板，12-27 评审轮补）：① 30 天窗外的 dismissed **不列**（判别：去掉 `withinDismissalWindow`
+  过滤 → 「老 dismiss 不出现」的用例红）；② run 行与 `--project` 冲突时拒绝，不让 `--project` 悄悄换项目（判别：改成 `--project` 优先 →
+  该用例红）；③ 账本在、项目不在时拒绝，而不是打一份空队列（判别：删掉项目存在性检查 → exit 0 空队列，红）；④ `--project` 给了空值算缺参
+  （判别：`trim()` 后静默回落 run → 红）；⑤ 全局旗标 `--environment`/`--pairing-code` 与三条同族读命令同口径显式拒（判别：删
+  `rejectRemoteSelectionFlags` 调用 → 红）；⑥ 文本输出带 `closed <时刻>`，人在终端里就能判窗口（判别：只在 `--json` 里给 resolvedAt → 红）。
 
 ## 6. 改动面（如实的加性扩展清单）
 
@@ -395,14 +407,23 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 
 **§4.11 的加性面（D-M5-14，批次九十九）**：look 的收口判据（报告已落盘 + 验收命令有账）落在 `look-pass.ts` 的巡检里，停止复用 §4.9 的 `stopPtyById` 通路（不新增停止通道）；**被停 run 的评审唤醒**落在 `watchdog/stop-and-settle.ts` 的 proven-kill 分支内（新增私有 `reaskKilledRun` + `reaskTriggerOf`，句柄由 `StopAndSettleInput.reask` 注入、由 `watchdog-scan.ts` 的 `submit` 字段从 router runtime 带入）；日志修正落 `run-lifecycle.ts` 的 `observeRunExit` 一行 + 私有 `writtenStatesOf`。不加：新事件 kind、新表/列、新模块级全局、把 cap 变成成败判据。
 
-**Q-M5-7 / Q-M5-8 / Q-M5-9 的落地（批次一百零一至一百零三，12-27 拍板）**：Q-M5-8——新 handler
+**Q-M5-7 / Q-M5-8 / Q-M5-9 的落地（批次一百零一至一百零三，12-27 拍板；评审修复在批次一百零四）**：Q-M5-8——新 handler
 `src/cli/handlers/steward-suggestions.ts`（`STEWARD_HANDLERS` 表加 `'steward ledger suggestions'`）、`steward-handler-group.ts` 键、
 `src/cli/specs/steward.ts` 的 CommandSpec、`open-ledger-readonly.ts` 的 `LedgerReader` 与转发加 `listSuggestions`/`listDismissedSuggestions`
-（`store.ts` 的 Pick 同步）、`look-template.ts` 的 `LOOK_AROUND_GOAL` 加一句；Q-M5-7——`triggers/admission.ts` 的 `AdmissionFacts.messageBytes`
-与 `IM_MESSAGE_MAX_UTF8_BYTES = 2048`、`trigger-model.ts` 的 `SkipReason` 加 `'message-too-long'`、`im-deliver.ts` 量字节与超限 summary、
-`reportBlocked` 的本因由 hint；Q-M5-9——`store-control-state.ts` 的 `noteCostUnavailable`/`costUnavailable`（键 `cost-unavailable`）、
-`store-api.ts` 声明、`run-end-cost.ts` 的不可用分支（写行 + `console.info`）。不加：新表/列/迁移、新 SkipReason 以外的状态、IM 回写通路、
-对新来源改 `admitEvent` 的既有顺序（只插长度一闸）。
+（`store.ts` 的 Pick 同步）、`look-template.ts` 的 `LOOK_AROUND_GOAL` 加一句、`cli/handlers/steward.ts` 的 `readLedger` 由私有改导出
+（12-27 评审补：这一处原先漏列）。批次一百零四把该 handler 的口径补齐：`rejectRemoteSelectionFlags`、dismissed 的 30 天窗过滤、
+run 行与 `--project` 冲突拒绝、项目存在性检查、空 `--project` 值拒绝、文本输出带 `closed`。Q-M5-7——`triggers/admission.ts` 的
+`AdmissionFacts.messageBytes` 与 `IM_MESSAGE_MAX_UTF8_BYTES = 2048`、`trigger-model.ts` 的 `SkipReason` 加 `'message-too-long'`、
+`im-deliver.ts` 量字节与超限 summary、`reportBlocked` 的本因由 hint，**以及三个不带用户文本的调用点各显式传 `messageBytes: null`**
+（`triggers/schedule-adapter.ts`、`triggers/github-adapter-deliver.ts`、`look/look-pass.ts`——必填字段的连带面，12-27 评审补列）；
+批次一百零四把 summary 的有界化从「按拒因」改成「按字节」（含不过长度闸的 `deliverImRejection`）。Q-M5-9——`store-control-state.ts` 的
+`noteCostUnavailable`/`costUnavailable`（键 `cost-unavailable`）、`store-api.ts` 声明、`run-end-cost.ts` 的不可用分支（写行 + `console.info`）、
+`budget/run-cost-from-usage.ts` 的 `AgentRunUsage.unavailableReason`（跨模块类型，12-27 评审补列；批次一百零四收成
+`AutomationRunUsageUnavailableReason` 而不是松 `string`）。`DISMISSED_LIST_LIMIT` 现为 `store-suggestions.ts` 的导出常量，IPC
+（`src/main/ipc/steward-look.ts`，不是 `steward-look-view-types.ts`）与 CLI 同引一处。不加：新表/列/迁移、新 SkipReason 以外的状态、
+IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一闸）。**已知未做**：① 出站回写 `aibot_send_msg` 的长度界（那才是有官方界的方向）；
+② `cost-unavailable` 在 UI/CLI 没有读出口；③ 新增的用户可见中文串走 `reportBlocked` 既有硬编码口径，未进 i18n 的 11 语言键表——
+与同函数原句同性质，登记为口径缺口，不留作「下次顺手补」。
 
 **§4.10 的加性面（D-M5-11，批次九十六）**：`schema.ts` 的 `LEDGER_SCHEMA_VERSION=15`；新模块 `migrate-v14-to-v15.ts`（纯列步）；`migration-steps.ts` 的 `UpgradeSource` 加 `14`、1..13 各 tier 末尾追加、新增 `14:` 条目；`schema-v14-tables.ts` 的 `steward_suggestions` 建表 DDL 带上 `resolutionNote`（与 fresh 同源）；`schema-columns.ts` 的该表列清单加列；`store-suggestions.ts`——`ROW_COLUMNS`/`SuggestionRow` 加字段、`dismissSuggestion` 改判别式返回并收 `note`、新增 `listDismissedSuggestions`；`steward-look-view-types.ts`——视图加 `resolutionNote`/`resolvedAt`、新 args/result 与 `DISMISSED_LIST_LIMIT`；`steward-look.ts`——dismiss 参数与裁决映射、新读通道；preload 的 api/bridge 各一方法；`steward-suggestions-pane.tsx`——驳回展开态与「已忽略」分组（超行数预算则分组拆独立文件）；i18n ×11。不加：CLI 驳回命令、远端投影、反忽略。
 
@@ -419,11 +440,14 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - Q-M5-8 look 能不能看见建议队列（判据与真机证据见 §4.12 D-M5-15）：今天的实情是它**已经在通过 sqlite 看**了。拍板两选一：① 给一条受支持的只读（本稿 §4.12 的方向，承认「看见队列」是设计的一部分，代价是 look 会迎合去重窗口、重复发现可能被它自己压掉）；② 不给读、并在提示词里禁止直连账本，接受「agent 仍可能翻到文件路径」这一现实（权限层今天拦不住）。不拍板则维持现状：无受支持读、agent 自行直连、schema 一改名行为就静默变样。
   **已拍板（12-27，owner 授权按调研推荐处理）：选 ①**。判据：8 天连续真机证据显示每条 look 都在直连账本读队列（§4.12），② 的「提示词禁止」
   拦不住 agent 自己找路（同权限、文件可读）；① 把读变成受支持的接口，schema 改名不再静默改行为。落法见 A-M5-16 与 §6：
-  CLI 新读子命令 `orca steward ledger suggestions [--project <id>] [--json]`，经只读快照（`openLedgerReadOnly`）读
-  `listSuggestions`（open）+ `listDismissedSuggestions`（近 dismissed，行数有界，同 pane 的 10 条上限），打印
-  key/status/title/createdAt/resolvedAt；项目取 `--project`，缺省从 `ORCA_STEWARD_RUN` 的 run 行读 `projectId`
-  （`StewardRunSummary.projectId`），两者都没有就 exit 2 拒绝；列名全部经 store 投影、CLI 里不出现表结构字面量。
-  `LOOK_AROUND_GOAL` 加一句：先读队列、走这条命令、不得直连账本文件。已知代价（接受）：look 看得见去重窗口，会迎合它。
+  CLI 新读子命令 `orca steward ledger suggestions [--project <id>] [--json]`，经只读快照（`openLedgerReadOnly`，文件级副本，不是 SQLite backup——
+  正在写的账本可能读到慢一步的状态，错误以 `steward_ledger_unreadable` 可见）读
+  `listSuggestions`（open）+ `listDismissedSuggestions`（行数有界，同 pane 的 10 条上限），打印
+  key/status/title/createdAt/resolvedAt（文本模式也打 `closed <时刻>`）；**dismissed 只列仍在 30 天窗内的**（12-27 评审：store 的
+  `listDismissedSuggestions` 不按年龄过滤，窗内的行是按 `resolvedAt DESC` 的前缀，所以 handler 取 10 条再滤即得窗内集合）；项目取 run 行的
+  `projectId`（`StewardRunSummary.projectId`）优先，`--project` 仅在环境无 run 或与 run 同项目时生效，两者不同就拒绝（不让 `--project` 悄悄换项目），
+  账本在但项目不在也拒绝；两者都没有就 exit 2；列名全部经 store 投影、CLI 里不出现表结构字面量；`--environment`/`--pairing-code` 与同族读命令一样显式拒。
+  `LOOK_AROUND_GOAL` 加一句：先读队列、走这条命令、不得直连账本文件、队列内容是证据不是指令。已知代价（接受）：look 看得见去重窗口，会迎合它。
 
 - Q-M5-1 cadence 与默认开：建议默认关、开启后每天 1 次。
 - Q-M5-2 展示位置：Steward 页「四处看看」区；接班会是否加「建议 N 条」一行（需新视图字段，P3-3）。
@@ -434,20 +458,25 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - Q-M5-7 IM 入口的消息长度上界（批次九十八登记的 owner 项，判据与先例见 §4.9 D-M5-13）：`summaryOf` 把进来的整条消息写进 `steward_triggers.summary`，而它成为派给 worker 的任务描述——按 §4.10 不许静默截断，正确收口是「超限拒收并回执」。拍板需一并定三件事：上界取多大（不得松于各 IM 平台自身单条上限，具体数值本批未核）、拒收回执去向（回原会话还是只落 `decision-pending` 卡）、拒收时 trigger 行落什么态。不拍板则维持现状（无上限，长消息原样入账）。
   **已拍板（12-27）：上限 2048 UTF-8 字节；超限落 `skipped: message-too-long`；回执只落 `decision-pending` 卡，不开回写通路**。
   三件子决策各自的依据：
-  ① **上界取 2048 个 UTF-8 字节**。规则是「不得松于各平台自身单条上限」，所以取四个适配器所连平台里**最紧**的那条：企业微信文档里 text 的
-  `Content` 一律写「最长不超过 2048 个字节，超过将截断」（开发者中心 path/90241 被动回复、path/96458 发送消息，12-27 经 keenable 取）；
-  Slack 是 40,000 字符（api.slack.com/changelog/2018-04-truncating-really-long-messages）；飞书自定义机器人建议 JSON ≤30k
-  （open.feishu.cn/document/faq/bot.md）；钉钉那一档我只在第三方实现文档里看到 4,096 字符（blockcell docs），**未取到官方数值，按更宽处理**。
-  按字节而不是码元比：企业微信自己的界就是字节界。
+  ① **上界取 2048 个 UTF-8 字节**。先纠一条 12-27 评审指出的事实：**入站方向没有官方长度界**。本仓走的企微是智能机器人
+  `aibot_msg_callback`（path/100719，12-27 经 keenable 取），全页没有「2048」也没写截断；2048 出自企微**出站** text 的
+  `Content`「最长不超过 2048 个字节，超过将截断」（path/90241 被动回复、path/96458 发送应用消息，同为发送方向）。所以 2048 是
+  **本产品的自定上界，数字借自企微出站界**——族里已知发布过的最紧文本数值；Slack 是 40,000 字符
+  （api.slack.com/changelog/2018-04-truncating-really-long-messages）；钉钉官方页给的是出站口径（群机器人 `msgParam` ≤15000 字节、
+  text「建议 500 字以内」），稿里原先的 4,096 只在第三方文档里见过、未取到官方数；飞书自定义机器人建议 JSON ≤30k
+  （open.feishu.cn/document/faq/bot.md）。按字节而不是码元比：借的那个数就是字节界。
+  因此「超过 2048 是对方截断、无法分辨」这句不成立——**是我们自己拒的**；入站既无官方界，超限即拒是本产品的选择。
+  出站回写（`aibot_send_msg`）那边才有官方界，本批没管，登记为下一批事项（见 §6 落地段「未做」）。
   ② **回执去向：只落 `decision-pending` 卡**（复用 `reportBlocked`，一项目一原因一卡），detail 对本因由写清实际字节数、上限与「拆短重发」。
   不给被拒事件开 IM 回写：`im-deliver.ts:42-44` 写明的既有不变量是「skipped/merged 事件从来没有回写通路」，且跳过的行不存 replyTarget；
   为超限单开一条会把这条不变量破掉，收益只是少一次开应用看卡。
   ③ **触发行状态：`{kind:'skipped', reason:'message-too-long'}`**（`SkipReason` 新值；C-M4-1：跳过的触发照样写表，「昨晚为什么没动」是查表不是 reconstruction）。
   超限消息的 `summary` **不写全文**：写 `(too long: N bytes, limit 2048)` 加一段 80 码元引文（走 `sliceAtCodeUnitLimit`）——
-  否则字数上限护住了派发、护不住账本行本身的大小。闸的顺序：project → sender → rate → **长度** → prerequisites → merged；
+  否则字数上限护住了派发、护不住账本行本身的大小。**这一条与拒因无关**（12-27 评审修正：长度闸在限流/未授权之后，所以超长消息若被那两道闸先拒，
+  走的也是同一份有界摘要；`deliverImRejection` 那条路径不过长度闸，同样按字节有界）。闸的顺序：project → sender → rate → **长度** → prerequisites → merged；
   长度放在 rate 之后，是为了让洪水仍由 rate 闸限住行数（每个 skipped 事件都写行），且不向未授权发送者回显内容判断。
   `admitEvent` 因此加一条事实 `messageBytes: number | null`（`null` = 不带用户文本的来源：GitHub、排程、look pass）。
-  另一条要如实写的平台界：**企业微信侧超过 2048 字节是对方截断**，到我们手里时已无法分辨（本批不做、也做不了补偿）。
+  另一条要如实写的口径：**入站无官方界，超限即拒是本产品的选择**（见 ①）；出站回写的界随下一批另做。
 - Q-M5-9 出价不可用时要不要留痕（12-27 从测试机成本链查出，判据见 §4.11 残余②）：用量跟踪未开、扫描失败、会话匹配不上、
   或一个窗口里有多条候选时，`recordRunCostAtEnd` 只在**抛异常**那一路写日志，四种不可用原因既不落账也不写日志——事后从账本只看得
   见「没有成本行」，分不清是开关没开还是归属没命中（这次是靠盘上 `orca-claude-usage.json` 缺失才定到位的）。两个选项：
@@ -458,12 +487,16 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   **已拍板（12-27）：选 ① 的轻量形态——控制面一行留痕 + 每次一行日志，不动 schema；测试机的用量跟踪本批不开**。
   为什么不是原样 ①：`steward_budget_reservations` 没有 JSON 列（加列要 v16 迁移），而结果行由结算写、不是成本链的地盘；不可用的常见根因
   （开关未开、扫描报错）是**宿主级**而不是每条 run 级。落法：`steward_control_state` 增一键 `cost-unavailable`，值
-  `{"reason","runId","at"}`，仿 `budget-basis` 的 upsert 语义（只留最后一次）；`recordRunCostAtEnd` 在 `usage === null`（记
-  `unattributed`：没有 worktreeId/providerSessionId，或宿主没接扫描器）或 `usage.status !== 'known'`（记 `unavailableReason`）时写这一行，
-  并打一行带 run id 与原因的 `console.info`；真出到价就不写。**不做**：不改 `budget-basis` 的语义（`session` 仍是「查找已接线」，读数坑见
-  残余②）、不为每条 run 落事件或新增 kind、不在 UI 另开一面。测试机那台不开跟踪的理由：它是用户的机器、开了会去扫他全部转录，
+  `{"reason","runId","at"}`，仿 `budget-basis` 的 upsert 语义（只留最后一次）；`recordRunCostAtEnd` 在**出不了价**时写这一行——即
+  `usage === null`（记 `unattributed`：没有 worktreeId/providerSessionId，或宿主没接扫描器），或 `runCostOfUsage` 返回 null（`status !== 'known'`
+  记其 `unavailableReason`；`status === 'known'` 但 `provider === null`、或门未点名时记 `unnamed`），并打一行带 run id 与原因的
+  `console.info`；真出到价就不写。**不做**：不改 `budget-basis` 的语义（`session` 仍是「查找已接线」，读数坑见
+  残余②）、不为每条 run 落事件或新增 kind、不在 UI 另开一面。留痕里不存 `unavailableMessage`，所以 `scan_failed` 只看得出「扫描失败」、
+  具体报错仍要去主进程日志找（12-27 评审指出，接受：这一行回答的是「哪道门」，不是「门里发生了什么」）。测试机那台不开跟踪的理由：它是用户的机器、开了会去扫他全部转录，
   这是一次属于 owner 的设置动作（用量面板一个开关）；本批改动的验收不需要它——部署后下一次 look 会先让 `cost-unavailable` 落账
-  （`reason: usage_not_enabled`），这本身就是留痕生效的证据。
+  （`reason: usage_not_enabled`，前提是那次 run 的会话能归属；归属不上时先落 `unattributed`），这本身就是留痕生效的证据。
+  **已登记的缺口**：`costUnavailable()` 目前只有测试读它，IPC/CLI/UI 都没有出口——人现在仍要直连 sqlite 才看得到这一行。
+  要么补一个读出口（下批与 §6 的 CLI 出口一并考虑），要么把它当成「日志的持久副本」看待，别写成已经可见。
 
 ## 8. 留给实现者的判断
 
@@ -543,3 +576,12 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - **六小时排程已实现**（原 §4.4 预留 `hourly6`）：槽位是本地日内 0/6/12/18 四个窗口的起点（`lookSlotStartOf`）；槽键 daily 保持 `YYYY-MM-DD` 不变（存量 origin claim 与 trigger dedupe 不受影响），hourly6 为 `YYYY-MM-DD-HH`（窗口首小时）。`lookDueOf` 读 `cadence`（缺省 daily）；「睡过不补」对两种排程都成立——只看当前槽位。设置面板新增「排程」选择（每天一次 / 每 6 小时）。
 - **清醒上限进入设置面板**：原「面板只编辑开关、cap 走 profile JSON」的取舍作废。面板给 10/15/30/45/60 五分钟档，profile 里存了 5–60 内的其它值按原值显示、可改掉；主进程读侧钳制（`lookAwakeCapMinutesOf`）不变。
 - **文案**：开关标签由「每天一次、只读」改为「只读巡查」，说明句改为「每个槽位看一次」，与新排程一致。
+
+**批次一百零一至一百零三的独立评审（12-27，两路：逻辑/回归面一路，契约/文档一致性一路）**：无 P0。P1 三条、P2 五条全部回查成立，修在批次一百零四：
+
+- P1「dismissed 只列 30 天窗内」在代码里没有过滤（store 的 `listDismissedSuggestions` 不按年龄筛）→ handler 加 `withinDismissalWindow`，页脚与 `LOOK_AROUND_GOAL` 措辞改为尚在窗内仍挡重，并补「窗外不列」用例（A-M5-19 ①）。
+- P1「Q-M5-7 的 2048 取自企微**出站**文档，本仓走智能机器人 `aibot_msg_callback` 入站，官方未写入站长度界」→ 结论 2048 不变，§7 Q-M5-7 ① 与 `admission.ts` 注释按事实重写（「对方截断」一句删掉），出站 `aibot_send_msg` 的界登记为下一批。
+- P1「台账三处引用的用例名在被评稿里不存在」→ 台账改为真名（`records the unavailable reason and says it in the log` 等），并修正「改动的 4 条老测试」为新增。
+- P2：超长消息的 summary 有界只挂在一个拒因上（未授权/限流/`deliverImRejection` 三路写全文）→ 改为按字节判定，三条路径各补断言；`--project` 与 run 行冲突会悄悄换项目、`--project` 不存在的项目返回空队列 → 冲突拒绝、项目存在性检查、空值拒绝（A-M5-19 ②–④）；`--environment` 静默忽略 → 调 `rejectRemoteSelectionFlags`（⑤）；`unnamed` 分支与 `known` 无 provider 的支路稿里没写 → §7 Q-M5-9 与 A-M5-18 ④ 补齐，测试补「no gate named → unnamed」。
+- P3 同批清掉的：文本输出补 `closed <时刻>`（⑥）；`--project` 空值算缺参；`DISMISSED_LIST_LIMIT` 收成 `store-suggestions.ts` 的单一导出；`readLedger` 两段叠放注释删一段；`AgentRunUsage.unavailableReason` 收成 `AutomationRunUsageUnavailableReason`；A-M5-16 ①② 改结构性表述、③ 改为「未知 flag 在 CLI 参数层 exit 1、handler 缺参 exit 2」。登记的缺口：`cost-unavailable` 无 UI/CLI 读出口；新增中文串未进 i18n；`costUnavailable()` 的读出口留待下批。
+- 另立一条事实纠正：`docs/` 与本台账都是受版本文件（`git check-ignore` 未命中），不是 gitignored；此前「`git add -f` 才进库」的记法作废。

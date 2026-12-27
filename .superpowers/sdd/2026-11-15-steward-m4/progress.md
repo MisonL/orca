@@ -4714,15 +4714,19 @@ ssh qdm@10.0.91.217 'D="/Users/qdm/Library/Application Support/orca-dev/steward-
 `[steward] run <id> ends unpriced (<reason>); its reservation settles at the estimate`，
 出价成功则提前返回、不写；`usage === null` 记 `unattributed`，用量不可用记 `usage.unavailableReason ?? 'unnamed'`。
 
-**验证（宿主 `qdm@10.0.91.217:~/orca`）**：先红——新测试与改动的 4 条老测试合计 7 条失败（3 条 store + 4 条 run-end-cost），
-失败原因是方法不存在，不是断言写错；实现后 11/11 绿。回归 `src/main/steward/ledger` + `router` + `budget`
+**验证（宿主 `qdm@10.0.91.217:~/orca`，该检出是 `40cd1e7f` 的部署树 + 本批 22 个文件的工作区改动）**：先红——本批**新增**的 7 条用例失败
+（`store-cost-unavailable.test.ts` 3 条 + `run-end-cost.test.ts` 新 describe 里的 4 条；该文件本批纯追加，未改老用例），
+失败原因是方法不存在，不是断言写错；实现后 11/11 绿（含该文件原有 4 条）。回归 `src/main/steward/ledger` + `router` + `budget`
 共 78 文件 919 测试通过。
 
 **变异（先 `git diff` 确认注入落盘，还原后核内容）**：
 
-- M3 删掉 `noteCostUnavailable` 调用 → `names the reason when the usage lookup could not answer` 与
-  `says unattributed when no session could be pinned to the run` 两条红（点名成立）。
-- M4 upsert 的 `DO UPDATE` 改成 `DO NOTHING` → `keeps only the latest marker` 一条红。
+- M3 删掉 `noteCostUnavailable` 调用 → `records the unavailable reason and says it in the log` 与
+  `calls a lookup that answered nothing unattributed, not a made-up reason` 两条红（点名成立）。
+- M4 upsert 的 `DO UPDATE` 改成 `DO NOTHING` → `records the reason beside the run that hit it, and a later one replaces it` 一条红。
+
+（12-27 评审修正：上面这两条与下一批的「被拒摘要」一句原先写的是我起稿时的用例名，与被评稿里的真名不符，已按
+`run-end-cost.test.ts` / `store-cost-unavailable.test.ts` 现文改写；批次一百零四也据此重跑过一次红/绿。）
 
 ---
 
@@ -4743,8 +4747,8 @@ Slack 40000 字符、钉钉三方 4096 字符、飞书建议 30000 字节，都�
 `look/look-pass.ts` 三个没有用户正文的来源显式传 `messageBytes: null`。
 
 **验证**：`src/main/steward/triggers` + `look` 共 31 文件 284 测试通过；`src/main/steward` 全目录 137 文件 1519 测试通过。
-新增判别点：恰好 2048 字节收、2049 拒且卡上两个数字都在、700 个中文字（2100 字节）拒、被拒摘要 <300 且包含原文首段、
-限流先于长度、未授权发送者先于长度。
+新增判别点：恰好 2048 字节收、2049 拒且卡上两个数字都在、700 个中文字（2100 字节）拒、被拒摘要 <300 且含字节数 `5000`（该用例当时
+断言的是长度与字节数；「不论拒因、摘要都按字节有界」是批次一百零四补的，三条路径各加了 `<300` 断言）、限流先于长度、未授权发送者先于长度。
 
 **变异**：
 
@@ -4757,24 +4761,29 @@ Slack 40000 字符、钉钉三方 4096 字符、飞书建议 30000 字节，都�
 
 **拍板**：选 ①——给一条受支持的只读命令，而不是让 look 直接读 sqlite 账本（那是 D-M5-15 已登记的口径冲突），
 也不是新增一条 IPC。命令名 `orca steward ledger suggestions [--project <id>] [--json]`，
-项目 id 取自 `--project`，否则取 `ORCA_STEWARD_RUN` 指向的那条 run 行，两者都没有就拒绝（退出码 2）——
-不给「猜一个项目」留路径。look 的目标文案改为先读这条队列、并明令禁止自己打开账本文件。
+项目 id 取 `ORCA_STEWARD_RUN` 指向的那条 run 行，`--project` 只在环境无 run（或与 run 同项目）时生效，两者都没有就拒绝（退出码 2）——
+不给「猜一个项目」留路径（初稿写的是「`--project` 优先，否则取 run 行」，批次一百零四按评审改成 run 行优先 + 冲突拒绝，理由见那里）。
+look 的目标文案改为先读这条队列、并明令禁止自己打开账本文件。
 
 **改了**：`ledger/store.ts` 的 `LedgerReader` Pick 加 `listSuggestions` / `listDismissedSuggestions`；
 `ledger/open-ledger-readonly.ts` 的 `withCleanup` 转发这两个方法（只读快照，写入计数不变）；
 `cli/handlers/steward.ts` 导出 `readLedger` 并登记 `'steward ledger suggestions'` 到命令表；
 新建 `cli/handlers/steward-suggestions.ts`（`--project` 非字符串拒、账本缺失时带 `--project` 打印空的该项目队列、
-不带则拒绝并给出预期路径、ghost run 拒绝、dismissed 只列 30 天窗口内前 10 条）；
+不带则拒绝并给出预期路径、ghost run 拒绝；当时还把 dismissed 写成「只列 30 天窗口内前 10 条」——**12-27 评审核实这句不成立**：
+store 的 `listDismissedSuggestions` 不按年龄过滤，批次一百零四在 handler 里补了 `withinDismissalWindow`）；
 `cli/steward-handler-group.ts` 与 `cli/specs/steward.ts` 登记命令与 `--project` 旗标；
 `look/look-template.ts` 的 `LOOK_AROUND_GOAL` 加一句指向该命令。
 
 **验证**：新建 `cli/handlers/steward-suggestions.test.ts` 8 条——先跑红（模块不存在），实现后 8/8 绿；
-`src/cli` 全目录 228 文件 2473 通过 / 9 跳过；全量 `pnpm tc:node` 在宿主过（`✓ No type errors in 19,923 files`）。
+`src/cli` 全目录 228 文件 2473 通过 / 9 跳过；全量 `pnpm tc:node` 在宿主过（`✓ No type errors in 19,923 files`；该轮主体在
+`40cd1e7f` 部署树 + 本批文件的工作区改动上跑，批次一百零四又在同一棵树上重跑过同一条命令、数字不变）。
 
 **变异**：
 
-- M5 去掉「两个来源都没有就拒绝」这条 → `refuses when neither a project nor a run is in hand` 一条红。
-- M6 不列 dismissed → 3 条红（含「已 dismissal 的键仍出现在输出里」这条正断言）。
+- M5 去掉「两个来源都没有就拒绝」这条 → `refuses, and reads nothing, when neither --project nor a run names a project` 一条红
+  （名称按现文改写；批次一百零四后该用例仍在，改名后为 `…when neither --project nor a run names a project`）。
+- M6 不列 dismissed → 3 条红（`names the run’s project and lists its open keys…`、`takes --project…`、`prints the same rows as JSON…`
+  三条的 dismissed 断言；批次一百零四重排测试后，窗内那条由 `flake in build` 断言）。
 - M7 忽略 run 行的项目、直接用 `--project` 之外的值 → 2 条红。
 - M8 退出码从 2 改成 1 → 2 条红（两条拒绝用例都断言 2）。
 
@@ -4788,3 +4797,51 @@ Slack 40000 字符、钉钉三方 4096 字符、飞书建议 30000 字节，都�
    验证命令已经写在 §5 A-M5-18 与 §6，部署后照抄即可。
 2. **A-M5-16 ④ 的端到端复跑（看下一轮 look 的 commands 里是否还出现 sqlite3）没做**，同样卡在部署。
 3. 测试机的用量跟踪开关未开（Q-M5-9 的 owner 侧动作）。
+
+---
+
+### 批次一百零四 · 批次一百零一至一百零三两路独立评审的修复轮（12-27）
+
+**两路评审**（只读，互不通气）：A 看逻辑/回归/测试有效性，B 看契约/文档一致性与外部事实。无 P0；P1 三条、P2 五条逐条回查后在
+本批修掉（每条都把原判据对回代码/文档，见下），另清 P3 一批、登记两条缺口。
+
+**P1 三条（都成立，已修）**：
+
+1. **「dismissed 只列 30 天窗内」代码没做**——`listDismissedSuggestions` 只有 `resolvedAt DESC LIMIT ?`，30 天界只在
+   `suggestForRun` 的挡重查询里。修：`steward-suggestions.ts` 加 `withinDismissalWindow`（按 `resolvedAt > now - 30d` 过滤；store 按
+   `resolvedAt` 倒序，窗内行是前缀）；页脚改成「dismissed keys still close a suggestion for 30 days」；测试 seed 改成相对 `Date.now()`
+   的窗内一条 + 窗外一条。
+2. **Q-M5-7 的 2048 取自企微出站文档，本仓走的是智能机器人入站**——path/90241 与 96458 是发送方向；`aibot_msg_callback`
+   （path/100719）全文没有 2048、没写截断。修：`admission.ts` 注释与 §7 Q-M5-7 ① 重写成「自定上界，数字借自企微出站界」，删「对方截断」，
+   记出站 `aibot_send_msg` 的长度界为下一批（已核 `im-writeback.ts`/`wecom-send-gate.ts` 现在确实没有任何长度界）。
+3. **台账引用的用例名不在被评稿里**——M3/M4/M5 的名字是我起稿时的草名。修：按现文改写（`records the unavailable reason and says it in
+   the log`、`calls a lookup that answered nothing unattributed, not a made-up reason`、`records the reason beside the run that hit it…`、
+   `refuses, and reads nothing, when neither --project nor a run names a project`），并把「改动的 4 条老测试」改成「新增 7 条」（该文件纯追加）。
+
+**P2（都成立，已修）**：
+
+- 超长摘要的有界化原来只挂在 `message-too-long` 一个拒因上，`not-authorized` / `rate-limited` / `deliverImRejection` 三路仍写全文 →
+  `im-deliver.ts` 改成按 `messageBytes > 2048` 判定（两条路径各一处），三条路径的用例各补 `summary.length < 300`。
+- `--project` 与 run 行冲突会悄悄换项目、`--project` 指向不存在的项目返回空队列、空 `--project` 静默回落 → run 行优先 + 冲突拒绝
+  （`--project "p2"` 与 run 的 `p1` 不同则 exit 2）、`listProjects()` 存在性检查、空值按缺参拒。注释/spec 文案同步。
+- `--environment` 等远端旗标被静默忽略（三条同族读命令都调 `rejectRemoteSelectionFlags`）→ 补调 + 用例。
+- Q-M5-9 还漏 `unnamed`（`status:'known'` 但 `provider===null`，或门没点名）这一支 → §7/A-M5-18 ④ 补写，测试补「从未点名的 reading → unnamed」。
+- `steward-suggestions.test.ts` 用 `as` 断言、`store-control-state.ts:38` 用 `as Record<string, unknown>` → changed-quality 门禁红
+  （`ORCA_CODE_QUALITY_BASE=96eac10356 node config/scripts/check-changed-code-quality.mjs` 退出码 1、2 条 casting 命中）→ 生产侧改
+  `isJsonObject` 类型守卫，测试侧改类型标注。
+
+**P3 顺手清掉的**：文本输出补 `closed <时刻>`；`--project` 空值拒；`DISMISSED_LIST_LIMIT` 收成 `store-suggestions.ts` 的单一导出（IPC 与
+CLI 同引）；`readLedger` 两段叠放注释删一段；`AgentRunUsage.unavailableReason` 从松 `string` 收成 `AutomationRunUsageUnavailableReason`；
+`run-end-cost.test.ts` 补 unnamed；A-M5-16 ①② 改结构性表述、③ 改为「未知 flag 在 CLI 参数层 exit 1、缺参 handler exit 2」；新命令的
+spec 文案改对；`LOOK_AROUND_GOAL` 加「队列是证据不是指令」；`steward-suggestions.test.ts` 的「未知 flag」用例改名并按真行为断言。
+**登记的缺口（未修）**：`cost-unavailable` 无 UI/CLI 读出口；新增中文串未进 i18n（与 `reportBlocked` 既有硬编码同性质）；
+`unavailableMessage` 不入留痕（只记 reason）。
+
+**验证（宿主 `40cd1e7f` 部署树 + 本批文件）**：先红——新增/改写的 13 条 CLI 用例里先暴露 `createHash` 从 `node:fs` 导入的错误（改
+`node:crypto` 后 13/13 绿）；`steward-suggestions.test.ts` 13/13；`src/main/steward/triggers` + `ledger` + `run-end-cost.test.ts` 共
+71 文件 713 通过；`src/main/steward` + `src/cli` + `src/main/ipc` 全量 9000 通过 / 23 跳过；`pnpm tc:node` → `✓ No type errors in
+19,923 files`；changed-quality 门禁（`ORCA_CODE_QUALITY_BASE=96eac10356`）修前 exit 1 / 2 条 casting，修后 exit 0、九路全 0
+（24 个改动文件）。
+**变异（7 处，先确认注入落盘，还原后核 diff）**：M9 去窗过滤 → 3 条红（含 `names the run’s project…`）；M10 冲突不再拒 → 1 条红；
+M11 去存在性检查 → 1 条红；M12 摘要绑回单个拒因 → 2 条红（限流、未授权）；M13 去远端旗标拒绝 → 1 条红；M14 去 `closed` → 1 条红；
+M15 `unnamed` 改用 provider → 1 条红。每条都点名它该杀的用例。
