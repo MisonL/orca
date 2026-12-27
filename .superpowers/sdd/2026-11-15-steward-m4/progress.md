@@ -4698,3 +4698,93 @@ ssh qdm@10.0.91.217 'D="/Users/qdm/Library/Application Support/orca-dev/steward-
 
 过程里我自己踩了一次并发 git 写命令（上一条 `git commit` 还在 pre-commit hook 里就跑 `--amend`），导致提交信息与内容不一致，
 已重做；教训写进记忆 `git-concurrent-write-commands-race`。
+
+### 批次一百零一 · Q-M5-9 成本不可用留痕（12-27，owner 授权「按你充分调研后推荐处理」）
+
+**拍板**：§7 Q-M5-9 选 ① 的轻量形态——控制面一行留痕 + 每次一行日志，不动 `steward_run_costs` 的 schema，
+不加 JSON 列。理由：不可用的原因有四种（`usage_not_enabled` / `scan_failed` / `no_matching_session` /
+`ambiguous_session`），全部是宿主侧状态，不是某条 run 的属性；为它加列会把「查不到用量」写成「这条 run 特殊」，
+而真正要回答的是「这台机的出价能力在哪一步断了」。测试机的 Claude 用量跟踪开关**本批不开**——那是 owner 的决定。
+
+**改了**：`ledger/store-control-state.ts` 新增键 `cost-unavailable`、`StewardCostUnavailable` 类型、
+`costUnavailableOfValue`（JSON 解析带守卫：reason 非空串、runId 是串、at 有限数，否则读成 `null`）、
+读者 `costUnavailable()`、写者 `noteCostUnavailable({reason,runId}, now)`（`runSerializedWrite` + upsert）；
+`ledger/store-api.ts` 声明两个新方法；`budget/run-cost-from-usage.ts` 的 `AgentRunUsage` 加可选
+`unavailableReason`；`router/run-end-cost.ts` 在出不了价时写留痕并打一行
+`[steward] run <id> ends unpriced (<reason>); its reservation settles at the estimate`，
+出价成功则提前返回、不写；`usage === null` 记 `unattributed`，用量不可用记 `usage.unavailableReason ?? 'unnamed'`。
+
+**验证（宿主 `qdm@10.0.91.217:~/orca`）**：先红——新测试与改动的 4 条老测试合计 7 条失败（3 条 store + 4 条 run-end-cost），
+失败原因是方法不存在，不是断言写错；实现后 11/11 绿。回归 `src/main/steward/ledger` + `router` + `budget`
+共 78 文件 919 测试通过。
+
+**变异（先 `git diff` 确认注入落盘，还原后核内容）**：
+
+- M3 删掉 `noteCostUnavailable` 调用 → `names the reason when the usage lookup could not answer` 与
+  `says unattributed when no session could be pinned to the run` 两条红（点名成立）。
+- M4 upsert 的 `DO UPDATE` 改成 `DO NOTHING` → `keeps only the latest marker` 一条红。
+
+---
+
+### 批次一百零二 · Q-M5-7 IM 入站长度上限（12-27，同上授权）
+
+**拍板**：上限 2048 UTF-8 字节；超限落 `skipped: message-too-long`；回执只落 `decision-pending` 卡，不开回写通路。
+三个子决定各自的理由：2048 是已知平台里最紧的一道（企微官方文档 text/markdown 的 Content 上限 2048 字节、超出截断；
+Slack 40000 字符、钉钉三方 4096 字符、飞书建议 30000 字节，都更宽），按最紧的收口才不会「在 A 家能发、在 B 家被切一半」；
+用 `skipped` 而非 `blocked`，因为这是输入不合规、不是权限问题，`decision-pending` 卡已经足够让人看见；
+不给超长消息开回写通路，是因为 `skipped`/`merged` 这两类事件历来没有回写路径，为一条被拒的消息破例等于新造一条通路。
+
+**改了**：`triggers/admission.ts` 的 `AdmissionFacts` 加 `messageBytes: number | null`，导出
+`IM_MESSAGE_MAX_UTF8_BYTES = 2048`，长度检查放在限流之后、前置条件之前（头部顺序注释同步改成第 4 道）；
+`triggers/trigger-model.ts` 的 `SkipReason` 加 `'message-too-long'`；`triggers/im/im-deliver.ts` 用
+`Buffer.byteLength(event.text,'utf8')` 取值，被长度拒时摘要改走 `refusedSummaryOf`（带上两个数字，引用部分仍按
+`BLOCKED_QUOTE_UNITS=80` 走 `sliceAtCodeUnitLimit` 有界），`reportBlocked` 的 detail 追加
+「；消息 N 字节，上限 2048 字节，拆短后重发即可」；`schedule-adapter.ts`、`github-adapter-deliver.ts`、
+`look/look-pass.ts` 三个没有用户正文的来源显式传 `messageBytes: null`。
+
+**验证**：`src/main/steward/triggers` + `look` 共 31 文件 284 测试通过；`src/main/steward` 全目录 137 文件 1519 测试通过。
+新增判别点：恰好 2048 字节收、2049 拒且卡上两个数字都在、700 个中文字（2100 字节）拒、被拒摘要 <300 且包含原文首段、
+限流先于长度、未授权发送者先于长度。
+
+**变异**：
+
+- M1 删掉整段长度门 → 4 条红（两条 admission 的界值用例 + 两条 im-message-length）。
+- M2 `>` 改成 `>=` → 2 条红（界值恰好 2048 那条与中文那条不受影响，红的是「2048 应被收」与 im 侧对应断言）。
+
+---
+
+### 批次一百零三 · Q-M5-8 ① 只读的 `orca steward ledger suggestions`（12-27，同上授权）
+
+**拍板**：选 ①——给一条受支持的只读命令，而不是让 look 直接读 sqlite 账本（那是 D-M5-15 已登记的口径冲突），
+也不是新增一条 IPC。命令名 `orca steward ledger suggestions [--project <id>] [--json]`，
+项目 id 取自 `--project`，否则取 `ORCA_STEWARD_RUN` 指向的那条 run 行，两者都没有就拒绝（退出码 2）——
+不给「猜一个项目」留路径。look 的目标文案改为先读这条队列、并明令禁止自己打开账本文件。
+
+**改了**：`ledger/store.ts` 的 `LedgerReader` Pick 加 `listSuggestions` / `listDismissedSuggestions`；
+`ledger/open-ledger-readonly.ts` 的 `withCleanup` 转发这两个方法（只读快照，写入计数不变）；
+`cli/handlers/steward.ts` 导出 `readLedger` 并登记 `'steward ledger suggestions'` 到命令表；
+新建 `cli/handlers/steward-suggestions.ts`（`--project` 非字符串拒、账本缺失时带 `--project` 打印空的该项目队列、
+不带则拒绝并给出预期路径、ghost run 拒绝、dismissed 只列 30 天窗口内前 10 条）；
+`cli/steward-handler-group.ts` 与 `cli/specs/steward.ts` 登记命令与 `--project` 旗标；
+`look/look-template.ts` 的 `LOOK_AROUND_GOAL` 加一句指向该命令。
+
+**验证**：新建 `cli/handlers/steward-suggestions.test.ts` 8 条——先跑红（模块不存在），实现后 8/8 绿；
+`src/cli` 全目录 228 文件 2473 通过 / 9 跳过；全量 `pnpm tc:node` 在宿主过（`✓ No type errors in 19,923 files`）。
+
+**变异**：
+
+- M5 去掉「两个来源都没有就拒绝」这条 → `refuses when neither a project nor a run is in hand` 一条红。
+- M6 不列 dismissed → 3 条红（含「已 dismissal 的键仍出现在输出里」这条正断言）。
+- M7 忽略 run 行的项目、直接用 `--project` 之外的值 → 2 条红。
+- M8 退出码从 2 改成 1 → 2 条红（两条拒绝用例都断言 2）。
+
+---
+
+### 三批共同的未做项（12-27 记）
+
+1. **测试机没部署、也就没有真账留痕**：`qdm@10.0.91.217:~/orca` 仍在 `40cd1e7f`，本三批的改动只在检出里。
+   所以 `cost-unavailable` 是否真在下一轮 look 后落成 `usage_not_enabled`、`steward ledger suggestions` 在真机能否读到
+   那 410 份转录所在项目的队列，都**未复排**——原因是部署要重启盒子上的 Orca，那是 owner 的动作，本批不做。
+   验证命令已经写在 §5 A-M5-18 与 §6，部署后照抄即可。
+2. **A-M5-16 ④ 的端到端复跑（看下一轮 look 的 commands 里是否还出现 sqlite3）没做**，同样卡在部署。
+3. 测试机的用量跟踪开关未开（Q-M5-9 的 owner 侧动作）。
