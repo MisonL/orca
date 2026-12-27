@@ -348,9 +348,12 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   官方**出站**界按本仓实际发的载荷取：企微 `aibot_send_msg` markdown `content` ≤ 20,480 字节（path/101463）；
   钉钉群机器人 `msgParam` ≤ 15,000 字节（open.dingtalk.com the-robot-sends-a-group-message；自定义机器人 webhook 页未给数，按同一界覆盖）；
   飞书文本消息请求体 ≤ 150 KB（open.feishu.cn im-v1/message/create，错误码 230025）；Slack `chat.postMessage` text ≤ 40,000 字符
-  （api.slack.com/methods/chat.postMessage）。量什么按平台怎么量：企微量 content 的 UTF-8 字节；钉钉量 `msgParam`（`JSON.stringify({content})`）的字节；
-  飞书量 `{text}` content JSON 的字节（150 KB 是请求体界，信封 `receive_id`/`msg_type` 那几十字节不在界内，界远大于它）；
-  Slack 量字符（按码点，不是 UTF-16 码元也不是字节——一个 emoji 在 Slack 算 1，字素簇不另算）。
+  （api.slack.com/methods/chat.postMessage）。**量什么按平台怎么量，平台没写清的按更大的那个量**（12-27 评审 P2 后改）：
+  企微量 content 的 UTF-8 字节（网关原样发它）；钉钉量两条发送通路里**更大的那个包装**（webhook 的 `{msgtype,text:{content}}` 比
+  `msgParam` 的 `{content}` 大约 27 字节，同一数字罩住两条通路）；飞书量**整个请求体**——`{receive_id,msg_type,content}` 而 `content`
+  是转义过一层的 JSON 串（文本里的每个引号、换行在请求体里再被转义一次，`content` 单独量少算的是随文本增长的部分、不是几十字节），
+  另留 64 字节 `receive_id` 余量（`oc_`+32 位），150 KB 取较小的十进制 150,000；
+  Slack 量码点（官方页只写 40,000 characters、未说怎么数，码点是对增补平面文本更宽的那种读法，**未真机确认**，字素簇不另算）。
 - **裁决：超限就截，截得看得见，然后发**。界与单位是一张表 `IM_WRITEBACK_BOUNDS`（新模块 `triggers/im/im-writeback-bound.ts`，四家各一项）；
   `boundWritebackText` 取「带标记仍放得下的最长前缀」，切法复用 `sliceAtCodeUnitLimit`（不切进代理对）；
   标记写在正文里：`…（已截断：原文 N 单位，本平台上限 M 单位；完整内容见 Orca 的管家视图）`——人当场知道被截、原文多大、全文在哪。
@@ -366,9 +369,14 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - **事实**：批次一百零一按 Q-M5-9 把不可用原因写进 `steward_control_state` 的 `cost-unavailable` 键，但只有写没有读——
   人想知道「这天的成本为什么全是估算」仍要开 sqlite（§6 落地段「已知未做」②）。
 - **裁决：把读出口挂在 `orca steward ledger list`**。该命令已用 `readLedger`（只读快照）读运行与项目事件，同一把钥匙多读一项：
-  `--json` 多一个 `costUnavailable` 字段（无记录时 `null`），文本模式只在**有**记录时多打一行
+  `--json` 多一个 `costUnavailable` 字段，文本模式只在**有**记录时多打一行
   `unpriced: <reason> (run <runId>, <ISO 时刻>)`，没有记录时输出与之前逐字节一致（不打空行）。
-  `LedgerReader` 的 Pick 与 `open-ledger-readonly.ts` 的 `withCleanup` 同步转发 `costUnavailable`，快照读与直读同形（漏转发是类型错误，读成 absent 才是坑）。
+  **它答的是「最近一次没出价的 run 是哪条、哪道门」**（12-27 评审 P2 改口径）：标记只在没出价时被覆盖，后来的出价不会清掉它，
+  所以时间戳是读的人判断它多旧的依据；`--open` 只收窄 runs、不收窄这一行（文本同已有 pending 计数的口径）；`at` 落在时钟表示不了的
+  范围时该行写 `unknown`（走 `formatTimestamp` 的同一道守卫），不让一行坏数据把整份列表抛掉；
+  JSON 的 `null` 是「还没有没出价的结束，或标记读不懂」。
+  `LedgerReader` 的 Pick 与 `open-ledger-readonly.ts` 的 `withCleanup` 同步转发 `costUnavailable`，快照读与直读同形（漏转发是类型错误，
+  没跑类型检查时在第一次调用就抛 `costUnavailable is not a function`，不是读成 absent）。
   不新开子命令、不改 schema、不加 UI 面：问这个问题的人在终端；UI 面要视图字段与新 IPC，等有了再谈。
 
 ## 5. 验收（每条注明判别点）
@@ -419,8 +427,8 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   该用例红）；③ 账本在、项目不在时拒绝，而不是打一份空队列（判别：删掉项目存在性检查 → exit 0 空队列，红）；④ `--project` 给了空值算缺参
   （判别：`trim()` 后静默回落 run → 红）；⑤ 全局旗标 `--environment`/`--pairing-code` 与三条同族读命令同口径显式拒（判别：删
   `rejectRemoteSelectionFlags` 调用 → 红）；⑥ 文本输出带 `closed <时刻>`，人在终端里就能判窗口（判别：只在 `--json` 里给 resolvedAt → 红）。
-- A-M5-20 出站写回的长度界（§4.13 D-M5-16，批次一百零五）：① 四平台的界与单位逐一对表（判别：Slack 改按字节或码元量 → `counts slack characters, not bytes, so an emoji is one unit to the platform` 红；钉钉改量裸文本而非 `msgParam` JSON → `measures dingtalk the way the robot API does, on the msgParam JSON string` 红）；② 放得下的文本原样返回 `truncated:false`、恰好等于界也算放得下（判别：把 `<=` 写成 `<` → `returns the text untouched, with truncated false, at exactly the bound` 红）；企微按 UTF-8 字节量中文（判别：按码元量 → `counts CJK as bytes for wecom, so a Chinese reply is measured the way the platform measures it` 红）；③ 超界的文本带标记发出且整条不超界：写回层 `cuts an over-long reply to the platform bound, with the marker inside the bound` 钉住 `sendThrough` 交出去的是截后文本（判别：把 `bounded.text` 换成原文 → 21,000 字节照发、红）；④ 切在字符边界：`never cuts in the middle of a surrogate pair` 扫 0..5 的字节前缀——**pad 1 与 pad 5 在裸码元切下正好落在代理对中间**（12-27 变异实测：最初只取无前缀的一种，裸切恰好落在对边界上、用例不红；补齐前缀后裸切才红），判别：`fits`/`head` 退回 `text.slice(0, units)` → 红；⑤ 截断留痕每项目每源每窗一条：`records one visible note per source and window, and none for a reply that fit`（判别：键按次计 → 同一窗两条、红；放得下的也写 → 红）；⑥ 留痕在送达之后：`does not record a truncation the platform never received` 要求发送抛错时**只有**失败 note、没有截断 note（判别：把 `recordTruncation` 挪回 `adapter.send` 之前 → 红；12-27 该缺陷正是这样被这条用例先测红的）。
-- A-M5-21 `cost-unavailable` 的读出口（§4.14 D-M5-17，批次一百零五）：① `steward ledger list` 的文本输出在键存在时含 `unpriced: <reason> (run <id>, <ISO>)`、`--json` 带 `costUnavailable`（判别：不读该键或字段漏给 → `carries the last unpriced ending, so “why is this day all estimates” needs no sqlite` 红）；② 无记录时文本输出逐字节不变（判别：无条件打 `unpriced:` → `says nothing about pricing when no run has ended unpriced` 红）；③ 只读快照转发同名方法（判别：删 `withCleanup` 的转发 → `readEverything` 的三条用例以 `costUnavailable is not a function` 红）。
+- A-M5-20 出站写回的长度界（§4.13 D-M5-16，批次一百零五；12-27 评审后改量法、去文案断言）：断言看行为不看文案——尺寸按网关真发的载荷量，截断靠「更短 + 带着两个数」判，不钉固定句子；界值不单独钉常量（12-27 评审 P2：仓库红线「不测文案/不钉常量」，原来的常量表用例删掉，数字由下面的行为用例各自钉住）。① 各平台按自己的单位与包装量：Slack 改按字节或码元 → `counts slack characters, not bytes, so an emoji is one unit to the platform` 红；钉钉改量裸文本 → `measures dingtalk the way its senders wrap the text, so escapes count` 红；飞书只量 `{text}` 不量请求体 → `measures feishu on the request body, where the content string is escaped a second time` 红（还连带 `reports the original size it was measured against, per unit` 红，12-27 变异实测）；② 放得下的文本原样返回 `truncated:false`、恰好等于界也算放得下（判别：把 `<=` 写成 `<` → `returns the text untouched, with truncated false, at exactly the bound` 红）；企微按 UTF-8 字节量中文（判别：按码元量 → `counts CJK as bytes for wecom, so a Chinese reply is measured the way the platform measures it` 红）；③ 超界的文本带标记发出且整条不超界：写回层 `cuts an over-long reply to the platform bound, with the marker inside the bound` 钉住 `sendThrough` 交出去的是截后文本、且说出原大小与上限（判别：把 `bounded.text` 换成原文 → 21,000 字节照发、红）；④ 切在字符边界：`never cuts in the middle of a surrogate pair` 扫 0..5 的字节前缀——**pad 1 与 pad 5 在裸码元切下正好落在代理对中间**（12-27 变异实测：最初只取无前缀的一种，裸切恰好落在对边界上、用例不红；补齐前缀后裸切才红；评审 A 模拟称六个 pad 全落对中间，本机复算只有 1 与 5，两个说法都不影响该用例「任一 pad 孤立代理对即红」），判别：`fits`/`head` 退回 `text.slice(0, units)` → 红；⑤ 截断留痕每项目每源每窗一条：`records one visible note per source and window, and none for a reply that fit`（按 `dedupeKey` 前缀 `im-writeback-truncated` 认，不认文案；判别：键按次计 → 同一窗两条、红；放得下的也写 → 红）；⑥ 留痕在送达之后：`does not record a truncation the platform never received` 要求发送抛错时**只有**失败 note、没有截断 note（判别：把 `recordTruncation` 挪回 `adapter.send` 之前 → 红；12-27 该缺陷正是这样被这条用例先测红的）。
+- A-M5-21 `cost-unavailable` 的读出口（§4.14 D-M5-17，批次一百零五；12-27 评审后补）：① `steward ledger list` 的文本输出在键存在时含 `unpriced: <reason> (run <id>, <ISO>)`、`--json` 带 `costUnavailable`（判别：不读该键或字段漏给 → `carries the last unpriced ending, so “why is this day all estimates” needs no sqlite` 红，断言钉到整枚 ISO 时刻 `2026-09-21T14:13:20.000Z`）；② 无记录时文本输出逐字节不变（判别：无条件打 `unpriced:` → `says nothing about pricing when no run has ended unpriced` 红）；③ 无 run 的那一支也打这一行（判别：把标记只拼在有行的那支 → `prints the unpriced line in the no-runs branch too, where nothing else names it` 红，12-27 变异实测）；④ 时刻表示不了时写 `unknown`、不抛（判别：`formatTimestamp` 去掉范围守卫 → `keeps listing when the stored marker names an instant no clock can show` 红，12-27 先红后绿实测）；⑤ 只读快照转发同名方法（判别：删 `withCleanup` 的转发 → `readEverything` 的三条用例以 `costUnavailable is not a function` 红）。
 
 ## 6. 改动面（如实的加性扩展清单）
 
@@ -464,7 +472,8 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 `sendThrough` 在 `adapter.send` 前过界、`recordTruncation`（`IM_TRUNCATION_NOTE_WINDOW_MS`，note 键 `im-writeback-truncated:<project>:<source>:<window>`，
 `appendProjectEventOnce` + `console.info`），并把 `isImSource(source)` 判定提到取 adapter 之前；`store.ts` 的 `LedgerReader` Pick 加
 `costUnavailable`、`open-ledger-readonly.ts` 的 `withCleanup` 转发同名方法；`cli/handlers/steward.ts` 的 `steward ledger list` 多读一项
-（`--json` 加 `costUnavailable` 字段，文本模式在有值时打 `unpriced: …` 一行），`cli/specs/steward.ts` 的对应 note。
+（`--json` 加 `costUnavailable` 字段，文本模式在有值时打 `unpriced: …` 一行），`cli/specs/steward.ts` 的对应 note，
+`cli/handlers/steward-ledger-format.ts` 的 `formatTimestamp` 加一条「时刻超出时钟范围」的守卫（超出写 `unknown`、不抛）。
 不加：新表/列/迁移、新事件 kind、拆多条发送、回写拒发、`cost-unavailable` 的 UI 读出口。
 
 **§4.10 的加性面（D-M5-11，批次九十六）**：`schema.ts` 的 `LEDGER_SCHEMA_VERSION=15`；新模块 `migrate-v14-to-v15.ts`（纯列步）；`migration-steps.ts` 的 `UpgradeSource` 加 `14`、1..13 各 tier 末尾追加、新增 `14:` 条目；`schema-v14-tables.ts` 的 `steward_suggestions` 建表 DDL 带上 `resolutionNote`（与 fresh 同源）；`schema-columns.ts` 的该表列清单加列；`store-suggestions.ts`——`ROW_COLUMNS`/`SuggestionRow` 加字段、`dismissSuggestion` 改判别式返回并收 `note`、新增 `listDismissedSuggestions`；`steward-look-view-types.ts`——视图加 `resolutionNote`/`resolvedAt`、新 args/result 与 `DISMISSED_LIST_LIMIT`；`steward-look.ts`——dismiss 参数与裁决映射、新读通道；preload 的 api/bridge 各一方法；`steward-suggestions-pane.tsx`——驳回展开态与「已忽略」分组（超行数预算则分组拆独立文件）；i18n ×11。不加：CLI 驳回命令、远端投影、反忽略。
@@ -628,3 +637,17 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 - P2：超长消息的 summary 有界只挂在一个拒因上（未授权/限流/`deliverImRejection` 三路写全文）→ 改为按字节判定，三条路径各补断言；`--project` 与 run 行冲突会悄悄换项目、`--project` 不存在的项目返回空队列 → 冲突拒绝、项目存在性检查、空值拒绝（A-M5-19 ②–④）；`--environment` 静默忽略 → 调 `rejectRemoteSelectionFlags`（⑤）；`unnamed` 分支与 `known` 无 provider 的支路稿里没写 → §7 Q-M5-9 与 A-M5-18 ④ 补齐，测试补「no gate named → unnamed」。
 - P3 同批清掉的：文本输出补 `closed <时刻>`（⑥）；`--project` 空值算缺参；`DISMISSED_LIST_LIMIT` 收成 `store-suggestions.ts` 的单一导出；`readLedger` 两段叠放注释删一段；`AgentRunUsage.unavailableReason` 收成 `AutomationRunUsageUnavailableReason`；A-M5-16 ①② 改结构性表述、③ 改为「未知 flag 在 CLI 参数层 exit 1、handler 缺参 exit 2」。登记的缺口：`cost-unavailable` 无 UI/CLI 读出口；新增中文串未进 i18n；`costUnavailable()` 的读出口留待下批。
 - 一条事实核对（评审 B 提出「不是 gitignored」，复核后修正口径）：`docs/superpowers/specs/…` 与 `.superpowers/sdd/…/progress.md` **确是受版本文件**（`git ls-files` 命中，`git check-ignore` 不带 `--no-index` 对它俩返回未忽略——跟踪中的文件不算被忽略），但**忽略规则其实命中**（`git check-ignore --no-index -v`：`.gitignore:89 docs/**`、`.superpowers/sdd/.gitignore:1:*`），且 `git add` 不带 `-f` 仍会被拒（12-27 实测）。所以做法不变：改它们照旧 `git add -f` 再提交。
+
+**批次一百零五的独立评审（12-27，两路：出站界与写回通路一路，读出口 + 稿件/台账一致性一路）**：无 P0/P1。P2 三条、P3 七条，处置在批次一百零六：
+
+- **P2（评审 A）飞书量的不是它引的那个界**：稿与代码把 150 KB 说成「请求体」，`SIZE_OF.feishu` 却只量 `{text}` 的 content JSON——文本里的引号与换行在进入请求体时还要被转义一次，少算的部分**随文本增长**，不是台账原先写的「几十字节信封」。已改为量整个请求体（`{receive_id:'',msg_type:'text',content}`，`content` 是转义后的 JSON 串）+ 64 字节 `receive_id` 余量，并把 150 KB 取较小的十进制 150,000；用例 `measures feishu on the request body, where the content string is escaped a second time` 钉住（变异「只量 content」→ 该用例与 `reports the original size…` 同红）。**仍未真机确认**：230025 到底数的是 `content` 还是整个 body——按更大的量是安全方向，真机一次「贴界发送」留作 owner 项（要飞书测试机器人）。
+- **P2（评审 A）新测试踩了仓库红线（测文案、钉常量）**：删掉纯常量表用例（`the write-back bounds are the published figures`），界值改由四条行为用例各自钉；截断的存在改按 `dedupeKey` 前缀 `im-writeback-truncated` 认，标记只断言「带着原文大小与上限两个数」，不再断言固定句子。
+- **P3（评审 A）钉钉两条发送通路形状不同**：`msgParam` 的 `{content}` 与 webhook 的 `{msgtype,text:{content}}`，后者大约 27 字节，官方只给前者数字 → 改量**更大的那个包装**，两条通路都在同一数字内；用例改名 `measures dingtalk the way its senders wrap the text, so escapes count`。
+- **P3（评审 A）Slack 的「字符」口径官方页没写**：40,000 只出现在 `chat.postMessage` 页，未说按码点还是码元。按码点计（对增补平面更宽），**在代码注释与 §4.13 里标为未确认**，不再写成「Slack 自己的数法」。
+- **P3（评审 A）`sizeOf(mark) < limit` 的严格号**与注释「标记总是整条留下」矛盾 → 改 `<=`。该分支在四家现有界下都到不了，不作可红判别。
+- **P2（评审 B）`unpriced:` 的语义被 spec note 写错**：标记只在没出价时被覆盖，**后来的出价不会清掉它**，note 原先写「the last ended run could not be priced」会把一周前的旧账读成今天的故障；`null` 也不只意味着「全都出到价」（标记读不懂时也是 null）。spec note、两处代码注释与 §4.14 一并改口径，并写明 `--open` 不收窄这一行。
+- **P3（评审 B）`new Date(at).toISOString()` 对越界时刻抛 RangeError**，会整份列表挂掉（JSON 路不格式化日期、照旧能出）→ `formatTimestamp` 加时钟范围守卫，越界写 `unknown`；用例 `keeps listing when the stored marker names an instant no clock can show` 先红（旧 `formatTimestamp` 下 `console.log` 根本没被调用）后绿。
+- **P3（评审 B）无 run 那一支的 `unpriced:` 没有用例**、时刻断言只钉到年份 → 补 `prints the unpriced line in the no-runs branch too, where nothing else names it`（断整串输出），已有用例把时刻钉到 `2026-09-21T14:13:20.000Z`；变异「标记只拼在有行那支」→ 新用例独红。
+- **P3（评审 B）`open-ledger-readonly.test.ts` 的注释说漏转发「读成 absent」**，实际在没跑类型检查时是 `costUnavailable is not a function` 抛错（台账 M7 也是这么记的）→ 注释改对。
+- **P3（评审 B）台账把 Slack 出站指到 `slack-adapter.ts:107`**，那是入站事件构造；出站是 `:70,77` → `slack-sdk-gateway.ts:86` → 台账改线号。
+- **一处评审分歧，按实测收**：评审 A 模拟称代理对用例的六个 pad 在裸码元切下**全部**落在对中间；本机复算只有 pad 1 与 pad 5 落中间（同一 fixture、同一 `fits` 口径）。用例本身扫 0..5 任一中招即红，所以两种说法都不改变判别强度——§4.13/A-M5-20 ④ 按复算写并注明分歧。

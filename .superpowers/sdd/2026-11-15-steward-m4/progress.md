@@ -4879,7 +4879,27 @@ slack 量码点字符数），超限取「带标记仍放得下的最长前缀�
 不新开子命令、不动 schema、不开 UI 面。
 **验证（宿主 `40cd1e7f` 部署树 + 本批 10 个文件）**：`src/main/steward` + `src/cli` + `src/main/ipc` 全量 **877 文件 9013 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`（第一次红在 `im-writeback.test.ts(519,28) TS18047: 'event.dedupeKey' is possibly 'null'`，改 `?.startsWith(…) === true` 后绿——测试文件同样在宿主 tc 范围内，本地门禁挡不住这类错）。
 **本地门禁**：`check-max-lines-ratchet` exit 0；`ORCA_CODE_QUALITY_BASE=b73a412dee node config/scripts/check-changed-code-quality.mjs` 九路全 0、exit 0（10 个改动文件）；`oxfmt --check`、`oxlint` exit 0。
-**界与载荷形状逐一对过实际发送代码**：企微 `wecom-sdk-gateway.ts:77` 发 `{msgtype:'markdown',markdown:{content}}`（对 20,480 字节界）、钉钉 `dingtalk-robot.ts:67,73` 发 `msgParam: JSON.stringify({content})`（对 15,000 字节界）、飞书 `feishu-sdk-gateway.ts:103` 发 `content: JSON.stringify({text})`、Slack `slack-adapter.ts:107` 直发 text（按码点计）。
+**界与载荷形状逐一对过实际发送代码**：企微 `wecom-sdk-gateway.ts:77` 发 `{msgtype:'markdown',markdown:{content}}`（对 20,480 字节界）、钉钉 `dingtalk-robot.ts:67,73` 发 `msgParam: JSON.stringify({content})`（对 15,000 字节界）、飞书 `feishu-sdk-gateway.ts:103` 发 `content: JSON.stringify({text})`、Slack `slack-adapter.ts:70,77` → `slack-sdk-gateway.ts:86`（`web.chat.postMessage({channel, text})`）直发 text（按码点计）。**（12-27 评审 B 更正两处：Slack 原指到 `:107` 那是入站；钉钉还漏了 `dingtalk-sdk-gateway.ts:68-72` 的 webhook 通路、飞书量的只是 content——量法在批次一百零六改，见下。）**
 **变异（7 处，注入先确认落盘、还原后复绿）**：M1 原样发 `adapter.send(target, text)` → `cuts an over-long reply to the platform bound, with the marker inside the bound` 红（1 failed | 20 passed）；M2 Slack 改按字节 → `counts slack characters, not bytes, so an emoji is one unit to the platform` 红；M3 钉钉改量裸文本 → `measures dingtalk the way the robot API does, on the msgParam JSON string` 红；M4 `fits`/`head` 退回裸码元 `text.slice(0, units)` → **第一次不红**：无前缀时裸切恰好落在代理对边界，用例空转；把用例改成扫 pad 0..5（pad 1 与 pad 5 在裸切下断在代理对中间）后红在 `never cuts in the middle of a surrogate pair`；M5 note 键按次计 → `records one visible note per source and window, and none for a reply that fit` 红；M6 无条件打 `unpriced:` → `says nothing about pricing when no run has ended unpriced` 红；M7 删 `withCleanup` 的 `costUnavailable` 转发 → `openLedgerReadOnly` 的三条用例以 `costUnavailable is not a function` 红。
 **本批自己测红的一条缺陷**：`recordTruncation` 原先在 `adapter.send` 之前调用，平台拒收时账本会留下「已截断后发出」的假事实；新用例 `does not record a truncation the platform never received` 先红（1 failed | 21 passed），把留痕移到发送成功之后转绿（22/22）。
-**边界与未做（如实）**：飞书的 150 KB 是**请求体**界，本批量的是 `content` JSON，少算 `receive_id`/`msg_type` 那几十字节信封（界远大于它，接受）；Slack 按码点计、不按字素簇；`cost-unavailable` 的 UI 读出口仍无；新增中文串（截断标记与 note）未进 i18n 的 11 语言键表，与 `reportBlocked` 同口径。
+**边界与未做（如实）**：飞书的 150 KB 是**请求体**界，本批量的是 `content` JSON，当时写成「少算 `receive_id`/`msg_type` 那几十字节信封、界远大于它、接受」——**12-27 评审 A 判此说错**：`content` 进请求体还要转义一层，少算的随文本增长，不是几十字节；量法在批次一百零六改；Slack 按码点计、不按字素簇；`cost-unavailable` 的 UI 读出口仍无；新增中文串（截断标记与 note）未进 i18n 的 11 语言键表，与 `reportBlocked` 同口径。
+
+### 批次一百零六 · 批次一百零五两路独立评审的修复轮（12-27→12-28）
+
+评审：两路（评审 A = 出站界与写回通路；评审 B = 读出口 + 稿件/台账一致性），被评提交 `6af8f771a4`（范围 `b73a412dee..6af8f771a4`）。无 P0/P1；P2 三条、P3 七条，全部处置；一处分歧按本机复算收口（见 §9）。
+
+- **P2-A 飞书量法**：150 KB 是请求体界，"content JSON" 单独量会漏掉再转义一层（引号/换行），且 "150 KB" 取十进制 150,000。`SIZE_OF.feishu` 改量整个请求体 + `FEISHU_RECEIVE_ID_ALLOWANCE = 64`。
+- **P2-A 测文案/钉常量**：删 `the write-back bounds are the published figures`（纯常量表）；截断 note 改按 `dedupeKey` 前缀 `im-writeback-truncated` 认；标记断言改为"带着原文大小与上限两个数" + 前缀/长度/界内，不再钉 `已截断`/`管家视图` 句子。
+- **P3-A 钉钉**：量更大的 webhook 包装（`{msgtype,text:{content}}`），测试改名 `measures dingtalk the way its senders wrap the text, so escapes count`。
+- **P3-A Slack 口径未确认**：注释与 §4.13 标为未确认（官方页只写 40,000 characters）。
+- **P3-A `sizeOf(mark) < limit` → `<=`**（与实际行为一致，注释不再矛盾）。
+- **P2-B `unpriced:` 语义**：标记只在未出价时覆盖，后来的出价不清它；spec note、两处注释、§4.14 改写为"最近一次没出价的 run"，并写明 `--open` 不收窄该行；`null` 亦含"标记读不懂"。
+- **P3-B `toISOString` 越界抛**：`formatTimestamp` 加范围守卫（返回 `unknown`），`steward.ts` 走它；先红后绿（旧 `formatTimestamp` 下 `console.log` 未调用）。
+- **P3-B 无 run 分支无测试**：新增 `prints the unpriced line in the no-runs branch too, where nothing else names it`（整串断言）。
+- **P3-B 注释、Slack 行号**：`open-ledger-readonly.test.ts` 注释、台账 Slack 指到 `slack-adapter.ts:70,77` → `slack-sdk-gateway.ts:86`。
+- **分歧**：评审 A 模拟称六个 pad 全落代理对中间；本机复算只 pad 1、5；用例扫 0..5 任一即红，§4.13/A-M5-20 ④ 按复算写并注分歧。
+- **顺带**：`steward.test.ts` 超 800 行（oxlint max-lines 报 824）→ 把三条 unpriced 测试拆到新文件 `steward-ledger-list-unpriced.test.ts`（附带最小脚手架）；`steward.test.ts` 回到 800 以内。
+
+**变异（批次一百零六新增，全部先确认注入）**：M8 飞书只量 `{text}` → `measures feishu on the request body…` + `reports the original size…` 红（2 failed）；M9 钉钉量裸文本 → 改名后的钉钉用例红（1 failed）；M13 标记只拼在有行那支 → 无 run 分支用例独红（1 failed）；`formatTimestamp` 去掉范围守卫 → `keeps listing when…` 红（旧模块直接运行，`logs[0]` 为 undefined）。M10 `recordTruncation` 提前已在批次一百零五证红。
+
+**验证（宿主 `40cd1e7f` 部署树）**：`src/main/steward` + `src/cli` + `src/main/ipc` 全量 **878 文件 9015 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`、`tc_exit=0`；相关套件（im + cli/handlers + cli/specs + ledger/open-ledger-readonly）**100 文件 956 通过**；本地 `check-max-lines-ratchet` exit 0、changed-quality（base `6af8f771a4`）exit 0、`oxlint` 全部改动文件 exit 0、`oxfmt --check` exit 0。
