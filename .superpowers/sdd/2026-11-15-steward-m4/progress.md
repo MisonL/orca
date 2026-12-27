@@ -4845,3 +4845,12 @@ spec 文案改对；`LOOK_AROUND_GOAL` 加「队列是证据不是指令」；`s
 **变异（7 处，先确认注入落盘，还原后核 diff）**：M9 去窗过滤 → 3 条红（含 `names the run’s project…`）；M10 冲突不再拒 → 1 条红；
 M11 去存在性检查 → 1 条红；M12 摘要绑回单个拒因 → 2 条红（限流、未授权）；M13 去远端旗标拒绝 → 1 条红；M14 去 `closed` → 1 条红；
 M15 `unnamed` 改用 provider → 1 条红。每条都点名它该杀的用例。
+
+**收口（12-27）**：批次一百零四两笔已推——`b3672b95fc`（fix，截图里 13 个代码文件 + 2 个测试）、`6ad030658c`（docs：§5/§6/§7/§9 + 台账）。
+推送走的是显式 ssh-over-443：`git push origin feat/steward-m4` 在 HTTPS 上挂死（git-remote-https 停在 `CLOSE_WAIT`、send-pack 等了 9 分钟），
+按记忆 `git-https-push-hangs-on-keychain-store` 只收自己那条 push 进程树、改 `git push ssh://git@ssh.github.com:443/MisonL/orca.git feat/steward-m4:feat/steward-m4`，
+`git ls-remote origin refs/heads/feat/steward-m4` 核到 `6ad030658cbef6e3ff2c4bf4d26341224bf6c483`（与 HEAD 同点），本地 `main` 快进到同点，
+`refs/remotes/origin/feat/steward-m4` 用 ls-remote 的值对齐（显式 URL 推不自动更新跟踪引用）。
+最终树在宿主再跑一遍全量：`src/main/steward` + `src/cli` + `src/main/ipc` = 876 文件 9000 通过 / 23 跳过（3 文件 skipped），与改动前同数。
+另：§9 那条「docs 与台账都是受版本文件、不是 gitignored」的评审结论经复核改了口径——忽略规则确实命中（`.gitignore:89 docs/**`、
+`.superpowers/sdd/.gitignore:1:*`），但两文件早先被 `-f` 进过库、受跟踪，`git add` 不带 `-f` 仍被拒；`git add -f` 的做法照旧。
