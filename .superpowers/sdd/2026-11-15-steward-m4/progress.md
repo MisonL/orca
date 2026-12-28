@@ -4972,3 +4972,21 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 **delta 复核（同一路评审，范围 `bdb3277d52..e5f3e1069b`）**：四条 P3 全部「成立（已修好）」，无新引入；裁决「可合，P0–P3 视为清零」。
 
 **推送与对齐（12-28，批次一百一十）**：三笔提交 `cce66ca8f8`/`bdb3277d52`/`e5f3e1069b` 自远端原 tip `33cbd77a4a` 推上（ssh-over-443），`git ls-remote origin refs/heads/feat/steward-m4` 核到 `e5f3e1069b555673f4dc8151a0f7dd1f985ca403` 与 HEAD 同点，`main` 与 `refs/remotes/origin/feat/steward-m4` 对齐同点；工作树 clean。本条收口提交随后同推（推送后远端 tip 即本提交）。**未做（仍等 owner）**：盒子未部署（真机覆盖）；飞书 230025 贴界实测（测试机器人）；Q-M5-10 待拍板（不拍板维持 40,000）。
+
+### 批次一百一十一 · Slack `message_truncated` 的第二道信号接上；Q-M5-10 自决定「维持硬界 40,000」（12-28）
+
+**授权口径**：批次一百一十收口后我问「同意指哪一项」，用户回**「根据实际使用场景选择最合适的方案，交给你全权负责」**。据此三条决定：
+
+1. **Q-M5-10 定了：维持硬界 40,000**，不按官方建议值 4,000 收紧。理由是实际场景本身：管家写回是人要读完的通知，超 4,000 由 Slack 自己拆条（内容不丢、只是变多条），按建议值收反而把正文切进截断标记、后半只在「管家视图」看得见。§7 已记为「已定（12-28，owner 全权授予自决）」。
+2. **不动测试机、不开用量跟踪**：这两件要重启用户正在跑的 Orca 实例、开始扫他 `~/.claude/projects` 下全部转录，代价由用户承担；「全权负责」是让我选技术方案，不等于我替他受这个代价。真机三项覆盖仍挂 owner 名下，写在这条与 §9。
+3. 推进 §4.13 唯一在册、且不需要授权的代码项：**读 Slack 的 `message_truncated`**。
+
+**代码**（`slack-sdk-gateway.ts`）：新增 `warnIfPlatformTruncated(channelId, response): boolean`（响应里 `warning` 非空才 `console.warn`，带 channel 与 warning 名、**不带正文**；形状与返回语义照 `feishu-sdk-gateway.ts` 的 `warnIfAckBudgetExceeded`——返回是否触发，供用例钉）与 `postTextWatchingTruncation(post, channelId, text)`（发送路径本身：post 完读响应，`sendText` 只调它）。**只进日志、不进账本**：写 note 要动 `SlackGateway.sendText` / `ReceivingImAdapter.send` 的四家共享返回契约，登记为未做。
+
+**为什么多抽一层 helper**：原先 `sendText` 里一行调用 + 只测纯函数，「post 完忘了看返回值」这种写法全库不会红——正是记忆里那条「新守卫要自己显示正向 delta」。抽 `postTextWatchingTruncation` 后用例直接驱动发送路径。
+
+**变异（2 处，都先证落盘）**：M16 `warnIfPlatformTruncated` 的早退条件改成恒真（`if (true)`）→ `fires only when Slack answers with a warning…` 与 `reads the warning on the send path…` **同红**（2 failed | 4 passed）；M17 `postTextWatchingTruncation` 里 post 完不检查、直接 `return false` → **只有** `reads the warning on the send path…` 红（1 failed | 5 passed），证明接线用例不是纯函数用例的重复。还原后宿主该文件 6 条全过。
+
+**文档**：§4.13 的「登记边界」改为「第二道信号（批次一百一十一接上）」并写清只进日志；§5 新增 A-M5-22（三条判别 + 两次变异的实测红数）；§6 补本批加性面与「不加」清单；§7 Q-M5-10 记裁决。
+
+**验证（宿主）**：`src/main/steward/triggers/im` 21 文件 **169** 通过（+2 用例）、exit 0；`pnpm tc:node` ✓ **19,925** 文件、exit 0；本地 oxfmt/oxlint exit 0、`check-max-lines-ratchet` exit 0、changed-quality（base `2fe7e682af`，3 改动文件，0 新发现）exit 0。
