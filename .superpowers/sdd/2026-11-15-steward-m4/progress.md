@@ -4956,13 +4956,15 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 
 **动因**：批次一百零八至一百零九的评审留了两条我自己没核到的外部事实——企微 path/101138 正文没抽出来（引语只是转述）、钉钉自定义机器人页只抽到约 9 KB（「全页无长度数字」只算未发现反例）。
 
-**做法**：改用 firecrawl（`--only-main-content`）抓 JS 渲染后的正文，两页都抓全：
+**做法**：改用 firecrawl（`--only-main-content`）抓 JS 渲染后的正文，三张页面都抓全（企微两页 + 钉钉页）：
 
 - `developer.work.weixin.qq.com/document/path/101138`（智能机器人·主动回复消息）第 83 行、`path/101463` 第 701 行，参数行逐字同为「`markdown.content` | String | 是 | 消息内容，最长不超过20480个字节，必须是utf8编码。」→ 双源成立，§4.13 与 `im-writeback-bound.ts` 头注释的引语由我的意译改成原文逐字。
-- `open.dingtalk.com/document/orgapp/custom-robots-send-group-messages` 整页 10,440 字节，含 `text.content`（示例值「钉钉，让进步发生」）等参数行；全文只有第 17 行「每个机器人每分钟最多发送20条消息到群里，如果超过20条，会限流10分钟。」，**没有任何长度数字** → 「未发现反例」升级为「整页核过无」。
+- `open.dingtalk.com/document/orgapp/custom-robots-send-group-messages` 正文（`--only-main-content` 抓取 10,440 字节；`--full-page` 14,146 字节）含 `text.content`（示例值「钉钉，让进步发生」）等参数行；正文只有第 17 行「每个机器人每分钟最多发送20条消息到群里，如果超过20条，会限流10分钟。」，**没有任何长度数字** → 「未发现反例」升级为「渲染正文核过无」。
 
-**仍挂的两项**：飞书 230025 数 `content` 还是整个 body（要真机/测试机器人）；钉钉 webhook 通路自己的界官方未公布（按 15,000 罩住属假设）。
+**仍挂的两条外部事实**（其余 owner 项不变，见上：盒子未部署 → 真机覆盖仍挂）：飞书 230025 数 `content` 还是整个 body（要真机/测试机器人）；钉钉 webhook 通路自己的界官方未公布（按 15,000 罩住属假设）。
 
-**新登记 Q-M5-10**：Slack 取硬界 40,000 还是官方建议值 4,000。本批按硬界收（超 4,000 由平台拆条、内容不丢），理由与改法写在 §7；owner 若要「一条读完」，只动 `IM_WRITEBACK_BOUNDS.slack.limit` 一个数字加该用例界值。
+**新登记 Q-M5-10**：Slack 取硬界 40,000 还是官方建议值 4,000。本批按硬界收（超 4,000 可能由平台拆条、每条约 4,000 字符，内容不丢），理由与改法写在 §7；owner 若要「一条读完」，改 `IM_WRITEBACK_BOUNDS.slack.limit` 一个数字 + `im-writeback-bound.test.ts` 两条 slack 用例界值（码元那条与原文大小那条），不动切法。
 
 **验证**：只改注释与文档、逻辑零改动；宿主 `src/main/steward/triggers/im` 21 文件 167 通过、exit 0；本地 oxfmt/oxlint exit 0、`check-max-lines-ratchet` exit 0、changed-quality（base `33cbd77a4a`，1 改动文件，0 新发现）exit 0。
+
+**评审（一路，范围 `33cbd77a4a..bdb3277d52`，12-28）**：裁决「可合」，无 P0/P1/P2；P3×4 措辞级全部当场修：①「改法只动一个数字」漏了 `counts slack in UTF-16 code units…` 也会红（40,000 码元夹具）→ §7/§4.13/台账点明两条 slack 用例；②「由平台拆条」丢了「可能」→ 统一「可能由平台拆条（每条约 4,000 字符）」；③「仍挂的两项」易读成全部剩余 → 「仍挂的两条外部事实（其余 owner 项不变）」；④ 10,440 字节是 `--only-main-content` 正文大小（`--full-page` 14,146）→ 措辞改准，「两页都抓全」→「三张页面都抓全」。评审复抓三页与 Slack 页逐字核对属实，未复跑宿主/门禁（自报）。
