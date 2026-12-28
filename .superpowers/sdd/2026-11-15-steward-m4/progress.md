@@ -4999,3 +4999,7 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 4. `sendText → postTextWatchingTruncation` 那一跳单测驱动不到（staged SDK 走 `createRequire`）→ 作为残余写进 §4.13 与 A-M5-22 ⑤，不为此造 SDK stub（与飞书 `warnIfAckBudgetExceeded` 同款约束，靠评审兜底）。
 
 **补做的变异**：M18 恒走截断分支（删 `warning === 'message_truncated'` 判定）→ `fires only when Slack answers with a warning…` 红（1 failed | 5 passed）；M19 删 `response !== null` 守卫 → 同一用例红（1 failed | 5 passed）。还原后宿主该文件 6 条全过；im 目录 21 文件 169 通过、`pnpm tc:node` ✓ 19,925、本地四门 exit 0。
+
+**delta 复核（同一路评审，范围 `2b9b1999bd..372278be69`）**：四条 P3 全部「成立（已修好）」，无新引入；裁决「可合，批次一百一十一 P0–P3 视为清零」。
+
+**推送与对齐（12-28，批次一百一十一）**：四笔提交 `e8b64c876d`/`2b9b1999bd`/`4b44f91ec2`/`372278be69` 自远端原 tip `2fe7e682af` 推上（ssh-over-443），`git ls-remote origin refs/heads/feat/steward-m4` 核到 `372278be69a9f80e5f0fc0c4a13d7893562c53d8` 与 HEAD 同点，`main` 与 `refs/remotes/origin/feat/steward-m4` 对齐同点；工作树 clean。本条收口提交随后同推（推送后远端 tip 即本提交）。**仍等 owner**：盒子部署/重启与用量跟踪（这两项代价由用户承担，「全权负责」不含我替他受）；真机三项覆盖（出站写回界、`cost-unavailable` 落账、A-M5-16 ④）；飞书 230025 贴界实测。
