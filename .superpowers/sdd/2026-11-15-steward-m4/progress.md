@@ -4879,10 +4879,10 @@ slack 量码点字符数），超限取「带标记仍放得下的最长前缀�
 不新开子命令、不动 schema、不开 UI 面。
 **验证（宿主 `40cd1e7f` 部署树 + 本批 10 个文件）**：`src/main/steward` + `src/cli` + `src/main/ipc` 全量 **877 文件 9013 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`（第一次红在 `im-writeback.test.ts(519,28) TS18047: 'event.dedupeKey' is possibly 'null'`，改 `?.startsWith(…) === true` 后绿——**注意口径（批次一百零六评审 B 更正）**：`tc:node` 覆盖 `src/main`/`src/shared` 及其测试文件，**不含 `src/cli/**`**（那是 `pnpm tc:cli` 的范围），本地门禁挡不住这类错，CLI 改动必须另跑 `pnpm tc:cli`）。
 **本地门禁**：`check-max-lines-ratchet` exit 0；`ORCA_CODE_QUALITY_BASE=b73a412dee node config/scripts/check-changed-code-quality.mjs` 九路全 0、exit 0（10 个改动文件）；`oxfmt --check`、`oxlint` exit 0。
-**界与载荷形状逐一对过实际发送代码**：企微 `wecom-sdk-gateway.ts:77` 发 `{msgtype:'markdown',markdown:{content}}`（对 20,480 字节界）、钉钉 `dingtalk-robot.ts:67,73` 发 `msgParam: JSON.stringify({content})`（对 15,000 字节界）、飞书 `feishu-sdk-gateway.ts:103` 发 `content: JSON.stringify({text})`、Slack `slack-adapter.ts:70,77` → `slack-sdk-gateway.ts:86`（`web.chat.postMessage({channel, text})`）直发 text（按码点计）。**（12-27 评审 B 更正两处：Slack 原指到 `:107` 那是入站；钉钉还漏了 `dingtalk-sdk-gateway.ts:68-72` 的 webhook 通路、飞书量的只是 content——量法在批次一百零六改，见下。）**
-**变异（7 处，注入先确认落盘、还原后复绿）**：M1 原样发 `adapter.send(target, text)` → `cuts an over-long reply to the platform bound, with the marker inside the bound` 红（1 failed | 20 passed）；M2 Slack 改按字节 → `counts slack characters, not bytes, so an emoji is one unit to the platform` 红（**12-28 批次一百零八后此用例已改名 `counts slack in UTF-16 code units, never below the characters Slack names`**，量法也从码点改成 UTF-16 码元）；M3 钉钉改量裸文本 → `measures dingtalk the way the robot API does, on the msgParam JSON string` 红；M4 `fits`/`head` 退回裸码元 `text.slice(0, units)` → **第一次不红**：无前缀时裸切恰好落在代理对边界，用例空转；把用例改成扫 pad 0..5（pad 1 与 pad 5 在裸切下断在代理对中间）后红在 `never cuts in the middle of a surrogate pair`；M5 note 键按次计 → `records one visible note per source and window, and none for a reply that fit` 红；M6 无条件打 `unpriced:` → `says nothing about pricing when no run has ended unpriced` 红；M7 删 `withCleanup` 的 `costUnavailable` 转发 → `openLedgerReadOnly` 的三条用例以 `costUnavailable is not a function` 红。
+**界与载荷形状逐一对过实际发送代码**：企微 `wecom-sdk-gateway.ts:77` 发 `{msgtype:'markdown',markdown:{content}}`（对 20,480 字节界）、钉钉 `dingtalk-robot.ts:67,73` 发 `msgParam: JSON.stringify({content})`（对 15,000 字节界）、飞书 `feishu-sdk-gateway.ts:103` 发 `content: JSON.stringify({text})`、Slack `slack-adapter.ts:70,77` → `slack-sdk-gateway.ts:86`（`web.chat.postMessage({channel, text})`）直发 text（按码点计——**12-28 批次一百零八复核后 Slack 改按 UTF-16 码元，此词作废**）。**（12-27 评审 B 更正两处：Slack 原指到 `:107` 那是入站；钉钉还漏了 `dingtalk-sdk-gateway.ts:68-72` 的 webhook 通路、飞书量的只是 content——量法在批次一百零六改，见下。）**
+**变异（7 处，注入先确认落盘、还原后复绿）**：M1 原样发 `adapter.send(target, text)` → `cuts an over-long reply to the platform bound, with the marker inside the bound` 红（1 failed | 20 passed）；M2 Slack 改按字节 → `counts slack characters, not bytes, so an emoji is one unit to the platform` 红（**12-28 批次一百零八后此用例已改名 `counts slack in UTF-16 code units, so the measure is never below the characters Slack names`（批次一百零九再正主谓）**，量法也从码点改成 UTF-16 码元）；M3 钉钉改量裸文本 → `measures dingtalk the way the robot API does, on the msgParam JSON string` 红；M4 `fits`/`head` 退回裸码元 `text.slice(0, units)` → **第一次不红**：无前缀时裸切恰好落在代理对边界，用例空转；把用例改成扫 pad 0..5（pad 1 与 pad 5 在裸切下断在代理对中间）后红在 `never cuts in the middle of a surrogate pair`；M5 note 键按次计 → `records one visible note per source and window, and none for a reply that fit` 红；M6 无条件打 `unpriced:` → `says nothing about pricing when no run has ended unpriced` 红；M7 删 `withCleanup` 的 `costUnavailable` 转发 → `openLedgerReadOnly` 的三条用例以 `costUnavailable is not a function` 红。
 **本批自己测红的一条缺陷**：`recordTruncation` 原先在 `adapter.send` 之前调用，平台拒收时账本会留下「已截断后发出」的假事实；新用例 `does not record a truncation the platform never received` 先红（1 failed | 21 passed），把留痕移到发送成功之后转绿（22/22）。
-**边界与未做（如实）**：飞书的 150 KB 是**请求体**界，本批量的是 `content` JSON，当时写成「少算 `receive_id`/`msg_type` 那几十字节信封、界远大于它、接受」——**12-27 评审 A 判此说错**：`content` 进请求体还要转义一层，少算的随文本增长，不是几十字节；量法在批次一百零六改；Slack 按码点计、不按字素簇；`cost-unavailable` 的 UI 读出口仍无；新增中文串（截断标记与 note）未进 i18n 的 11 语言键表，与 `reportBlocked` 同口径。
+**边界与未做（如实）**：飞书的 150 KB 是**请求体**界，本批量的是 `content` JSON，当时写成「少算 `receive_id`/`msg_type` 那几十字节信封、界远大于它、接受」——**12-27 评审 A 判此说错**：`content` 进请求体还要转义一层，少算的随文本增长，不是几十字节；量法在批次一百零六改；Slack 按码点计、不按字素簇（**12-28 批次一百零八后改按 UTF-16 码元，覆盖码点与字素簇**）；`cost-unavailable` 的 UI 读出口仍无；新增中文串（截断标记与 note）未进 i18n 的 11 语言键表，与 `reportBlocked` 同口径。
 
 ### 批次一百零六 · 批次一百零五两路独立评审的修复轮（12-27→12-28）
 
@@ -4891,7 +4891,7 @@ slack 量码点字符数），超限取「带标记仍放得下的最长前缀�
 - **P2-A 飞书量法**：150 KB 是请求体界，"content JSON" 单独量会漏掉再转义一层（引号/换行），且 "150 KB" 取十进制 150,000。`SIZE_OF.feishu` 改量整个请求体 + `FEISHU_RECEIVE_ID_ALLOWANCE = 64`。
 - **P2-A 测文案/钉常量**：删 describe 块 `the write-back bounds are the published figures`（其唯一 it 为 `carries one bound per platform, in the unit that platform counts`）；截断 note 改按 `dedupeKey` 前缀 `im-writeback-truncated` 认；标记断言改为"带着原文大小与上限两个数" + 前缀/长度/界内，不再钉 `已截断`/`管家视图` 句子。
 - **P3-A 钉钉**：量更大的 webhook 包装（`{msgtype,text:{content}}`），测试改名 `measures dingtalk the way its senders wrap the text, so escapes count`。
-- **P3-A Slack 口径未确认**：注释与 §4.13 标为未确认（官方页只写 40,000 characters）。
+- **P3-A Slack 口径未确认**：注释与 §4.13 标为未确认（官方页只写 40,000 characters）。（**12-28 批次一百零八回原页复核后改按 UTF-16 码元**；官方页仍没写数法，但码元永不少于码点与字素簇、覆盖字符类读法；字节读法不在覆盖内。）
 - **P3-A `sizeOf(mark) < limit` → `<=`**（与实际行为一致，注释不再矛盾）。
 - **P2-B `unpriced:` 语义**：标记只在未出价时覆盖，后来的出价不清它；spec note、两处注释、§4.14 改写为"最近一次没出价的 run"，并写明 `--open` 不收窄该行；`null` 亦含"标记读不懂"。
 - **P3-B `toISOString` 越界抛**：`formatTimestamp` 加范围守卫（返回 `unknown`），`steward.ts` 走它；先红后绿（旧 `formatTimestamp` 下 `console.log` 未调用）。
@@ -4928,7 +4928,20 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 - 备案：`message_truncated` 警告本批**不读**（要动 gateway 的 `postMessage` 返回形状与测试面），登记为 §4.13 的边界；界在码元上已让平台截断不可达，它是界算错时的第二道信号。
 - 飞书：230025 原文「消息体长度超出限制。文本消息最大不能超过 150 KB」+「大量样式标签会让实际消息体长度大于传入的请求体」——本仓发纯 text（无标签/模板），量请求体即被计量者；150 KB 仍取十进制 150,000。钉钉自定义机器人页（custom-robots-send-group-messages）通读：只有频率限制（每分钟 20 条）、**没有长度数字** → 「按同一界覆盖」的注记改为有据；企微 path/101138 与 101463 同写 20,480 字节 → 双源。
 
-**代码**：`im-writeback-bound.ts` 的 `SIZE_OF.slack` 改 `content.length`，头注释按复核结果重写（四家各带原文引语）；测试 `counts slack in UTF-16 code units, never below the characters Slack names`（20,000 个 emoji 放得下、20,001 个截断）；文档 §4.13 事实段与 A-M5-20 ① 同步，旧测试名在台账里加改名注记。
+**代码**：`im-writeback-bound.ts` 的 `SIZE_OF.slack` 改 `content.length`，头注释按复核结果重写（四家各带原文引语）；测试 `counts slack in UTF-16 code units, never below the characters Slack names`（20,000 个 emoji 放得下、20,001 个截断；**批次一百零九改名 `counts slack in UTF-16 code units, so the measure is never below the characters Slack names`**）；文档 §4.13 事实段与 A-M5-20 ① 同步，旧测试名在台账里加改名注记。
 
 **变异（2 处，都已见红）**：M14 `slack` 改回码点 `[...content].length` → `counts slack in UTF-16 code units…` 红（1 failed | 7 passed）；M15 `slack` 改按字节 → 同一用例红。还原后 im 目录 21 文件 167 通过。
 **验证（宿主 `40cd1e7f` 部署树）**：`src/main/steward` + `src/cli` + `src/main/ipc` 全量 **878 文件 9015 通过 / 23 跳过**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`、`tcnode_exit=0`；本地 `check-max-lines-ratchet` exit 0、changed-quality（base `b346a70b8e`）exit 0（2 改动文件，0 新发现）、oxlint/oxfmt exit 0。
+
+### 批次一百零九 · 批次一百零八独立评审修复（12-28）
+
+**评审**：一路（范围 `b346a70b8e..1da23b07ed`），裁决「可合」；无 P0/P1，P2 一条、P3 五条，全部处置。评审未跑 vitest/tsc（按约定在本机只做静态核对）。
+
+- **P2 §9/台账 Slack 旧口径**：§9 批次一百零五评审条「按码点计、标为未确认」加作废注，§9 补批次一百零八/一百零九落点；台账 4882/4883/4885/4894 四处同注。
+- **P3 引语**：§4.13 两处 Slack 意译并作一处、附英文原句；补记官方页 `Messages with longer text may be split into multiple messages of up to about 4,000 characters each`（过长可能被拆条，用户可见；本仓不改此行为）。
+- **P3 飞书推断标定论**：§4.13 与代码头注释改「推断 / taken as ... not yet confirmed on a live tenant」，指回 §9 批次一百零五 P2 条。
+- **P3 钉钉假设写实**：§4.13 与代码注释改「假设：webhook 通路真实界 ≥15,000 未公布」；`SIZE_OF` 前注释不再写「either reading」。
+- **P3 字节读法未排除**：代码头注释 + `SIZE_OF` 两处注释改「字符类读法（码元 ≥ 码点与字素簇）；UTF-8 字节读法不在覆盖内（汉字 1:3）」。
+- **P3 用例名与变异注**：Slack 用例改名 `counts slack in UTF-16 code units, so the measure is never below the characters Slack names`；断言拆成 `fitted`/`over` 两个变量，变异注点名 `expect(over.truncated).toBe(true)` / `expect(fitted.truncated).toBe(false)`；§5 A-M5-20 ① 同步新名。
+
+**验证**：只改注释、用例名与文档，逻辑零改动；宿主 im 目录 `21 文件 167 通过`、exit 0（全量 878/9015 不重跑）；本地 `oxfmt` exit 0、`oxlint` exit 0、`check-max-lines-ratchet` exit 0、`ORCA_CODE_QUALITY_BASE=b346a70b8e check-changed-code-quality` exit 0（2 改动文件，0 新发现）。

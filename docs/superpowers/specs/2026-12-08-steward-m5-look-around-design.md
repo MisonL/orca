@@ -348,18 +348,17 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   官方**出站**界按本仓实际发的载荷取（12-28 逐一回原页复核）：企微 `aibot_send_msg` markdown `content` ≤ 20,480 字节
   （path/101463 与 path/101138 同写「最长不超过 20480 个字节，必须是 utf8 编码」）；
   钉钉群机器人 `msgParam` ≤ 15,000 字节（open.dingtalk.com the-robot-sends-a-group-message；自定义机器人页
-  custom-robots-send-group-messages 只公布频率限制（每分钟 20 条）、**全页没有长度数字**，按同一界覆盖）；
+  custom-robots-send-group-messages 只公布频率限制（每分钟 20 条）、**全页没有长度数字**——用同一界罩住 webhook 通路是**假设**：
+  该通路自己的界官方未公布，只有它 ≥15,000 才成立）；
   飞书 230025 原文「消息体长度超出限制。文本消息最大不能超过 150 KB」并提醒「大量样式标签会让实际消息体长度大于传入的请求体」——
-  本仓发纯 text（无标签、无模板），所以被计量的就是请求体（open.feishu.cn im-v1/message/create）；Slack `chat.postMessage` text
-  「建议 4,000 以内」「超过 40,000 会被截断且响应带 `warning: message_truncated`」（docs.slack.dev/reference/methods/chat.postMessage）。
+  本仓发纯 text（无标签、无模板），**推断**被计量的就是请求体（论据是 230025 的 note；仍未真机确认，见 §9 批次一百零五 P2 条）；Slack `chat.postMessage` 页原文 `limit the text field to 4,000 characters`、`Slack will truncate messages containing more than 40,000 characters`（响应带 `message_truncated` 警告）、`Messages with longer text may be split into multiple messages of up to about 4,000 characters each`（意译：超过约 4,000 可能被平台拆条，用户可见；本仓不改此行为）（docs.slack.dev/reference/methods/chat.postMessage，12-28 回原页复核）。
   **量什么按平台怎么量，平台没写清的按更大的那个量**（12-27 评审 P2 后改）：
   企微量 content 的 UTF-8 字节（网关原样发它）；钉钉量两条发送通路里**更大的那个包装**（webhook 的 `{msgtype,text:{content}}` 比
-  `msgParam` 的 `{content}` 恒多 26 字节（实测与文本内容无关），同一数字罩住两条通路）；飞书量**整个请求体**——`{receive_id,msg_type,content}` 而 `content`
+  `msgParam` 的 `{content}` 恒多 26 字节（实测与文本内容无关），用同一数字罩住两条通路，前提是 webhook 通路真实界 ≥15,000——未公布的假设）；飞书量**整个请求体**——`{receive_id,msg_type,content}` 而 `content`
   是转义过一层的 JSON 串（文本里的每个引号、换行在请求体里再被转义一次，`content` 单独量少算的是随文本增长的部分、不是几十字节），
   另留 64 字节 `receive_id` 余量（`oc_`+32 位），150 KB 取较小的十进制 150,000；
-  Slack 量 **UTF-16 码元**（`chat.postMessage` 页只写 40,000 characters、未说数法：码元永不少于码点，
-  所以按码元量在两种读法下都不越界；官方页同时写「建议 4,000 以内」「超过 40,000 会被截并且响应带
-  `warning: message_truncated`」）。标记里印的「字符数」就是这个数，增补平面字符（emoji）一个人算两个。
+  Slack 量 **UTF-16 码元**（`chat.postMessage` 页只写 40,000 characters、未说数法：码元永不少于码点与字素簇，
+  所以按码元量在任何字符类读法下都不越界——若按 UTF-8 字节数则码元小于字节（汉字 1:3），不在覆盖内，页也未提字节）。标记里印的「字符数」就是这个数，增补平面字符（emoji）一个人算两个。
   **登记边界**：Slack 响应里的 `message_truncated` 目前不读（`slack-sdk-gateway.ts` 的 `postMessage` 返回 `unknown`）——
   界在码元上已使平台截断不可达，这个警告是万一界算错时的第二道信号，留作以后。
 - **裁决：超限就截，截得看得见，然后发**。界与单位是一张表 `IM_WRITEBACK_BOUNDS`（新模块 `triggers/im/im-writeback-bound.ts`，四家各一项）；
@@ -435,7 +434,7 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   该用例红）；③ 账本在、项目不在时拒绝，而不是打一份空队列（判别：删掉项目存在性检查 → exit 0 空队列，红）；④ `--project` 给了空值算缺参
   （判别：`trim()` 后静默回落 run → 红）；⑤ 全局旗标 `--environment`/`--pairing-code` 与三条同族读命令同口径显式拒（判别：删
   `rejectRemoteSelectionFlags` 调用 → 红）；⑥ 文本输出带 `closed <时刻>`，人在终端里就能判窗口（判别：只在 `--json` 里给 resolvedAt → 红）。
-- A-M5-20 出站写回的长度界（§4.13 D-M5-16，批次一百零五；12-27 评审后改量法、去文案断言）：断言看行为不看文案——尺寸按网关真发的载荷量，截断靠「更短 + 带着两个数」判，不钉固定句子；界值不单独钉常量（12-27 评审 P2：仓库红线「不测文案/不钉常量」，原来的常量表用例删掉，数字由下面的行为用例各自钉住）。① 各平台按自己的单位与包装量：Slack 改按码点（或按字节）→ `counts slack in UTF-16 code units, never below the characters Slack names` 红（12-28 批次一百零八改：Slack 口径从码点改为 UTF-16 码元，用例随之改名）；钉钉改量裸文本 → `measures dingtalk the way its senders wrap the text, so escapes count` 红；飞书只量 `{text}` 不量请求体 → `measures feishu on the request body, where the content string is escaped a second time` 红（还连带 `reports the original size it was measured against, per unit` 红，12-27 变异实测）；② 放得下的文本原样返回 `truncated:false`、恰好等于界也算放得下（判别：把 `<=` 写成 `<` → `returns the text untouched, with truncated false, at exactly the bound` 红）；企微按 UTF-8 字节量中文（判别：按码元量 → `counts CJK as bytes for wecom, so a Chinese reply is measured the way the platform measures it` 红）；③ 超界的文本带标记发出且整条不超界：写回层 `cuts an over-long reply to the platform bound, with the marker inside the bound` 钉住 `sendThrough` 交出去的是截后文本、且说出原大小与上限（判别：把 `bounded.text` 换成原文 → 21,000 字节照发、红）；④ 切在字符边界：`never cuts in the middle of a surrogate pair` 扫 0..5 的字节前缀——**pad 1 与 pad 5 在裸码元切下正好落在代理对中间**（12-27 变异实测：最初只取无前缀的一种，裸切恰好落在对边界上、用例不红；补齐前缀后裸切才红；评审 A 模拟称六个 pad 全落对中间，本机复算只有 1 与 5，两个说法都不影响该用例「任一 pad 孤立代理对即红」），判别：`fits`/`head` 退回 `text.slice(0, units)` → 红；⑤ 截断留痕每项目每源每窗一条：`records one visible note per source and window, and none for a reply that fit`（按 `dedupeKey` 前缀 `im-writeback-truncated` 认，不认文案；判别：键按次计 → 同一窗两条、红；放得下的也写 → 红）；⑥ 留痕在送达之后：`does not record a truncation the platform never received` 要求发送抛错时**只有**失败 note、没有截断 note（判别：把 `recordTruncation` 挪回 `adapter.send` 之前 → 红；12-27 该缺陷正是这样被这条用例先测红的）。
+- A-M5-20 出站写回的长度界（§4.13 D-M5-16，批次一百零五；12-27 评审后改量法、去文案断言）：断言看行为不看文案——尺寸按网关真发的载荷量，截断靠「更短 + 带着两个数」判，不钉固定句子；界值不单独钉常量（12-27 评审 P2：仓库红线「不测文案/不钉常量」，原来的常量表用例删掉，数字由下面的行为用例各自钉住）。① 各平台按自己的单位与包装量：Slack 改按码点（或按字节）→ `counts slack in UTF-16 code units, so the measure is never below the characters Slack names` 红（12-28 批次一百零八改：Slack 口径从码点改为 UTF-16 码元，用例随之改名；批次一百零九再改名一次以正主谓，判别不变）；钉钉改量裸文本 → `measures dingtalk the way its senders wrap the text, so escapes count` 红；飞书只量 `{text}` 不量请求体 → `measures feishu on the request body, where the content string is escaped a second time` 红（还连带 `reports the original size it was measured against, per unit` 红，12-27 变异实测）；② 放得下的文本原样返回 `truncated:false`、恰好等于界也算放得下（判别：把 `<=` 写成 `<` → `returns the text untouched, with truncated false, at exactly the bound` 红）；企微按 UTF-8 字节量中文（判别：按码元量 → `counts CJK as bytes for wecom, so a Chinese reply is measured the way the platform measures it` 红）；③ 超界的文本带标记发出且整条不超界：写回层 `cuts an over-long reply to the platform bound, with the marker inside the bound` 钉住 `sendThrough` 交出去的是截后文本、且说出原大小与上限（判别：把 `bounded.text` 换成原文 → 21,000 字节照发、红）；④ 切在字符边界：`never cuts in the middle of a surrogate pair` 扫 0..5 的字节前缀——**pad 1 与 pad 5 在裸码元切下正好落在代理对中间**（12-27 变异实测：最初只取无前缀的一种，裸切恰好落在对边界上、用例不红；补齐前缀后裸切才红；评审 A 模拟称六个 pad 全落对中间，本机复算只有 1 与 5，两个说法都不影响该用例「任一 pad 孤立代理对即红」），判别：`fits`/`head` 退回 `text.slice(0, units)` → 红；⑤ 截断留痕每项目每源每窗一条：`records one visible note per source and window, and none for a reply that fit`（按 `dedupeKey` 前缀 `im-writeback-truncated` 认，不认文案；判别：键按次计 → 同一窗两条、红；放得下的也写 → 红）；⑥ 留痕在送达之后：`does not record a truncation the platform never received` 要求发送抛错时**只有**失败 note、没有截断 note（判别：把 `recordTruncation` 挪回 `adapter.send` 之前 → 红；12-27 该缺陷正是这样被这条用例先测红的）。
 - A-M5-21 `cost-unavailable` 的读出口（§4.14 D-M5-17，批次一百零五；12-27 评审后补）：① `steward ledger list` 的文本输出在键存在时含 `unpriced: <reason> (run <id>, <ISO>)`、`--json` 带 `costUnavailable`（判别：不读该键或字段漏给 → `carries the last unpriced ending, so “why is this day all estimates” needs no sqlite` 红，断言钉到整枚 ISO 时刻 `2026-09-21T14:13:20.000Z`）；② 无记录时文本输出逐字节不变（判别：无条件打 `unpriced:` → `says nothing about pricing when no run has ended unpriced` 红）；③ 无 run 的那一支也打这一行（判别：把标记只拼在有行的那支 → `prints the unpriced line in the no-runs branch too, where nothing else names it` 红，12-27 变异实测）；④ 时刻表示不了时写 `unknown`、不抛（判别：`formatTimestamp` 去掉范围守卫 → `keeps listing when the stored marker names an instant no clock can show` 红，12-27 先红后绿实测）；⑤ 只读快照转发同名方法（判别：删 `withCleanup` 的转发 → `readEverything` 的三条用例以 `costUnavailable is not a function` 红）。
 
 ## 6. 改动面（如实的加性扩展清单）
@@ -651,7 +650,7 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 - **P2（评审 A）飞书量的不是它引的那个界**：稿与代码把 150 KB 说成「请求体」，`SIZE_OF.feishu` 却只量 `{text}` 的 content JSON——文本里的引号与换行在进入请求体时还要被转义一次，少算的部分**随文本增长**，不是台账原先写的「几十字节信封」。已改为量整个请求体（`{receive_id:'',msg_type:'text',content}`，`content` 是转义后的 JSON 串）+ 64 字节 `receive_id` 余量，并把 150 KB 取较小的十进制 150,000；用例 `measures feishu on the request body, where the content string is escaped a second time` 钉住（变异「只量 content」→ 该用例与 `reports the original size…` 同红）。**仍未真机确认**：230025 到底数的是 `content` 还是整个 body——按更大的量是安全方向，真机一次「贴界发送」留作 owner 项（要飞书测试机器人）。
 - **P2（评审 A）新测试踩了仓库红线（测文案、钉常量）**：删掉纯常量表的 describe 块 `the write-back bounds are the published figures`（里面唯一的 it 是 `carries one bound per platform, in the unit that platform counts`），界值改由四条行为用例各自钉；截断的存在改按 `dedupeKey` 前缀 `im-writeback-truncated` 认，标记只断言「带着原文大小与上限两个数」，不再断言固定句子。
 - **P3（评审 A）钉钉两条发送通路形状不同**：`msgParam` 的 `{content}` 与 webhook 的 `{msgtype,text:{content}}`，后者恒多 26 字节（delta 复评实测），官方只给前者数字 → 改量**更大的那个包装**，两条通路都在同一数字内；用例改名 `measures dingtalk the way its senders wrap the text, so escapes count`。
-- **P3（评审 A）Slack 的「字符」口径官方页没写**：40,000 只出现在 `chat.postMessage` 页，未说按码点还是码元。按码点计（对增补平面更宽），**在代码注释与 §4.13 里标为未确认**，不再写成「Slack 自己的数法」。
+- **P3（评审 A）Slack 的「字符」口径官方页没写**：40,000 只出现在 `chat.postMessage` 页，未说按码点还是码元。按码点计（对增补平面更宽），**在代码注释与 §4.13 里标为未确认**，不再写成「Slack 自己的数法」。（**12-28 批次一百零八回原页复核后改按 UTF-16 码元**——码元永不少于码点与字素簇，覆盖字符类读法；本条「按码点计、标为未确认」作废。）
 - **P3（评审 A）`sizeOf(mark) < limit` 的严格号**与注释「标记总是整条留下」矛盾 → 改 `<=`。该分支在四家现有界下都到不了，不作可红判别。
 - **P2（评审 B）`unpriced:` 的语义被 spec note 写错**：标记只在没出价时被覆盖，**后来的出价不会清掉它**，note 原先写「the last ended run could not be priced」会把一周前的旧账读成今天的故障；`null` 也不只意味着「全都出到价」（标记读不懂时也是 null）。spec note、两处代码注释与 §4.14 一并改口径，并写明 `--open` 不收窄这一行。
 - **P3（评审 B）`new Date(at).toISOString()` 对越界时刻抛 RangeError**，会整份列表挂掉（JSON 路不格式化日期、照旧能出）→ `formatTimestamp` 加时钟范围守卫，越界写 `unknown`；用例 `keeps listing when the stored marker names an instant no clock can show` 先红（旧 `formatTimestamp` 下 `console.log` 根本没被调用）后绿。
@@ -668,3 +667,14 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 - （评审 B）§9 与台账把删掉的 describe 标题当成了用例名 → 写明 describe 块 `the write-back bounds are the published figures` 与其唯一 it `carries one bound per platform, in the unit that platform counts`。
 - （评审 B）**`pnpm tc:node` 不含 `src/cli/**`**（那是 `pnpm tc:cli` 的范围，`config/tsconfig.tc.cli.json`）——批次一百零五/一百零六的 CLI 文件此前没被类型门禁跑过，批次一百零七在宿主补跑 `pnpm tc:cli` → `✓ No type errors in 4,174 files`、exit 0；批次一百零五台账里「测试文件同样在宿主 tc 范围内」收窄到 `src/main` 的测试文件。
 - （两路）钉钉 webhook 包装与 `{content}` 的差实测**恒 26 字节**（不是「约 27」）→ §4.13/§9 改 26。
+
+**批次一百零八的独立评审（12-28，一路；范围 `b346a70b8e..1da23b07ed`）**：无 P0/P1，裁决「可合」（码元量法与二分的单调性成立、不劈代理对、改名用例能杀码点与字节两种变异）。P2 一条、P3 五条，处置在批次一百零九：
+
+- **P2 §9 与台账遗留 Slack 码点旧口径、§9 缺批次一百零八落点** → 批次一百零五评审条加作废注（见上），台账 4882/4883/4885/4894 同注，并补本条充当批次一百零八落点；未真机确认的两项（飞书 230025 数 content 还是整个 body；企微 20,480 页面正文重抓未抽出）仍列 owner 项。
+- **P3 Slack 引语两处意译不同样且冒用「」**（「截断」对「截并且」）→ §4.13 并作一处、附英文原句；复核另核出 `Messages with longer text may be split into multiple messages of up to about 4,000 characters each`（过长可能被拆条，用户可见）→ 补记，本仓不改此行为。
+- **P3 飞书「被计量的就是请求体」写成定论**（§9 仍列「未真机确认」owner 项）→ §4.13 与代码头注释改标「推断 / taken as ... not yet confirmed on a live tenant」。
+- **P3 钉钉「both paths then fit」是假设**（webhook 通路官方未给长度数字）→ §4.13 与代码注释改标假设（webhook 真实界 ≥15,000 未核）。
+- **P3 代码注释「the larger of the readings / either reading」未排除字节读法**（码元 < UTF-8 字节：汉字 1:3）→ 三处注释改为「字符类读法（码元 ≥ 码点与字素簇）；UTF-8 字节读法不在覆盖内」。
+- **P3 用例名主谓费解、变异注数错断言**：`never below the characters Slack names` 改名 `so the measure is never below the characters Slack names`；变异注改为点名 `expect(over.truncated).toBe(true)` / `expect(fitted.truncated).toBe(false)`；§5 A-M5-20 ① 同步。
+
+**批次一百零九（12-28，批次一百零八评审修复）**：只改注释、用例名与文档，逻辑零改动。宿主 im 目录 21 文件 167 通过（exit 0）；本地 oxfmt/oxlint/ratchet/changed-quality（base `b346a70b8e`，2 改动文件，0 新发现）全 exit 0。
