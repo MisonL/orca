@@ -39,16 +39,17 @@ describe('boundWritebackText leaves what fits alone', () => {
     expect(boundWritebackText('wecom', '汉'.repeat(6826)).truncated).toBe(false)
   })
 
-  it('counts slack in UTF-16 code units, never below the characters Slack names', () => {
+  it('counts slack in UTF-16 code units, so the measure is never below the characters Slack names', () => {
     // The page says 40,000 characters without a counting rule; code units are never fewer than
-    // code points, so bounding units holds under either reading. 20,000 astral emoji are 40,000
-    // units (20,000 characters, 80,000 bytes); one more emoji is over.
-    // Mutation: count code points → the 20,001-emoji reply fits and the second assertion goes red.
-    // Mutation: count bytes → the 20,000-emoji reply is cut and the first assertion goes red.
+    // code points or graphemes. 20,000 astral emoji are 40,000 units (20,000 characters, 80,000
+    // bytes); one more emoji is over.
+    // Mutation: count code points → the 20,001-emoji reply fits, so `expect(over.truncated).toBe(true)` goes red.
+    // Mutation: count bytes → the 20,000-emoji reply is cut, so `expect(fitted.truncated).toBe(false)` goes red.
     const fits = '🙂'.repeat(20_000)
     expect(fits.length).toBe(40_000)
     expect([...fits].length).toBe(20_000)
-    expect(boundWritebackText('slack', fits).truncated).toBe(false)
+    const fitted = boundWritebackText('slack', fits)
+    expect(fitted.truncated).toBe(false)
     const over = boundWritebackText('slack', `${fits}🙂`)
     expect(over.truncated).toBe(true)
     expect(over.text.length).toBeLessThanOrEqual(40_000)

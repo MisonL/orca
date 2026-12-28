@@ -12,18 +12,23 @@
  * - dingtalk: robot group-message `msgParam`, 15,000 bytes (open.dingtalk.com the-robot-sends-a-group-message);
  *   the custom-robot page (open.dingtalk.com/document/development/custom-robots-send-group-messages) publishes
  *   a rate limit — 20 messages a minute — and no length at all. The webhook path sends a slightly larger
- *   wrapper, so the larger wrapper is measured against the same number — both paths then fit.
+ *   wrapper, so the larger wrapper is measured against the same number; the webhook path stays inside it
+ *   only if its own unpublished limit is at least 15,000 — assumed, not published.
  * - feishu: 230025 reads 「消息体长度超出限制。文本消息最大不能超过 150 KB」 and warns that heavy style tags
  *   make 消息体 larger than the request body (open.feishu.cn im-v1/message/create). This build sends plain
- *   text with no tags or template, so the posted request body is the counted thing; 150 KB is read as the
- *   smaller decimal 150,000 bytes. What is measured is the whole body the gateway posts
+ *   text with no tags or template, so the posted request body is taken as the counted thing — inferred
+ *   from that note, not yet confirmed on a live tenant; 150 KB is read as the smaller decimal 150,000
+ *   bytes. What is measured is the whole body the gateway posts
  *   (`{receive_id, msg_type:'text', content}` with `content` as an escaped JSON string), not the
  *   inner `{text}`: every quote and newline in the text is escaped once more inside `content`.
- * - slack: `chat.postMessage` recommends keeping `text` under 4,000 characters and **truncates past
- *   40,000** (docs.slack.dev/reference/methods/chat.postMessage; the response then carries
- *   `warning: message_truncated`). The page names the number without saying how a character is
- *   counted, so text is measured in UTF-16 code units — never fewer than code points, so the bound
- *   holds under either reading (a 40,000-emoji reply is 40,000 code points but 80,000 units).
+ * - slack: `chat.postMessage` says "limit the `text` field to 4,000 characters" (longer text may be split
+ *   into multiple messages of up to about 4,000 characters each) and "Slack will truncate messages
+ *   containing more than 40,000 characters", with a `message_truncated` warning in the response
+ *   (docs.slack.dev/reference/methods/chat.postMessage). The page names the number without saying how a
+ *   character is counted, so text is measured in UTF-16 code units — never fewer than code points or
+ *   graphemes, so the bound holds under any character-style reading (a 40,000-emoji reply is 40,000 code
+ *   points but 80,000 units). A UTF-8 byte reading is not covered (CJK is 3 bytes per unit) — the page
+ *   does not suggest one.
  *
  * What is counted is what the platform counts, or the larger thing when the platform's page is
  * silent about the wrapper or the counting rule: wecom bytes of the markdown content, dingtalk bytes
@@ -49,11 +54,13 @@ export const IM_WRITEBACK_BOUNDS: Record<ImSource, ImWritebackBound> = {
 const FEISHU_RECEIVE_ID_ALLOWANCE = 64
 
 /** The size the platform will count for `content` after the gateway wraps it for that platform —
- *  or, where the platform's page leaves the counting rule unstated, the larger of the readings. */
+ *  or, where the platform's page leaves the counting rule unstated, the largest of the character-style
+ *  readings (units are never below code points or graphemes; a UTF-8 byte reading is not covered). */
 const SIZE_OF: Record<ImSource, (content: string) => number> = {
   wecom: (content) => Buffer.byteLength(content, 'utf8'),
   // The webhook wrapper is larger than the robot `msgParam` (`{content}`) for the same text, so
-  // measuring it keeps both send paths inside the one published figure.
+  // measuring it keeps both send paths inside the one published figure, assuming the webhook's
+  // unpublished limit is no smaller.
   dingtalk: (content) =>
     Buffer.byteLength(JSON.stringify({ msgtype: 'text', text: { content } }), 'utf8'),
   feishu: (content) =>
@@ -65,8 +72,8 @@ const SIZE_OF: Record<ImSource, (content: string) => number> = {
       }),
       'utf8'
     ) + FEISHU_RECEIVE_ID_ALLOWANCE,
-  // UTF-16 code units: never fewer than code points, so the 40,000 figure holds whether Slack
-  // counts characters, code points or units.
+  // UTF-16 code units: never fewer than code points or graphemes, so the 40,000 figure holds
+  // whether Slack counts characters, code points or units; a byte reading is not covered.
   slack: (content) => content.length
 }
 
