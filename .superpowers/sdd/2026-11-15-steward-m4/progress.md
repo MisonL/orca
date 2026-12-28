@@ -4968,3 +4968,7 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 **验证**：只改注释与文档、逻辑零改动；宿主 `src/main/steward/triggers/im` 21 文件 167 通过、exit 0；本地 oxfmt/oxlint exit 0、`check-max-lines-ratchet` exit 0、changed-quality（base `33cbd77a4a`，1 改动文件，0 新发现）exit 0。
 
 **评审（一路，范围 `33cbd77a4a..bdb3277d52`，12-28）**：裁决「可合」，无 P0/P1/P2；P3×4 措辞级全部当场修：①「改法只动一个数字」漏了 `counts slack in UTF-16 code units…` 也会红（40,000 码元夹具）→ §7/§4.13/台账点明两条 slack 用例；②「由平台拆条」丢了「可能」→ 统一「可能由平台拆条（每条约 4,000 字符）」；③「仍挂的两项」易读成全部剩余 → 「仍挂的两条外部事实（其余 owner 项不变）」；④ 10,440 字节是 `--only-main-content` 正文大小（`--full-page` 14,146）→ 措辞改准，「两页都抓全」→「三张页面都抓全」。评审复抓三页与 Slack 页逐字核对属实，未复跑宿主/门禁（自报）。
+
+**delta 复核（同一路评审，范围 `bdb3277d52..e5f3e1069b`）**：四条 P3 全部「成立（已修好）」，无新引入；裁决「可合，P0–P3 视为清零」。
+
+**推送与对齐（12-28，批次一百一十）**：三笔提交 `cce66ca8f8`/`bdb3277d52`/`e5f3e1069b` 自远端原 tip `33cbd77a4a` 推上（ssh-over-443），`git ls-remote origin refs/heads/feat/steward-m4` 核到 `e5f3e1069b555673f4dc8151a0f7dd1f985ca403` 与 HEAD 同点，`main` 与 `refs/remotes/origin/feat/steward-m4` 对齐同点；工作树 clean。本条收口提交随后同推（推送后远端 tip 即本提交）。**未做（仍等 owner）**：盒子未部署（真机覆盖）；飞书 230025 贴界实测（测试机器人）；Q-M5-10 待拍板（不拍板维持 40,000）。
