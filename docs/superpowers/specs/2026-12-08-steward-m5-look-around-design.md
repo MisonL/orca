@@ -670,7 +670,7 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 
 **批次一百零八的独立评审（12-28，一路；范围 `b346a70b8e..1da23b07ed`）**：无 P0/P1，裁决「可合」（码元量法与二分的单调性成立、不劈代理对、改名用例能杀码点与字节两种变异）。P2 一条、P3 五条，处置在批次一百零九：
 
-- **P2 §9 与台账遗留 Slack 码点旧口径、§9 缺批次一百零八落点** → 批次一百零五评审条加作废注（见上），台账 4882/4883/4885/4894 同注，并补本条充当批次一百零八落点；未真机确认的两项（飞书 230025 数 content 还是整个 body；企微 20,480 页面正文重抓未抽出）仍列 owner 项。
+- **P2 §9 与台账遗留 Slack 码点旧口径、§9 缺批次一百零八落点** → 批次一百零五评审条加作废注（见上），台账 4882/4883/4885/4894 同注（delta 复评又指出 4868 这一处，批次一百零九 delta 修复同注），并补本条充当批次一百零八落点；未真机确认的两项——飞书 230025 数 content 还是整个 body（上一轮的 owner 项）、企微 20,480 的页面正文重抓未抽出（本轮评审的未覆盖项）——仍列 owner 项；钉钉「全页无长度数字」只算未发现反例。
 - **P3 Slack 引语两处意译不同样且冒用「」**（「截断」对「截并且」）→ §4.13 并作一处、附英文原句；复核另核出 `Messages with longer text may be split into multiple messages of up to about 4,000 characters each`（过长可能被拆条，用户可见）→ 补记，本仓不改此行为。
 - **P3 飞书「被计量的就是请求体」写成定论**（§9 仍列「未真机确认」owner 项）→ §4.13 与代码头注释改标「推断 / taken as ... not yet confirmed on a live tenant」。
 - **P3 钉钉「both paths then fit」是假设**（webhook 通路官方未给长度数字）→ §4.13 与代码注释改标假设（webhook 真实界 ≥15,000 未核）。
@@ -678,3 +678,8 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 - **P3 用例名主谓费解、变异注数错断言**：`never below the characters Slack names` 改名 `so the measure is never below the characters Slack names`；变异注改为点名 `expect(over.truncated).toBe(true)` / `expect(fitted.truncated).toBe(false)`；§5 A-M5-20 ① 同步。
 
 **批次一百零九（12-28，批次一百零八评审修复）**：只改注释、用例名与文档，逻辑零改动。宿主 im 目录 21 文件 167 通过（exit 0）；本地 oxfmt/oxlint/ratchet/changed-quality（base `b346a70b8e`，2 改动文件，0 新发现）全 exit 0。
+
+**批次一百零九的 delta 复评（同一路评审，范围 `1da23b07ed..8b527000ed`）**：六条发现全部判「已过时（已修好）」，无新 P0–P2、无新引入；残留两条 P3 措辞级，当场修掉：
+
+- 台账 4868（批次一百零五历史段的「slack 量码点字符数」）是第五处未注旧口径 → 同句加注「批次一百零六改 dingtalk 量 webhook 包装、feishu 量请求体，批次一百零八改 slack 按 UTF-16 码元，见下」。
+- 本条「未真机确认的两项…仍列 owner 项」用词不贴（企微 20,480 页面正文重抓未抽出是本轮评审的未覆盖项，不是上一轮的 owner 项）→ 分列「上一轮 owner 项」与「本轮未覆盖项」，并补钉钉「全页无长度数字」只算未发现反例。

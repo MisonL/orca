@@ -4865,7 +4865,7 @@ the-robot-sends-a-group-message；自定义机器人 webhook 页未给数，按�
 im-v1/message/create，错误码 230025）、Slack `chat.postMessage` text ≤ 40,000 字符。新模块
 `src/main/steward/triggers/im/im-writeback-bound.ts`：`IM_WRITEBACK_BOUNDS` 一表四值 + `boundWritebackText`，
 量法分平台（wecom 量 content 的 UTF-8 字节、dingtalk 量 `JSON.stringify({content})` 的字节、feishu 量 `{text}` 的字节、
-slack 量码点字符数），超限取「带标记仍放得下的最长前缀」，切口走 `sliceAtCodeUnitLimit`，标记写明原文/上限/「完整内容见 Orca 的管家视图」。
+slack 量码点字符数；**批次一百零六改 dingtalk 量 webhook 包装、feishu 量请求体，批次一百零八改 slack 按 UTF-16 码元，见下**），超限取「带标记仍放得下的最长前缀」，切口走 `sliceAtCodeUnitLimit`，标记写明原文/上限/「完整内容见 Orca 的管家视图」。
 `im-writeback.ts` 的 `sendThrough`：`isImSource` 判定提到取 adapter 之前，界在 `adapter.send` 前过，note
 （`im-writeback-truncated:<project>:<source>:<小时窗>`，`appendProjectEventOnce`）与 `console.info` 在**发送成功之后**才写。
 **不拒发**（写回是人要读的通知）、**不拆多条**（adapter 契约是单次 `send`）。
@@ -4945,3 +4945,5 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 - **P3 用例名与变异注**：Slack 用例改名 `counts slack in UTF-16 code units, so the measure is never below the characters Slack names`；断言拆成 `fitted`/`over` 两个变量，变异注点名 `expect(over.truncated).toBe(true)` / `expect(fitted.truncated).toBe(false)`；§5 A-M5-20 ① 同步新名。
 
 **验证**：只改注释、用例名与文档，逻辑零改动；宿主 im 目录 `21 文件 167 通过`、exit 0（全量 878/9015 不重跑）；本地 `oxfmt` exit 0、`oxlint` exit 0、`check-max-lines-ratchet` exit 0、`ORCA_CODE_QUALITY_BASE=b346a70b8e check-changed-code-quality` exit 0（2 改动文件，0 新发现）。
+
+**delta 复评（同一路评审，范围 `1da23b07ed..8b527000ed`）**：六条发现全部「已过时（已修好）」，无新 P0–P2、无新引入；残留两条 P3 措辞级当场修：台账 4868（历史段「slack 量码点字符数」未加注）补注；§9 批次一百零八记录「企微 20,480 页面正文重抓未抽出」改列「本轮未覆盖项」、与上一轮 owner 项（飞书 230025 未真机确认）分开。**清零。**
