@@ -7,11 +7,13 @@
  *
  * Each bound is the platform's own published outbound figure for the payload this build sends:
  * - wecom: `aibot_send_msg` markdown `content`, 20,480 bytes (developer.work.weixin.qq.com path/101463 and
- *   path/101138, both 「最长不超过 20480 个字节，必须是 utf8 编码」); that is the string the gateway sends
- *   verbatim (`wecom-sdk-gateway.ts`), so it is counted as is.
+ *   path/101138, both worded verbatim 「消息内容，最长不超过20480个字节，必须是utf8编码。」 — the full parameter
+ *   row was read from both pages on 12-28); that is the string the gateway sends verbatim
+ *   (`wecom-sdk-gateway.ts`), so it is counted as is.
  * - dingtalk: robot group-message `msgParam`, 15,000 bytes (open.dingtalk.com the-robot-sends-a-group-message);
  *   the custom-robot page (open.dingtalk.com/document/development/custom-robots-send-group-messages) publishes
- *   a rate limit — 20 messages a minute — and no length at all. The webhook path sends a slightly larger
+ *   a rate limit — 20 messages a minute — and no length at all, which was checked against that page's whole
+ *   body including its `text.content` parameter row (12-28). The webhook path sends a slightly larger
  *   wrapper, so the larger wrapper is measured against the same number; the webhook path stays inside it
  *   only if its own unpublished limit is at least 15,000 — assumed, not published.
  * - feishu: 230025 reads 「消息体长度超出限制。文本消息最大不能超过 150 KB」 and warns that heavy style tags
