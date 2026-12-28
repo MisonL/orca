@@ -25,7 +25,8 @@
  *   inner `{text}`: every quote and newline in the text is escaped once more inside `content`.
  * - slack: `chat.postMessage` says "limit the `text` field to 4,000 characters" (longer text may be split
  *   into multiple messages of up to about 4,000 characters each) and "Slack will truncate messages
- *   containing more than 40,000 characters", with a `message_truncated` warning in the response
+ *   containing more than 40,000 characters", with a `message_truncated` warning in the response that
+ *   `slack-sdk-gateway.ts` reads as a second signal (§4.13; the bound should make it unreachable)
  *   (docs.slack.dev/reference/methods/chat.postMessage). The page names the number without saying how a
  *   character is counted, so text is measured in UTF-16 code units — never fewer than code points or
  *   graphemes, so the bound holds under any character-style reading (a 40,000-emoji reply is 40,000 code

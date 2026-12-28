@@ -83,9 +83,40 @@ export async function createSlackSdkGateway(input: SlackSdkGatewayInput): Promis
       return handle
     },
     async sendText(channelId, text) {
-      await web.chat.postMessage({ channel: channelId, text })
+      await postTextWatchingTruncation((args) => web.chat.postMessage(args), channelId, text)
     }
   }
+}
+
+/**
+ * The send path itself: post one text and read the platform's warning off the response, so the
+ * warning is never visible only to whoever remembers to call the checker.
+ */
+export async function postTextWatchingTruncation(
+  post: (args: { channel: string; text: string }) => Promise<unknown>,
+  channelId: string,
+  text: string
+): Promise<boolean> {
+  return warnIfPlatformTruncated(channelId, await post({ channel: channelId, text }))
+}
+
+/**
+ * §4.13's second signal: the write-back bound is meant to make a platform cut unreachable, so a
+ * `warning: message_truncated` answer means the steward's counting was wrong and text was lost
+ * without the truncation marker. Returns whether it fired, so the boundary is pinned by a test.
+ */
+export function warnIfPlatformTruncated(channelId: string, response: unknown): boolean {
+  const warning =
+    typeof response === 'object' && response !== null && 'warning' in response
+      ? response.warning
+      : null
+  if (typeof warning !== 'string' || warning === '') {
+    return false
+  }
+  console.warn(
+    `[steward] Slack chat.postMessage answered with warning ${warning} for channel ${channelId} — the platform cut a reply the steward believed fit its bound.`
+  )
+  return true
 }
 
 export function toSlackInbound(event: SlackSdkEvent, body: SlackSdkBody): SlackInbound {

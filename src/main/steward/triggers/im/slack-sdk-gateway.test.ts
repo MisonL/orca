@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { toSlackInbound } from './slack-sdk-gateway'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  postTextWatchingTruncation,
+  toSlackInbound,
+  warnIfPlatformTruncated
+} from './slack-sdk-gateway'
 
 describe('toSlackInbound', () => {
   it('reads an app_mention payload', () => {
@@ -49,6 +53,48 @@ describe('toSlackInbound', () => {
   it('keeps missing fields empty instead of inventing values', () => {
     const inbound = toSlackInbound({ type: 'message' }, {})
     expect(inbound).toMatchObject({ teamId: '', userId: '', channelId: '', ts: '', text: '' })
+  })
+})
+
+describe('warnIfPlatformTruncated', () => {
+  it('fires only when Slack answers with a warning, and names the channel and the warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    expect(warnIfPlatformTruncated('C1', { ok: true, ts: '1.2' })).toBe(false)
+    expect(warnIfPlatformTruncated('C1', undefined)).toBe(false)
+    expect(warnIfPlatformTruncated('C1', { warning: '' })).toBe(false)
+    expect(warn).not.toHaveBeenCalled()
+    // Mutation: never read the response → a platform cut stays silent, text the steward believed
+    // it had bounded is lost without the marker, and nothing says so.
+    expect(warnIfPlatformTruncated('C1', { ok: true, warning: 'message_truncated' })).toBe(true)
+    expect(warn).toHaveBeenCalledTimes(1)
+    const line = String(warn.mock.calls[0]?.[0])
+    expect(line).toContain('message_truncated')
+    expect(line).toContain('C1')
+    warn.mockRestore()
+  })
+})
+
+describe('postTextWatchingTruncation', () => {
+  it('reads the warning on the send path and posts the text the caller gave it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const posted: { channel: string; text: string }[] = []
+    const fired = await postTextWatchingTruncation(
+      async (args) => {
+        posted.push(args)
+        return { ok: true, warning: 'message_truncated' }
+      },
+      'C1',
+      'hi'
+    )
+    expect(posted).toEqual([{ channel: 'C1', text: 'hi' }])
+    expect(fired).toBe(true)
+    expect(warn).toHaveBeenCalledTimes(1)
+    // Mutation: drop the warnIfPlatformTruncated call inside the helper (check the response and
+    // forget it) → fired turns false and the warning never reaches the log.
+    const clean = await postTextWatchingTruncation(async () => ({ ok: true }), 'C2', 'x')
+    expect(clean).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
   })
 })
 
