@@ -103,7 +103,8 @@ export async function postTextWatchingTruncation(
 /**
  * §4.13's second signal: the write-back bound is meant to make a platform cut unreachable, so a
  * `warning: message_truncated` answer means the steward's counting was wrong and text was lost
- * without the truncation marker. Returns whether it fired, so the boundary is pinned by a test.
+ * without the truncation marker. Any other warning is logged under its own name, neutral — only
+ * message_truncated may claim a cut. Returns whether it fired, so the boundary is pinned by a test.
  */
 export function warnIfPlatformTruncated(channelId: string, response: unknown): boolean {
   const warning =
@@ -114,7 +115,9 @@ export function warnIfPlatformTruncated(channelId: string, response: unknown): b
     return false
   }
   console.warn(
-    `[steward] Slack chat.postMessage answered with warning ${warning} for channel ${channelId} — the platform cut a reply the steward believed fit its bound.`
+    warning === 'message_truncated'
+      ? `[steward] Slack chat.postMessage answered with warning ${warning} for channel ${channelId} — the platform cut a reply the steward believed fit its bound.`
+      : `[steward] Slack chat.postMessage answered with warning ${warning} for channel ${channelId}.`
   )
   return true
 }

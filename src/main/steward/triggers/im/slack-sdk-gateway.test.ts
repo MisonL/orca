@@ -61,7 +61,9 @@ describe('warnIfPlatformTruncated', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     expect(warnIfPlatformTruncated('C1', { ok: true, ts: '1.2' })).toBe(false)
     expect(warnIfPlatformTruncated('C1', undefined)).toBe(false)
+    expect(warnIfPlatformTruncated('C1', null)).toBe(false)
     expect(warnIfPlatformTruncated('C1', { warning: '' })).toBe(false)
+    expect(warnIfPlatformTruncated('C1', { warning: 42 })).toBe(false)
     expect(warn).not.toHaveBeenCalled()
     // Mutation: never read the response → a platform cut stays silent, text the steward believed
     // it had bounded is lost without the marker, and nothing says so.
@@ -70,6 +72,16 @@ describe('warnIfPlatformTruncated', () => {
     const line = String(warn.mock.calls[0]?.[0])
     expect(line).toContain('message_truncated')
     expect(line).toContain('C1')
+    expect(line).toContain('cut')
+    warn.mockClear()
+    // Any other warning is logged under its own name and must not claim a cut.
+    // Mutation: drop the message_truncated condition → the neutral line says "cut" for a warning
+    // that is not about truncation.
+    expect(warnIfPlatformTruncated('C1', { ok: true, warning: 'superfluous_charset' })).toBe(true)
+    expect(warn).toHaveBeenCalledTimes(1)
+    const other = String(warn.mock.calls[0]?.[0])
+    expect(other).toContain('superfluous_charset')
+    expect(other).not.toContain('cut')
     warn.mockRestore()
   })
 })
