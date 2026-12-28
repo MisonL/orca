@@ -6,22 +6,28 @@
  * both sizes.
  *
  * Each bound is the platform's own published outbound figure for the payload this build sends:
- * - wecom: `aibot_send_msg` markdown `content`, 20,480 bytes (developer.work.weixin.qq.com path/101463);
- *   that is the string the gateway sends verbatim (`wecom-sdk-gateway.ts`), so it is counted as is.
+ * - wecom: `aibot_send_msg` markdown `content`, 20,480 bytes (developer.work.weixin.qq.com path/101463 and
+ *   path/101138, both 「最长不超过 20480 个字节，必须是 utf8 编码」); that is the string the gateway sends
+ *   verbatim (`wecom-sdk-gateway.ts`), so it is counted as is.
  * - dingtalk: robot group-message `msgParam`, 15,000 bytes (open.dingtalk.com the-robot-sends-a-group-message);
- *   the webhook path sends a slightly larger wrapper and publishes no figure of its own, so the
- *   larger wrapper is measured against the same number — both paths then fit.
- * - feishu: text message request body, 150 KB (open.feishu.cn im-v1/message/create, error 230025),
- *   read as the smaller decimal 150,000 bytes. What is measured is the whole body the gateway posts
+ *   the custom-robot page (open.dingtalk.com/document/development/custom-robots-send-group-messages) publishes
+ *   a rate limit — 20 messages a minute — and no length at all. The webhook path sends a slightly larger
+ *   wrapper, so the larger wrapper is measured against the same number — both paths then fit.
+ * - feishu: 230025 reads 「消息体长度超出限制。文本消息最大不能超过 150 KB」 and warns that heavy style tags
+ *   make 消息体 larger than the request body (open.feishu.cn im-v1/message/create). This build sends plain
+ *   text with no tags or template, so the posted request body is the counted thing; 150 KB is read as the
+ *   smaller decimal 150,000 bytes. What is measured is the whole body the gateway posts
  *   (`{receive_id, msg_type:'text', content}` with `content` as an escaped JSON string), not the
  *   inner `{text}`: every quote and newline in the text is escaped once more inside `content`.
- * - slack: `chat.postMessage` text, 40,000 characters (api.slack.com/methods/chat.postMessage).
- *   The page names the number without saying how a character is counted; these are counted as code
- *   points, which is the reading stable for astral text but is not confirmed against the platform.
+ * - slack: `chat.postMessage` recommends keeping `text` under 4,000 characters and **truncates past
+ *   40,000** (docs.slack.dev/reference/methods/chat.postMessage; the response then carries
+ *   `warning: message_truncated`). The page names the number without saying how a character is
+ *   counted, so text is measured in UTF-16 code units — never fewer than code points, so the bound
+ *   holds under either reading (a 40,000-emoji reply is 40,000 code points but 80,000 units).
  *
  * What is counted is what the platform counts, or the larger thing when the platform's page is
- * silent about the wrapper: wecom bytes of the markdown content, dingtalk bytes of the larger send
- * wrapper, feishu bytes of the request body, slack code points.
+ * silent about the wrapper or the counting rule: wecom bytes of the markdown content, dingtalk bytes
+ * of the larger send wrapper, feishu bytes of the request body, slack UTF-16 code units.
  */
 import { sliceAtCodeUnitLimit } from '../../../../shared/surrogate-safe-text-slice'
 import type { ImSource } from './im-types'
@@ -42,7 +48,8 @@ export const IM_WRITEBACK_BOUNDS: Record<ImSource, ImWritebackBound> = {
  *  reserves this many bytes of the body for it; the `receive_id` key and its quotes are counted. */
 const FEISHU_RECEIVE_ID_ALLOWANCE = 64
 
-/** The size the platform will count for `content` after the gateway wraps it for that platform. */
+/** The size the platform will count for `content` after the gateway wraps it for that platform —
+ *  or, where the platform's page leaves the counting rule unstated, the larger of the readings. */
 const SIZE_OF: Record<ImSource, (content: string) => number> = {
   wecom: (content) => Buffer.byteLength(content, 'utf8'),
   // The webhook wrapper is larger than the robot `msgParam` (`{content}`) for the same text, so
@@ -58,7 +65,9 @@ const SIZE_OF: Record<ImSource, (content: string) => number> = {
       }),
       'utf8'
     ) + FEISHU_RECEIVE_ID_ALLOWANCE,
-  slack: (content) => [...content].length
+  // UTF-16 code units: never fewer than code points, so the 40,000 figure holds whether Slack
+  // counts characters, code points or units.
+  slack: (content) => content.length
 }
 
 export type BoundedWriteback = {
