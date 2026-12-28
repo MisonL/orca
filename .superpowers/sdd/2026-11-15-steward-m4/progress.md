@@ -4950,4 +4950,19 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 
 **窄核对（同一路评审，范围 `8b527000ed..049455b969`）**：两处 P3 修到点上、记录未写歪；仅余一处尾句措辞残留（「仍列 owner 项」把本轮新增的未覆盖项也罩进去），按评审者给的措辞改成「分别登记为 owner 项与本轮未覆盖项」（`f4fb636483`）。评审者裁决「可合，P0–P3 视为清零」。
 
-**推送与对齐（12-28，批次一百零八至一百零九）**：六笔提交 `d4fbca905a`/`1da23b07ed`/`3e39caf935`/`8b527000ed`/`049455b969`/`f4fb636483` 自远端原 tip `b346a70b8e` 一次推上，走 ssh-over-443（HTTPS 直推在这台机器挂死的老问题）；`git ls-remote origin refs/heads/feat/steward-m4` 核到 `f4fb636483e91db60ce45c291b042fedbf8754be`、与 HEAD 同点，本地 `main` 快进同点，`refs/remotes/origin/feat/steward-m4` 按 ls-remote 的值对齐；工作树 clean。本条收口提交随后同推——推送后远端 tip 即本提交。**未做（仍等 owner）**：盒子未部署 → `cost-unavailable` 落账、出站写回界、A-M5-16 ④ 的真机覆盖；飞书 230025 贴界实测（要飞书测试机器人）；企微 20,480 的页面正文本轮重抓未抽出（只算未发现反例）。
+**推送与对齐（12-28，批次一百零八至一百零九）**：六笔提交 `d4fbca905a`/`1da23b07ed`/`3e39caf935`/`8b527000ed`/`049455b969`/`f4fb636483` 自远端原 tip `b346a70b8e` 一次推上，走 ssh-over-443（HTTPS 直推在这台机器挂死的老问题）；`git ls-remote origin refs/heads/feat/steward-m4` 核到 `f4fb636483e91db60ce45c291b042fedbf8754be`、与 HEAD 同点，本地 `main` 快进同点，`refs/remotes/origin/feat/steward-m4` 按 ls-remote 的值对齐；工作树 clean。本条收口提交随后同推——推送后远端 tip 即本提交。**未做（仍等 owner）**：盒子未部署 → `cost-unavailable` 落账、出站写回界、A-M5-16 ④ 的真机覆盖；飞书 230025 贴界实测（要飞书测试机器人）；企微 20,480 的页面正文本轮重抓未抽出（只算未发现反例）——**此项已在批次一百一十收，见下**。
+
+### 批次一百一十 · 两条外部未核项抓全收口，登记 Q-M5-10（12-28）
+
+**动因**：批次一百零八至一百零九的评审留了两条我自己没核到的外部事实——企微 path/101138 正文没抽出来（引语只是转述）、钉钉自定义机器人页只抽到约 9 KB（「全页无长度数字」只算未发现反例）。
+
+**做法**：改用 firecrawl（`--only-main-content`）抓 JS 渲染后的正文，两页都抓全：
+
+- `developer.work.weixin.qq.com/document/path/101138`（智能机器人·主动回复消息）第 83 行、`path/101463` 第 701 行，参数行逐字同为「`markdown.content` | String | 是 | 消息内容，最长不超过20480个字节，必须是utf8编码。」→ 双源成立，§4.13 与 `im-writeback-bound.ts` 头注释的引语由我的意译改成原文逐字。
+- `open.dingtalk.com/document/orgapp/custom-robots-send-group-messages` 整页 10,440 字节，含 `text.content`（示例值「钉钉，让进步发生」）等参数行；全文只有第 17 行「每个机器人每分钟最多发送20条消息到群里，如果超过20条，会限流10分钟。」，**没有任何长度数字** → 「未发现反例」升级为「整页核过无」。
+
+**仍挂的两项**：飞书 230025 数 `content` 还是整个 body（要真机/测试机器人）；钉钉 webhook 通路自己的界官方未公布（按 15,000 罩住属假设）。
+
+**新登记 Q-M5-10**：Slack 取硬界 40,000 还是官方建议值 4,000。本批按硬界收（超 4,000 由平台拆条、内容不丢），理由与改法写在 §7；owner 若要「一条读完」，只动 `IM_WRITEBACK_BOUNDS.slack.limit` 一个数字加该用例界值。
+
+**验证**：只改注释与文档、逻辑零改动；宿主 `src/main/steward/triggers/im` 21 文件 167 通过、exit 0；本地 oxfmt/oxlint exit 0、`check-max-lines-ratchet` exit 0、changed-quality（base `33cbd77a4a`，1 改动文件，0 新发现）exit 0。

@@ -345,10 +345,11 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - **事实**：Q-M5-7 给进来的消息上了界（§7），但管家写回去的那条没有任何界。`im-writeback.ts` 的 `sendThrough` 把文本原样交给
   `adapter.send`；超过平台上限时由平台截或拒（企微对出站 text 明写「超过将截断」），人读到的是断句、账本里没有痕迹——正是 §4.10 不许的静默。
   覆盖面核对（12-27）：`src/main/steward/triggers` 下非测试代码只有 `im-writeback.ts` 这一处 `adapter.send`，界挂在这一个出口即全覆盖。
-  官方**出站**界按本仓实际发的载荷取（12-28 逐一回原页复核）：企微 `aibot_send_msg` markdown `content` ≤ 20,480 字节
-  （path/101463 与 path/101138 同写「最长不超过 20480 个字节，必须是 utf8 编码」）；
+  官方**出站**界按本仓实际发的载荷取（12-28 逐一回原页复核；企微两页与钉钉那页的**正文**同日用 firecrawl 抓全，见 §9 批次一百一十）：
+  企微 `aibot_send_msg` markdown `content` ≤ 20,480 字节
+  （path/101463 与 path/101138 的参数行逐字同写「消息内容，最长不超过20480个字节，必须是utf8编码。」）；
   钉钉群机器人 `msgParam` ≤ 15,000 字节（open.dingtalk.com the-robot-sends-a-group-message；自定义机器人页
-  custom-robots-send-group-messages 只公布频率限制（每分钟 20 条）、**全页没有长度数字**——用同一界罩住 webhook 通路是**假设**：
+  custom-robots-send-group-messages 整页连 `text.content` 参数行一起核过（12-28）：只有频率限制（每分钟 20 条、超过限流 10 分钟）、**没有任何长度数字**——用同一界罩住 webhook 通路是**假设**：
   该通路自己的界官方未公布，只有它 ≥15,000 才成立）；
   飞书 230025 原文「消息体长度超出限制。文本消息最大不能超过 150 KB」并提醒「大量样式标签会让实际消息体长度大于传入的请求体」——
   本仓发纯 text（无标签、无模板），**推断**被计量的就是请求体（论据是 230025 的 note；仍未真机确认，见 §9 批次一百零五 P2 条）；Slack `chat.postMessage` 页原文 `limit the text field to 4,000 characters`、`Slack will truncate messages containing more than 40,000 characters`（响应带 `message_truncated` 警告）、`Messages with longer text may be split into multiple messages of up to about 4,000 characters each`（意译：超过约 4,000 可能被平台拆条，用户可见；本仓不改此行为）（docs.slack.dev/reference/methods/chat.postMessage，12-28 回原页复核）。
@@ -370,6 +371,8 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   `sendThrough` 把 `isImSource(source)` 的判定提到取 adapter 之前，非 IM 来源走原 `skip(no-writeback-channel)`、不经过界。
   **不选拒发**：写回是人要读的通知，拒发等于没通知；**不选拆多条发**：adapter 的契约是单次 `send(target, text)`，
   拆条要动四家适配器与到达顺序的语义，留作将来。代价（接受）：标记本身几十字节、算在界内；平台若改数字，只改这一张表。
+  Slack 的 4,000 是该页「For best results」的**建议**而非硬界（硬界是 40,000）：本仓按硬界截；写回超过约 4,000 时
+  平台可能自行拆条，拆条不丢内容、本仓不拦——是否改按建议值收（只动 `IM_WRITEBACK_BOUNDS.slack.limit` 一处）登记为 Q-M5-10。
 
 ### 4.14 `cost-unavailable` 的读出口（D-M5-17，批次一百零五）
 
@@ -556,6 +559,10 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
   **已登记的缺口**：`costUnavailable()` 目前只有测试读它，IPC/CLI/UI 都没有出口——人现在仍要直连 sqlite 才看得到这一行。
   要么补一个读出口（下批与 §6 的 CLI 出口一并考虑），要么把它当成「日志的持久副本」看待，别写成已经可见。
   **批次一百零五已补 CLI 读出口（§4.14 D-M5-17）**：`orca steward ledger list` 的 `unpriced:` 行与 `--json` 的 `costUnavailable` 字段；IPC/UI 仍无出口。
+- Q-M5-10 Slack 出站取硬界还是建议值（12-28 批次一百一十登记）：官方页同时写 `limit the text field to 4,000 characters`（同句冠着 "For best results"）
+  与 `Slack will truncate messages containing more than 40,000 characters`，另写过长文本「可能被拆成多条、每条约 4,000 字符」。本批按**硬界 40,000 码元**收：
+  写回是人要读的通知，超 4,000 由平台自己拆条（内容不丢，只是变成多条），按建议值收会让长回复的后半只在「管家视图」才看得见。
+  若 owner 认为「一条读完」重于「少几条消息」，改法只是 `IM_WRITEBACK_BOUNDS.slack.limit` 一个数字加那条用例的界值，不动切法。**不拍板则维持 40,000**。
 
 ## 8. 留给实现者的判断
 
@@ -670,7 +677,7 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 
 **批次一百零八的独立评审（12-28，一路；范围 `b346a70b8e..1da23b07ed`）**：无 P0/P1，裁决「可合」（码元量法与二分的单调性成立、不劈代理对、改名用例能杀码点与字节两种变异）。P2 一条、P3 五条，处置在批次一百零九：
 
-- **P2 §9 与台账遗留 Slack 码点旧口径、§9 缺批次一百零八落点** → 批次一百零五评审条加作废注（见上），台账 4882/4883/4885/4894 同注（delta 复评又指出 4868 这一处，批次一百零九 delta 修复同注），并补本条充当批次一百零八落点；未真机确认的两项——飞书 230025 数 content 还是整个 body（上一轮的 owner 项）、企微 20,480 的页面正文重抓未抽出（本轮评审的未覆盖项）——分别登记为 owner 项与本轮未覆盖项；钉钉「全页无长度数字」只算未发现反例。
+- **P2 §9 与台账遗留 Slack 码点旧口径、§9 缺批次一百零八落点** → 批次一百零五评审条加作废注（见上），台账 4882/4883/4885/4894 同注（delta 复评又指出 4868 这一处，批次一百零九 delta 修复同注），并补本条充当批次一百零八落点；未真机确认的两项——飞书 230025 数 content 还是整个 body（上一轮的 owner 项）、企微 20,480 的页面正文重抓未抽出（本轮评审的未覆盖项）——分别登记为 owner 项与本轮未覆盖项；钉钉「全页无长度数字」只算未发现反例。（**12-28 批次一百一十**：企微 path/101138 与 path/101463 两页正文用 firecrawl 抓全，参数行逐字「消息内容，最长不超过20480个字节，必须是utf8编码。」——该未覆盖项已收；钉钉那页也连 `text.content` 参数行一起抓全，仍是没有任何长度数字；飞书 230025 仍等真机。）
 - **P3 Slack 引语两处意译不同样且冒用「」**（「截断」对「截并且」）→ §4.13 并作一处、附英文原句；复核另核出 `Messages with longer text may be split into multiple messages of up to about 4,000 characters each`（过长可能被拆条，用户可见）→ 补记，本仓不改此行为。
 - **P3 飞书「被计量的就是请求体」写成定论**（§9 仍列「未真机确认」owner 项）→ §4.13 与代码头注释改标「推断 / taken as ... not yet confirmed on a live tenant」。
 - **P3 钉钉「both paths then fit」是假设**（webhook 通路官方未给长度数字）→ §4.13 与代码注释改标假设（webhook 真实界 ≥15,000 未核）。
@@ -685,3 +692,5 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
 - 本条「未真机确认的两项…仍列 owner 项」用词不贴（企微 20,480 页面正文重抓未抽出是本轮评审的未覆盖项，不是上一轮的 owner 项）→ 分列「上一轮 owner 项」与「本轮未覆盖项」，并补钉钉「全页无长度数字」只算未发现反例。
 
 随后的窄核对（同一路评审，范围 `8b527000ed..049455b969`）确认两处修到点上、记录未写歪，只余本条尾句「仍列 owner 项」把本轮新增项罩了进去 → 按评审者给的措辞改为「分别登记为 owner 项与本轮未覆盖项」（`f4fb636483`）。评审者裁决：**可合，P0–P3 视为清零**。
+
+**批次一百一十（12-28，复核收口）**：把批次一百零八评审留下的两条外部未核项用 firecrawl 渲染抓全关闭——企微 path/101138（主动回复消息）与 path/101463 的参数行逐字都是「消息内容，最长不超过20480个字节，必须是utf8编码。」（§4.13 与 `im-writeback-bound.ts` 头注释的引语由意译改为原文）；钉钉 custom-robots-send-group-messages 整页（含 `text.content` 参数行，10,440 字节）重抓确认只有「每分钟 20 条、超过限流 10 分钟」、没有任何长度数字。仍挂着的两项：飞书 230025 数 content 还是整个 body（等真机）、钉钉 webhook 通路自己的界（官方未公布，假设）。同批登记 Q-M5-10（Slack 取硬界 40,000 还是建议值 4,000）。只改注释与文档，逻辑零改动。
