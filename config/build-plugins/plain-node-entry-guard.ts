@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { isBuiltin } from 'node:module'
 import { join } from 'node:path'
 import {
+  PLUGIN_CLI_ENTRY_NAMES,
   PROFILE_STATE_CLI_ENTRY_NAMES,
   STEWARD_CLI_ENTRY_NAMES
 } from './cli-main-extra-entry-names'
@@ -29,7 +30,8 @@ export const CLI_MAIN_ENTRY_NAMES = [
   'persistence/profile-state/legacy-json/profile-state-export-path',
   'persistence/profile-state/legacy-json/profile-state-recovery',
   'startup/http1-compatibility-marker',
-  ...STEWARD_CLI_ENTRY_NAMES
+  ...STEWARD_CLI_ENTRY_NAMES,
+  ...PLUGIN_CLI_ENTRY_NAMES
 ] as const
 
 // Plain-Node processes and CLI modules cannot load Electron's API.

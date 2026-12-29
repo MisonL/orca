@@ -15,6 +15,7 @@ export const PROFILE_STATE_CLI_ENTRY_NAMES = [
 // `orca steward` handlers require these main-process modules at runtime.
 export const STEWARD_CLI_ENTRY_NAMES = [
   'ledger/store',
+  'ledger/store-suggestions',
   'ledger/open-ledger-readonly',
   'ledger/open-ledger',
   'ledger/record-launch',
@@ -24,3 +25,7 @@ export const STEWARD_CLI_ENTRY_NAMES = [
   'router/ruleset-versions',
   'router/evidence'
 ].map((module) => `steward/${module}`)
+
+// The plugin-authoring handler requires this checker by path; registering it keeps the emitted file
+// a build contract instead of an accident of main's own graph reaching it today.
+export const PLUGIN_CLI_ENTRY_NAMES = ['plugins/testing/plugin-editor-static-check']
