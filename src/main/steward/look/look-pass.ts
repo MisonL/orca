@@ -229,15 +229,17 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
     if (judgedAlready(store, run, state?.lastClassifiedRunId ?? null)) {
       continue
     }
-    if (barrierHolds(store, run.id, now)) {
+    if (isExemptEnding(store, run.id)) {
+      // A deferral the router itself recorded (host at its cap, admission deferred): nothing ran,
+      // so nothing counts — and never moving the latch keeps the order for the runs that did. It is
+      // tested ahead of the barrier because such a run never owes a settlement row at all, and the
+      // barrier's wait would otherwise park every younger run behind it forever.
+      continue
+    }
+    if (barrierHolds(store, run, now)) {
       // Younger runs wait behind the older one: the latch is a single slot, and judging out of
       // order would let an older run be counted twice once its barrier clears.
       break
-    }
-    if (isExemptEnding(store, run.id)) {
-      // A deferral the router itself recorded (host at its cap, admission deferred): nothing ran,
-      // so nothing counts — and never moving the latch keeps the order for the runs that did.
-      continue
     }
     const result = store.recordLookClassification({
       projectId: run.projectId,
@@ -349,12 +351,24 @@ function judgedAlready(
  * stalled-claim age, its settlement may simply not have landed yet — the acceptance call runs up to
  * 120s after the run ends. Only a claim old enough to be dead (`STALLED_CLAIM_MINUTES`, the same
  * age boot's stalled-claim report uses) releases the classifier.
+ *
+ * A settlement in flight *before its first row exists* holds the barrier too: the awake cap fires on
+ * the same minute tick this pass runs on, so the pass can read a fresh terminal run while acceptance
+ * is still running (12-30 run `b875b4f6`: terminal 00:30:29.346, `evidence-passed` 00:31:00.408).
+ * Judging inside that window counts a passed look as a failure and burns the latch, so a missing
+ * outcome row means "no verdict yet" until the same age has passed. Exempt endings are filtered by
+ * the caller: they never owe a row, and waiting on one would park the queue behind it.
  */
-function barrierHolds(store: LedgerStore, runId: string, now: number): boolean {
+function barrierHolds(store: LedgerStore, run: StewardRunSummary, now: number): boolean {
   const cutoff = now - STALLED_CLAIM_MINUTES * 60_000
-  return store
-    .listDecisions({ runId })
-    .some((decision) => decision.stage === 'pending' && decision.at > cutoff)
+  if (
+    store
+      .listDecisions({ runId: run.id })
+      .some((decision) => decision.stage === 'pending' && decision.at > cutoff)
+  ) {
+    return true
+  }
+  return store.getOutcome(run.id) === null && (run.endedAt ?? run.startedAt) > cutoff
 }
 
 /** Endings that are not the look's failure (design §4.6's 不动 row). */

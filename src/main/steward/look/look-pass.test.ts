@@ -461,6 +461,8 @@ describe('look pass', () => {
     try {
       for (let i = 0; i < 10; i++) {
         run(store, `failure:${i}`, 'failed')
+        // Every real ending carries its settlement row; an unsettled one is deferred, not judged.
+        outcome(store, `failure:${i}`, 'failed')
         await runLookPassOnce(input)
       }
       await runLookPassOnce(input)
@@ -500,6 +502,40 @@ describe('look pass', () => {
     })
   })
 
+  it('defers a cap-killed look whose outcome row has not landed, without burning the latch', async () => {
+    const store = makeStore()
+    project(store)
+    // The machine's shape (12-30 run `b875b4f6`): the awake cap fires on the same minute tick the pass
+    // runs on, and acceptance finishes ~31s later — during that window there is no decision row *and*
+    // no outcome row, so the pending-decision barrier above cannot see the in-flight settlement.
+    run(store, 'killed', 'failed')
+    const { input } = inputFor(store)
+    vi.setSystemTime(NOW + 1000)
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({ failureStreak: 0, lastClassifiedRunId: null })
+    outcome(store, 'killed', 'evidence-passed')
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({
+      failureStreak: 0,
+      lastClassifiedRunId: 'killed'
+    })
+  })
+
+  it('counts a terminal look with no outcome row once it outlives the stalled-claim age', async () => {
+    const store = makeStore()
+    project(store)
+    // The deferral must stay bounded: a run that never settles at all is still a failure, or a broken
+    // settlement would keep the classifier from ever judging the queue's oldest run.
+    run(store, 'ghost', 'failed')
+    const { input } = inputFor(store)
+    vi.setSystemTime(NOW + 10 * MINUTE + 1000)
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({
+      failureStreak: 1,
+      lastClassifiedRunId: 'ghost'
+    })
+  })
+
   it('counts a stalled acceptance once at ten minutes, never replays older classified runs', async () => {
     const store = makeStore()
     project(store)
@@ -531,7 +567,9 @@ describe('look pass', () => {
     await runLookPassOnce(input)
     await runLookPassOnce(input)
     expect(store.getRun('timeout')?.state).toBe('failed')
-    expect(store.getLookState('p1')?.failureStreak).toBe(1)
+    // The kill and the pass share the tick, so settlement has not landed here: the streak waits for
+    // the outcome row instead of latching a verdict the acceptance call is about to overturn.
+    expect(store.getLookState('p1')?.failureStreak).toBe(0)
     expect(store.listProjectEvents('p1')).toMatchObject([
       { kind: 'note', dedupeKey: 'look-timeout:timeout' }
     ])
@@ -600,6 +638,9 @@ describe('look pass', () => {
     const { input, submitted } = inputFor(store)
     for (let i = 0; i < 10; i++) {
       run(store, `failure:${i}`, 'failed')
+      // The machine always settles a run it ends (12-29/12-30 rows); a pass that never saw the row
+      // defers instead of counting, so the fixture has to write it.
+      outcome(store, `failure:${i}`, 'failed')
       await runLookPassOnce(input)
     }
     await runLookPassOnce(input)
@@ -650,6 +691,7 @@ describe('look pass', () => {
       at: NOW
     })
     run(store, 'next', 'failed')
+    outcome(store, 'next', 'failed')
     const { input } = inputFor(store)
     await runLookPassOnce(input)
     await runLookPassOnce(input)
