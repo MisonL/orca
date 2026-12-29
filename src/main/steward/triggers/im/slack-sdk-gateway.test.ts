@@ -57,7 +57,7 @@ describe('toSlackInbound', () => {
 })
 
 describe('warnIfPlatformTruncated', () => {
-  it('fires only when Slack answers with a warning, and names the channel and the warning', () => {
+  it('logs any Slack warning, but only message_truncated counts as a platform cut', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     expect(warnIfPlatformTruncated('C1', { ok: true, ts: '1.2' })).toBe(false)
     expect(warnIfPlatformTruncated('C1', undefined)).toBe(false)
@@ -74,10 +74,11 @@ describe('warnIfPlatformTruncated', () => {
     expect(line).toContain('C1')
     expect(line).toContain('cut')
     warn.mockClear()
-    // Any other warning is logged under its own name and must not claim a cut.
-    // Mutation: drop the message_truncated condition → the neutral line says "cut" for a warning
-    // that is not about truncation.
-    expect(warnIfPlatformTruncated('C1', { ok: true, warning: 'superfluous_charset' })).toBe(true)
+    // Any other warning is logged under its own name, and is not a cut: this boolean is what the
+    // write-back layer turns into a ledger note, so a charset warning must not file a truncation.
+    // Mutation: return true for any non-empty warning → the platform never cut anything and the
+    // handover gets a note claiming it did.
+    expect(warnIfPlatformTruncated('C1', { ok: true, warning: 'superfluous_charset' })).toBe(false)
     expect(warn).toHaveBeenCalledTimes(1)
     const other = String(warn.mock.calls[0]?.[0])
     expect(other).toContain('superfluous_charset')

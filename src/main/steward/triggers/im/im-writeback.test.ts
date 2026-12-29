@@ -569,4 +569,32 @@ describe('the outbound write-back bound (D-M5-16)', () => {
     expect(cutNotes(silent)).toBe(0)
     expect(cutNotes(clean)).toBe(0)
   })
+
+  it('merges platform-cut notes per source and window, so an outage is one row not a flood', async () => {
+    const store = makeStore()
+    const send = vi.fn(async () => ({ platformTruncated: true }))
+    const cutNotes = (): number =>
+      store
+        .listProjectEvents('p1')
+        .filter((event) => event.dedupeKey?.startsWith('im-platform-cut') === true).length
+    await writeBackScheduleNotice(
+      { store, adapters: () => ({ canReceive: false, send }), now: () => NOW },
+      { projectId: 'p1', externalId: 'schedule:s1:1', text: 'first', target: WECOM_CHAT }
+    )
+    // NOW sits 80 s into its window, so the second call is a later write-back in the same one.
+    // Mutation: key the note per write-back instead of per window → the first expect goes red, two
+    // rows for one outage.
+    await writeBackScheduleNotice(
+      { store, adapters: () => ({ canReceive: false, send }), now: () => NOW + 1_000 },
+      { projectId: 'p1', externalId: 'schedule:s2:1', text: 'second', target: WECOM_CHAT }
+    )
+    expect(cutNotes()).toBe(1)
+    // Mutation: drop the window from the key → the second expect goes red, a cut a day later is
+    // silent because the outage already filed its one row.
+    await writeBackScheduleNotice(
+      { store, adapters: () => ({ canReceive: false, send }), now: () => NOW + 3_600_000 },
+      { projectId: 'p1', externalId: 'schedule:s3:1', text: 'third', target: WECOM_CHAT }
+    )
+    expect(cutNotes()).toBe(2)
+  })
 })
