@@ -4914,9 +4914,9 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 
 验证：批次一百零七改了 3 个 `src/main` 文件（bound.ts、bound.test.ts、im-writeback.test.ts）——宿主 `pnpm test src/main/steward/triggers/im` 21 文件 167 通过；`pnpm tc:node` / `tc:cli` 均绿（见上）；本地 oxlint/oxfmt exit 0。全量套件在最终树上再跑一遍的数字记在收口行。
 
-**批次一百零五至一百零七收口（12-28）**：最终树在宿主再跑一遍全量 `src/main/steward` + `src/cli` + `src/main/ipc` = **878 文件 9015 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`、`tcnode_exit=0`；`pnpm tc:cli` → `✓ No type errors in 4,174 files`、`tccli_exit=0`。本地 `check-max-lines-ratchet` exit 0、changed-quality（base `0a9697a989`）exit 0、`oxlint`/`oxfmt --check` exit 0。三批提交：批次一百零五 `3fab752952`（代码）+ `6af8f771a4`（稿/台账）、批次一百零六 `97d3dce642` + `0a9697a989`、批次一百零七（本批）。P0~P3 清零：批次一百零五两路评审的 P2×3 + P3×7 在批次一百零六修，delta 复评的两路新 P3×5（A 三、B 二）在批次一百零七修，无未采纳项；仍挂着的只有需要 owner 动作的真机项（盒子未部署 → `cost-unavailable` 与写回界的真机覆盖、飞书 230025 到底数 content 还是整 body 的一次贴界实测）。
+**批次一百零五至一百零七收口（12-28）**：最终树在宿主再跑一遍全量 `src/main/steward` + `src/cli` + `src/main/ipc` = **878 文件 9015 通过 / 23 跳过（3 文件 skipped）**、`suite_exit=0`；`pnpm tc:node` → `✓ No type errors in 19,925 files`、`tcnode_exit=0`；`pnpm tc:cli` → `✓ No type errors in 4,174 files`、`tccli_exit=0`。本地 `check-max-lines-ratchet` exit 0、changed-quality（base `0a9697a989`）exit 0、`oxlint`/`oxfmt --check` exit 0。三批提交：批次一百零五 `3fab752952`（代码）+ `6af8f771a4`（稿/台账）、批次一百零六 `97d3dce642` + `0a9697a989`、批次一百零七（本批）。P0~P3 清零：批次一百零五两路评审的 P2×3 + P3×7 在批次一百零六修，delta 复评的两路新 P3×5（A 三、B 二）在批次一百零七修，无未采纳项；仍挂着的只有需要 owner 动作的真机项（盒子未部署 → `cost-unavailable` 与写回界的真机覆盖、飞书 230025 到底数 content 还是整 body 的一次贴界实测）。（**12-29 作废注**：盒子当日已部署 `deploy-20261229`，`cost-unavailable` 落账已有真机证据；飞书那条改为官方明文收口、不再需要贴界实测。本句为当时记录。）
 
-**推送与对齐（12-28）**：批次一百零五至一百零七六笔提交 `3fab752952`/`6af8f771a4`/`97d3dce642`/`0a9697a989`/`4f8f063af1`/`8370dfe214` 一次推上去，仍走 ssh-over-443（`git push --progress ssh://git@ssh.github.com:443/MisonL/orca.git feat/steward-m4:feat/steward-m4`，HTTPS 直推在这台机器挂死的老问题），远端核到 `refs/heads/feat/steward-m4` = `8370dfe214e9a2f98443983770b749cc0e1649b3`（与 HEAD 同点），本地 `main` 快进到同点，`refs/remotes/origin/feat/steward-m4` 按 ls-remote 的值对齐。工作树 clean。宿主上我留下的两处垃圾已收：`tmp-sync/`（多源 scp 建的目录）与误落 `src/cli/handlers/im-writeback.ts` 的一份副本（它让 `pnpm tc:cli` 报 5 条 TS2307）。**未做**：盒子仍未部署 → `cost-unavailable` 落账与出站写回界的真机覆盖、飞书 230025 究竟数 `content` 还是整个 body 的贴界实测，都还等 owner 动作。
+**推送与对齐（12-28）**：批次一百零五至一百零七六笔提交 `3fab752952`/`6af8f771a4`/`97d3dce642`/`0a9697a989`/`4f8f063af1`/`8370dfe214` 一次推上去，仍走 ssh-over-443（`git push --progress ssh://git@ssh.github.com:443/MisonL/orca.git feat/steward-m4:feat/steward-m4`，HTTPS 直推在这台机器挂死的老问题），远端核到 `refs/heads/feat/steward-m4` = `8370dfe214e9a2f98443983770b749cc0e1649b3`（与 HEAD 同点），本地 `main` 快进到同点，`refs/remotes/origin/feat/steward-m4` 按 ls-remote 的值对齐。工作树 clean。宿主上我留下的两处垃圾已收：`tmp-sync/`（多源 scp 建的目录）与误落 `src/cli/handlers/im-writeback.ts` 的一份副本（它让 `pnpm tc:cli` 报 5 条 TS2307）。**未做**：盒子仍未部署 → `cost-unavailable` 落账与出站写回界的真机覆盖、飞书 230025 究竟数 `content` 还是整个 body 的贴界实测，都还等 owner 动作。（**12-29 作废注**：同上一条——已部署，`cost-unavailable` 落账真机已过；飞书由 create 页 Note 明文收口。出站写回界的真机发送仍挂，理由见部署节。）
 
 ### 批次一百零八 · 出站界四家官方页逐一回原页复核，Slack 改为按 UTF-16 码元（12-28）
 
@@ -4950,7 +4950,7 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 
 **窄核对（同一路评审，范围 `8b527000ed..049455b969`）**：两处 P3 修到点上、记录未写歪；仅余一处尾句措辞残留（「仍列 owner 项」把本轮新增的未覆盖项也罩进去），按评审者给的措辞改成「分别登记为 owner 项与本轮未覆盖项」（`f4fb636483`）。评审者裁决「可合，P0–P3 视为清零」。
 
-**推送与对齐（12-28，批次一百零八至一百零九）**：六笔提交 `d4fbca905a`/`1da23b07ed`/`3e39caf935`/`8b527000ed`/`049455b969`/`f4fb636483` 自远端原 tip `b346a70b8e` 一次推上，走 ssh-over-443（HTTPS 直推在这台机器挂死的老问题）；`git ls-remote origin refs/heads/feat/steward-m4` 核到 `f4fb636483e91db60ce45c291b042fedbf8754be`、与 HEAD 同点，本地 `main` 快进同点，`refs/remotes/origin/feat/steward-m4` 按 ls-remote 的值对齐；工作树 clean。本条收口提交随后同推——推送后远端 tip 即本提交。**未做（仍等 owner）**：盒子未部署 → `cost-unavailable` 落账、出站写回界、A-M5-16 ④ 的真机覆盖；飞书 230025 贴界实测（要飞书测试机器人）；企微 20,480 的页面正文本轮重抓未抽出（只算未发现反例）——**此项已在批次一百一十收，见下**。
+**推送与对齐（12-28，批次一百零八至一百零九）**：六笔提交 `d4fbca905a`/`1da23b07ed`/`3e39caf935`/`8b527000ed`/`049455b969`/`f4fb636483` 自远端原 tip `b346a70b8e` 一次推上，走 ssh-over-443（HTTPS 直推在这台机器挂死的老问题）；`git ls-remote origin refs/heads/feat/steward-m4` 核到 `f4fb636483e91db60ce45c291b042fedbf8754be`、与 HEAD 同点，本地 `main` 快进同点，`refs/remotes/origin/feat/steward-m4` 按 ls-remote 的值对齐；工作树 clean。本条收口提交随后同推——推送后远端 tip 即本提交。**未做（仍等 owner）**：盒子未部署 → `cost-unavailable` 落账、出站写回界、A-M5-16 ④ 的真机覆盖；飞书 230025 贴界实测（要飞书测试机器人）；企微 20,480 的页面正文本轮重抓未抽出（只算未发现反例）——**此项已在批次一百一十收，见下**。（**12-29 作废注**：本条另两项也已收——盒子当日部署、`cost-unavailable` 落账有真机证据；飞书 230025 的计量对象改由官方明文收口，不再要测试机器人。A-M5-16 ④ 的真机复跑仍挂，且**必须在重建 `out/cli` 之后的槽做**，理由见部署节「顺带挖出一个真问题」。）
 
 ### 批次一百一十 · 两条外部未核项抓全收口，登记 Q-M5-10（12-28）
 
@@ -4961,7 +4961,7 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 - `developer.work.weixin.qq.com/document/path/101138`（智能机器人·主动回复消息）第 83 行、`path/101463` 第 701 行，参数行逐字同为「`markdown.content` | String | 是 | 消息内容，最长不超过20480个字节，必须是utf8编码。」→ 双源成立，§4.13 与 `im-writeback-bound.ts` 头注释的引语由我的意译改成原文逐字。
 - `open.dingtalk.com/document/orgapp/custom-robots-send-group-messages` 正文（`--only-main-content` 抓取 10,440 字节；`--full-page` 14,146 字节）含 `text.content`（示例值「钉钉，让进步发生」）等参数行；正文只有第 17 行「每个机器人每分钟最多发送20条消息到群里，如果超过20条，会限流10分钟。」，**没有任何长度数字** → 「未发现反例」升级为「渲染正文核过无」。
 
-**仍挂的两条外部事实**（其余 owner 项不变，见上：盒子未部署 → 真机覆盖仍挂）：飞书 230025 数 `content` 还是整个 body（要真机/测试机器人）；钉钉 webhook 通路自己的界官方未公布（按 15,000 罩住属假设）。
+**仍挂的两条外部事实**（其余 owner 项不变，见上：盒子未部署 → 真机覆盖仍挂）：飞书 230025 数 `content` 还是整个 body（要真机/测试机器人）；钉钉 webhook 通路自己的界官方未公布（按 15,000 罩住属假设）。（**12-29 作废注**：前一条已收到官方明文、不再要真机；「盒子未部署」当日结束。后一条**仍成立**——12-29 又查三页仍无长度数字，15,000 维持显式假设。）
 
 **新登记 Q-M5-10**：Slack 取硬界 40,000 还是官方建议值 4,000。本批按硬界收（超 4,000 可能由平台拆条、每条约 4,000 字符，内容不丢），理由与改法写在 §7；owner 若要「一条读完」，改 `IM_WRITEBACK_BOUNDS.slack.limit` 一个数字 + `im-writeback-bound.test.ts` 两条 slack 用例界值（码元那条与原文大小那条），不动切法。
 
@@ -4971,7 +4971,7 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 
 **delta 复核（同一路评审，范围 `bdb3277d52..e5f3e1069b`）**：四条 P3 全部「成立（已修好）」，无新引入；裁决「可合，P0–P3 视为清零」。
 
-**推送与对齐（12-28，批次一百一十）**：三笔提交 `cce66ca8f8`/`bdb3277d52`/`e5f3e1069b` 自远端原 tip `33cbd77a4a` 推上（ssh-over-443），`git ls-remote origin refs/heads/feat/steward-m4` 核到 `e5f3e1069b555673f4dc8151a0f7dd1f985ca403` 与 HEAD 同点，`main` 与 `refs/remotes/origin/feat/steward-m4` 对齐同点；工作树 clean。本条收口提交随后同推（推送后远端 tip 即本提交）。**未做（仍等 owner）**：盒子未部署（真机覆盖）；飞书 230025 贴界实测（测试机器人）；Q-M5-10 待拍板（不拍板维持 40,000）。
+**推送与对齐（12-28，批次一百一十）**：三笔提交 `cce66ca8f8`/`bdb3277d52`/`e5f3e1069b` 自远端原 tip `33cbd77a4a` 推上（ssh-over-443），`git ls-remote origin refs/heads/feat/steward-m4` 核到 `e5f3e1069b555673f4dc8151a0f7dd1f985ca403` 与 HEAD 同点，`main` 与 `refs/remotes/origin/feat/steward-m4` 对齐同点；工作树 clean。本条收口提交随后同推（推送后远端 tip 即本提交）。**未做（仍等 owner）**：盒子未部署（真机覆盖）；飞书 230025 贴界实测（测试机器人）；Q-M5-10 待拍板（不拍板维持 40,000）。（**12-29 作废注**：三项都已结——盒子当日部署；飞书由官方明文收口、不需测试机器人；Q-M5-10 在批次一百一十一按「全权负责」授权自决维持硬界 40,000，见 §7。）
 
 ### 批次一百一十一 · Slack `message_truncated` 的第二道信号接上；Q-M5-10 自决定「维持硬界 40,000」（12-28）
 
@@ -5002,7 +5002,7 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 
 **delta 复核（同一路评审，范围 `2b9b1999bd..372278be69`）**：四条 P3 全部「成立（已修好）」，无新引入；裁决「可合，批次一百一十一 P0–P3 视为清零」。
 
-**推送与对齐（12-28，批次一百一十一）**：四笔提交 `e8b64c876d`/`2b9b1999bd`/`4b44f91ec2`/`372278be69` 自远端原 tip `2fe7e682af` 推上（ssh-over-443），`git ls-remote origin refs/heads/feat/steward-m4` 核到 `372278be69a9f80e5f0fc0c4a13d7893562c53d8` 与 HEAD 同点，`main` 与 `refs/remotes/origin/feat/steward-m4` 对齐同点；工作树 clean。本条收口提交随后同推（推送后远端 tip 即本提交）。**仍等 owner**：盒子部署/重启与用量跟踪（这两项代价由用户承担，「全权负责」不含我替他受）；真机三项覆盖（出站写回界、`cost-unavailable` 落账、A-M5-16 ④）；飞书 230025 贴界实测。
+**推送与对齐（12-28，批次一百一十一）**：四笔提交 `e8b64c876d`/`2b9b1999bd`/`4b44f91ec2`/`372278be69` 自远端原 tip `2fe7e682af` 推上（ssh-over-443），`git ls-remote origin refs/heads/feat/steward-m4` 核到 `372278be69a9f80e5f0fc0c4a13d7893562c53d8` 与 HEAD 同点，`main` 与 `refs/remotes/origin/feat/steward-m4` 对齐同点；工作树 clean。本条收口提交随后同推（推送后远端 tip 即本提交）。**仍等 owner**：盒子部署/重启与用量跟踪（这两项代价由用户承担，「全权负责」不含我替他受）；真机三项覆盖（出站写回界、`cost-unavailable` 落账、A-M5-16 ④）；飞书 230025 贴界实测。（**12-29 下午作废注**：用户改口「你在测试机上全权负责即可」后，部署重启与用量跟踪已由我执行，`cost-unavailable` 落账已过真机、飞书改由官方明文收口；仍挂的是出站写回界的真机发送（盒上无 IM 源、要真凭据）与 A-M5-16 ④ 的真机复跑（须等重建 CLI 后的槽）。本句保留原样，是因为「代价由用户承担」这个判断本身是当时口径的一部分。）
 
 ### 批次一百一十二 · 平台截断的答案走到账本（12-29）
 
@@ -5038,7 +5038,7 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 
 **第三轮逐字核对（同一路评审，范围 `b5a2106a74..d51fefe580`）**：裁决「可合，0 条」。M24d 因果链核到索引与写路径（`schema.ts:143-145`、`project-event-insert.ts:20`/`:41-42`、`store-api.ts:299`），全仓不按 projectId 消费 `dedupeKey` 的只有 `ledger-transition.ts:143` 且前缀不同族；评审撤回上一轮「补支就能变红」的建议，确认无正当构造（唯一办法是断言完整键串 = 钉拼写不钉行为，违反 §5 A-M5-20）。批次一百一十二三轮累计 P1×2、P2×2、P3×3 清零；§5 ④ 按小观察补上换项目一支。
 
-**收口（12-29）**：批次一百一十二共 10 笔 `43acf0d6e8..aa1539a4b9`（功能 `2877318785`+`9bd945d2d6`、评审修复 `6b5796532f`+`0a7c14d29a`、二轮处置 `f7cb557967`+`b5a2106a74`、三轮口径 `333e42fc84`+`d51fefe580`+`50d9f417af`，加本条收口记录 `aa1539a4b9`）。已推 `ssh://git@ssh.github.com:443/MisonL/orca.git`（`43acf0d6e8..50d9f417af` 与收口笔 `aa1539a4b9`，exit 0），`git ls-remote` 核对远端 tip = `aa1539a4b98ec20e6d109f22b798712a8b43564e` = HEAD；`main` 快进同点，`refs/remotes/origin/feat/steward-m4` 手工更新到同点（显式 URL 推送不动这些 ref，见 memory `git-push-explicit-url-no-tracking-ref`）。上游 `stablyai/orca` 未推（fork 不提上游）。**仍等 owner**：测试机部署与重启、Claude 用量跟踪开关、真机 `message_truncated` 取证（本批只到「信号进账」，端到端仍无真盒证据）。
+**收口（12-29）**：批次一百一十二共 10 笔 `43acf0d6e8..aa1539a4b9`（功能 `2877318785`+`9bd945d2d6`、评审修复 `6b5796532f`+`0a7c14d29a`、二轮处置 `f7cb557967`+`b5a2106a74`、三轮口径 `333e42fc84`+`d51fefe580`+`50d9f417af`，加本条收口记录 `aa1539a4b9`）。已推 `ssh://git@ssh.github.com:443/MisonL/orca.git`（`43acf0d6e8..50d9f417af` 与收口笔 `aa1539a4b9`，exit 0），`git ls-remote` 核对远端 tip = `aa1539a4b98ec20e6d109f22b798712a8b43564e` = HEAD；`main` 快进同点，`refs/remotes/origin/feat/steward-m4` 手工更新到同点（显式 URL 推送不动这些 ref，见 memory `git-push-explicit-url-no-tracking-ref`）。上游 `stablyai/orca` 未推（fork 不提上游）。**仍等 owner**：测试机部署与重启、Claude 用量跟踪开关、真机 `message_truncated` 取证（本批只到「信号进账」，端到端仍无真盒证据）。（**12-29 午后作废注**：前两项同日已做，见下一节「部署与真机验收」；只有真机 `message_truncated` 仍挂——盒上无 Slack 源，硬复现要故意绕开自家界。）
 
 **一处自指写错（12-29）**：上一段原写「9 笔 … 本条记录 `50d9f417af`」，而 `50d9f417af` 是第三轮记录那笔、收口这条实际提交号是 `aa1539a4b9`（笔数随之从 9 改 10），且推送后段内 tip 已随之变为 `aa1539a4b9`（远端与 `main`、`refs/remotes/origin/feat/steward-m4` 三处同点已核）。该段已推送，按 append-only 就地注一句、不重写。
 
@@ -5048,15 +5048,17 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 
 **先核现场再动**（不假设「不像别人的改动」就是垃圾）：部署树 `~/orca` 停在 `deploy-20261214b`（`40cd1e7f`），30 个「已修改」文件逐个 `git hash-object` 比对——**全部逐字节等于分支 tip**（这批是我各批次 scp 上来跑测试的堆积）；untracked 的 7 个 `src/` 文件同样等于 tip；只有 4 个是盒上独有内容（`stop-and-settle.ts` 差的是**注释**且盒上那版更旧、两份文档、台账）。处置：那 4 个按哈希备份到 `/tmp/orca-dev-backup-20261229/box-unique/`，其余进 `stash@{0}`，回滚分支 `deploy-20261214b` 原样留着，新建 `deploy-20261229` 切到 `2cabd04b`（切完与 tip 差异 0 文件）。
 
-**顺带挖出一个真问题**：`out/bin/orca`（真 look run 里 agent 调的那个 `orca`）`exec node out/cli/index.js`，而 `out/cli` 是 **12-11 的构建**——即这台盒子上这半个月真跑起来的 look，`verify`/`suggest` 一直走的是十一天前的 CLI。`pnpm build:cli` 补上（handler 时间戳变 12:25；注意 `out/cli/index.js` 只是 11 KB 的入口壳，只 grep 它会误判成「没 unpriced」，要 grep 整个目录）。
+**顺带挖出一个真问题**：`out/bin/orca`（真 look run 里 agent 调的那个 `orca`）`exec node out/cli/index.js`，而 `out/cli` 是 **12-11 的构建**——即这台盒子上这十八天真跑起来的 look，`verify`/`suggest` 一直走的是十八天前的 CLI。`pnpm build:cli` 补上（handler 时间戳变 12:25；注意 `out/cli/index.js` 只是 11 KB 的入口壳，只 grep 它会误判成「没 unpriced」，要 grep 整个目录）。
 
-**部署与重启**：`pnpm dev` 树 TERM 后 8 秒内干净退出；重建的 `out/main/index.js`（12:10）含 `im-platform-cut`/`im-writeback-truncated`/`IM_WRITEBACK_BOUNDS`/`message_truncated` 四个串；新实例仍用同一 `orca-dev` 账本（`lsof` 核过）。**daemon 没动**：它设计上跨应用重启存活（自带 pid-record，已跑 14 天），名下挂着 12-16 起的三个闲置终端会话，而批次一百一十二只改主进程——为它挨一刀不值当，也避掉批次九十四那个「新 daemon 起不来」的坑。白捡一条真机证据：启动日志 `boot reconciliation: 21 ended run(s) re-judged, 27 not the router's to judge, 0 left for the next start`。
+**这件事对既往真机证据的影响面（12-29 评审 P3 要求登记，逐条回查台账后）**：`ledger suggestions` 与 `unpriced:` 行都是 12-27 才加的，所以 12-11→12-29 12:25 这段窗口内**任何「在盒上调 `orca steward` 取新读出口」的观察都不可能成立**。回查结论是既往判定没靠它：A-M5-14 复验（12-25）看的是 dev 日志与 `steward_decisions` 的 payload、`steward_run_costs` 的 0/45 是 sqlite 直查、`cost-unavailable` 那条落在重建之后（run `d87f289c` 结束于 12:46:53）——都不依赖 CLI 版本。**受影响的是一条尚未做的验收**：A-M5-16 ④ 的判别物是「look 报告的 `commands` 不再出现 `sqlite3` 直连账本」，而旧版 CLI 没有 `ledger suggestions`，agent 即使照新提示词去做也只能回退到 sqlite3 直连——所以这一项在此前任何一次 look 里的表现都不作数，只能在 12:25 重建之后的槽复跑（排在今天 18:00 那槽，与成本行同批看）。
 
-**A-M5-21（§4.14 读出口）真机两半已过**：先用真账本（48 条 run、无标记）证明「无标记时逐字节不多说话」；再让一条真 look run（`d87f289c`，12:15:53 起、12:46:53 结束 `failed`）走到算不出成本的分支，`steward_control_state` 落下 `cost-unavailable = {"reason":"usage_not_enabled","runId":"d87f289c…","at":1798519613547}`——**reason 与代码预判一致**（`run-end-cost.ts:42`：lookup 返 null 记 `unattributed`，有用量但算不出记 `usage.unavailableReason`），随后 `orca steward ledger list` 第 54 行输出 `unpriced: usage_not_enabled (run d87f289c…, 2026-12-29T04:46:53.547Z)`、`--json` 的 `costUnavailable` 带全三个字段。
+**部署与重启**：`pnpm dev` 树 TERM 后 8 秒内干净退出；重建的 `out/main/index.js`（12:10）含 `im-platform-cut`/`im-writeback-truncated`/`IM_WRITEBACK_BOUNDS`/`message_truncated` 四个串；新实例仍用同一 `orca-dev` 账本（`lsof` 核过）。**daemon 没动**：它设计上跨应用重启存活（自带 pid-record，已跑 14 天），名下挂着 12-16 起的三个闲置终端会话，而批次一百一十二只改主进程——为它挨一刀不值当，也避掉批次九十四那个「新 daemon 起不来」的坑。白捡一条真机证据：启动日志 `boot reconciliation: 21 ended run(s) re-judged, 27 not the router's to judge, 0 left for the next start`。（12-29 评审把这条列为「落点是空的」——补上落点与边界：它支撑的是 §4.9/D-M5-12 的 boot 重判在真盒上确实执行且判据分得开（21+27=48 与账本 48 条 run 自洽、`0 left` 说明没留尾巴）；但「re-judged」里含已结算 run 的重发，**不等于新判 21 条**，也不充当批次九十五那条「无 pane 停止通路」的端到端判别。）
+
+**A-M5-21（§4.14 读出口）真机两半已过**：先用真账本（48 条 run、无标记）证明**无标记时那一行不出**（12-29 评审 P2 纠正：先前写成「逐字节不多说话」是把单测 A-M5-21 ② 的口径记成了真机学分——旧 `out/cli` 已被重建覆盖、没留旧版输出做 diff，真机只到「该行不出」这一层）；再让一条真 look run（`d87f289c`，12:15:53 起、12:46:53 结束 `failed`）走到算不出成本的分支，`steward_control_state` 落下 `cost-unavailable = {"reason":"usage_not_enabled","runId":"d87f289c…","at":1798519613547}`——**reason 与代码预判一致**（`run-end-cost.ts:41` 的映射：lookup 返 null 记 `unattributed`，有用量但算不出记 `usage.unavailableReason`；:42 是落账调用），随后 `orca steward ledger list` 第 54 行输出 `unpriced: usage_not_enabled (run d87f289c…, 2026-12-29T04:46:53.547Z)`、`--json` 的 `costUnavailable` 带全三个字段。
 
 **没做的两项，以及为什么**：① 出站写回界的真机发送——`steward_im_replies` **0 行**、盒上没有任何 IM 源配置，要验就得先接真凭据再往真有同事在的群发测试消息，那超出「这台机器」的范围；② 真机 Slack `message_truncated`——自家界先兜住，平台截断本就不该发生，硬复现要故意绕开界。这两条等 owner 点头，不悄悄绕过。
 
-**三条踩坑（都当场纠）**：(a) `sqlite3 <不存在路径> .backup` 会**凭空建空库**——我在 app 数据目录造了个 0 字节 `profile-state.db`（真库在 `profiles/local-default/`），确认 0 字节后删掉，这是我记过的 `sqlite-connect-creates-empty-db` 又犯一次；(b) 账本库是 WAL，离线改完不 checkpoint 就被重启时回放的帧盖掉；(c) 更根本的一条——**`steward_look_state.lastLookAt` 离线改不住**：boot 重判那条已结束的 look run 时会按 run 自己的开始时间写回，所以想「补跑一个槽」不能改这列，只能等 cadence 的下一个槽。为让今天内能验成本，临时把 cadence 设 `hourly6`（下一个槽 18:00）、`awakeCapMinutes` 设 2，并离线建了 `orca-claude-usage.json`（`scanState.enabled: true`，103 MB / 481 个转录，代价可估）——**收尾要恢复成 `daily` + 30 + 决定是否留用量跟踪**。盒侧挂了 `/tmp/verify-costs.sh`（pid 30391，独立于会话）等 18:00 槽的 run 并落 `/tmp/verify-costs-1800.log`，本会话另定 18:17 自醒去读，验的是 A-M5-16 ④（`steward_run_costs` 首次落行）与「算出成本的 ending 不该改写旧标记」。
+**三条踩坑（都当场纠）**：(a) `sqlite3 <不存在路径> .backup` 会**凭空建空库**——我在 app 数据目录造了个 0 字节 `profile-state.db`（真库在 `profiles/local-default/`），确认 0 字节后删掉，这是我记过的 `sqlite-connect-creates-empty-db` 又犯一次；(b) 账本库是 WAL，离线改完不 checkpoint 就被重启时回放的帧盖掉；(c) 更根本的一条——**`steward_look_state.lastLookAt` 离线改不住**：look pass **每轮扫描**都会按 run 自己的开始时间把它抬回去（`look-pass.ts:213-219` 的槽位记账 `noteLookRun(run.startedAt)`；12-29 评审 P3 纠正：我原先归因给「boot 重判」是错的，`reconcileUnjudgedRuns` 那条路根本不碰这列——实际比我写的更强，一分钟内就被盖），所以想「补跑一个槽」不能改这列，只能等 cadence 的下一个槽。为让今天内能验成本，临时把 cadence 设 `hourly6`（下一个槽 18:00）、`awakeCapMinutes` 设 2（**读侧钳到下限 5，生效是 5 分钟**——`look-stall.ts:15` 的 `LOOK_AWAKE_CAP_MIN_MINUTES = 5`，同稿 §9:652 也是这个界；后来读结果的人别按 2 分钟预期对），并离线建了 `orca-claude-usage.json`（`scanState.enabled: true`，103 MB / 481 个转录，代价可估）——**收尾要恢复成 `daily` + 30 + 决定是否留用量跟踪**。盒侧挂了 `/tmp/verify-costs.sh`（pid 30391，独立于会话）等 18:00 槽的 run 并落 `/tmp/verify-costs-1800.log`，本会话另定自醒去读（写这条时打算 18:17，实际挂到 18:43——槽约 18:16 才派发，多留几分钟等 run 跑完）。**这一槽验的是** Q-M5-9 的真机成本证据（`steward_run_costs` 首次落行）与 A-M5-18 ②/§4.14 的「出价不清旧标记」（12-29 评审 P2：先前写成「A-M5-16 ④」是借号——A-M5-16 ④ 指「look 报告的 commands 不再出现 `sqlite3` 直连账本」，另一码事，别照借号去补验）；同槽**顺带**能第一次真正复跑 A-M5-16 ④，因为那要求 CLI 已重建（见上一段）。
 
 ## 批次一百一十三 · 两项无凭据收口（12-29 午后）
 
@@ -5064,8 +5066,14 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 
 **做了什么**：
 
-1. **飞书从推断变明文**：`open.feishu.cn/document/server-docs/im-v1/message/create` 的 Note 原文 `The maximum size of a text message request body cannot exceed 150 KB.` + `JSON strings need to be escaped. For example, the line break \n is escaped as \\n.` → 计量对象是请求体，与 `SIZE_OF.feishu` 的实现一致。批次一百零五 P2、批次一百零九 P3 两条遗留至此有了官方依据。
-2. **本地量测请求体**（临时脚本 import 生产函数，跑完即删、未入库）：三种文本形态压到界上，飞书请求体 149,970/149,971 ≤ 150,000、钉钉 15,000/14,999 ≤ 15,000 → 界与量法自洽，二次转义膨胀已在实现里；企微 content 量法下整个请求体 20,529–22,802 > 20,480 属**有意差别**（官方 20480 那句说的是「消息内容」，且走 WebSocket 帧不是 HTTP body）。
+1. **飞书从推断变明文**：`open.feishu.cn/document/server-docs/im-v1/message/create` 的 Note 原文 `The maximum size of a text message request body cannot exceed 150 KB.` + `JSON strings need to be escaped. For example, the line break \n is escaped as \\n.` → 计量对象是请求体，与 `SIZE_OF.feishu` 的实现一致。批次一百零五 P2、批次一百零八评审 P3（批次一百零九处置）两条遗留至此有了官方依据。
+2. **本地量测请求体**（临时脚本，跑完即删、未入库；方法与数对口径按 12-29 评审 P1/P3 重记）：脚本**只 import 两个导出符号** `boundWritebackText`、`IM_WRITEBACK_BOUNDS`——`SIZE_OF` 是 `im-writeback-bound.ts:62` 的模块私有 const、全仓无导出，先前写「import 生产的 `SIZE_OF`」是失实记载（结论不受影响，方法句受影响）。请求体按网关源码手工复刻：`feishu-sdk-gateway.ts:103`、`dingtalk-sdk-gateway.ts:72`、`wecom-sdk-gateway.ts:77`、Slack 按 `@slack/web-api` 的 `chat.postMessage`，飞书 `receive_id` 用真形 `oc_`+32 位（35 字节）。夹具三种（可据此重跑）：`worst` = 4000 行「第 i 行 "引用" 反斜杠 \\end」以 `\n` 相连、`plain` = 「进展正常。」×4000、`emoji` = 「✅ 」×40000。**原始输出**（最终 body 字节，非界 ±1 探边）：飞书 worst 149,970 / emoji 149,971 / plain 60,098，界 150,000；钉钉 worst 恰 15,000 / emoji 14,999 / plain 14,998，界 15,000；企微 `content` 顶到 20,478–20,480 时整个请求体 plain 20,529 / emoji 20,530 / worst 22,802；worst 形态下正文 115,295 字节 → 内层 JSON 127,880 → 外层 body 149,970（1.30 倍）。结论不变：**界与量法自洽，二次转义的膨胀实现里已算进去**；企微只量 `content` 且整个请求体超过 20,480 属**有意差别**（官方 20480 那句说的是「消息内容」，且走 WebSocket 帧不是 HTTP body）。另记一句免得后人误读：脚本对 Slack 打的那两行「超界」是拿 body 字节去比 40,000 **码元**，单位不同、不作证据。
 3. **钉钉再查三页仍无长度数字** → 15,000 维持显式假设；唯一剩下的收口路径需要凭据 + 只有自己的群（超长载荷看错误码是尺寸类还是接收方类）。
 
 **没做**：任何真实发送。盒子上 `im-credentials.json` 不存在（两个账本旁都核过），`steward_im_replies` 0 行——所以「发消息」这条路连目标都还没有，等用户给凭据与可发目标。
+
+## 批次一百一十三的独立评审与处置（12-29）
+
+一路评审（只读 subagent），范围 `2cabd04b76..bed239395a`，裁决「**不可合**」：**P1×2、P2×3、P3×9**。十四条我逐条回原文复核，**全部成立**，无一条误报（含我此前两次写歪的地方：`SIZE_OF` 未导出、`lastLookAt` 的写点）。逐条处置见 §9 末段与本节；关键几条：代码头注释跟上官方明文（`im-writeback-bound.ts` 飞书段）、量测方法改为如实记（只 import `boundWritebackText`/`IM_WRITEBACK_BOUNDS`，body 按网关行号手工复刻）、§9 三处 + 台账七处旧口径加带日期作废注、部署节把「逐字节」降回「该行不出」、「A-M5-16 ④」借号改回 Q-M5-9 / A-M5-18 ②，以及新增一条**影响面登记**：12-11 版 `out/cli` 没有 `ledger suggestions`，所以 A-M5-16 ④ 以前任何一次 look 的表现都不作数，只能在 12:25 重建后的槽复跑。
+
+**一条给下一位的教训（本批第三次同类）**：登记「怎么做的」时，方法句和执行句一样要能被复核——我连着在 80 s/800 s、跨项目 store、`import SIZE_OF` 三处把**没验证的说法写成了记录**。此后凡写「我用 X 方法得到 Y」，先把 X 的关键前提当断言核一遍（符号导出没导出、行号指向哪、算术结果是多少），核不动就写「未核」。

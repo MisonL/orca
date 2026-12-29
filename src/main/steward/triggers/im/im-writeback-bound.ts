@@ -16,11 +16,12 @@
  *   body including its `text.content` parameter row (12-28). The webhook path sends a slightly larger
  *   wrapper, so the larger wrapper is measured against the same number; the webhook path stays inside it
  *   only if its own unpublished limit is at least 15,000 — assumed, not published.
- * - feishu: 230025 reads 「消息体长度超出限制。文本消息最大不能超过 150 KB」 and warns that heavy style tags
- *   make 消息体 larger than the request body (open.feishu.cn im-v1/message/create). This build sends plain
- *   text with no tags or template, so the posted request body is taken as the counted thing — inferred
- *   from that note, not yet confirmed on a live tenant; 150 KB is read as the smaller decimal 150,000
- *   bytes. What is measured is the whole body the gateway posts
+ * - feishu: the create page's Note names the counted thing outright — `The maximum size of a text message
+ *   request body cannot exceed 150 KB.` and `JSON strings need to be escaped. For example, the line break
+ *   \n is escaped as \\n.` (open.feishu.cn im/v1/message/create, read 12-29); error 230025 「消息体长度超出
+ *   限制。文本消息最大不能超过 150 KB」 agrees, and its warning that heavy style tags make 消息体 larger than
+ *   the request body does not apply to the plain text this build sends. 150 KB is read as the smaller
+ *   decimal 150,000 bytes. What is measured is the whole body the gateway posts
  *   (`{receive_id, msg_type:'text', content}` with `content` as an escaped JSON string), not the
  *   inner `{text}`: every quote and newline in the text is escaped once more inside `content`.
  * - slack: `chat.postMessage` says "limit the `text` field to 4,000 characters" (longer text may be split
