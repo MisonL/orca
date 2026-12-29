@@ -5003,3 +5003,19 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 **delta 复核（同一路评审，范围 `2b9b1999bd..372278be69`）**：四条 P3 全部「成立（已修好）」，无新引入；裁决「可合，批次一百一十一 P0–P3 视为清零」。
 
 **推送与对齐（12-28，批次一百一十一）**：四笔提交 `e8b64c876d`/`2b9b1999bd`/`4b44f91ec2`/`372278be69` 自远端原 tip `2fe7e682af` 推上（ssh-over-443），`git ls-remote origin refs/heads/feat/steward-m4` 核到 `372278be69a9f80e5f0fc0c4a13d7893562c53d8` 与 HEAD 同点，`main` 与 `refs/remotes/origin/feat/steward-m4` 对齐同点；工作树 clean。本条收口提交随后同推（推送后远端 tip 即本提交）。**仍等 owner**：盒子部署/重启与用量跟踪（这两项代价由用户承担，「全权负责」不含我替他受）；真机三项覆盖（出站写回界、`cost-unavailable` 落账、A-M5-16 ④）；飞书 230025 贴界实测。
+
+### 批次一百一十二 · 平台截断的答案走到账本（12-29）
+
+**动因**：批次一百一十一把 Slack 的 `message_truncated` 接进了日志，但当时写「只进日志不进账本」，理由是 note 要动四家共享的 `send` 返回契约。这条理由经不起追问：日志会轮转，而「平台说它截了这条」是对**人收到了什么**的事实陈述，§4.10 不许它只活在日志里。而且契约不必改写——**放宽**即可。
+
+**做法**：
+
+- `im-types.ts` 新增 `ImSendReceipt = { platformTruncated: boolean }`；`ReceivingImAdapter.send` 与 `SendOnlyImAdapter.send` 的返回改为 `Promise<ImSendReceipt | void>`。**只有能答的一家回值**：`wecom-adapter.ts` / `dingtalk-adapter.ts` / `feishu-adapter.ts` 三家一行未动（`Promise<void>` 仍合规，TS 的返回类型协变吃下这个放宽，`tc:node` 已证）。
+- `slack-sdk-gateway.ts` 的 `sendText` 答 `Promise<boolean>`（把 helper 已有的「是否触发」原样带出，不再丢弃）；`slack-adapter.ts` 的 `send` 回 `{ platformTruncated }`，限流重试后取**最后一次**的答复。
+- `im-writeback.ts` 的 `sendThrough` 在发送成功后按 receipt 写 `im-platform-cut:<project>:<source>:<小时窗>` 的 note + 一行 `console.warn`。键族与自家截断的 `im-writeback-truncated:` 分开，两者可以各数各的；窗口径沿用 `IM_TRUNCATION_NOTE_WINDOW_MS`。
+
+**为什么不用别的写法**：给适配器加第二个方法（`sendAndReport`）会让四家都要实现一条没人用的通路；在网关里直接写 note 则拿不到 `projectId`（网关不知项目）。放宽返回是唯一「改一处、三家不动、答案到位」的形状。
+
+**验证（宿主）**：`src/main/steward/triggers/im` 21 文件 **173** 通过（+4 用例）、exit 0；`pnpm tc:node` ✓ **19,925**、exit 0。
+**变异（3 处）**：M20 `sendThrough` 不看 receipt → `records a platform-side cut the write-back bound did not predict` 红（1 failed | 23 passed）；M21 无条件写 note → `says nothing when the adapter cannot answer, or answers clean` 与既有 `records one visible note per source and window, and none for a reply that fit` 同红（2 failed | 22 passed）；M22 Slack 适配器不回填 receipt → `carries the platform’s own cut back on the receipt…` 与 `keeps the platform’s answer across a rate-limit retry` 同红（2 failed | 11 passed）。还原后宿主 im 目录回到 173 通过、`tc:node` ✓。
+**文档**：§4.13 的「只进日志」段改为「入账（批次一百一十二）」并写清放宽口径；§5 A-M5-22 ④ 补三条判别与变异红数；§6 补本批加性面；§9 记本批。
