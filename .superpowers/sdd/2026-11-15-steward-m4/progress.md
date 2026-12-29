@@ -5135,3 +5135,18 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 **第三轮（关闭裁决，范围 `393afa8e2c..9e55d659e9`，七笔）**：N-1/N-2/N-4 **全量关闭**、N-3 主体关闭，另落三条记录区尾题 R-1/R-2/R-3（全部成立，我已回原文自核：`git diff --name-only 2cabd04b76..9e55d659e9` 里非文档改动只有我这三件配置/测试加 `de3c40b151` 的一笔纯注释，112 与其余各笔全是 docs；`:5107` 那段确实在这段之前；小节标题与编号也确实错位）。三条尾题已随本段落账，不改结论、不改代码。**批次一百一十四按本仓口径 P0–P3 清零、评审循环结束、可合**；`fed9b16759` 之后守卫对静态与动态两种形态都有牙（M26 用只被动态引用的目标证明），评审者并判定我「直接修而非只注释」的偏离优于它的原建议、无需收紧匹配。
 
 **本批最后一个待还的账不是评审项**：look 内部 `orca steward ledger suggestions` 读通路成功的真机 exit 0 仍缺——要等明天 00:00 槽那条 run 的 report 按 `runId` 取出来才算 A-M5-16 ④ 的完整形态（已挂 00:38 自醒）。别被上面的措辞收口盖住这一条。
+
+## 批次一百一十五 · 00:00 槽补验 A-M5-16 ④（12-30 凌晨，自醒 00:38 读）
+
+**结论先说：批次一百一十四条待还的账已还清——A-M5-16 ④ 的完整形态在真机成立。** 00:00 槽派发的 run `b875b4f6-a1c8-437b-9fdc-1bc0526b7b16`（本地 12-30 00:00:29 起、00:30:29 终，30:00 满 cap 被看门狗停、`state=failed`）在 20:03 重建后的 `out/main` 上跑，look 内部的 CLI 读通路**首次拿到 exit 0**：
+
+- **agent 自述侧**（report 事件 1101，00:30:31 本地）：18 条 commands，其中 `orca steward ledger suggestions` **exit 0**、`orca steward ledger list` **exit 0**、两条 `orca steward suggest --title …` **exit 0**；`sqlite3` **零命中**（这就是 ④ 本体判据）。
+- **宿主侧记录（不信自述的那一半）**：`steward_events` 里该 run 有 **18 条 `command` 事件**，退出码分布 `{0: 17, 1: 1}`；四条 `orca steward …` 分别是事件 1092（00:01:46，exit 0）、1094（00:02:19，exit 0）、1095（00:02:37，exit 0）、1096（00:02:45，exit 0），与 report 逐条对得上。
+- **最硬的一条不是 exit code，是库里真长出了行**：`steward_suggestions` id **31**（00:02:36）与 **32**（00:02:43），`runId` 就是 `b875b4f6`——也就是说 look 里的 agent 不但读到了队列，还**经 CLI 写回成功**。其中 31 的标题是「Open suggestion about missing ledger suggestions subcommand is now stale」：它用刚修好的通路，主动指认了上一轮那条建议已经过时。#29/#30 那两条仍 open（驳回是人的动作，CLI 没有替人关单的路径，与 §4.10 一致）。
+- **结算形态也跟着翻了**：该 run 的 decision 27148 是 `rule=accept-report` / `verdictKind=accept`，`steward_run_outcomes.outcome=**evidence-passed**`，`evidenceJson.detail` 是「the run ended and left a report to settle against its evidence」。对照昨晚 18:00 槽那条：`reason` 是「the run recorded no command events; command 1 `orca steward ledger suggestions` has no recorded command event; …」——**同一份提示词、同一台盒子，差别只在那个入口登记**。两种形态差别的机制我**没有核**：最可能是 CLI 断裂连带把 command 事件的写入一起断了（所以 report 有 7 条而事件为 0），但未验证，别照这句写进下一批。
+
+**另两条一并落账（Q-M5-9 与 A-M5-18 ② 各拿到第二次独立证据）**：`steward_run_costs` 由 1 行变 **2 行**，新行 runId `b875b4f6`、provider `claude`、input **42,795**、output **10,529**、`source=session`、`estimatedUsd=NULL`、`at=1798561831873`；而 `steward_control_state` 的 `cost-unavailable` **仍逐字节不变**（长度 96，值 `{"reason":"usage_not_enabled","runId":"d87f289c-088b-43ea-a7b5-a5e2a1451281","at":1798519613547}`）——第二次「出价的 ending 不清旧标记」，与批次一百零五定下的 upsert-只留最后一次、且无人清除的语义一致。`steward_look_state`：`lastLookAt=1798560029336`（00:00:29）、`lastClassifiedRunId=b875b4f6`、`failureStreak=**3**`、未暂停——**报告已收、判定 `evidence-passed`，`state` 仍是 `failed`、连败仍在涨**，这正是它自己那条 #30 open 建议的第四次实例（§4.11 D-M5-14 仍未闭合）。
+
+**取证方法记一句**（下批复用）：全部数字来自 `sqlite3 "file:…/orca-dev/steward-ledger.db?mode=ro"`，runId 用 `startedAt desc` 取最新、report 与 command 事件都按 `runId` 过滤，**report 的 commands 与 `steward_events` 的 command 事件必须各读一遍**——只看 report 等于采信 agent 自述，本次两侧一致才算数。
+
+**盒上状态**：`out/main` 仍是 20:03 那次 `pnpm build:electron-vite` 的产物、`deploy-20261229` 未推进（处置不变）；修复**不需要重启 app** 就生效，因为 `out/bin/orca` 是独立 node 进程、按路径现读 `out/main`。/tmp 本轮新增的 `b115a.py`/`b115b.py`/`b115c.py` 读完即删；保留件 `/tmp/orca-dev-20261229e.log`、`/tmp/orca-dev-backup-20261229/` 与 `workspaces/look-sandbox/` 未动。**未跑**：本轮是纯取证，无代码改动，门禁不涉及。
