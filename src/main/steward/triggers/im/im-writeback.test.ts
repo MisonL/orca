@@ -444,6 +444,10 @@ describe('the outbound write-back bound (D-M5-16)', () => {
     kind: 'chat',
     chat: { tenant: 'tenant-a', appId: 'app-1', source: 'wecom', chatId: 'chat-1' }
   }
+  const SLACK_CHAT: ImReplyTarget = {
+    kind: 'chat',
+    chat: { tenant: 'tenant-a', appId: 'app-1', source: 'slack', chatId: 'C1' }
+  }
 
   it('cuts an over-long reply to the platform bound, with the marker inside the bound', async () => {
     const store = makeStore()
@@ -581,20 +585,27 @@ describe('the outbound write-back bound (D-M5-16)', () => {
       { store, adapters: () => ({ canReceive: false, send }), now: () => NOW },
       { projectId: 'p1', externalId: 'schedule:s1:1', text: 'first', target: WECOM_CHAT }
     )
-    // NOW sits 80 s into its window, so the second call is a later write-back in the same one.
-    // Mutation: key the note per write-back instead of per window → the first expect goes red, two
-    // rows for one outage.
+    // NOW sits 800 s into its window, so the next second is still the same one.
+    // Mutation: key the note per write-back instead of per window → this expect goes red, two rows
+    // for one outage.
     await writeBackScheduleNotice(
       { store, adapters: () => ({ canReceive: false, send }), now: () => NOW + 1_000 },
       { projectId: 'p1', externalId: 'schedule:s2:1', text: 'second', target: WECOM_CHAT }
     )
     expect(cutNotes()).toBe(1)
-    // Mutation: drop the window from the key → the second expect goes red, a cut a day later is
-    // silent because the outage already filed its one row.
+    // Mutation: drop the source from the key → this expect goes red, one platform's outage hides
+    // another's. recordFailure argues the same point for failures; a cut is per platform too.
     await writeBackScheduleNotice(
-      { store, adapters: () => ({ canReceive: false, send }), now: () => NOW + 3_600_000 },
-      { projectId: 'p1', externalId: 'schedule:s3:1', text: 'third', target: WECOM_CHAT }
+      { store, adapters: () => ({ canReceive: false, send }), now: () => NOW + 1_000 },
+      { projectId: 'p1', externalId: 'schedule:s3:1', text: 'slack cut', target: SLACK_CHAT }
     )
     expect(cutNotes()).toBe(2)
+    // Mutation: drop the window from the key → this expect goes red, a cut a day later is silent
+    // because the outage already filed its one row.
+    await writeBackScheduleNotice(
+      { store, adapters: () => ({ canReceive: false, send }), now: () => NOW + 3_600_000 },
+      { projectId: 'p1', externalId: 'schedule:s4:1', text: 'third', target: WECOM_CHAT }
+    )
+    expect(cutNotes()).toBe(3)
   })
 })
