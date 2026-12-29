@@ -5057,3 +5057,15 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 **没做的两项，以及为什么**：① 出站写回界的真机发送——`steward_im_replies` **0 行**、盒上没有任何 IM 源配置，要验就得先接真凭据再往真有同事在的群发测试消息，那超出「这台机器」的范围；② 真机 Slack `message_truncated`——自家界先兜住，平台截断本就不该发生，硬复现要故意绕开界。这两条等 owner 点头，不悄悄绕过。
 
 **三条踩坑（都当场纠）**：(a) `sqlite3 <不存在路径> .backup` 会**凭空建空库**——我在 app 数据目录造了个 0 字节 `profile-state.db`（真库在 `profiles/local-default/`），确认 0 字节后删掉，这是我记过的 `sqlite-connect-creates-empty-db` 又犯一次；(b) 账本库是 WAL，离线改完不 checkpoint 就被重启时回放的帧盖掉；(c) 更根本的一条——**`steward_look_state.lastLookAt` 离线改不住**：boot 重判那条已结束的 look run 时会按 run 自己的开始时间写回，所以想「补跑一个槽」不能改这列，只能等 cadence 的下一个槽。为让今天内能验成本，临时把 cadence 设 `hourly6`（下一个槽 18:00）、`awakeCapMinutes` 设 2，并离线建了 `orca-claude-usage.json`（`scanState.enabled: true`，103 MB / 481 个转录，代价可估）——**收尾要恢复成 `daily` + 30 + 决定是否留用量跟踪**。盒侧挂了 `/tmp/verify-costs.sh`（pid 30391，独立于会话）等 18:00 槽的 run 并落 `/tmp/verify-costs-1800.log`，本会话另定 18:17 自醒去读，验的是 A-M5-16 ④（`steward_run_costs` 首次落行）与「算出成本的 ending 不该改写旧标记」。
+
+## 批次一百一十三 · 两项无凭据收口（12-29 午后）
+
+**动因**：用户问「有没有其他办法」——出站写回界的真机验收原本卡在「要凭据 + 要往有同事的群发消息」。找了一圈，其中一条不确定性可以完全不发消息就收掉。
+
+**做了什么**：
+
+1. **飞书从推断变明文**：`open.feishu.cn/document/server-docs/im-v1/message/create` 的 Note 原文 `The maximum size of a text message request body cannot exceed 150 KB.` + `JSON strings need to be escaped. For example, the line break \n is escaped as \\n.` → 计量对象是请求体，与 `SIZE_OF.feishu` 的实现一致。批次一百零五 P2、批次一百零九 P3 两条遗留至此有了官方依据。
+2. **本地量测请求体**（临时脚本 import 生产函数，跑完即删、未入库）：三种文本形态压到界上，飞书请求体 149,970/149,971 ≤ 150,000、钉钉 15,000/14,999 ≤ 15,000 → 界与量法自洽，二次转义膨胀已在实现里；企微 content 量法下整个请求体 20,529–22,802 > 20,480 属**有意差别**（官方 20480 那句说的是「消息内容」，且走 WebSocket 帧不是 HTTP body）。
+3. **钉钉再查三页仍无长度数字** → 15,000 维持显式假设；唯一剩下的收口路径需要凭据 + 只有自己的群（超长载荷看错误码是尺寸类还是接收方类）。
+
+**没做**：任何真实发送。盒子上 `im-credentials.json` 不存在（两个账本旁都核过），`steward_im_replies` 0 行——所以「发消息」这条路连目标都还没有，等用户给凭据与可发目标。
