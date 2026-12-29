@@ -5043,3 +5043,17 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 **一处自指写错（12-29）**：上一段原写「9 笔 … 本条记录 `50d9f417af`」，而 `50d9f417af` 是第三轮记录那笔、收口这条实际提交号是 `aa1539a4b9`（笔数随之从 9 改 10），且推送后段内 tip 已随之变为 `aa1539a4b9`（远端与 `main`、`refs/remotes/origin/feat/steward-m4` 三处同点已核）。该段已推送，按 append-only 就地注一句、不重写。
 
 **别在这里追 tip**：收口段写的提交号总是落后于它自己所在的那一笔（本批已因此从 `50d9f417af` 改 `aa1539a4b9`，而改它的这笔又成了新的 tip）。批次一百一十二的实际笔数是「`43acf0d6e8` 之后全部落在 `feat/steward-m4`」，权威远端值现查：`git ls-remote ssh://git@ssh.github.com:443/MisonL/orca.git refs/heads/feat/steward-m4`。往后的收口段只写范围与验证方法，不再写自身提交号。
+
+## 批次一百一十二部署与真机验收（12-29 午后，用户「你在测试机上全权负责即可」）
+
+**先核现场再动**（不假设「不像别人的改动」就是垃圾）：部署树 `~/orca` 停在 `deploy-20261214b`（`40cd1e7f`），30 个「已修改」文件逐个 `git hash-object` 比对——**全部逐字节等于分支 tip**（这批是我各批次 scp 上来跑测试的堆积）；untracked 的 7 个 `src/` 文件同样等于 tip；只有 4 个是盒上独有内容（`stop-and-settle.ts` 差的是**注释**且盒上那版更旧、两份文档、台账）。处置：那 4 个按哈希备份到 `/tmp/orca-dev-backup-20261229/box-unique/`，其余进 `stash@{0}`，回滚分支 `deploy-20261214b` 原样留着，新建 `deploy-20261229` 切到 `2cabd04b`（切完与 tip 差异 0 文件）。
+
+**顺带挖出一个真问题**：`out/bin/orca`（真 look run 里 agent 调的那个 `orca`）`exec node out/cli/index.js`，而 `out/cli` 是 **12-11 的构建**——即这台盒子上这半个月真跑起来的 look，`verify`/`suggest` 一直走的是十一天前的 CLI。`pnpm build:cli` 补上（handler 时间戳变 12:25；注意 `out/cli/index.js` 只是 11 KB 的入口壳，只 grep 它会误判成「没 unpriced」，要 grep 整个目录）。
+
+**部署与重启**：`pnpm dev` 树 TERM 后 8 秒内干净退出；重建的 `out/main/index.js`（12:10）含 `im-platform-cut`/`im-writeback-truncated`/`IM_WRITEBACK_BOUNDS`/`message_truncated` 四个串；新实例仍用同一 `orca-dev` 账本（`lsof` 核过）。**daemon 没动**：它设计上跨应用重启存活（自带 pid-record，已跑 14 天），名下挂着 12-16 起的三个闲置终端会话，而批次一百一十二只改主进程——为它挨一刀不值当，也避掉批次九十四那个「新 daemon 起不来」的坑。白捡一条真机证据：启动日志 `boot reconciliation: 21 ended run(s) re-judged, 27 not the router's to judge, 0 left for the next start`。
+
+**A-M5-21（§4.14 读出口）真机两半已过**：先用真账本（48 条 run、无标记）证明「无标记时逐字节不多说话」；再让一条真 look run（`d87f289c`，12:15:53 起、12:46:53 结束 `failed`）走到算不出成本的分支，`steward_control_state` 落下 `cost-unavailable = {"reason":"usage_not_enabled","runId":"d87f289c…","at":1798519613547}`——**reason 与代码预判一致**（`run-end-cost.ts:42`：lookup 返 null 记 `unattributed`，有用量但算不出记 `usage.unavailableReason`），随后 `orca steward ledger list` 第 54 行输出 `unpriced: usage_not_enabled (run d87f289c…, 2026-12-29T04:46:53.547Z)`、`--json` 的 `costUnavailable` 带全三个字段。
+
+**没做的两项，以及为什么**：① 出站写回界的真机发送——`steward_im_replies` **0 行**、盒上没有任何 IM 源配置，要验就得先接真凭据再往真有同事在的群发测试消息，那超出「这台机器」的范围；② 真机 Slack `message_truncated`——自家界先兜住，平台截断本就不该发生，硬复现要故意绕开界。这两条等 owner 点头，不悄悄绕过。
+
+**三条踩坑（都当场纠）**：(a) `sqlite3 <不存在路径> .backup` 会**凭空建空库**——我在 app 数据目录造了个 0 字节 `profile-state.db`（真库在 `profiles/local-default/`），确认 0 字节后删掉，这是我记过的 `sqlite-connect-creates-empty-db` 又犯一次；(b) 账本库是 WAL，离线改完不 checkpoint 就被重启时回放的帧盖掉；(c) 更根本的一条——**`steward_look_state.lastLookAt` 离线改不住**：boot 重判那条已结束的 look run 时会按 run 自己的开始时间写回，所以想「补跑一个槽」不能改这列，只能等 cadence 的下一个槽。为让今天内能验成本，临时把 cadence 设 `hourly6`（下一个槽 18:00）、`awakeCapMinutes` 设 2，并离线建了 `orca-claude-usage.json`（`scanState.enabled: true`，103 MB / 481 个转录，代价可估）——**收尾要恢复成 `daily` + 30 + 决定是否留用量跟踪**。盒侧挂了 `/tmp/verify-costs.sh`（pid 30391，独立于会话）等 18:00 槽的 run 并落 `/tmp/verify-costs-1800.log`，本会话另定 18:17 自醒去读，验的是 A-M5-16 ④（`steward_run_costs` 首次落行）与「算出成本的 ending 不该改写旧标记」。
