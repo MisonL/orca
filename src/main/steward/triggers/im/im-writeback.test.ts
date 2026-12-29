@@ -577,9 +577,9 @@ describe('the outbound write-back bound (D-M5-16)', () => {
   it('merges platform-cut notes per source and window, so an outage is one row not a flood', async () => {
     const store = makeStore()
     const send = vi.fn(async () => ({ platformTruncated: true }))
-    const cutNotes = (): number =>
+    const cutNotes = (project = 'p1'): number =>
       store
-        .listProjectEvents('p1')
+        .listProjectEvents(project)
         .filter((event) => event.dedupeKey?.startsWith('im-platform-cut') === true).length
     await writeBackScheduleNotice(
       { store, adapters: () => ({ canReceive: false, send }), now: () => NOW },
@@ -607,5 +607,14 @@ describe('the outbound write-back bound (D-M5-16)', () => {
       { projectId: 'p1', externalId: 'schedule:s4:1', text: 'third', target: WECOM_CHAT }
     )
     expect(cutNotes()).toBe(3)
+    // Another project's outage is its own row — but the key's project segment does not earn that.
+    // The unique index already scopes dedupe by projectId, so dropping the segment from the key
+    // (M24d) leaves every case green: the row is per project because the *event* is, not because of
+    // how the key is spelled. The segment stays only so a dedupeKey reads for itself in the ledger.
+    await writeBackScheduleNotice(
+      { store, adapters: () => ({ canReceive: false, send }), now: () => NOW + 3_600_000 },
+      { projectId: 'p2', externalId: 'schedule:s5:1', text: 'other project', target: WECOM_CHAT }
+    )
+    expect(cutNotes('p2')).toBe(1)
   })
 })
