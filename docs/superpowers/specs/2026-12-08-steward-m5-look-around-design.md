@@ -426,6 +426,8 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
   见 `src/cli/args.ts:253-256`），到不了 handler；handler 缺必需输入仍 exit 2 且写 0 行（用例 `has not loosened the write command…` 钉的是
   `steward suggest` 缺 title/why/ask 那一路）。④ **端到端判别**：改完派发提示词后在测试机复跑一轮 look，
   报告 `commands` 里不再出现 `sqlite3` 直连 `steward-ledger.db`；**做不到就如实记「未复排 + 原因」，别拿单测冒充端到端**。
+  **12-29 批次一百一十四真机复跑成立**：18:00 槽 run `5bdd4cdf` 自己的 report 有 7 条 commands、`sqlite3` **零命中**（12:46 那份 27 条的报告也零 sqlite3，但它跑在 12-11 版 CLI 上、`ledger suggestions` 因命令不存在 exit 1，只算半证）。
+  **同批记一条环境坑（会直接伪装成验收失败）**：盒上 `pnpm dev` 重启会重写 `out/main`、只保留 main 入口可达的模块，CLI 引用的 `out/main/steward/ledger/store-suggestions.js` 随之消失，`orca steward …` 全部在**加载期**抛 `Cannot find module`——**dev 重启之后必须补 `pnpm build:cli`**（19:23 实测该模块重新产出 10,961 字节，`ledger list` exit 0 印出 `unpriced:` 行、`ledger suggestions --project <id>` 文本与 `--json` 都 exit 0）。
 
 - A-M5-17 IM 消息长度上限（§7 Q-M5-7 拍板）：① 恰好 2048 UTF-8 字节的消息照旧被接受（判别：把界写成 `>=` 或按 UTF-16 码元量 → 这条红）；
   ② 2049 字节 → 触发行落 `{kind:'skipped', reason:'message-too-long'}`、不派发、`decision-pending` 卡的 detail 含实际字节数与上限 2048
@@ -569,6 +571,10 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
   具体报错仍要去主进程日志找（12-27 评审指出，接受：这一行回答的是「哪道门」，不是「门里发生了什么」）。测试机那台不开跟踪的理由：它是用户的机器、开了会去扫他全部转录，
   这是一次属于 owner 的设置动作（用量面板一个开关）；本批改动的验收不需要它——部署后下一次 look 会先让 `cost-unavailable` 落账
   （`reason: usage_not_enabled`，前提是那次 run 的会话能归属；归属不上时先落 `unattributed`），这本身就是留痕生效的证据。
+  **12-29 批次一百一十四收到真机成本行**：owner 当日改授「测试机上全权负责」，跟踪已开且由 app 自己扫描建缓存（手写未签名 JSON 的 totals 会被加载校验丢弃，只留 `enabled`）；
+  18:00 槽 run `5bdd4cdf` 落 `steward_run_costs` **首行**——claude、input 20,671、output 5,546、`source=session`、`estimatedUsd` 为 **NULL**。
+  USD 空**不是失败**：`run-cost-from-usage.ts:39-40` 写明模型无价目时照记 token、结算保留预留估算，所以这一行就是「已出价」，该 ending 因此**不写**新标记（A-M5-18 ② 同批得证：标记前后逐字节仍是 12:46 那条）。
+  跟踪**留着开**是我这次的判断——成本行是 §9 计费口径唯一的真机依据，关掉就回到 0/49；关掉走面板开关或 `claudeUsage.setEnabled(false)`。
   **已登记的缺口**：`costUnavailable()` 目前只有测试读它，IPC/CLI/UI 都没有出口——人现在仍要直连 sqlite 才看得到这一行。
   要么补一个读出口（下批与 §6 的 CLI 出口一并考虑），要么把它当成「日志的持久副本」看待，别写成已经可见。
   **批次一百零五已补 CLI 读出口（§4.14 D-M5-17）**：`orca steward ledger list` 的 `unpriced:` 行与 `--json` 的 `costUnavailable` 字段；IPC/UI 仍无出口。
@@ -734,3 +740,5 @@ delta 复核（同一路评审，范围 `2b9b1999bd..372278be69`）：四条 P3 
 **批次一百一十三的 delta 复评（12-29 晚，同一路评审；范围 `bed239395a..de3c40b151`）**：上一轮 14 条 → 13 条「成立（已修好）」、P3-9「修得不彻底」（改「十八天」时把 CLI 年龄写成了盒上运行时长）；新出 P3×5，均为引用/锚点精度：`im-writeback-bound.ts:62` 因本批头注释净增一行而顶偏到 :63（裸行号要么带提交号、要么不写）；`noteLookRun(run.startedAt)` 缺首参，真实是 `store.noteLookRun(run.projectId, run.startedAt)`；「A-M5-14 复验查 `steward_decisions`」串了批次九十九的口径，实为 `steward_events` 的 `watchdog-terminated` payload；boot 重判错锚到 §4.9/D-M5-12，正解 §4.6/§4.11（`reconcile-unjudged.ts` 不读 D-M5-12 三字段）；「本批第三次同类」应为跨两批累计第三次。五条全改，处置与措辞见台账同日晚段。另记一条口径边界：run 结束触发的用量刷新**不是恒 force**——force 取决于 `input.fresh` 与 `shouldForceAutomationUsageScan`，且 `refresh(false)` 在缓存新鲜、worktree 指纹未变时直接返回不扫（`usage-provider-store-lifecycle.ts:148-152`）；站得住的说法是「缓存空或过期时必扫，且不依赖面板」。
 
 **批次一百一十三的第二、三轮复核（12-29，同一路评审；范围分别 `bed239395a..de3c40b151` 与 `de3c40b151..600e2de942`）**：delta 复评判上轮 14 条 → 13 条已修好、P3-9 修得不彻底，新出 P3×5（全在引用精度，五条全按其措辞改掉）；窄复评判那六处「成立（已修好）、无修出新错」，另出一条 **P2**：台账把「槽约 18:16 才派发」写进了一条 16:33:30 +0800 提交的记录里——把尚未发生的观察记成过去事实，恰是本批教训段自己立的规矩的违例。按评审给的 (a) 改为计划口径（预计值，推法写明是按 12 点槽 `d87f289c` 起步 12:15:53、即槽界后约 16 分钟滞后算的），真实派发时刻待今晚读槽后按 `steward_runs.startedAt` 落账。评审据此判定：**批次一百一十三 P0–P3 清零、可合**（其原话是「改完即可视为清零」，本轮不再另起一轮）。
+
+**批次一百一十四（12-29 晚，18:00 槽真机取证）**：三条验收一次过——`steward_run_costs` 首行落账（run `5bdd4cdf`，claude，in 20,671 / out 5,546，`source=session`，USD 留 null 属 `run-cost-from-usage.ts:39-40` 的设计）、出价未改写旧标记（A-M5-18 ②）、该 run 的 report 7 条 commands 零 `sqlite3`（A-M5-16 ④）。另**登记一条真缺陷**：`pnpm dev` 重启切断 CLI 对 `out/main` 的按模块依赖后，不只 look 的 `verify` 包裹命令全失败，**agent 用来上报这件事的 `orca steward suggest` 自己也失败**——18:00 之后 `steward_suggestions` 新增 **0 行**，缺陷的唯一痕迹留在 report 的 commands 数组里。上报通路和被报的缺陷同时坏掉，等于管家瞎了还失声，而 §4.10 要的恰恰是「人不在场也能知道出了什么」。候选修法（下一批定）：run 结束结算时对 report commands 里 `orca steward` 前缀且 `exitCode != 0` 的项写一条 note（`steward-cli-broken:` 一类），或让 dispatch 侧在 CLI 缺失时直接拒绝派发 look。同时把「盒上 dev 重启后必须 `pnpm build:cli`」写进运行手册口径。另读到管家自己 12-29 04:20 提的两条 open 建议，与今晚证据互相印证：「look 在 30 分钟 cap 下报告已收仍判 failed」（今晚 18:00:28 起、18:30:30 终、`failed`，而 7 条 commands 的报告已入账——§4.11 D-M5-14 的真机复现）与「提示词引用了当时不存在的子命令」（根因即本批这条 CLI 断裂）。

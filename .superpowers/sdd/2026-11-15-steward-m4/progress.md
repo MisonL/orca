@@ -5081,3 +5081,23 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 **批次一百一十三的 delta 复评（12-29 晚，同一路评审；范围 `bed239395a..de3c40b151`）**：上一轮 14 条判 **13 条「成立（已修好）」、1 条「修得不彻底」**（P3-9 把「十一天」改成「十八天」时，又把 CLI 年龄写成了盒上运行时长）；新出 **P3×5**，全是引用与锚点精度：① 「`SIZE_OF` 在 `im-writeback-bound.ts:62`」——本批给同文件头注释净增一行，它已在 :63；② `noteLookRun(run.startedAt)` 省了首参，真实调用是 `store.noteLookRun(run.projectId, run.startedAt)`（两处，§9 与台账）；③ 「A-M5-14 复验看的是 dev 日志与 `steward_decisions`」串了批次九十九读 rule/stage 的口径，12-25 那次查的是 `steward_events` 里 `watchdog-terminated` 的 payload（sqlite 直查，看护日志 `/tmp/m5-a14.log`）；④ boot 重判被我错锚到「§4.9/D-M5-12」，正解是 §4.6「boot 重投递」+ §4.11 四道门（`reconcile-unjudged.ts` 全文不读 D-M5-12 那三个字段，判据是 `runExit` 的进程退出事实）；⑤ 「本批第三次同类」实为**跨两批累计**第三次（前两次在批次一百一十二）。五处 + 两处转述全按评审给的措辞改掉，① 顺手立规矩：裸行号要么带提交号、要么不写，因为同文件的注释增删会顶偏它。
 
 **评审另给的一条精度提醒（写进今晚结论时按这个口径）**：run 结束触发的不是「恒 force 的刷新」——`claude-usage-automation-attribution.ts:75` 传的是 `input.fresh === true || shouldForceAutomationUsageScan(...)`，而 `refresh(false)` 在 `lastScanCompletedAt` 距今未过新鲜度窗口且 worktree 指纹未变时会**直接返回、不扫描**（`usage-provider-store-lifecycle.ts:148-152`）。所以「每次 run 结束都会重扫」这句别说满，成立的是「缓存为空或过期时必扫，且这条通路不依赖任何人打开面板」。
+
+## 批次一百一十四 · 18:00 槽真机取证（12-29 晚，自醒 19:21 读）
+
+**先纠一处我傍晚写下的时态/推断错**：实际派发是 **18:00:28**（槽界后 28 秒），不是我 16:33 那条记录里**预计**的「约 18:16」。我那个预计是拿 12 点槽 `d87f289c` 的起步 12:15:53 倒推的「约 16 分钟滞后」——那是一次性观测、不是规律（12 点那次是我在应用重启后手动触发的窗口，不是 cadence 自然槽）。窄复核刚立过的规矩，被我用在了错误的推法上：预估要么给公式、要么标「未知」，别给一个看着像测量的数。
+
+**三条验收的结果（数字一律 19:2x 直查库重读，不采信共享日志）**：
+
+1. **Q-M5-9 真机成本证据成立**：`steward_run_costs` 从 **0 → 1 行**：run `5bdd4cdf-f746-44ca-8f80-770a41bd131b`，provider `claude`，input **20,671**、output **5,546**、`source=session`、`estimatedUsd` = **NULL**、`at` 18:30:31。USD 为空**不是失败**——`run-cost-from-usage.ts:39-40` 写明「模型无价目的会话照记 token、美元留 null，结算保留预留估算」，所以这一行算「已出价」，也正因如此该 ending 没写新标记。
+2. **A-M5-18 ② 同批得证**：`cost-unavailable` 标记前后**逐字节相同**，仍是 12:46 那条 `{"reason":"usage_not_enabled","runId":"d87f289c…","at":1798519613547}`——出价的 ending 不清旧标记，与批次一百零五定下的语义一致。
+3. **A-M5-16 ④ 端到端成立**：按 `runId` 取该 run 自己的 report，7 条 commands、`sqlite3` **零命中**。12:46 那份 27 条的报告同样零 sqlite3，但它跑在 12-11 版 CLI 上、`ledger suggestions` 因命令不存在 exit 1，只算半证——本批是第一条完整证据。
+
+**机制更正（推翻我下午那条「无非 UI 触发路径」）**：run 结束确实自带刷新——`claude-usage-automation-attribution.ts:75` 的 `access.refresh(...)`，且**不是恒 force**（force 取决于 `input.fresh` 与 `shouldForceAutomationUsageScan`；缓存新鲜且 worktree 指纹未变时 `refresh(false)` 直接返回不扫，`usage-provider-store-lifecycle.ts:148-152`）。今晚实测两种扫描并存：我 17:08 手动预热是**全量 27 秒**（481 个转录 → 359 个 session），18:30:30 run 结束那次是**增量 0.5 秒**（1798540230492→1798540231011）。
+
+**挖出一个真缺陷（下批要修，本批只登记）**：`pnpm dev` 重启（16:26）把 `out/main` 重写成只含 main 入口可达的 6 个 ledger 模块，CLI 仍 `require('../../main/steward/ledger/store-suggestions')` → **`orca steward` 全部子命令在加载期 `Cannot find module`**。后果分两层：(a) 取证面，look 的 `verify` 包裹命令 100% 失败（18:00 那次 `ledger suggestions` 与 `steward suggest` 都 exit 1）；(b) **更要紧的一层**——agent 试图上报这个缺陷用的正是同一条坏掉的通路，`steward_suggestions` 在 17:20 之后新增 **0 行**（现库 2 open / 6 dismissed / 20 expired），也就是说「发现缺陷」和「上报缺陷」同时失效，唯一的痕迹是报告 payload 的 commands 数组里那个 exitCode。修法候选（交下批定）：结算时对 report commands 中 `orca steward` 前缀且非零退出的一项写 note（如 `steward-cli-broken:`），或派发前校验 CLI 可用、不可用就不派 look；运行手册口径先加上「盒上每次 `pnpm dev` 重启后必须 `pnpm build:cli`」。19:23 我按这条补跑 `build:cli`（exit 0，`store-suggestions.js` 10,961 字节回来），随后 `orca steward ledger list` exit 0 并正常印 `unpriced:` 行、`steward ledger suggestions --project <id>` 文本与 `--json` 均 exit 0——不带 `--project` 时 exit 2 并提示「name --project <id>, or run inside a dispatched steward run」，那是 handler 的**设计**行为、不是崩。
+
+**管家自己提的两条 open 建议（今晚读到，与我的证据互证）**：`Look runs end failed at 30 minutes although reports are accepted`（04:20:01 之后那条 04:21:02）——今晚正是实例：18:00:28 起、18:30:30 终、state `failed`，而带 7 条 commands 的报告已入账；这是 §4.11 D-M5-14「收口只认终端退出、不认已写完」的真机复现，不是我新造的现象。另一条 `Look prompt cites missing subcommand: orca steward ledger suggestions`（04:20:01）根因就是上面的 CLI 年龄/断裂。**两条都是管家自己发现、自己入账、但没人处理的**——M4 的升级通路在这里是通的，缺的是我这类接手人去读它。
+
+**证据卫生（记一条坑）**：`/tmp/verify-costs-1800.log` 被**两个**等待脚本共用过，下半段残留一个更早的等待任务在 19:17 写的「NO RUN BY DEADLINE — 未等到 18:00 槽的 run」，与同一文件上半段 18:00:40 的「new run appeared」直接矛盾。本批所有数字改为 19:2x 直查 `steward-ledger.db` 重读，副本存本机 `/tmp/slot1800-114.log`；教训是**给后台等待件用带批次号的独占路径**，共用日志路径会让后来的接手人读到假结论。
+
+**收尾状态**：`stewardLookAround` 已恢复 `cadence: daily` + `awakeCapMinutes: 30`（走 `window.api.settings.set` 正路，落盘 `profile_state_documents` revision 580 → 589；**写入有约 30 秒防抖**，改完立刻查库会看到旧值，别以为没生效就再改一遍）。**Claude 用量跟踪留着开**——成本行是 §9 计费口径唯一的真机依据，这是我按 owner 授权做的判断，关掉走面板开关或 `claudeUsage.setEnabled(false)`。盒上 /tmp 我的 29 个临时件已删（含 cdp 探针、预热与等待脚本、各构建/查询日志），保留运行中实例的 `/tmp/orca-dev-20261229e.log` 与 `/tmp/orca-dev-backup-20261229/`（盒上独有 4 份文件 + profile-state 备份，回滚要用）。部署树仍干净（`git status --porcelain -uno` 空）。
