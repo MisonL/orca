@@ -5019,3 +5019,12 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 **验证（宿主）**：`src/main/steward/triggers/im` 21 文件 **173** 通过（+4 用例）、exit 0；`pnpm tc:node` ✓ **19,925**、exit 0。
 **变异（3 处）**：M20 `sendThrough` 不看 receipt → `records a platform-side cut the write-back bound did not predict` 红（1 failed | 23 passed）；M21 无条件写 note → `says nothing when the adapter cannot answer, or answers clean` 与既有 `records one visible note per source and window, and none for a reply that fit` 同红（2 failed | 22 passed）；M22 Slack 适配器不回填 receipt → `carries the platform’s own cut back on the receipt…` 与 `keeps the platform’s answer across a rate-limit retry` 同红（2 failed | 11 passed）。还原后宿主 im 目录回到 173 通过、`tc:node` ✓。
 **文档**：§4.13 的「只进日志」段改为「入账（批次一百一十二）」并写清放宽口径；§5 A-M5-22 ④ 补三条判别与变异红数；§6 补本批加性面；§9 记本批。
+
+**独立评审（12-29，一路，评审者 `a294c8228ea2907c2`；范围 `43acf0d6e8..9bd945d2d6`）**：裁决「**不可合**」——P1×1、P3×1。
+
+- **P1**：`warnIfPlatformTruncated` 对任何非空 `warning` 返回 `true`。批次一百一十一时这只污染日志，本批把返回值接进账本后，`superfluous_charset` 一类与截断无关的警告会写下一条「平台截了回复」的 note——假阳性的记录比没有记录更坏，而这道信号存在的意义正是抓「界算错」。更要紧的是：批次一百一十一那条 P3 只收窄了**日志文案**，返回值仍是宽的，用例还把 `.toBe(true)` 钉成了期望。修复 `6b5796532f`：`return warning === 'message_truncated'`，断言翻成 `.toBe(false)`，用例改名并写清「这个布尔会进账本」。
+- **P3**：note 的「按小时窗合并」没有用例钉。补 `merges platform-cut notes per source and window, so an outage is one row not a flood`。
+
+**变异（本批累计 5 处）**：M20 / M21 / M22 见上；M23（任何非空 warning 都返回 true）→ 纯函数用例 `.toBe(false)` 红（1 failed | 5 passed）；M24a（键改按次落键）→ `expected 2 to be 1` 红、M24b（去掉窗口段）→ `expected 1 to be 2` 红（各 1 failed | 24 passed）。
+**一次踩坑**：M24 第一次注入时两次调用用同一 `context.now()`，按次与按窗的键完全相同 → 用例全绿。这不是「测试弱」而是「变异没生效」，先把第二次调用挪到同窗口的另一时刻（NOW 落在窗口内第 80 秒）才拿到判别。另一次同类失手：把带 `$`/`{}` 的 perl 替换经 ssh 传参，引号塌掉、perl 语法错误，却仍跑出 exit 0 的「绿」——此后一律「本地注入 → grep 证明落盘 → scp → 跑」，或把脚本写进文件跑。
+**修后验证（宿主）**：im 目录 21 文件 **174** 通过、exit 0；`pnpm tc:node` ✓ **19,925**、exit 0。本地门槛：`check-max-lines-ratchet` ✓、`oxfmt`/`oxlint` ✓、`ORCA_CODE_QUALITY_BASE=43acf0d6e8 check-changed-code-quality` ✓（7 个改动文件 0 新发现）。
