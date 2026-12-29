@@ -7,6 +7,7 @@ import { CLI_MAIN_ENTRY_NAMES } from '../build-plugins/plain-node-entry-guard'
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const CLI_DIR = join(REPO_ROOT, 'src/cli')
 const MAIN_DIR = join(REPO_ROOT, 'src/main')
+const MAIN_RELATIVE = /^(?:\.\.\/)+main\/(.+)$/
 
 function sourceFiles(dir: string): string[] {
   const found: string[] = []
@@ -45,17 +46,24 @@ function mainPathImports(file: string): string[] {
   const hits: string[] = []
   const statement = /^import\s+([\s\S]*?)\s+from\s+'([^']+)'/gm
   for (const match of source.matchAll(statement)) {
-    const specifier = match[2]
-    const relative = specifier.match(/^(?:\.\.\/)+main\/(.+)$/)
+    const relative = MAIN_RELATIVE.exec(match[2] ?? '')
     if (relative === null) {
       continue
     }
-    if (isTypeOnly(match[1])) {
+    if (isTypeOnly(match[1] ?? '')) {
       continue
     }
-    hits.push(relative[1])
+    hits.push(relative[1] ?? '')
   }
-  return hits
+  // A dynamic `import('…')` is a runtime edge too, and handlers under `src/cli` reach profile-state
+  // and agent-hook modules this way — the specifier carries the `.js` electron-vite will emit.
+  for (const match of source.matchAll(/\bimport\(\s*'([^']+)'\s*\)/g)) {
+    const relative = MAIN_RELATIVE.exec(match[1] ?? '')
+    if (relative !== null) {
+      hits.push((relative[1] ?? '').replace(/\.js$/, ''))
+    }
+  }
+  return hits.filter((target) => target !== '')
 }
 
 const registered = new Set<string>(CLI_MAIN_ENTRY_NAMES)
