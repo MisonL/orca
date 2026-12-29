@@ -33,8 +33,12 @@ class FakeGateway implements SlackGateway {
   started = 0
   stopped = 0
   sent: { channelId: string; text: string }[] = []
-  send = vi.fn(async (channelId: string, text: string): Promise<void> => {
+  /** What the gateway answers for §4.13's second signal; a test flips it to simulate a platform cut. */
+  truncatedAnswer = false
+
+  send = vi.fn(async (channelId: string, text: string): Promise<boolean> => {
     this.sent.push({ channelId, text })
+    return this.truncatedAnswer
   })
 
   async start(handler: (event: SlackInbound) => Promise<unknown>): Promise<SlackGatewayHandle> {
@@ -47,8 +51,8 @@ class FakeGateway implements SlackGateway {
     }
   }
 
-  async sendText(channelId: string, text: string): Promise<void> {
-    await this.send(channelId, text)
+  async sendText(channelId: string, text: string): Promise<boolean> {
+    return await this.send(channelId, text)
   }
 }
 
@@ -181,6 +185,34 @@ describe('createSlackAdapter', () => {
       'done'
     )
     expect(gateway.sent).toEqual([{ channelId: 'C1', text: 'done' }])
+  })
+
+  it('carries the platform’s own cut back on the receipt, and none on a clean answer', async () => {
+    const gateway = new FakeGateway()
+    const adapter = createSlackAdapter({ connection: CONNECTION, gateway })
+    const target = {
+      kind: 'chat',
+      chat: { tenant: 'T1', appId: 'B1', source: 'slack', chatId: 'C1' }
+    } as const
+    await expect(adapter.send(target, 'done')).resolves.toEqual({ platformTruncated: false })
+    gateway.truncatedAnswer = true
+    await expect(adapter.send(target, 'done')).resolves.toEqual({ platformTruncated: true })
+  })
+
+  it('keeps the platform’s answer across a rate-limit retry', async () => {
+    const gateway = new FakeGateway()
+    gateway.truncatedAnswer = true
+    gateway.send.mockRejectedValueOnce(
+      Object.assign(new Error('ratelimited'), { code: 'slack_webapi_rate_limited_error' })
+    )
+    const adapter = createSlackAdapter({ connection: CONNECTION, gateway, sleep: async () => {} })
+    await expect(
+      adapter.send(
+        { kind: 'chat', chat: { tenant: 'T1', appId: 'B1', source: 'slack', chatId: 'C1' } },
+        'done'
+      )
+    ).resolves.toEqual({ platformTruncated: true })
+    expect(gateway.send).toHaveBeenCalledTimes(2)
   })
 
   it('backs off and retries Slack’s rate-limit error', async () => {

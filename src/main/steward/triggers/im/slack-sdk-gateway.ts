@@ -83,14 +83,15 @@ export async function createSlackSdkGateway(input: SlackSdkGatewayInput): Promis
       return handle
     },
     async sendText(channelId, text) {
-      await postTextWatchingTruncation((args) => web.chat.postMessage(args), channelId, text)
+      return await postTextWatchingTruncation((args) => web.chat.postMessage(args), channelId, text)
     }
   }
 }
 
 /**
- * The send path itself: post one text and read the platform's warning off the response, so the
- * warning is never visible only to whoever remembers to call the checker.
+ * The send path itself: post one text and read the platform's warning off the response, answering
+ * whether Slack reported a cut. §4.13's second signal — the write-back bound is meant to make it
+ * unreachable, so the caller can put it in the ledger instead of only the log.
  */
 export async function postTextWatchingTruncation(
   post: (args: { channel: string; text: string }) => Promise<unknown>,

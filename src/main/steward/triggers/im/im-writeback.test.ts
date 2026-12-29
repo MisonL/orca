@@ -520,4 +520,53 @@ describe('the outbound write-back bound (D-M5-16)', () => {
         .filter((event) => event.dedupeKey?.startsWith('im-writeback-error') === true)
     ).toHaveLength(1)
   })
+
+  it('records a platform-side cut the write-back bound did not predict', async () => {
+    const store = makeStore()
+    const send = vi.fn(async () => ({ platformTruncated: true }))
+    await writeBackScheduleNotice(
+      { store, adapters: () => ({ canReceive: false, send }), now: () => NOW },
+      { projectId: 'p1', externalId: 'schedule:s1:1', text: 'short', target: WECOM_CHAT }
+    )
+    const notes = store
+      .listProjectEvents('p1')
+      .filter((event) => event.dedupeKey?.startsWith('im-platform-cut') === true)
+    // Mutation: drop the receipt check in sendThrough → the platform said it cut a reply and only a
+    // log line, which rotates away, knows about it.
+    expect(notes).toHaveLength(1)
+  })
+
+  it('says nothing when the adapter cannot answer, or answers clean', async () => {
+    const cutNotes = (ledger: ReturnType<typeof makeStore>): number =>
+      ledger
+        .listProjectEvents('p1')
+        .filter((event) => event.dedupeKey?.startsWith('im-platform-cut') === true).length
+    const silent = makeStore()
+    await writeBackScheduleNotice(
+      {
+        store: silent,
+        adapters: () => ({
+          canReceive: false,
+          send: async () => {}
+        }),
+        now: () => NOW
+      },
+      { projectId: 'p1', externalId: 'schedule:s1:1', text: 'short', target: WECOM_CHAT }
+    )
+    const clean = makeStore()
+    await writeBackScheduleNotice(
+      {
+        store: clean,
+        adapters: () => ({
+          canReceive: false,
+          send: async () => ({ platformTruncated: false })
+        }),
+        now: () => NOW
+      },
+      { projectId: 'p1', externalId: 'schedule:s1:1', text: 'short', target: WECOM_CHAT }
+    )
+    // Mutation: record the note for every send regardless of the receipt → both counts go to 1.
+    expect(cutNotes(silent)).toBe(0)
+    expect(cutNotes(clean)).toBe(0)
+  })
 })

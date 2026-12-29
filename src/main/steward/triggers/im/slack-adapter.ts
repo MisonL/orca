@@ -12,6 +12,7 @@ import type {
   ImEventContent,
   ImIngressHandlers,
   ImReplyTarget,
+  ImSendReceipt,
   ReceivingImAdapter
 } from './im-types'
 import { makeImIngressEvent } from './im-types'
@@ -35,7 +36,8 @@ export type SlackGatewayHandle = { stop(): Promise<void> }
 
 export type SlackGateway = {
   start(handler: (event: SlackInbound) => Promise<unknown>): Promise<SlackGatewayHandle>
-  sendText(channelId: string, text: string): Promise<void>
+  /** Answers whether Slack reported cutting this text (§4.13's second signal). */
+  sendText(channelId: string, text: string): Promise<boolean>
 }
 
 export type SlackAdapterInput = {
@@ -67,15 +69,14 @@ export function createSlackAdapter(input: SlackAdapterInput): ReceivingImAdapter
       })
       return { stop: () => handle.stop() }
     },
-    async send(target: ImReplyTarget, text: string): Promise<void> {
+    async send(target: ImReplyTarget, text: string): Promise<ImSendReceipt> {
       if (target.kind !== 'chat' || target.chat.source !== 'slack') {
         throw new Error('Slack send requires a Slack chat target')
       }
       let attempt = 0
       for (;;) {
         try {
-          await input.gateway.sendText(target.chat.chatId, text)
-          return
+          return { platformTruncated: await input.gateway.sendText(target.chat.chatId, text) }
         } catch (error) {
           if (isRateLimit(error) && attempt < MAX_RATE_LIMIT_RETRIES) {
             attempt += 1

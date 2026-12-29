@@ -14,7 +14,7 @@ import { emitStewardChanged } from '../../ledger/change-notifier'
 import type { LedgerStore } from '../../ledger/store'
 import { isImTriggerId } from '../origin-keys'
 import { boundWritebackText, type BoundedWriteback } from './im-writeback-bound'
-import type { ImAdapter, ImChat, ImReplyTarget, ImSource } from './im-types'
+import type { ImAdapter, ImChat, ImReplyTarget, ImSendReceipt, ImSource } from './im-types'
 
 /**
  * Resolve the adapter that owns a reply target. A chat target names its connection (source, tenant,
@@ -165,8 +165,9 @@ async function sendThrough(
   }
   // D-M5-16: an over-long reply is cut here, with a visible marker, not by the platform silently.
   const bounded = boundWritebackText(source, text)
+  let platformCut = false
   try {
-    await adapter.send(target, bounded.text)
+    platformCut = wasPlatformTruncated(await adapter.send(target, bounded.text))
   } catch (error) {
     // A platform failure must be as visible as a missing channel: console alone reads as delivered.
     recordFailure(context, projectId, source)
@@ -177,7 +178,37 @@ async function sendThrough(
   if (bounded.truncated) {
     recordTruncation(context, projectId, source, bounded)
   }
+  if (platformCut) {
+    recordPlatformCut(context, projectId, source)
+  }
   return { outcome: 'sent' }
+}
+
+/** An adapter that cannot answer returns nothing, so only an explicit `true` is a platform cut. */
+function wasPlatformTruncated(receipt: ImSendReceipt | void): boolean {
+  return typeof receipt === 'object' && receipt !== null && receipt.platformTruncated === true
+}
+
+/**
+ * The platform cut a reply our own bound believed fit — §4.13's second signal, and a fact about what
+ * the person received, so it belongs in the ledger and not only in a log that rotates away.
+ */
+function recordPlatformCut(context: ImWritebackContext, projectId: string, source: ImSource): void {
+  console.warn(
+    `[steward] IM write-back to ${source} came back reporting a platform-side cut — the outbound bound in IM_WRITEBACK_BOUNDS did not cover what the platform counts`
+  )
+  const wrote = context.store.appendProjectEventOnce({
+    projectId,
+    kind: 'note',
+    dedupeKey: `im-platform-cut:${projectId}:${source}:${Math.floor(context.now() / IM_TRUNCATION_NOTE_WINDOW_MS)}`,
+    payload: JSON.stringify({
+      detail: `平台自己截断了这条写回（管家按已公布的出站界量过仍被截，说明量法或数字与平台不符）。这条记录在接班会上可见。`
+    }),
+    at: context.now()
+  })
+  if (wrote) {
+    emitStewardChanged('project', projectId)
+  }
 }
 
 function parseTarget(targetJson: string): ImReplyTarget | null {

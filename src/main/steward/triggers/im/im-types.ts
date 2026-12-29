@@ -86,15 +86,23 @@ export type ImIngressHandlers = {
 
 export type ImAdapterHandle = { stop(): Promise<void> }
 
+/**
+ * What an adapter may report about a send that the platform accepted. `platformTruncated` means the
+ * platform cut the text it was given — which D-M5-16's own bound should make unreachable, so it is
+ * evidence that our measurement was wrong rather than that the sender chose to cut. Adapters that
+ * have no such answer return nothing; only a platform that reports it in its response can set it.
+ */
+export type ImSendReceipt = { platformTruncated: boolean }
+
 export type ReceivingImAdapter = {
   canReceive: true
   start(handlers: ImIngressHandlers): Promise<ImAdapterHandle>
-  send(target: ImReplyTarget, text: string): Promise<void>
+  send(target: ImReplyTarget, text: string): Promise<ImSendReceipt | void>
 }
 
 export type SendOnlyImAdapter = {
   canReceive: false
-  send(target: ImReplyTarget, text: string): Promise<void>
+  send(target: ImReplyTarget, text: string): Promise<ImSendReceipt | void>
 }
 
 export type ImAdapter = ReceivingImAdapter | SendOnlyImAdapter
