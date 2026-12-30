@@ -5201,3 +5201,58 @@ delta 复评（两路原评审，范围 `6af8f771a4..0a9697a989`）：原发现�
 **白捡一条真机证据**：boot 日志 `[steward] boot reconciliation: 23 ended run(s) re-judged, 27 not the router's to judge, 0 left for the next start`（`/tmp/orca-dev-20261230b.log:389`）——`reconciled()` 等的那条 sweep 在真盒上确实执行、且这次没有尾巴（`0 left`）；重启后 `steward_look_state` 仍是 `failureStreak=3`、`lastClassifiedRunId=b875b4f6`、未暂停，即 boot 那一趟同步 pass 没有把任何已终局 run 误计（这正是新条件该做的事，但它只是「没有变坏」，判别力在 12-31 00:00 槽）。读数路径 `/Users/qdm/Library/Application Support/orca-dev/steward-ledger.db`（4,055,040 B，09:32），列名是 camelCase（`projectId/lastLookAt/failureStreak/lastClassifiedRunId`）。**明晚的判别不变**：本 pass kill 的那次不计数、闸位不翻；≤60s 后的下一次 tick 按结果行分，若仍是 `evidence-passed`，`failureStreak` 应由 3 归 0。采集已挂一次性定时任务（本会话内，12-31 00:52）。
 
 **重启后的两条前提复核（09:40，只读）**：`profile_state_documents(domain=settings)` revision **589**、`stewardLookAround` 逐字 `{"enabled":true,"cadence":"daily","awakeCapMinutes":30}` → 今晚 00:00 槽照旧派发；账本基线 `failureStreak=3`、`lastClassifiedRunId=b875b4f6`、未暂停。盒上路径写死一句免得下批再摸：账本在 `~/Library/Application Support/orca-dev/steward-ledger.db`，状态库在 `~/Library/Application Support/orca-dev/profiles/local-default/profile-state.db`（不是 `orca-dev/orca-dev/…`，那个路径打不开）。
+
+## 批次一百一十七 · 报告落盘并静置一个 tick，look 自己收口（D-M5-14 代价①，12-30 上午）
+
+**动因**：批次一百一十六收口后回到 §4.11 D-M5-14 还挂着的两条代价。先量，别按稿里的旧数写。
+
+**盒上测量（12-30 09:4x，全部只读；SQL 走 `sqlite3 "file:…/steward-ledger.db?mode=ro" < 文件`，脚本落 `/tmp/b117mtime.py`）**：
+
+- look run 的识别键是 `steward_tasks.source = 'look-around'`——按 `'look'` 查**静默零行**（我第一版就查成零行，别重犯）。全库 49 条。
+- 最近 12 条：9 条按 30 分钟上限停在 30.0/31.0 分钟，其中 8 条量得出「最后一条 command 事件 → 终局」的空档 = **25.5–28.7 分钟**（`5bdd4cdf` 名下没有 command 事件，量不出，如实记）；3 条是复排时把上限临时调到 5/8 的（5.4/6.0/8.8 分钟），同一空档只有 2.5/3.6/6.9 分钟。
+- 报告落盘时机：取最近 14 条，13 条盘上有报告文件（`b4466ac8` 无），可比对的 **12 条 mtime 相对最后一条 command 事件全为正（+10s…+58s）**——没有一例「报告先落盘、之后又跑命令」。提示词本来就写着「写完报告就结束」（`dispatch-plan.ts:192`）。
+- 读侧现状核过才敢写「代价③ 已有落点」：`steward-task-model.ts:140-150` 的 `runOutcomeNote` 已把 `evidence-passed` 呈现成「Evidence passed, awaiting you」，所以 D-M5-14 的 `state=failed` 在 M2 视图不是静默错报，S2 仍按 §4.11 原议推迟。
+
+**裁决（写进 §4.15 D-M5-18）**：步骤 ③ 在上限之前先问「报告是否已静置」——合法报告（复用 `readWorkerReportRead`，顺带把报告记进账本，正是 §4.11 说的「报告齐了在账本上不可见」）+ 最新 report 事件老过一个 tick + 该事件之后无任何 `command`/`evidence-bypass`。第三条是**把提示词的契约拿去对账**而不是采信。停走 `act`，reason 加第四值 `look-report`，**不写 note 卡**。不碰 C-M4-22：`settledStateFor` 一处不改，提前停只是把 `failed` 写在第 5 分钟。
+
+**台账口径**：本批的有效行预算紧——`look-pass.ts` 按 oxlint 的 `max-lines`（skipBlankLines+skipComments）实测 **288/300**，所以谓词必须落在 `look-verdict.ts`（22 行）而不是往 pass 里写。
+
+- 计划：RED（新用例先红）→ 实现（四处 reason 收窄 + 谓词）→ 变异逐条点名 → 宿主门禁（look/router/watchdog + 全量 + `tc:node`）→ 独立评审 → 部署重启 → 明晚 12-31 00:00 槽同时验两件事（批次一百一十六的 streak 归 0、本批的时长由 30 分钟降到 ~5 分钟）。
+
+**实现落点**：`look-verdict.ts` 加 `reportSettled` + `lookClosureOf`（把「报告先、上限后」合成一次判定，
+`look-pass.ts` 步骤 ③ 只留「拿到 closure 才 `act`」，避免 pass 越过 `max-lines` 300——实测改动前 288 有效行）；
+`watchdog-facts.ts` 的 `WatchdogReason` 加 `look-report` 并把成员收进一个 `namedReason` 的 switch；
+`stop-and-settle.ts` / `watchdog-scan.ts` 的 reason 与 cardKey 形参由字面量联合改为引用该类型
+（**这一改是被 `pnpm tc:node` 逼出来的**：第一版只加了联合成员，:364 的 `input.cardKey(input.reason, …)`
+立刻 TS2345 报「`look-report` 不在 cardKey 的参数里」——我原以为 `cardKey` 只被以 `stop-unconfirmed` 调过，
+数漏了一处；类型门禁把「收窄点有几处」这件事从我的记性手里接了过去）。
+
+**测试面两处非顺手改动**：新用例进 `look-report-close.test.ts`（6 条）；夹具 `project/run/pending/outcome/inputFor`
+抽进 `look-test-support.ts`——注入新用例后 `look-pass.test.ts` 到 **818 有效行、上限 800**（oxlint `max-lines`），
+抽夹具回到 **610**，不是在第二个文件里抄一份。
+
+**一条测试写法教训（自己的变异抓自己的测试）**：**M29f 第一次跑是绿的**——我那条 reason 断言直接
+`JSON.parse` 事件 payload 比对字符串，而 `reasonOfWatchdogPayload` 认不认这个成员对断言毫无影响，
+等于「钉拼写不钉行为」。改成经 `watchdogOf`（账本自己的读者）读回后 M29f 才红。同族教训见
+[[assertion-must-name-what-it-kills]]、[[mutation-red-must-name-expected-case]]。
+
+**变异台账（盒上跑，每处先证注入落盘、再点名变红用例、还原后核 `git hash-object`）**：
+
+| 变异                               | 注入点                      | 退出码 | 变红用例（数）                                                                 |
+| ---------------------------------- | --------------------------- | ------ | ------------------------------------------------------------------------------ |
+| M29a 删条件①（不重读盘上文件）     | `reportSettled` 首段        | 1      | `rechecks the file every pass…`（1）                                           |
+| M29b 删条件③（报告后又有命令也停） | `return !events.some(...)`  | 1      | `keeps a look running when it records a command…`、`…a bypassed command…`（2） |
+| M29c 删条件②（静置窗口）           | `now - report.at < quietMs` | 1      | closes 主用例 + ②③①各支（5）                                                   |
+| M29d reason 写回 `look-timeout`    | `lookClosureOf`             | 1      | closes 主用例（1）                                                             |
+| M29e 提前收口也写 note             | `card: null`                | 1      | closes 主用例（1）                                                             |
+| M29f 不认第四 reason               | `namedReason` switch        | 1      | closes 主用例（1，改走 `watchdogOf` 之后）                                     |
+| M29g 整条早停关掉                  | `reportSettled` 调用点      | 1      | closes 主用例 + `rechecks the file…`（2）                                      |
+
+M29c 一次红 5 条不是「过度敏感」，而是说明条件 ② 是其余几条的**前提**（没有静置，第一次 pass 就把 run 停了，
+后面各支断言的时序全塌）——读法上别把它当成并列的第三条保险丝。第一次跑 harness 时还有一处不合格：
+用例名解析被 ANSI 码吃光、七行 `red: []`，只留下了退出码——按 [[mutation-test-green-means-nothing-until-applied]]
+补成 `--reporter=json` 读 `assertionResults`，才拿到上面这张表。
+
+**门禁（最终树，宿主带仓库 config、单 worker）**：全量 `src/main/steward` → **139 files / 1549 passed，exit 0**
+（比批次一百一十六的 138/1543 多 1 文件 / 6 用例）；`pnpm tc:node` → **✓ 19,928 files、exit 0**（多 2 个新文件）；
+`look+watchdog+router` 定向复跑 → 38 files / 538 passed；oxlint（look+watchdog 全目录 22 文件）与 oxfmt 均 exit 0。
