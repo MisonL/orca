@@ -5,6 +5,7 @@ import type { StewardRunSummary } from '../ledger/types'
 import type { StopAdmission, StopAndSettleOutcome } from './stop-and-settle'
 import { stopAndSettle } from './stop-and-settle'
 import { watchdogOf } from './watchdog-facts'
+import type { WatchdogReason } from './watchdog-facts'
 
 /**
  * What the two watchdogs share (M4 §8.1, C-M4-20): the numbers the design names, the input they are
@@ -70,10 +71,7 @@ export function silenceOf(input: WatchdogScanInput, plate: number): number {
  * stopped it — not two saying it for two reasons. The look's own timeout is the exception (M5 §4.5):
  * its note is the look pass's record of one cap, keyed by the reason it names.
  */
-export function watchdogCardKey(
-  kind: 'silent' | 'no-progress' | 'stop-unconfirmed' | 'look-timeout',
-  runId: string
-): string {
+export function watchdogCardKey(kind: WatchdogReason | 'stop-unconfirmed', runId: string): string {
   return kind === 'look-timeout' ? `look-timeout:${runId}` : `watchdog:${runId}`
 }
 
@@ -81,7 +79,7 @@ export function watchdogCardKey(
 export function act(
   input: WatchdogScanInput,
   run: StewardRunSummary,
-  reason: 'silent' | 'no-progress' | 'look-timeout',
+  reason: WatchdogReason,
   detail: string,
   card?: Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'> | null,
   facts?: Readonly<Record<string, unknown>>

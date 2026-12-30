@@ -1,6 +1,83 @@
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
 import { STALLED_CLAIM_MINUTES } from '../router/reconcile-unjudged'
+import { readWorkerReportRead } from '../router/evidence'
+import { lookRanAnything, lookTimeoutDetail, lookTimeoutNote } from './look-stall'
+import type { WatchdogReason } from '../watchdog/watchdog-facts'
+
+/** What the pass owes the stop: the reason it names, the sentence it records, and any card. */
+export type LookClosure = {
+  reason: WatchdogReason
+  detail: string
+  card: ReturnType<typeof lookTimeoutNote> | null
+  facts?: Readonly<Record<string, unknown>>
+}
+
+/**
+ * Whether this look has said everything it has to say (M5 §4.15), and may therefore be closed without
+ * waiting for its awake cap. Three things, all read from what the run *did*, not from what the prompt
+ * asked it to do:
+ *
+ *   1. A report this run can be charged for is on disk and checks out. Reading it through `evidence.ts`
+ *      is deliberate: it is the same read the settlement makes (shape, run id, no half-written JSON),
+ *      and it writes the `report` event — so "the report is in" stops being a fact only the filesystem
+ *      knows, which is what §4.11 called the root of the whole gap.
+ *   2. It has been quiet since: the newest report row is at least one tick old. A report rewritten
+ *      a moment later moves that row, so the wait restarts rather than judging a draft.
+ *   3. Nothing was recorded after it. The prompt's last line tells the worker to stop writing commands
+ *      once the report lands; a run that records a command (or a bypassed one, which proves the same
+ *      thing: the model is still answering) after its report broke that contract, so the pass leaves it
+ *      to the cap instead of closing it early and judging the run on a report it was about to replace.
+ */
+export function reportSettled(
+  store: LedgerStore,
+  run: StewardRunSummary,
+  now: number,
+  quietMs: number
+): boolean {
+  if (readWorkerReportRead(store, run).report === null) {
+    return false
+  }
+  const events = store.listEvents(run.id)
+  const report = events.findLast((event) => event.kind === 'report')
+  if (report === undefined || now - report.at < quietMs) {
+    return false
+  }
+  return !events.some(
+    (event) =>
+      (event.kind === 'command' || event.kind === 'evidence-bypass') && event.at > report.at
+  )
+}
+
+/**
+ * Why this pass would close the run, if it closes it: the report's own quiet close first (§4.15), then
+ * the awake cap (§4.5). Read the two reasons apart — a cap says the look ran out of time and owes the
+ * person a note; a report that landed says it finished, which the ledger already shows.
+ */
+export function lookClosureOf(
+  store: LedgerStore,
+  run: StewardRunSummary,
+  now: number,
+  bounds: { capMinutes: number; quietMs: number; awakeSince: (wall: number) => number }
+): LookClosure | null {
+  if (reportSettled(store, run, now, bounds.quietMs)) {
+    return {
+      reason: 'look-report',
+      detail: 'the look wrote its report and recorded nothing after it; the pass closed the run',
+      card: null
+    }
+  }
+  if (bounds.awakeSince(run.startedAt) <= bounds.capMinutes * 60_000) {
+    return null
+  }
+  const silent = !lookRanAnything(store, run.id)
+  return {
+    reason: 'look-timeout',
+    detail: lookTimeoutDetail(bounds.capMinutes, silent),
+    card: lookTimeoutNote(run, bounds.capMinutes, silent),
+    ...(silent ? { facts: { noCommandsAtStop: true } } : {})
+  }
+}
 
 /**
  * The settlement barrier (M5 §4.6), split out of the pass: a finished look is not a verdict until its

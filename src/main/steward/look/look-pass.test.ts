@@ -1,87 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RouterTrigger, StewardRunOutcome } from '../../../shared/steward-m3-types'
 import { makeStore } from '../router/runner.test-support'
 import { addStewardChangeListener } from '../ledger/change-notifier'
-import type { LedgerStore } from '../ledger/store'
 import { runLookPassOnce, startLookScan } from './look-pass'
-
-const NOW = new Date(2026, 11, 9, 12).getTime()
-const MINUTE = 60_000
-
-function project(store: LedgerStore): void {
-  store.upsertProject({ id: 'p1', kind: 'git', worktreeId: '/w', permissionLevel: 'standard' })
-}
-
-function run(
-  store: LedgerStore,
-  id: string,
-  state: 'running' | 'finished' | 'failed' = 'finished'
-): void {
-  store.createTask({
-    id: `task:${id}`,
-    projectId: 'p1',
-    goal: 'look',
-    acceptance: '{}',
-    source: 'look-around'
-  })
-  store.startRun({
-    id,
-    taskId: `task:${id}`,
-    agent: 'claude',
-    providerSessionId: null,
-    launchCommand: 'claude',
-    cwd: '/w',
-    environmentId: '/w'
-  })
-  if (state !== 'running') {
-    store.finishRun(id, state, Date.now())
-  }
-}
-
-function pending(store: LedgerStore, id: string): number {
-  return store.claimTrigger({
-    projectId: 'p1',
-    taskId: `task:${id}`,
-    runId: id,
-    triggerId: `ending:${id}`,
-    inputJson: '{}'
-  }).id
-}
-
-function outcome(
-  store: LedgerStore,
-  id: string,
-  value: StewardRunOutcome['outcome'],
-  decisionId = pending(store, id)
-): void {
-  store.settleAcceptance({
-    decisionId,
-    outcome: {
-      runId: id,
-      taskId: `task:${id}`,
-      outcome: value,
-      evidenceJson: '{}',
-      decidedBy: 'auto',
-      at: Date.now()
-    }
-  })
-}
-
-function inputFor(store: LedgerStore, over: Partial<Parameters<typeof runLookPassOnce>[0]> = {}) {
-  const submitted: RouterTrigger[] = []
-  const input: Parameters<typeof runLookPassOnce>[0] = {
-    store,
-    settings: () => ({ enabled: true }),
-    now: Date.now,
-    awakeSince: (wall) => Date.now() - wall,
-    stopRun: async () => ({ stopped: true, ptyKilled: true }),
-    submit: async (trigger) => {
-      submitted.push(trigger)
-    },
-    ...over
-  }
-  return { input, submitted }
-}
+import { MINUTE, NOW, inputFor, outcome, pending, project, run } from './look-test-support'
 
 beforeEach(() => {
   vi.useFakeTimers()

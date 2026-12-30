@@ -4,7 +4,7 @@ import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import { IN_FLIGHT_RUN_STATES, TERMINAL_RUN_STATES } from '../ledger/run-states'
 import type { StewardRunSummary } from '../ledger/types'
-import { settlementBarrierHolds } from './look-verdict'
+import { lookClosureOf, settlementBarrierHolds } from './look-verdict'
 import { admitEvent } from '../triggers/admission'
 import { thisBuildPrerequisites } from '../triggers/build-capabilities'
 import type { AvailablePrerequisites } from '../triggers/trigger-model'
@@ -13,9 +13,6 @@ import { watchdogOf } from '../watchdog/watchdog-facts'
 import { act } from '../watchdog/watchdog-scan'
 import { startOfLocalDay, lookDueOf, lookOriginKeyOf } from './look-schedule'
 import {
-  lookRanAnything,
-  lookTimeoutDetail,
-  lookTimeoutNote,
   lookAwakeCapMinutesOf,
   pastStallMargin,
   pausedNoteText,
@@ -118,19 +115,23 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       }
       continue
     }
-    if (input.awakeSince(run.startedAt) <= capMinutes * 60_000) {
+    const closure = lookClosureOf(store, run, now, {
+      capMinutes,
+      quietMs: LOOK_SCAN_INTERVAL_MS,
+      awakeSince: input.awakeSince
+    })
+    if (closure === null) {
       continue
     }
-    const silent = !lookRanAnything(store, run.id)
     const outcome = await act(
       { store, now, awakeSince: input.awakeSince, stopRun: input.stopRun, submit: input.submit },
       run,
-      'look-timeout',
-      lookTimeoutDetail(capMinutes, silent),
-      lookTimeoutNote(run, capMinutes, silent),
+      closure.reason,
+      closure.detail,
+      closure.card,
       // The note is skipped whenever the run's own exit settles first (the usual shape on a wrapped
       // pty), so the termination record has to carry the fact as well or the diagnosis never lands.
-      silent ? { noCommandsAtStop: true } : undefined
+      closure.facts
     )
     // A stop that keeps failing to conclude past the margin is a permanent stall, not a transient
     // refusal: the run stays in flight, the day slot never frees, and nothing else will move it —

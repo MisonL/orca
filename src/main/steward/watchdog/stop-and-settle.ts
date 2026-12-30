@@ -6,6 +6,7 @@ import type { ProjectEventInsert } from '../ledger/store-inputs'
 import type { LedgerStore } from '../ledger/store'
 import type { StewardRunSummary } from '../ledger/types'
 import { runExit } from '../../ipc/steward-run-exit'
+import type { WatchdogReason } from './watchdog-facts'
 
 /**
  * Stopping a run for a reason that is not the agent's own (M4 C-M4-22). The watchdog stops a process
@@ -70,7 +71,9 @@ export type StopAndSettleInput = {
   reask: ReaskSubmit
   run: StewardRunSummary
   at: number
-  reason: 'silent' | 'no-progress' | 'look-timeout'
+  /** Every reason `WatchdogReason` names, from one source: a new one lands here by the type, not by a
+   *  list that can go stale. */
+  reason: WatchdogReason
   detail: string
   /**
    * Structured facts the caller read at stop time; carried into the termination record's payload beside
@@ -87,10 +90,7 @@ export type StopAndSettleInput = {
    */
   card?: Omit<ProjectEventInsert, 'projectId' | 'runId' | 'at'> | null
   /** The card that asks a person to look, when the host could not prove the kill. */
-  cardKey(
-    kind: 'silent' | 'no-progress' | 'stop-unconfirmed' | 'look-timeout',
-    runId: string
-  ): string
+  cardKey(kind: WatchdogReason | 'stop-unconfirmed', runId: string): string
 }
 
 /** Whether a run's own state still says it may be settled — read before the kill, never after it. */
