@@ -505,9 +505,10 @@ describe('look pass', () => {
   it('defers a cap-killed look whose outcome row has not landed, without burning the latch', async () => {
     const store = makeStore()
     project(store)
-    // The machine's shape (12-30 run `b875b4f6`): the awake cap fires on the same minute tick the pass
-    // runs on, and acceptance finishes ~31s later — during that window there is no decision row *and*
-    // no outcome row, so the pending-decision barrier above cannot see the in-flight settlement.
+    // The machine's shape (12-30 run `b875b4f6`): this pass stops the run at the awake cap and reads
+    // it back as terminal in the same invocation, while acceptance finished 31s later. During that
+    // window there is no decision row *and* no outcome row, so the pending-decision arm cannot see
+    // the settlement in flight.
     run(store, 'killed', 'failed')
     const { input } = inputFor(store)
     vi.setSystemTime(NOW + 1000)

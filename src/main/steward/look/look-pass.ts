@@ -352,9 +352,13 @@ function judgedAlready(
  * 120s after the run ends. Only a claim old enough to be dead (`STALLED_CLAIM_MINUTES`, the same
  * age boot's stalled-claim report uses) releases the classifier.
  *
- * A settlement in flight *before its first row exists* holds the barrier too: the awake cap fires on
- * the same minute tick this pass runs on, so the pass can read a fresh terminal run while acceptance
- * is still running (12-30 run `b875b4f6`: terminal 00:30:29.346, `evidence-passed` 00:31:00.408).
+ * A settlement in flight *before its first row exists* holds the barrier too, and this pass makes
+ * that window itself: ③ stops the run and the snapshot below is read after the stop, so when the run's
+ * own terminal write beats that read, ④ judges a run whose `run-ended` trigger is still on its way to
+ * the router — no decision row yet, so the pending-claim arm above cannot see the settlement coming
+ * (12-30 run `b875b4f6`: terminal 00:30:29.346, `evidence-passed` 00:31:00.408. Across the 46 settled
+ * looks on that box this gap spans 0.15s to 75.8s, mean 10.4s — a pass reading inside it is reading a
+ * run that has no verdict row yet, which is exactly what "not judged" means here).
  * Judging inside that window counts a passed look as a failure and burns the latch, so a missing
  * outcome row means "no verdict yet" until the same age has passed. Exempt endings are filtered by
  * the caller: they never owe a row, and waiting on one would park the queue behind it.
