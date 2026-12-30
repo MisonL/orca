@@ -5307,10 +5307,15 @@ A 路 `codex exec -s read-only --effort high` 跑了约 21 分钟（15:39 → 16
 `lookClosureOf` 计 1、`look-report` 计 2、批次一百一十六的 `bootReconciled` 仍在。
 重启后 `steward_look_state` 仍是 `failureStreak=3`、`lastClassifiedRunId=b875b4f6`，即重启本身没有改动连败账。
 
-**一条盒上读数陷阱（差点写进稿）**：这台机上 `sqlite3` 的 `datetime(col/1000,"localtime")` 会把 2026-12-30 的时刻
-印成 `2000-01-01 08:00:00`（同一表达式对 `steward_runs.startedAt` 也一样），而**原始整数是对的**
-（`select lastLookAt` = `1798560029336`）。所以盒上做时序取证一律取原始毫秒、用 python 换算，
-别拿 `datetime()` 的字符串输出下结论——本批所有分钟数都是相减或 python 换算得来的，没受影响，但这条要记着。
+**一条盒上读数陷阱（已实跑定位到机制，不是「看着不对」）**：盒上 `/usr/bin/sqlite3` 是 3.43.2，
+它的日期函数**默认把第一个参数当儒略日**，不带 `'unixepoch'` 修饰时 epoch 秒被当成天文数字大的儒略日、
+超出范围后**静默落到一个固定值**：`select datetime(1798560029, 'localtime')` → `2000-01-01 08:00:00`，
+`select datetime(1798560029)` → 空串，而 `date('now')` 与 `strftime('%s','now')`（`1798619353`）都正常——
+所以坑只在「拿列值格式化」这一类调用上。能用的写法实测过：
+`strftime('%Y-%m-%d %H:%M:%S', lastLookAt/1000, 'unixepoch', 'localtime')` → **`2026-12-30 00:00:29`**，
+与批次一百一十六用 python 从同一原始毫秒（`1798560029336`）换算出的时刻逐位吻合。
+本批所有分钟数都是**原始毫秒相减或 python 换算**得来的，没有被这条影响；但先前两次查库我确实把这个
+`2000-01-01` 打印当过「列值可疑」而没深究——按 [[mechanism-claims-need-decisive-experiment]] 补上定位。
 第一次 M29g 是 `applied:false`（模式串已被我自己的重构改掉），
 订正目标串后重跑；另有一处 oxlint 报 `unicorn(consistent-existence-index-check)`（`index < 0` 改 `index === -1`）、
 一处 oxfmt 要求重排 `look-test-support.ts` 的 import，都已修。
