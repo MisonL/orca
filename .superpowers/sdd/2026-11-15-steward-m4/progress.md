@@ -5256,3 +5256,46 @@ M29c 一次红 5 条不是「过度敏感」，而是说明条件 ② 是其余�
 **门禁（最终树，宿主带仓库 config、单 worker）**：全量 `src/main/steward` → **139 files / 1549 passed，exit 0**
 （比批次一百一十六的 138/1543 多 1 文件 / 6 用例）；`pnpm tc:node` → **✓ 19,928 files、exit 0**（多 2 个新文件）；
 `look+watchdog+router` 定向复跑 → 38 files / 538 passed；oxlint（look+watchdog 全目录 22 文件）与 oxfmt 均 exit 0。
+
+## 批次一百一十七 · 评审两路与处置（12-30 下午）
+
+**两路都跑通了**（这是批次一百一十六那条教训的正面对照：每路独立目录、独立文件，不共用输出路径）。
+A 路 `codex exec -s read-only --effort high` 跑了约 21 分钟（15:39 → 16:00），报告 6,379 字节、
+转录 491,773 字节，出 **P1×1、P2×3、P3×2**；B 路 `claude -p --permission-mode plan` 出
+**P2×3、P3×6**（无 P0/P1）。重叠三条（cardKey 陈述、裸行号漂移、无界事件扫）两路各自独立命中——
+两条独立路确实买到了 redundancy，不只是买到两份字。
+
+**B 路的一个运行事实值得记**：`--permission-mode plan` 下它能写的唯一位置是 plan 文件，
+所以 stdout 的最终消息只剩 **353 字节**的指针（「完整报告已存于 …/plans/orca-steward-m5-giggly-orbit.md」），
+正文 **7,174 字节**在那个文件里。取报告要读 plan 文件，不能只看 stdout 判「它没写东西」。
+
+**逐条处置全在稿 §9 的表**，这里只记三条最扎手的：
+
+1. **A 路 P1 是对的，而 B 路没提**：条件③ 我写成 `event.at > report.at`。`steward_events.id` 是
+   `INTEGER PRIMARY KEY AUTOINCREMENT`、`listEvents` 按 (at, id) 升序返回，所以**同一毫秒**写入的命令行在
+   账本次序上排在报告之后、在 `at` 上却相等——`>` 看不见它。改法不是加等待，是**改用位置**：
+   `findLastIndex` 拿索引，`slice(index + 1)` 看之后还有没有 `command`/`evidence-bypass`。
+   新用例 `counts a command written in the same millisecond as the report as activity` 先写、
+   变异 **M29h** 把这段退回时间戳比较 → 该用例独红。这一条我自己想过（「几十毫秒级」的原缺陷就是同一类），
+   却还是写了 `>`——**评审的存在理由就在这儿**。
+2. **B 路 P2-3 抓到我的数错**：§4.15 代价① 我写「13/13 无一例」，而同一节事实段和台账都写的是
+   **可比对 12 条**（14 条样本里 `b4466ac8` 无报告文件、`5bdd4cdf` 无命令事件，两条量不出）。
+   「量不出」不等于「无一例」。已改成可复算口径。
+3. **B 路 P2-2 补了我没写的一条边界**：`command` 行是进程退出时才写的（`look-stall.ts` 的
+   `lookRanAnything` 注释早登记过），所以「报告之后又起一条 verify、到收口时还没退」在账上不可见，
+   会照旧被提前停、那条命令的输出随之丢失。我没有事实源能拦它，**写进代价⑤ 明确不做**，
+   而不是留在「违约继续干的 run 交回上限」这句话里冒充已挡住。
+
+**我自己两次不合格（写在这条链里，别只留在对话）**：① 第一版变异 harness 用 ANSI 文本抓用例名，
+七行全是 `red: []`、只剩退出码——换成 `--reporter=json` 读 `assertionResults` 才有名字可点；
+② **M29f 第一次全绿**：我那条 reason 断言直接 `JSON.parse` 事件 payload，绕过了
+`reasonOfWatchdogPayload`，等于钉拼写不钉行为，改走 `watchdogOf` 之后才红。同族教训见
+[[mutation-red-must-name-expected-case]]、[[new-rule-must-show-a-positive-delta]]。
+另有一条 B 路替我补上的口径：M29a 的「红 1」**依赖注入形态**（只删 null 判定、保留读调用）；
+若把整个读调用删掉，报告永不进账、主用例也会红，该是 2 条。所以变异记录必须写形态，不只写「删条件①」。
+
+**改后判据与变异（最终树，盒上跑，逐条点名、还原核 blob）**：新增三条用例（同毫秒、拒不结清重试、
+单 run 读失败隔离），变异九处 **M29a–M29i** 全部 `applied:true` + `exit:1` + `restored:true`，
+红数依次 1 / 3 / 6 / 1 / 1 / 1 / 4 / 1 / 1。九处变异是在**评审修复后的逻辑**上跑的（其后只有两处非语义调整：`REPORT_EVENT_SCAN_LIMIT` 的块注释归位、`look-verdict.ts` 里 const 上移到函数文档之前）；一条中途作废的链要说清——我把 const 位置挪了之后盒上正在跑的那条全量链读的是混合树，已 `pkill` 掉并在最终树上重跑，本段末尾的门禁数字是重跑那次的。 **最终树数字**：全量 `139 files / 1552 tests passed，exit 0`；`pnpm tc:node` ✓ 19,928 files、exit 0；oxlint（23 文件）与 oxfmt 均 exit 0；被验树 blob `look-verdict.ts = 4f5db54904`、`look-test-support.ts = 77bc7c5a07`。第一次 M29g 是 `applied:false`（模式串已被我自己的重构改掉），
+订正目标串后重跑；另有一处 oxlint 报 `unicorn(consistent-existence-index-check)`（`index < 0` 改 `index === -1`）、
+一处 oxfmt 要求重排 `look-test-support.ts` 的 import，都已修。
