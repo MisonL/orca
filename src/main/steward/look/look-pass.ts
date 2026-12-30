@@ -4,7 +4,7 @@ import { emitStewardChanged } from '../ledger/change-notifier'
 import type { LedgerStore } from '../ledger/store'
 import { IN_FLIGHT_RUN_STATES, TERMINAL_RUN_STATES } from '../ledger/run-states'
 import type { StewardRunSummary } from '../ledger/types'
-import { STALLED_CLAIM_MINUTES } from '../router/reconcile-unjudged'
+import { settlementBarrierHolds } from './look-verdict'
 import { admitEvent } from '../triggers/admission'
 import { thisBuildPrerequisites } from '../triggers/build-capabilities'
 import type { AvailablePrerequisites } from '../triggers/trigger-model'
@@ -55,6 +55,12 @@ export type LookPassInput = {
   capabilities?: () => AvailablePrerequisites
   /** Whether the machine is really awake (M4 §8.1): a dark wake spends no slot. */
   settled?: () => boolean
+  /**
+   * Whether this start's boot re-judgement sweep has answered (M5 §4.6). Until it has, a finished look
+   * with no verdict row may simply be one this process has not re-asked about yet, so the barrier must
+   * not read its age as "settlement is dead". Absent means there is no sweep to wait for.
+   */
+  reconciled?: () => boolean
 }
 
 /** What one pass did, for the caller's log and the tests' assertions. */
@@ -71,8 +77,10 @@ export type LookPassSummary = {
 
 /**
  * One pass, in the design's order: the awake cap, then the day's scheduling, then the terminal
- * classifier, then the suggestion expiry. The cap runs first because a run it stops becomes a
- * terminal run the classifier can judge in this same pass (brief ④: a timed-out look counts once).
+ * classifier, then the suggestion expiry. The cap runs first so a run it stops is already terminal by
+ * the time the classifier reads its snapshot (brief ④) — but *whether* it counts is the settlement
+ * barrier's call, not this pass's: the stop is what makes the verdict row possible, and the verdict
+ * decides the streak.
  */
 export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSummary> {
   const { store } = input
@@ -236,7 +244,7 @@ export async function runLookPassOnce(input: LookPassInput): Promise<LookPassSum
       // barrier's wait would otherwise park every younger run behind it forever.
       continue
     }
-    if (barrierHolds(store, run, now)) {
+    if (settlementBarrierHolds(store, run, now, input.reconciled?.() ?? true)) {
       // Younger runs wait behind the older one: the latch is a single slot, and judging out of
       // order would let an older run be counted twice once its barrier clears.
       break
@@ -347,35 +355,12 @@ function judgedAlready(
 }
 
 /**
- * The settlement barrier (§4.6): while the run still owns a `pending` decision younger than the
- * stalled-claim age, its settlement may simply not have landed yet — the acceptance call runs up to
- * 120s after the run ends. Only a claim old enough to be dead (`STALLED_CLAIM_MINUTES`, the same
- * age boot's stalled-claim report uses) releases the classifier.
- *
- * A settlement in flight *before its first row exists* holds the barrier too, and this pass makes
- * that window itself: ③ stops the run and the snapshot below is read after the stop, so when the run's
- * own terminal write beats that read, ④ judges a run whose `run-ended` trigger is still on its way to
- * the router — no decision row yet, so the pending-claim arm above cannot see the settlement coming
- * (12-30 run `b875b4f6`: terminal 00:30:29.346, `evidence-passed` 00:31:00.408. Across the 46 settled
- * looks on that box this gap spans 0.15s to 75.8s, mean 10.4s — a pass reading inside it is reading a
- * run that has no verdict row yet, which is exactly what "not judged" means here).
- * Judging inside that window counts a passed look as a failure and burns the latch, so a missing
- * outcome row means "no verdict yet" until the same age has passed. Exempt endings are filtered by
- * the caller: they never owe a row, and waiting on one would park the queue behind it.
+ * The classifier's exemption list (M5 §4.6's 不动 row): endings that were never a real attempt. These
+ * are the ones production stamps with a `reason` on the ending event — the run-ended-without-launch
+ * paths in `dispatch/dispatch-task.ts` (`admission-deferred`, `host-refused`, `refused:*`). A look that
+ * actually ran and was stopped carries `source`/`ptyId` and no reason, so it is never exempt; it waits
+ * at the barrier for its verdict row instead.
  */
-function barrierHolds(store: LedgerStore, run: StewardRunSummary, now: number): boolean {
-  const cutoff = now - STALLED_CLAIM_MINUTES * 60_000
-  if (
-    store
-      .listDecisions({ runId: run.id })
-      .some((decision) => decision.stage === 'pending' && decision.at > cutoff)
-  ) {
-    return true
-  }
-  return store.getOutcome(run.id) === null && (run.endedAt ?? run.startedAt) > cutoff
-}
-
-/** Endings that are not the look's failure (design §4.6's 不动 row). */
 const EXEMPT_ENDING_REASONS = ['admission-deferred', 'merged', 'host_pressure', 'host-refused']
 
 /** Whether the run's own ending event names a deferral/refusal rather than an attempt. */

@@ -506,9 +506,9 @@ describe('look pass', () => {
     const store = makeStore()
     project(store)
     // The machine's shape (12-30 run `b875b4f6`): this pass stops the run at the awake cap and reads
-    // it back as terminal in the same invocation, while acceptance finished 31s later. During that
-    // window there is no decision row *and* no outcome row, so the pending-decision arm cannot see
-    // the settlement in flight.
+    // it back as terminal in the same invocation, while its `evidence-passed` row only landed at
+    // 00:31:00.408 (terminal 00:30:31.490). During that window there is no decision row *and* no
+    // outcome row, so the pending-decision arm cannot see the settlement in flight.
     run(store, 'killed', 'failed')
     const { input } = inputFor(store)
     vi.setSystemTime(NOW + 1000)
@@ -519,6 +519,28 @@ describe('look pass', () => {
     expect(store.getLookState('p1')).toMatchObject({
       failureStreak: 0,
       lastClassifiedRunId: 'killed'
+    })
+  })
+
+  it('holds the age release until boot has finished re-judging, so a slept look is not counted on the stale row', async () => {
+    const store = makeStore()
+    project(store)
+    // The sleep/crash shape: the machine went down right after the cap killed this look, so by the next
+    // start the run is far past the stalled-claim age while its outcome row is still owed to boot's
+    // re-judgement — which `router-runtime` fires as a promise the first pass does not await. Age alone
+    // therefore means "not yet re-requested", not "settlement is dead".
+    run(store, 'slept', 'failed')
+    let reconciled = false
+    const { input } = inputFor(store, { reconciled: () => reconciled })
+    vi.setSystemTime(NOW + 40 * MINUTE)
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({ failureStreak: 0, lastClassifiedRunId: null })
+    // Once boot has answered, an unsettled run is a real failure again: the queue never waits forever.
+    reconciled = true
+    await runLookPassOnce(input)
+    expect(store.getLookState('p1')).toMatchObject({
+      failureStreak: 1,
+      lastClassifiedRunId: 'slept'
     })
   })
 

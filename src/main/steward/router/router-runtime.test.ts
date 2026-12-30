@@ -19,6 +19,7 @@ import { markDispatched, seedCard } from './runner-runs.test-support'
 import * as stallWatchdog from '../watchdog/stall-watchdog'
 import * as tickModule from './tick'
 import * as reconcileModule from './reconcile-unjudged'
+import * as lookModule from '../look/look-pass'
 import * as routerActions from './router-actions'
 import { getRouterActions } from './router-actions'
 import { localDayKey } from '../budget/budget-plan'
@@ -567,5 +568,35 @@ describe('startRouterRuntime boot reconciliation', () => {
     expect(error).not.toHaveBeenCalled()
     expect(getRouterActions()).not.toBeNull()
     failing.mockRestore()
+  })
+
+  it('keeps the look classifier waiting on the sweep boot does not await, then releases it', async () => {
+    const { store } = bootLedger()
+    let answer: (summary: {
+      submitted: number
+      skipped: number
+      deferred: number
+    }) => void = () => {}
+    const sweeping = new Promise<{ submitted: number; skipped: number; deferred: number }>(
+      (resolve) => {
+        answer = resolve
+      }
+    )
+    const sweep = vi.spyOn(reconcileModule, 'reconcileUnjudgedRuns').mockReturnValue(sweeping)
+    const scan = vi.spyOn(lookModule, 'startLookScan').mockReturnValue(() => {})
+
+    const runtime = startRouterRuntime({ store, runtime: makeRuntime(), lookAround: () => null })
+    const input = scan.mock.calls[0]?.[0]
+    // The pass that runs during boot must not read an unsettled look as a dead settlement: re-asking is
+    // what the sweep does, and it is deliberately not awaited (§4.6's second arm).
+    expect(input?.reconciled?.()).toBe(false)
+
+    answer({ submitted: 0, skipped: 0, deferred: 0 })
+    await settle()
+
+    expect(input?.reconciled?.()).toBe(true)
+    runtime.dispose()
+    sweep.mockRestore()
+    scan.mockRestore()
   })
 })

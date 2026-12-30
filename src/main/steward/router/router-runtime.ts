@@ -165,6 +165,11 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
     ...(input.im === undefined ? {} : { writeBackAnswer: input.im.writeBackAnswer })
   })
 
+  // Boot re-asks every run that ended without a verdict, and that sweep is deliberately not awaited:
+  // until it answers, a finished look with no verdict row may just be one this start has not asked
+  // about again, which is why the look classifier's age bound must not fire before it (M5 §4.6).
+  let bootReconciled = false
+
   // Every step below is a subscription, and each one is undone by `teardown`. A wiring that throws
   // partway must leave nothing attached: the caller has no handle for it, so nothing would ever stop
   // the timers or clear the notifier, and a second boot would stack a second set on top.
@@ -238,7 +243,8 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
           awakeSince: (wall) => awakeClock.awakeSince(wall),
           stopRun: detailedStopOf(store, stopRuntime),
           submit: (trigger) => runner.submit(trigger),
-          settled: () => awakeClock.settled(WAKE_SETTLE_MS)
+          settled: () => awakeClock.settled(WAKE_SETTLE_MS),
+          reconciled: () => bootReconciled
         })
       )
     }
@@ -367,6 +373,7 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
 
   void reconcileUnjudgedRuns({ store, router: runner }).then(
     (summary) => {
+      bootReconciled = true
       if (summary.submitted > 0 || summary.skipped > 0 || summary.deferred > 0) {
         console.info(
           `[steward] boot reconciliation: ${String(summary.submitted)} ended run(s) re-judged, ${String(summary.skipped)} not the router's to judge, ${String(summary.deferred)} left for the next start`
@@ -374,6 +381,9 @@ export function startRouterRuntime(input: RouterRuntimeInput): { dispose(): void
       }
     },
     (error: unknown) => {
+      // A sweep that threw still answered: without this flip the classifier would wait on a boot
+      // reconciliation that is never coming back, and the queue would stall on it forever.
+      bootReconciled = true
       console.error('[steward] boot reconciliation failed:', error)
     }
   )
