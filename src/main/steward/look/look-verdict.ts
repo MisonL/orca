@@ -14,6 +14,13 @@ export type LookClosure = {
 }
 
 /**
+ * How many of a run's rows one check reads: the same window `router/evidence.ts` gives its own scan,
+ * and bounded in the safe direction — if the newest report row is not inside the window this reports
+ * "not settled" and the awake cap keeps owning the run, so a busy run is never closed on a partial read.
+ */
+const REPORT_EVENT_SCAN_LIMIT = 5_000
+
+/**
  * Whether this look has said everything it has to say (M5 §4.15), and may therefore be closed without
  * waiting for its awake cap. Three things, all read from what the run *did*, not from what the prompt
  * asked it to do:
@@ -38,15 +45,22 @@ export function reportSettled(
   if (readWorkerReportRead(store, run).report === null) {
     return false
   }
-  const events = store.listEvents(run.id)
-  const report = events.findLast((event) => event.kind === 'report')
-  if (report === undefined || now - report.at < quietMs) {
+  const events = store.listEvents(run.id, REPORT_EVENT_SCAN_LIMIT)
+  const index = events.findLastIndex((event) => event.kind === 'report')
+  if (index === -1) {
     return false
   }
-  return !events.some(
-    (event) =>
-      (event.kind === 'command' || event.kind === 'evidence-bypass') && event.at > report.at
-  )
+  const report = events[index]
+  if (now - report.at < quietMs) {
+    return false
+  }
+  // Compared by position, not by timestamp: `at` is a millisecond clock, so a command written in the
+  // same millisecond as the report shares its `at`, and `event.at > report.at` would read that as
+  // silence. `listEvents` returns ledger order — (`at`, `id`) with an autoincrement `id` — so what came
+  // after the report is exactly what follows it in this array.
+  return !events
+    .slice(index + 1)
+    .some((event) => event.kind === 'command' || event.kind === 'evidence-bypass')
 }
 
 /**
@@ -60,7 +74,16 @@ export function lookClosureOf(
   now: number,
   bounds: { capMinutes: number; quietMs: number; awakeSince: (wall: number) => number }
 ): LookClosure | null {
-  if (reportSettled(store, run, now, bounds.quietMs)) {
+  // One run's ledger write failing must not cost the whole tick: the pass-level catch would otherwise
+  // drop this project's day slot, its classifier and the expiry sweep along with it. Loud, not silent —
+  // `reconcile-unjudged.ts` reports its per-run read failures the same way.
+  let settled = false
+  try {
+    settled = reportSettled(store, run, now, bounds.quietMs)
+  } catch (error: unknown) {
+    console.error(`[steward] could not read the report of look run ${run.id}:`, error)
+  }
+  if (settled) {
     return {
       reason: 'look-report',
       detail: 'the look wrote its report and recorded nothing after it; the pass closed the run',

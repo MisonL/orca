@@ -1,4 +1,8 @@
-import type { RouterTrigger, StewardRunOutcome } from '../../../shared/steward-m3-types'
+import {
+  LOOK_AROUND_SOURCE,
+  type RouterTrigger,
+  type StewardRunOutcome
+} from '../../../shared/steward-m3-types'
 import type { LedgerStore } from '../ledger/store'
 import type { runLookPassOnce } from './look-pass'
 
@@ -25,7 +29,7 @@ export function run(
     projectId: 'p1',
     goal: 'look',
     acceptance: '{}',
-    source: 'look-around'
+    source: LOOK_AROUND_SOURCE
   })
   store.startRun({
     id,

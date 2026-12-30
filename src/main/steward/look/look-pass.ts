@@ -64,7 +64,7 @@ export type LookPassInput = {
 export type LookPassSummary = {
   /** Origin keys whose trigger was recorded and handed to the router. */
   fired: string[]
-  /** Runs the awake cap stopped this pass. */
+  /** Runs this pass closed: by the awake cap (§4.5) or on a report that landed and stayed quiet (§4.15). */
   stopped: string[]
   /** The run a project's classifier judged this pass, and what it answered. */
   classified: { runId: string; outcome: 'counted' | 'cleared' | 'already' }[]

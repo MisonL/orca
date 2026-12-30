@@ -47,7 +47,8 @@ export type StewardEventKind =
   | 'command'
   /** Schema v8: a `Bash` call that skipped `steward verify`; the run becomes `not-verified`. */
   | 'evidence-bypass'
-  /** M4: the watchdog stopped this run; the payload names which one (`silent` / `no-progress`). */
+  /** M4: the watchdog stopped this run; the payload names which one — see `WatchdogReason` in
+   *  `main/steward/watchdog/watchdog-facts.ts`, which is where the members are spelled. */
   | 'watchdog-terminated'
 
 /**
