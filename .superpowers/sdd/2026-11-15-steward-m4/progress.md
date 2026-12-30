@@ -5296,6 +5296,21 @@ A 路 `codex exec -s read-only --effort high` 跑了约 21 分钟（15:39 → 16
 
 **改后判据与变异（最终树，盒上跑，逐条点名、还原核 blob）**：新增三条用例（同毫秒、拒不结清重试、
 单 run 读失败隔离），变异九处 **M29a–M29i** 全部 `applied:true` + `exit:1` + `restored:true`，
-红数依次 1 / 3 / 6 / 1 / 1 / 1 / 4 / 1 / 1。九处变异是在**评审修复后的逻辑**上跑的（其后只有两处非语义调整：`REPORT_EVENT_SCAN_LIMIT` 的块注释归位、`look-verdict.ts` 里 const 上移到函数文档之前）；一条中途作废的链要说清——我把 const 位置挪了之后盒上正在跑的那条全量链读的是混合树，已 `pkill` 掉并在最终树上重跑，本段末尾的门禁数字是重跑那次的。 **最终树数字**：全量 `139 files / 1552 tests passed，exit 0`；`pnpm tc:node` ✓ 19,928 files、exit 0；oxlint（23 文件）与 oxfmt 均 exit 0；被验树 blob `look-verdict.ts = 4f5db54904`、`look-test-support.ts = 77bc7c5a07`。第一次 M29g 是 `applied:false`（模式串已被我自己的重构改掉），
+红数依次 1 / 3 / 6 / 1 / 1 / 1 / 4 / 1 / 1。九处变异是在**评审修复后的逻辑**上跑的（其后只有两处非语义调整：`REPORT_EVENT_SCAN_LIMIT` 的块注释归位、`look-verdict.ts` 里 const 上移到函数文档之前）；一条中途作废的链要说清——我把 const 位置挪了之后盒上正在跑的那条全量链读的是混合树，已 `pkill` 掉并在最终树上重跑，本段末尾的门禁数字是重跑那次的。 **最终树数字**：全量 `139 files / 1552 tests passed，exit 0`；`pnpm tc:node` ✓ 19,928 files、exit 0；oxlint（23 文件）与 oxfmt 均 exit 0；被验树 blob `look-verdict.ts = 4f5db54904`、`look-test-support.ts = 77bc7c5a07`。
+
+**部署与生效核对（16:23–16:25，最终树 `dadd2626f6` 的代码面）**：`pnpm build:electron-vite` 16:23:10→16:23:48 exit 0；
+旧 `pnpm dev` 树（runner 52487 / 主进程 47001 的前身 52487 链）TERM 后 1 秒整链退净；16:23:59 重起（新日志
+`/tmp/orca-dev-20261230c.log`），主进程 pid 47001、实例数 1。按批次一百一十六的教训，核对打在 **dev 树那份**
+`out/main/index.js`（12,849,265 B）并逐字读回函数体：`function reportSettled(store, run, now, quietMs)` →
+`listEvents(run.id, REPORT_EVENT_SCAN_LIMIT)` → `findLastIndex(...) === -1` → `now - events[index].at < quietMs` →
+**`!events.slice(index + 1).some(kind === "command" || kind === "evidence-bypass")`** ——评审那条 P1 的位置比较确在线上代码里；
+`lookClosureOf` 计 1、`look-report` 计 2、批次一百一十六的 `bootReconciled` 仍在。
+重启后 `steward_look_state` 仍是 `failureStreak=3`、`lastClassifiedRunId=b875b4f6`，即重启本身没有改动连败账。
+
+**一条盒上读数陷阱（差点写进稿）**：这台机上 `sqlite3` 的 `datetime(col/1000,"localtime")` 会把 2026-12-30 的时刻
+印成 `2000-01-01 08:00:00`（同一表达式对 `steward_runs.startedAt` 也一样），而**原始整数是对的**
+（`select lastLookAt` = `1798560029336`）。所以盒上做时序取证一律取原始毫秒、用 python 换算，
+别拿 `datetime()` 的字符串输出下结论——本批所有分钟数都是相减或 python 换算得来的，没受影响，但这条要记着。
+第一次 M29g 是 `applied:false`（模式串已被我自己的重构改掉），
 订正目标串后重跑；另有一处 oxlint 报 `unicorn(consistent-existence-index-check)`（`index < 0` 改 `index === -1`）、
 一处 oxfmt 要求重排 `look-test-support.ts` 的 import，都已修。
