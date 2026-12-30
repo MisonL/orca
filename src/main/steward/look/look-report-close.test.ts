@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeStore } from '../router/runner.test-support'
 import type { LedgerStore } from '../ledger/store'
+import type { StopAdmission } from '../watchdog/stop-and-settle'
 import { watchdogOf, type WatchdogReason } from '../watchdog/watchdog-facts'
 import { runLookPassOnce } from './look-pass'
 import { MINUTE, NOW, inputFor, outcome, project, run } from './look-test-support'
@@ -176,15 +177,23 @@ describe('look pass closing on a landed report', () => {
     const cwd = lookWorkspace()
     run(store, 'refused', 'running', cwd)
     settledReport(cwd, 'refused')
-    const { input } = inputFor(store, { stopRun: async () => ({ stopped: false, kind: 'failed' }) })
+    const stopRun = vi.fn(async (_runId: string): Promise<StopAdmission> => ({
+      stopped: false,
+      kind: 'failed'
+    }))
+    const { input } = inputFor(store, { stopRun })
     vi.setSystemTime(NOW + 3 * MINUTE)
     await runLookPassOnce(input)
+    // The report row is younger than a tick, so the pass has not asked the host to stop yet.
+    expect(stopRun).not.toHaveBeenCalled()
     vi.setSystemTime(NOW + 5 * MINUTE)
     await runLookPassOnce(input)
+    expect(stopRun).toHaveBeenCalledTimes(1)
     vi.setSystemTime(NOW + 7 * MINUTE)
     await runLookPassOnce(input)
-    // Refused is transient by contract: the run stays in flight, every pass asks again, and no card
-    // goes out yet — the stalled card waits for the cap plus its margin, not for this close.
+    // Refused is transient by contract: every pass asks again, no card goes out, and the streak is
+    // untouched because the run is still in flight — none of which is true of a run nobody tried to stop.
+    expect(stopRun).toHaveBeenCalledTimes(2)
     expect(store.getRun('refused')?.state).toBe('running')
     expect(closedAs(store, 'refused')).toBeNull()
     expect(store.listProjectEvents('p1')).toEqual([])
