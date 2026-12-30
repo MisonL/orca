@@ -5319,3 +5319,9 @@ A 路 `codex exec -s read-only --effort high` 跑了约 21 分钟（15:39 → 16
 第一次 M29g 是 `applied:false`（模式串已被我自己的重构改掉），
 订正目标串后重跑；另有一处 oxlint 报 `unicorn(consistent-existence-index-check)`（`index < 0` 改 `index === -1`）、
 一处 oxfmt 要求重排 `look-test-support.ts` 的 import，都已修。
+
+**给评审 P1 的暴露度实测（12-30 16:4x，只读）**：改完位置比较之后我回头量了「同毫秒双写」到底有多少——
+`steward_events` 共 **925 行 / 925 个不同 `at`**，`group by at having count(*) > 1` 返回 **0 行**。
+所以这条修的语义、不是修一个已发生的故障：**只有 (at, id) 的位置能定义「之后」**，用例用的是同毫秒人造夹具。
+顺带一条自我更正：我在跨 agent 记忆里先写下了「28 个重复时刻里 26 个是同一趟写的」——那是**没跑过的数**，
+实跑是 0；已按 [[mechanism-claims-need-decisive-experiment]] 改成实测口径。教训与错处同一批，别再犯。
