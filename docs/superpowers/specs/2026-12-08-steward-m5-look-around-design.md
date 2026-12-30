@@ -475,6 +475,17 @@ M3 是「一条任务」，M4 是「一直在跑」。M5 让管家定期自己�
 - A-M5-23 报告落盘并静置一个 tick 即收口（§4.15 D-M5-18，批次一百一十七）：六条用例都在 `look/look-report-close.test.ts`，七处变异都在盒上跑、逐条点名、还原后核 `git hash-object`（12-30 实测，括号里是变红的条数与用例名缩写）——① **合法且属于本 run 的报告**（`does not close a look on a report that is missing, half written, or another run’s` 钉住三种不合格形态；**M29a** 把「不重读盘上文件」注掉 → 变红的是 `rechecks the file every pass, so a report that vanished after being recorded closes nothing`（1 条）——即条件 ① 的真判别力在「每次重读」，光靠「曾经写过 report 事件」挡不住文件消失；② **静置满一个 tick**（`leaves a look alone while its fresh report is younger than one tick`；**M29c** 去掉窗口比较 → 6 条同红（主用例、③ 的两支、③b、① 与「 younger 就等」那条），说明这条是别条的**前提**而不是并列保险丝——窗口一失效，第一趟就把 run 停了，后面各支的时序全塌）；③ **报告之后再无命令**（`keeps a look running when it records a command after its report landed` 与 `keeps a look running when a bypassed command follows the report`；**M29b** 删该条件 → 3 条红，含下面 ③b 那条）；
   ③b **比较用账本位置，不用时间戳**（`counts a command written in the same millisecond as the report as activity`：命令行与报告行 `at` 相同、`id` 更大，只有按 `listEvents` 返回的 (at, id) 次序看「报告之后还有没有行」才拦得住；**M29h** 把这段改回 `event.at > report.at`，即评审 A 的 P1 原写法 → 恰好该用例独红，1 条）；
   ③c **单 run 的读失败不拖垮整趟**（`lets one run’s unreadable report cost that run only, not the whole pass`：只把 `report` 那一次 `appendEvent` 毒成抛错，断言 pass 仍 resolve、该 run 仍在飞、同项目那条终局 run 仍被分类；**M29i** 去掉 `lookClosureOf` 的 per-run try/catch → 该用例独红，1 条——评审 A 的 P2-2 指的就是这条，原写法会把一个 run 的写失败升级成这一分钟什么都不做）；④ **reason 落账不被归一吞掉**（主用例经 `watchdogOf` 读回 `look-report` 断言；**M29f** 从 `namedReason` 的 switch 去掉该成员 → 1 条红；此断言原先直接 parse payload，第一版因此**没有牙**，改用真读者后才有——记为一条测试写法教训）；⑤ **不写 note 卡**（**M29e** 把 note 传进去 → 1 条红）；⑥ **reason 写错也不静默**（**M29d** 写回 `look-timeout` → 1 条红）；⑦ **整条早停关掉**（**M29g** 把 `settled` 直接置 false → 4 条红：主用例、③b、③c 与「报告进账」那条；后三条一起红正说明「报告齐了在账本上可见」这半条确实由本批撑起——早停关掉，报告就永远不进账）；⑧ **上限那条路不变**（既有 `caps a look by awake time since start even when it keeps writing events`、`leaves a slow look alone when the profile asks for a longer cap` 全绿）；⑨ 连败仍等结果行（主用例断言 `failureStreak` 为 0，与批次一百一十六条 `defers a cap-killed look whose outcome row has not landed…` 同一判据）。
+- A-M5-23 **真机验收（12-31 00:00 槽，测试机只读采集）**：三条全部成立。今晚那条 `fdc173f4`
+  时长 **6.03 分钟**（上一条同配置的 look 是 30.04），终止记录 payload 逐字
+  `{"reason":"look-report","detail":"the look wrote its report and recorded nothing after it; the pass closed the run","ptyKilled":true}`
+  ——走的是**证明杀掉**那一支，不是「以为停了」；`report` 事件 00:04:30 **早于**终局 00:06:32，
+  「报告齐了在账本上可见」第一次由真机买到。时序还实测出本节②那句「静置窗口实际是 1–2 个 tick」：
+  盘上 00:03 写完 → 00:04:30 第一次读到并进账 → **00:06:30 才收口**（隔 120s，不是 60s）。
+  代价⑤ 那一形当晚**没咬到**：报告 5,045 B 被结算正常解析，最后一条命令（00:02:59）在报告之前。
+  **另记一条与判据无关但必须写真的**：该 run 的结果行是 `not-verified`（判因「ran commands without
+  `orca steward verify`」），所以 `failureStreak` 由 3 → **4 而不是归 0**——这条 +1 按 §4.6 是正确的，
+  批次一百一十六那条屏障没有被绕过（收口那一趟既无结果行也无 pending 判定行，计数只可能发生在读到
+  结果行之后的某一趟；但账本不记分类时刻，这句是按时序推的、不是读到的）。成因新登记为 **Q-M5-11**。
 
 ## 6. 改动面（如实的加性扩展清单）
 
@@ -613,6 +624,19 @@ IM 回写通路、对新来源改 `admitEvent` 的既有顺序（只插长度一
   若 owner 认为「一条读完」重于「少几条消息」，改法：`IM_WRITEBACK_BOUNDS.slack.limit` 一个数字 + `im-writeback-bound.test.ts` 两条 slack 用例的界值（`counts slack in UTF-16 code units…` 的 40,000 码元夹具、`reports the original size…` 的 40_001/40_000），不动切法。**不拍板则维持 40,000**。
   **已定（12-28，owner 全权授予按实际场景自决）：维持硬界 40,000。** 理由：管家写回是人要读完的通知，超 4,000 可能由 Slack 自己拆条（每条约 4,000 字符，内容不丢）；
   改按建议值会把正文切进截断标记、后半只看得到「管家视图」。要改仍是上面两处，不动切法。
+- Q-M5-11 look 自己违约跑 `Bash` 绕过 `steward verify`，把夜夜判成 `not-verified`、连败只涨不消（12-31 真机查出，12-31 00:00 槽采集）：**先摆事实**。今晚那条 `fdc173f4` 的判定行 `rule=escalate-ambiguous`、reason 逐字
+  「the run ran commands without `orca steward verify`」→ 结果行 `not-verified`；触发它的是一条 `evidence-bypass`
+  （agent 直接跑了 `find .orca -maxdepth 3 …`），而这类行全库已累计 **8 条**（不是本批新增行为）。
+  批次一百一十七把「窗口白占 26 分钟」收掉之后（时长 30.04 → 6.03 分钟），**连败这条通道反而更干净地暴露出来**：
+  只要 look 每晚都犯一次 bypass，`failureStreak` 就每晚 +1，攒到 10 就把整个功能暂停——
+  而 §4.7 的暂停本该是给「管家真出问题」用的，不该被 agent 自己的习惯烧掉。
+  三条路，各自代价：**① 派发时收紧权限**，把不该直接跑 shell 的部分挡在工具层（提示词已写、权限层今天拦不住，
+  这条最硬，但要动 §4.1/§4.5 的权限形状与只读探针，且可能连带挡住合法命令）；
+  **② 把 `not-verified` 从连败里摘出去**（它说的是「证据链不干净」，不是「管家没干活」），代价是 §4.6 的
+  「无报告/未验证计失败」这条不变量要重写，且真出问题时连败不再涨；
+  **③ 维持现状**，接受偶发 +1，靠一次 `evidence-passed` 清零。**不拍板则维持现状（③）**；
+  但无论选哪条，**判据都该用「同一 shape 再犯几次」实测**，而不是拿今晚这一条外推——先攒一周的
+  `evidence-bypass` 计数再定，别用 n=1 改不变量。
 
 ## 8. 留给实现者的判断
 
